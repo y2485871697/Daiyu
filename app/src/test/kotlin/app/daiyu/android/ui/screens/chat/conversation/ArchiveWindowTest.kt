@@ -11,6 +11,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveWindowTest {
+    @Test fun fullArchivePoolStillSharesLateRowCopiesWithoutAliasingAnotherText() {
+        val pool = ArchiveSources()
+        fun content(text: String) = IndexedChatHistory.Content(listOf(ChatTurnUi.User("u", text)),
+            emptyList(), mapOf("key" to String(text.toCharArray())), emptyList(), 128L)
+        repeat(8192) { pool.share(content("unique archive body #$it")) }
+        for (suffix in listOf("Aa", "BB")) {
+            val source = "late physical row " + suffix
+            val shared = pool.share(content(source))
+            assertSame(source, (shared.turns.single() as ChatTurnUi.User).text)
+            assertSame(source, shared.copyText.getValue("key"))
+        }
+    }
+
     @Test fun shiftedRefreshStillProvesEveryRowAndOnlyReusesExactSnapshots() {
         val id = ConversationId("refresh")
         val rows = List(5) { ChatHistoryIndex.Row(it.toLong(), "m$it", "r", "assistant", 1, emptyList(), "k$it") }

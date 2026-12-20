@@ -43,6 +43,39 @@ internal class ArchiveMotionSample {
     }
 }
 
+// A tall table can occupy the entire screen just before a run of short replies.
+// Remember a bounded sample of *different* physical rows instead of weighting a
+// table once per frame. This is only a hint for lookahead, never layout geometry.
+internal class ArchiveRowExtents {
+    private val indices = IntArray(16) { -1 }
+    private val sizes = IntArray(16)
+    private val sorted = IntArray(16)
+    private var cursor = 0
+    private var count = 0
+    private var dirty = false
+    fun record(index: Int, size: Int) {
+        if (index < 0 || size <= 0) return
+        val known = indices.indexOf(index)
+        if (known >= 0 && sizes[known] == size) return
+        val slot = if (known >= 0) known else cursor.also {
+            cursor = (cursor + 1) % sizes.size
+            count = minOf(count + 1, sizes.size)
+        }
+        indices[slot] = index
+        sizes[slot] = size
+        dirty = true
+    }
+    fun shortRow(): Int {
+        if (count < 4) return Int.MAX_VALUE
+        if (dirty) {
+            sizes.copyInto(sorted, endIndex = count)
+            sorted.sort(0, count)
+            dirty = false
+        }
+        return sorted[(count - 1) / 4]
+    }
+}
+
 // Only the auxiliary projection is paged. Distance is measured in pixels, converted
 // using visible physical extents; the count and weight limits apply to speculation only.
 internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, val after: Int, val forward: Boolean) {
@@ -58,8 +91,9 @@ internal data class ArchiveBand(val first: Int, val last: Int, val before: Int, 
     }
     companion object {
         fun estimate(first: Int, last: Int, extent: Int, viewport: Int, speed: Float, forward: Boolean,
-            latencyNs: Long): ArchiveBand {
-            val typical = extent.coerceAtLeast(1).toDouble() / (last - first + 1)
+            latencyNs: Long, recentShortRow: Int = Int.MAX_VALUE): ArchiveBand {
+            val typical = minOf(extent.coerceAtLeast(1).toDouble() / (last - first + 1),
+                recentShortRow.coerceAtLeast(1).toDouble())
             val screen = viewport.coerceAtLeast(1).toDouble()
             val lead = (2.0 * speed * latencyNs / 1e9).coerceIn(screen, screen * 6)
             fun count(px: Double) = ceil(px / typical).toInt().coerceIn(1, 32)
@@ -83,21 +117,37 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
     // data-class equality (or an ID) as a substitute for the publication identity.
     private class Reply(val turn: ChatTurnUi.Assistant, markdown: PreparedHistoryMarkdown?) {
         val ordered = turn.workflowContent()
-        val body = if (markdown == null || ordered.sections.isNotEmpty()) null else {
-            val texts = (ordered.leading + ordered.body).filterIsInstance<MessageContentUi.Text>()
+        // Mirror the section boundary used by AssistantSection. Do not concatenate
+        // prose across tool cards: that changes both the parser and selection inputs.
+        val bodies = if (markdown == null) emptyList() else ordered.presentationSections().mapNotNull { section ->
+            val texts = buildList<MessageContentUi.Text> {
+                for (item in section.leading) if (item is MessageContentUi.Text) add(item)
+                for (item in section.body) if (item is MessageContentUi.Text) add(item)
+            }
+            if (texts.isEmpty()) return@mapNotNull null
             val windows = if (texts.any { it.markdownWindow != null }) texts.map { it.markdownWindow } else emptyList()
-            if (texts.isEmpty()) null else markdown.projection(texts.map { it.text }, windows)
+            markdown.projection(texts.map { it.text }, windows)
+        }
+        // The footer belongs to the original reply, not a section or a merged alias.
+        val footer = buildList<MarkdownTypingSource> {
+            fun append(items: List<MessageContentUi>) {
+                for (item in items) if (item is MessageContentUi.Text) add(MarkdownTypingSource(item.itemId, item.text))
+            }
+            append(ordered.leading)
+            append(ordered.body)
+            append(ordered.pending)
         }
     }
     private val replies = content.turns.mapNotNull { turn ->
-        if (turn is ChatTurnUi.Assistant && !turn.isStreaming && parts[turn.listKey]?.parts.isNullOrEmpty())
+        if (turn is ChatTurnUi.Assistant && !turn.isStreaming &&
+            turn.status != app.daiyu.android.domain.RunStatus.RUNNING && parts[turn.listKey]?.parts.isNullOrEmpty())
             Reply(turn, markdown) else null
     }
     fun workflow(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.ordered
+    fun footer(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.footer
     fun projection(owner: PreparedHistoryMarkdown, sources: List<String>, windows: List<app.daiyu.android.MarkdownSourceWindow?>): MarkdownProjection? {
         if (owner !== markdown) return null
-        for (reply in replies) {
-            val body = reply.body ?: continue
+        for (reply in replies) for (body in reply.bodies) {
             if (body.sources == sources && body.windows == windows) return body
         }
         return null
@@ -180,6 +230,7 @@ internal class ArchiveRenderPages {
         // Wakeups carry no rows. At every completion consult the newest priority order.
         // One non-interruptible projection at most can outlive its window, never a backlog.
         val wake = Channel<Unit>(Channel.CONFLATED)
+        val extents = ArchiveRowExtents()
         var current: ArchiveBand? = null
         val builder = launch {
             for (signal in wake) {
@@ -209,12 +260,21 @@ internal class ArchiveRenderPages {
                 val layout = list.layoutInfo
                 val items = layout.visibleItemsInfo
                 val first = items.firstOrNull() ?: return@snapshotFlow null
-                val last = items.last()
                 if (first.index > prefix + 32) return@snapshotFlow null
-                val speed = if (list.isScrollInProgress) motion.pixelsPerSecond else 0f
-                ArchiveBand.estimate(first.index, last.index, last.offset + last.size - first.offset,
-                    layout.viewportEndOffset - layout.viewportStartOffset, speed, motion.forward, latencyNs)
-            }.collect { band ->
+                // Observe geometry here; mutate the rolling sample only in collect.
+                layout to list.isScrollInProgress
+            }.collect { sample ->
+                val band = sample?.let { (layout, moving) ->
+                    val items = layout.visibleItemsInfo
+                    val first = items.first()
+                    val last = items.last()
+                    for (item in items) if (item.index < prefix) extents.record(item.index, item.size)
+                    val speed = if (moving) motion.pixelsPerSecond else 0f
+                    ArchiveBand.estimate(first.index, last.index, last.offset + last.size - first.offset,
+                        layout.viewportEndOffset - layout.viewportStartOffset, speed, motion.forward, latencyNs,
+                        if (speed > 0f) extents.shortRow() else Int.MAX_VALUE)
+                }
+                if (band == current) return@collect
                 current = band
                 if (band == null) {
                     demand.clear()

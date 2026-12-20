@@ -275,6 +275,20 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(1, ArchiveBand.estimate(2, 2, 20000, 1000, 1e6f, false, 500_000_000L).before)
     }
 
+    @Test fun tallRowCannotEraseShortRowLookaheadOrMultiplyItsWeightByFrameCount() {
+        val sample = ArchiveRowExtents()
+        repeat(3) { sample.record(it, 125) }
+        assertEquals(Int.MAX_VALUE, sample.shortRow())
+        repeat(100) { sample.record(3, 20000) }
+        assertEquals(125, sample.shortRow())
+        val band = ArchiveBand.estimate(100, 100, 20000, 1000, 20000f, false, 100_000_000L, sample.shortRow())
+        assertEquals(32, band.before)
+        assertEquals(16, band.after)
+        assertEquals(99, band.candidates(200).first())
+        repeat(16) { sample.record(4 + it, 500) }
+        assertEquals(500, sample.shortRow())
+    }
+
     @Test fun overlappingWindowKeepsWorkButRetiredTicketCannotRepopulateSameIndex() {
         val demand = ArchiveDemand()
         val start = ArchiveBand(5, 7, 2, 2, true)
@@ -329,6 +343,31 @@ class ChatRowPrefetchStrategyTest {
             assertTrue(plan.projection(prepared, listOf(reply.finalText), emptyList()) != null)
         }
         assertNull(plan.workflow(live))
+    }
+
+    @Test fun sectionPlansMatchPresentationBoundariesAndNeverAdoptAnEqualOwner() {
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, id, ""))
+        val turn = ChatTurnUi.Assistant("reply", content = listOf(
+            MessageContentUi.Text("a", "lead"), tool("t1"), MessageContentUi.Text("b", "**first**"),
+            tool("t2"), MessageContentUi.Text("c", "second")))
+        val running = turn.copy(id = "running", listKey = "running", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val row = IndexedChatHistory.Content(listOf(turn, running), emptyList(), emptyMap(), emptyList(), 16384L)
+        val prepared = PreparedHistoryMarkdown(row.turns) {}
+        val plan = ArchiveRenderPlan(row, prepared)
+        val sections = listOf(listOf("lead", "**first**"), listOf("second"))
+        for (sources in sections) {
+            val expected = checkNotNull(prepared.projection(sources, emptyList()))
+            val actual = checkNotNull(plan.projection(prepared, sources, emptyList()))
+            assertEquals(expected.blocks, actual.blocks)
+            assertEquals(expected.displayText, actual.displayText)
+            assertTrue(actual === plan.projection(prepared, sources, emptyList()))
+        }
+        assertNull(plan.projection(prepared, sections.flatten(), emptyList()))
+        assertNull(plan.projection(PreparedHistoryMarkdown(row.turns) {}, sections.first(), emptyList()))
+        assertEquals(listOf("a", "b", "c"), plan.footer(turn)?.map { it.id })
+        assertNull(plan.footer(turn.copy()))
+        assertNull(plan.footer(running))
+        assertNull(plan.workflow(running))
     }
 
     private inner class Probe {

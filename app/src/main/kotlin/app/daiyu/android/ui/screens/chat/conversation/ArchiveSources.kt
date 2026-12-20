@@ -12,6 +12,9 @@ import app.daiyu.android.domain.ReportedReasoning
  * never by message ID, render key or hash alone. No live state or actions here. */
 internal class ArchiveSources {
     private val strings = HashMap<String, String>()
+    // When the archive pool fills, keep sharing copies inside each later physical
+    // row without growing a second archive-wide map or discarding early entries.
+    private var overflow: HashMap<String, String>? = null
     private val coordinates = HashMap<MarkdownSourceCoordinates, MarkdownSourceCoordinates>()
     private val blocks = HashMap<String, List<MarkdownBlock>>()
     private val documents = HashMap<String, MarkdownSourceDocument>()
@@ -20,12 +23,15 @@ internal class ArchiveSources {
 
     private fun text(value: String): String {
         if (value.length < 16) return value
-        val previous = strings[value]
+        val previous = strings[value] ?: overflow?.get(value)
         if (previous != null) {
             if (previous !== value) sharedChars += value.length
             return previous
         }
-        if (strings.size < 8192) strings[value] = value
+        if (strings.size < 8192) strings[value] = value else {
+            val local = overflow ?: HashMap<String, String>().also { overflow = it }
+            if (local.size < 256) local[value] = value
+        }
         return value
     }
 
@@ -69,6 +75,7 @@ internal class ArchiveSources {
     }
 
     fun share(row: IndexedChatHistory.Content): IndexedChatHistory.Content {
+        overflow?.clear()
         // Scope step equality to this physical row, including owner, occurrence,
         // status and every presentation field. Never merge two tool calls by id.
         var steps: HashMap<WorkStepUi, WorkStepUi>? = null

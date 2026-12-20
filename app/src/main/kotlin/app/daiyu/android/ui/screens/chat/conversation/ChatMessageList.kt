@@ -4366,7 +4366,8 @@ private fun AssistantTurnSection(
     // don't repartition the entire reply for each preceding tool group.
     val skipFooter = settledHistory && !actionSlotOwner && !showActions
     val actionSnapshot = ReplySnapshotKey(actionTurn)
-    val actionSlotSources = if (skipFooter) emptyList() else remember(actionSnapshot) {
+    val preparedFooter = if (skipFooter) null else LocalArchivePlan.current?.footer(actionTurn)
+    val actionSlotSources = if (skipFooter) emptyList() else preparedFooter ?: remember(actionSnapshot) {
         val workflow = actionTurn.workflowContent()
         (workflow.leading + workflow.body + workflow.pending).filterIsInstance<MessageContentUi.Text>()
             .map { MarkdownTypingSource(it.itemId, it.text) }

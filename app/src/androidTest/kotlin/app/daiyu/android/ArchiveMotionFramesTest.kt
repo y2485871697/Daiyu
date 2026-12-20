@@ -1,0 +1,189 @@
+package app.daiyu.android
+
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.test.InstrumentationTestCase
+import android.view.FrameMetrics
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.Window
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.test.platform.graphics.HardwareRendererCompat
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.navigation.PageBackGestureHost
+import app.daiyu.android.ui.navigation.PageBackHandler
+import app.daiyu.android.ui.screens.chat.conversation.*
+import java.io.File
+
+/** No Compose rule / virtual clock. All events go only to this synthetic fixture.
+ * Window metrics are not SurfaceFlinger presentation receipts. */
+@Suppress("DEPRECATION")
+class ArchiveMotionFramesTest : InstrumentationTestCase() {
+    private val phases = mutableListOf<String>()
+    private val frames = mutableListOf<LongArray>()
+    private var page by mutableStateOf(false)
+    private var idle: Boolean? = null
+    private var mounted = 0
+    private var released: Boolean? = null
+    private var reads = 0
+    private val count = 160
+    private fun mark(name: String) {
+        val heap = Runtime.getRuntime()
+        phases.add("$name,${System.nanoTime()},${heap.totalMemory() - heap.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()}")
+    }
+    private fun prepare(db: SQLiteDatabase): IndexedChatHistory {
+        val rows = List(count) { i -> ChatHistoryIndex.Row(i.toLong(), "answer-$i", "run-$i", "assistant", 0L, emptyList(), "row-$i") }
+        db.execSQL("CREATE TABLE body(i INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        db.beginTransaction()
+        try {
+            for (row in rows) {
+                val text = "Row **${row.seq}**\n\n" + "Read the full paragraph. ".repeat(1 + (row.seq % 5).toInt()) + "End ${row.seq}"
+                val item = IndexedChatHistory.Content(listOf(ChatTurnUi.Assistant(row.id, finalText = text)),
+                    emptyList(), emptyMap(), emptyList(), 2048L)
+                db.execSQL("INSERT INTO body VALUES (?,?)", arrayOf(row.seq, PreparedHistoryCodec.encode(item)))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        mark("prepare")
+        return IndexedChatHistory.prepare(ChatHistoryIndex(ConversationId("frame-probe"), rows), count, {}, load = { row ->
+            reads++
+            db.rawQuery("SELECT payload FROM body WHERE i=?", arrayOf(row.seq.toString())).use {
+                check(it.moveToFirst())
+                PreparedHistoryCodec.decode(it.getString(0))
+            }
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> null })
+    }
+    private fun exercise(host: MainActivity, history: IndexedChatHistory) {
+        val root = host.window.decorView
+        val actions = ChatScreenActions()
+        val tail = listOf(ChatTurnUi.User("recent", "Recent"))
+        val request = ChatScrollRequest(1L)
+        controlMain {
+            host.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    val child = page
+                    PageBackGestureHost(if (child) "child" else "chat", child, true, false,
+                        dispatchBack = { host.onBackPressedDispatcher.onBackPressed() },
+                        backTargetKey = if (child) "chat" else null, onTransitionIdle = { idle = child }) {
+                        PageBackHandler(enabled = child) { page = false }
+                        if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
+                        else ChatMessageList(tail, actions, scrollRequest = request, indexedHistory = history,
+                            indexedPrefixSize = count, onTurnComposed = { mounted++ })
+                    }
+                }
+            }
+        }
+        awaitControl("chat content attached") { idle == false && mounted > 1 && root.hasWindowFocus() }
+        Thread.sleep(450)
+        fun drag(name: String, horizontal: Boolean, from: Float, to: Float, steps: Int, delay: Long) {
+            var down = 0L
+            fun event(action: Int, fraction: Float) = controlMain {
+                check(root.isAttachedToWindow && root.hasWindowFocus())
+                val now = SystemClock.uptimeMillis()
+                if (action == MotionEvent.ACTION_DOWN) { down = now; mark(name) }
+                if (action == MotionEvent.ACTION_UP) mark("${name}_up")
+                val motion = MotionEvent.obtain(down, now, action, root.width * (if (horizontal) fraction else .55f),
+                    root.height * (if (horizontal) .57f else fraction), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                try { check(root.dispatchTouchEvent(motion)) } finally { motion.recycle() }
+            }
+            event(MotionEvent.ACTION_DOWN, from)
+            for (i in 1..steps) {
+                Thread.sleep(delay)
+                event(MotionEvent.ACTION_MOVE, from + (to - from) * i / steps)
+            }
+            event(MotionEvent.ACTION_UP, to)
+        }
+        repeat(3) { round ->
+            val initial = mounted
+            drag("older$round", false, .12f, .88f, 7, 10)
+            Thread.sleep(900)
+            drag("newer$round", false, .88f, .12f, 7, 10)
+            Thread.sleep(900)
+            controlMain { check(mounted > initial); mark("enter$round"); idle = null; page = true }
+            awaitControl("entry complete") { idle == true && page }
+            Thread.sleep(150)
+            for (commit in listOf(false, true)) {
+                controlMain { released = null; idle = null }
+                drag(if (commit) "back$round" else "cancel$round", true, .05f, if (commit) .82f else .23f,
+                    if (commit) 12 else 16, if (commit) 16L else 24L)
+                awaitControl("release commit=$commit round=$round") { released == commit && page != commit && idle == page }
+                Thread.sleep(180)
+            }
+            controlMain { mark("end$round") }
+        }
+        check(reads == count)
+    }
+    fun testRealClockArchiveAndNavigation() {
+        val context = instrumentation.targetContext
+        val app = context.applicationContext as ChatApplication
+        val enabled = HardwareRendererCompat.isDrawingEnabled()
+        val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/motion").apply { check(isDirectory || mkdirs()) }
+        val file = File.createTempFile("motion-", ".db", context.cacheDir)
+        val history = try { SQLiteDatabase.openOrCreateDatabase(file, null).use { prepare(it) } }
+            finally { SQLiteDatabase.deleteDatabase(file) }
+        mark("prepared")
+        RunControlFixture(context).use { fixture ->
+            awaitControl("fixture ready") { fixture.controller.ready }
+            val original = app.controller
+            val worker = HandlerThread("motion-metrics").apply { start() }
+            val listener = Window.OnFrameMetricsAvailableListener { _, f, drops ->
+                if (frames.size < 12000) frames.add(longArrayOf(f.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
+                    f.getMetric(FrameMetrics.TOTAL_DURATION), if (Build.VERSION.SDK_INT >= 31) f.getMetric(FrameMetrics.DEADLINE) else -1L,
+                    f.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION), f.getMetric(FrameMetrics.ANIMATION_DURATION),
+                    f.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION), f.getMetric(FrameMetrics.DRAW_DURATION),
+                    f.getMetric(FrameMetrics.SYNC_DURATION), f.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),
+                    f.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION), drops.toLong(), f.getMetric(FrameMetrics.FIRST_DRAW_FRAME)))
+            }
+            var host: MainActivity? = null
+            var attached = false
+            val priorRelease = ChatGeometryTrace.replayRelease
+            try {
+                if (!enabled) HardwareRendererCompat.setDrawingEnabled(true)
+                controlMain { app.controller = fixture.controller }
+                val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                host = activity
+                controlMain {
+                    activity.window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
+                    attached = true
+                    ChatGeometryTrace.replayRelease = { _, _, commit -> released = commit }
+                }
+                exercise(activity, history)
+            } finally {
+                ChatGeometryTrace.replayRelease = priorRelease
+                try {
+                    controlMain {
+                        if (attached) host?.window?.removeOnFrameMetricsAvailableListener(listener)
+                        host?.finish()
+                    }
+                    awaitControl("motion host destroyed") { host?.isDestroyed != false }
+                } finally {
+                    controlMain { app.controller = original }
+                    if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
+                    worker.quitSafely(); worker.join(5000)
+                    check(!worker.isAlive)
+                    File(dir, "phases.csv").writeText("phase,start_ns,java_bytes,native_bytes\n" + phases.joinToString("\n"))
+                    File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first\n" +
+                        frames.joinToString("\n") { it.joinToString(",") })
+                }
+            }
+            check(frames.any { it[0] > 0L && it[1] > 0L })
+        }
+    }
+}

@@ -47,10 +47,14 @@ internal object MediaPageBody {
             if (boundary != null) {
                 var node: org.jsoup.nodes.Element? = boundary
                 while (node != null && node != root) {
-                    node.nextElementSiblings().remove()
-                    val parent = node.parent()
+                    // A response can be a bare text node, not just another element.
+                    // Remove from the tail so long sibling lists are not shifted repeatedly.
+                    val container = node.parent() ?: break
+                    while (container.childNodeSize() > node.siblingIndex() + 1) {
+                        container.childNode(container.childNodeSize() - 1).remove()
+                    }
                     if (node == boundary) node.remove()
-                    node = parent
+                    node = container
                 }
             }
             root.select("p,li,div,tr,pre,h1,h2,h3,h4,h5,h6,dt,dd,br").forEach { it.before(org.jsoup.nodes.TextNode("\n")); it.after(org.jsoup.nodes.TextNode("\n")) }

@@ -11,7 +11,6 @@ import org.json.JSONObject
 import org.junit.Test
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrl
 
 // Disposable CI probe, no credentials or model transport. Only fixed public GETs.
 class RealPageProbeTest {
@@ -45,28 +44,28 @@ class RealPageProbeTest {
     private fun probe(id:String, oracle:String, parent:String, key:String, lo:Int, hi:Int, ratios:String) {
         val e=System.getenv("GITHUB_EVENT_PATH")
         org.junit.Assume.assumeTrue(System.getenv("GITHUB_ACTIONS")=="true" && e!=null &&
-            JSONObject(File(e).readText()).optJSONObject("inputs")?.optString("check_id")?.equals("public-doc-WdU9CC-3")==true)
+            JSONObject(File(e).readText()).optJSONObject("inputs")?.optString("check_id")?.equals("public-doc-WdU9CC-4")==true)
         val t=MediaTarget(id,"relay.domain.org","chat",true,false,"")
-        val exact = oracle.toHttpUrl()
-        check(MediaSearchResults.document(exact,t))
-        val matches = listOf("video generation API", "video generation API reference", "API reference").mapIndexed { n, term ->
-            val fixed = "https://search.yahoo.co.jp/search".toHttpUrl().newBuilder().addQueryParameter("p","$id $term").build()
-            val bytes = get(fixed.toString(),false).second
-            val raw = cards(bytes)
-            val arr = JSONArray(raw)
-            val hrefs = (0 until arr.length()).map { arr.getJSONArray(it).getString(0) }
-            val results=runBlocking { MediaSearchResults.discover(t,"initial",null) { url,_,_ ->
-                if (url.host!="search.yahoo.co.jp") null else raw
-            }}
-            val hit = results.indexOfFirst { it.url == exact }
-            println("q=$n inHtml=${String(bytes).contains(oracle)} rows=${hrefs.size} asLink=${hrefs.contains(oracle)} accepted=${results.size} sameHost=${results.count { it.url.host==exact.host }} relevant=${results.count { MediaPublicGuide.relevant(t,it.description) }} exactIndex=$hit")
-            hit >= 0
+        val results=runBlocking {
+            MediaSearchResults.discover(t,"initial",null) { url,_,_ ->
+                if (url.host!="search.yahoo.co.jp") null else {
+                    check(url.encodedPath=="/search" && url.queryParameter("p") in
+                        listOf("$id video generation API reference", "$id video generation API"))
+                    val bytes=get(url.toString(),false).second
+                    println("reference=${url.queryParameter("p")?.endsWith("reference")} inHtml=${String(bytes).contains(oracle)}")
+                    cards(bytes)
+                }
+            }
         }
-        val (type,bytes)=get(oracle,true);println("doc $type bytes=${bytes.size}")
+        val hit=results.indexOfFirst { it.url.toString()==oracle }
+        println("candidateCount=${results.size} exactIndex=$hit")
+        check(hit>=0) { "live search did not include oracle" }
+        val selected=results[hit].url.toString()
+        val (type,bytes)=get(selected,true);println("doc $type bytes=${bytes.size}")
         for (img in listOf(false,true)) {
             val target=t.copy(hasImage=img)
-            val body=checkNotNull(if (type=="text/markdown") MediaDocumentText.markdown(bytes) else MediaPublicGuide.typedBody(target,oracle,String(bytes))) { "no body" }
-            val doc=MediaLookupDocument.rendered(target,oracle,body) { false }
+            val body=checkNotNull(if (type=="text/markdown") MediaDocumentText.markdown(bytes) else MediaPublicGuide.typedBody(target,selected,String(bytes))) { "no body" }
+            val doc=MediaLookupDocument.rendered(target,selected,body) { false }
             println("mode=$img chars=${doc.excerpt.length} typed=${doc.excerpt.contains(parent+"duration")} field=${doc.excerpt.contains(parent+key)}")
             val follow=img && parent.isEmpty()
             val axes=JSONObject().put("ratios",JSONArray(if(follow) listOf(MediaOption.FOLLOW_IMAGE) else ratios.split(','))).put("resolutions",JSONArray(listOf("1080p","720p","480p"))).put("durationRange",JSONObject().put("min",lo).put("max",hi).put("step",1))
@@ -86,6 +85,5 @@ class RealPageProbeTest {
             check(obj.get("duration")==hi && obj.has(key)!=follow && obj.get("resolution")==if(parent.isEmpty())"1080p" else "1080P")
             println("wire checked ratios=${caps.parameters.ratios.size} tiers=${caps.parameters.resolutions.size} seconds=${caps.parameters.durations.size}")
         }
-        check(matches.any { it }) { "live search unavailable or did not include oracle" }
     }
 }

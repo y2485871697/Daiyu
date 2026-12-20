@@ -24,16 +24,18 @@ class MediaSupplementTest {
             val list = MediaSearchResults.discover(target, "normal", trace) { request, rss, _ ->
                 calls++
                 assertFalse(rss)
+                assertTrue(calls <= 3)
                 if (calls == 1) """[["$url/post","News","Unrelated"]]""" else {
                     assertEquals("search.yahoo.co.jp", request.host)
-                    assertTrue(request.queryParameter("p")!!.startsWith(id))
+                    val operation = if (video) "video generation" else if (image) "image editing" else "image generation"
+                    assertEquals("$id $operation API" + if (calls == 2) " reference" else "", request.queryParameter("p"))
                     assertFalse(request.toString().contains(target.host))
                     JSONArray(listOf(url, "$url#duplicate", "$url/post", "https://${t.host}/doc",
                         "https://search.yahoo.co.jp/redir", "$url/login", "https://127.0.0.1/doc")
                         .map { listOf(it, "API reference", "Sample fields") }).toString()
                 }
             }
-            assertEquals(2, calls)
+            assertEquals(3, calls)
             assertEquals(listOf(url, "$url/post"), list.map { it.url.toString() })
             val log = JSONObject().also(trace::appendTo)
             assertEquals(2, log.getInt("supplemental_candidates"))
@@ -53,6 +55,29 @@ class MediaSupplementTest {
             runBlocking { MediaSearchResults.discover(t,"normal",null) { _,_,_ -> calls++; throw CancellationException() } }
         }
         assertEquals(2, calls)
+    }
+
+    @Test fun referenceStopsOnRelevantPageOrFailureAndBroadResultsCannotDisplaceIt() = runBlocking {
+        for (payload in listOf(null, "[]", "not JSON", """[["$url","$id video generation API reference","Details"]]""")) {
+            var calls = 0
+            val results = MediaSearchResults.discover(t, "normal", null) { _, _, _ ->
+                when (++calls) {
+                    1 -> """[["$url/news","News","Other"]]"""
+                    2 -> payload
+                    else -> error("unnecessary search")
+                }
+            }
+            assertEquals(2, calls)
+            assertEquals(if (payload?.contains(id) == true) 2 else 1, results.size)
+        }
+        var calls = 0
+        val merged = MediaSearchResults.discover(t, "normal", null) { _, _, _ ->
+            val page = ++calls
+            JSONArray((1..16).map { listOf("$url/$page/$it", "Guide", "Details") }).toString()
+        }
+        assertEquals(3, calls)
+        assertEquals(24, merged.size)
+        for (page in 1..3) assertTrue(merged.any { it.url.toString() == "$url/$page/1" })
     }
 
     @Test fun nestedFieldsSurviveSelectedHtmlIncludingEnglishRangeAndCase() {

@@ -9,7 +9,7 @@ import kotlin.coroutines.CoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One lookup, up to three search responses and one selected document at most. No addresses, model,
+/** One lookup, three primary searches, supplemental counts and at most one selected document. No addresses, model,
  * headers, error messages, search results or page text in the diagnostic record. */
 internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LookupBrowserTrace>

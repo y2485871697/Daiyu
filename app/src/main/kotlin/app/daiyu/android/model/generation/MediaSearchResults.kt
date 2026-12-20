@@ -39,10 +39,22 @@ internal object MediaSearchResults {
         if (id.isBlank() || initial.any { MediaPublicGuide.relevant(t, it.description) }) return initial
         currentCoroutineContext().ensureActive()
         val operation = if (t.video) "video generation" else if (t.hasImage) "image editing" else "image generation"
-        val search = alternate.newBuilder().addQueryParameter("p", "$id $operation API").build()
-        val rows = fetch(search, false, null)
-        currentCoroutineContext().ensureActive()
-        val extra = rows?.let { parseCandidates(it, search, t, null, 16) }.orEmpty()
+        // An organic results page may contain only aggregators. Prefer reference pages;
+        // try a broader operation query only after an actual but weak result, never a refusal.
+        suspend fun supplement(term: String): List<Candidate> {
+            currentCoroutineContext().ensureActive()
+            val search = alternate.newBuilder().addQueryParameter("p", term).build()
+            val rows = fetch(search, false, null)
+            currentCoroutineContext().ensureActive()
+            return rows?.let { parseCandidates(it, search, t, null, 16) }.orEmpty()
+        }
+        val reference = supplement("$id $operation API reference")
+        val extra = if (reference.isNotEmpty() && reference.none { MediaPublicGuide.relevant(t, it.description) }) {
+            val broad = supplement("$id $operation API")
+            // Do not let one full page crowd out the other or the original candidates.
+            (reference.take(8) + broad.take(8) + reference.drop(8) + broad.drop(8))
+                .distinctBy { it.url }.take(16)
+        } else reference
         trace?.supplementalCandidates = extra.size
         var remaining = 24000
         return (extra + initial).distinctBy { it.url }.take(24).takeWhile {

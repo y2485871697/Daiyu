@@ -56,7 +56,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 val text = "Row **${row.seq}**\n\n" + "Read the full paragraph. ".repeat(1 + (row.seq % 5).toInt()) + "End ${row.seq}"
                 val item = IndexedChatHistory.Content(listOf(ChatTurnUi.Assistant(row.id, finalText = text)),
                     emptyList(), emptyMap(), emptyList(), 2048L)
-                db.execSQL("INSERT INTO body VALUES (?,?)", arrayOf(row.seq, PreparedHistoryCodec.encode(item)))
+                db.execSQL("INSERT INTO body VALUES (?,?)", arrayOf<Any>(row.seq, PreparedHistoryCodec.encode(item)))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }

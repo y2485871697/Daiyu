@@ -29,6 +29,15 @@ def verified(status, junit_ok, live, native):
         }:
             raise SystemExit('Missing or incomplete query result; batch stopped')
         return False
+    # One result per stage. A positive line cannot erase a contradictory one.
+    required = ['public_search=', 'proof=', 'assembly_match=', 'assembled=']
+    if native:
+        required.extend(['events=', 'seeded=', 'search_tool='])
+    if any(sum(s.startswith(key) for s in status) != 1 for key in required):
+        raise SystemExit('Missing or conflicting stage receipt; batch stopped')
+    if any(s.startswith('native_stop=') for s in status):
+        raise SystemExit('Fallback conflicts with completion; batch stopped')
+
     def once(pattern):
         return sum(bool(re.fullmatch(pattern, s)) for s in status) == 1
     fixed = [s.partition('=')[2] for s in status if s.startswith('fixed_choices=')]
@@ -40,11 +49,11 @@ def verified(status, junit_ok, live, native):
     elif not once(r'proof=[1-9]\d*;ratios=\d+;resolutions=[1-9]\d*;durations=\d+;groups=[1-9]\d*;selectable=true'):
         raise SystemExit('Missing choices receipt; batch stopped')
     if native:
-        if not (once('public_search=false') and once('search_tool=true;required=true;sources=true') and
+        if not ('native_event=COMPLETED' in status and once('public_search=false') and once('search_tool=true;required=true;sources=true') and
                 once(r'seeded=true;count=[1-9]\d*') and
                 once(r'events=[1-9]\d*;citations=[1-9]\d*;fallback=null;read_seed=true;check=[A-Za-z_]+')):
             raise SystemExit('Missing native search receipt; batch stopped')
-    elif not once('public_search=true') or any(s.startswith(('native_event=', 'seeded=', 'search_tool=')) for s in status):
+    elif not once('public_search=true') or any(s.startswith(('native_event=', 'seeded=', 'search_tool=', 'events=')) for s in status):
         raise SystemExit('Missing independent document search receipt; batch stopped')
     if status.count('assembled=true;generation_posts=0') != 1 or sum(
             bool(re.fullmatch(r'assembly_match=true;assembly_fields=[1-3]', s)) for s in status) != 1:
@@ -58,7 +67,7 @@ if __name__ == '__main__':
     end = ['requests=3;complete=false']
     proof = ['proof=4;ratios=1;resolutions=2;durations=0;groups=2;selectable=true']
     direct = ['public_search=true']
-    search = ['public_search=false', 'search_tool=true;required=true;sources=true', 'seeded=true;count=2',
+    search = ['native_event=COMPLETED', 'public_search=false', 'search_tool=true;required=true;sources=true', 'seeded=true;count=2',
               'events=3;citations=2;fallback=null;read_seed=true;check=null']
     assembly = ['assembly_match=true;assembly_fields=2', 'assembled=true;generation_posts=0', 'requests=3;complete=true']
     miss = start + ['failure=LOOKUP_OPTIONS;type=MediaLookupFailure'] + end
@@ -74,6 +83,11 @@ if __name__ == '__main__':
                             (pixels[:-4] + pixels[-3:],True), (pixels[:-3] + assembly,True),
                             (start + proof + assembly,True), (start + route + assembly,True),
                             (start + (direct if native else search) + proof + assembly,True),
+                            (ok[:-1] + ['public_search=' + str(native).lower()] + ok[-1:],True),
+                            (ok[:-1] + ['proof=0;selectable=false'] + ok[-1:],True),
+                            (ok[:-1] + ['assembly_match=false;assembly_fields=2'] + ok[-1:],True),
+                            (ok[:-1] + ['native_stop=PUBLIC_SEARCH'] + ok[-1:],True),
+                            (start + search[1:] + proof + assembly,True),
                             (miss,True), (ok + ['requests=1;complete=true'],True),
                             (start + ['failure=LOOKUP_RECEIPT'] + end,False),
                             (start + ['native_stop=NO_COMPLETION'] + miss[1:],False)] + [

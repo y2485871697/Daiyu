@@ -139,6 +139,55 @@ class MediaResearchTest {
     @Test fun findBeyondVisibleHitAndReportProgress() {
         for (video in listOf(true,false)) for (image in listOf(true,false)) exercise(video,image,issue="later")
     }
+    @Test fun localPagingKeepsBothRoutesAndAllFourModesSingleRead() {
+        for (native in listOf(false,true)) for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            exercise(video,image,native,issue="nextWindow")
+            if (video) {
+                val err = runCatching { exercise(true,image,native,issue="missingDurationBinding") }.exceptionOrNull()
+                assertTrue(err is MediaLookupFailure && err.code == Code.LOOKUP_OPTIONS)
+            }
+        }
+    }
+
+    @Test fun displacedTextCanBeRestoredWithoutNewProgressOrCrossPageMatches() {
+        val window = MediaEvidenceWindow()
+        val nav = JSONArray().also { rows -> repeat(8) { rows.put(JSONObject().put("id",it)) } }
+        val text = "start 720P " + "m".repeat(14500) + "restore-me 1440P"
+        window.add(0,text,0)
+        val full = window.render(nav).getJSONObject(0)
+        assertEquals(text, full.getString("text"))
+        assertTrue(nav.getJSONObject(0).getBoolean("completeText"))
+        for (id in 1..7) window.add(id,"ref $id " + "🚀".repeat(11900),0)
+        val views = window.render(nav)
+        assertEquals(8,views.length())
+        var count = 0
+        for (i in 0 until views.length()) {
+            val doc = views.getJSONObject(i)
+            val slice = doc.getString("text")
+            count += slice.length
+            assertFalse(slice.first().isLowSurrogate() || slice.last().isHighSurrogate())
+            assertFalse("restore-me" in slice)
+            val id = doc.getInt("id")
+            assertFalse(nav.getJSONObject(id).getBoolean("completeText"))
+            assertEquals(id != 0,nav.getJSONObject(id).getBoolean("moreText"))
+        }
+        assertTrue(count <= 20500)
+        assertFalse(views.getJSONObject(7).getJSONObject("tierSpellings").has("1440p"))
+        val previous = window.progress
+        window.find(1,"restore-me")
+        assertFalse("restore-me" in window.render(nav).toString())
+        window.find(0,"restore-me")
+        val restored = window.render(nav).getJSONObject(7)
+        assertTrue("restore-me" in restored.getString("text"))
+        assertEquals(text.substring(restored.getInt("offset")),restored.getString("text"))
+        assertEquals("1440P",restored.getJSONObject("tierSpellings").getString("1440p"))
+        window.more(0)
+        assertEquals(previous,window.progress)
+        window.more(1)
+        assertTrue(window.progress > previous)
+        assertTrue(window.render(nav).getJSONObject(6).getInt("offset") > 0)
+    }
+
     @Test fun keepPriorPagesAfterDocumentRejection() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image,issue="missing")
         for (stage in listOf(Stage.HTTP,Stage.MIME,Stage.SNAPSHOT,Stage.IO,Stage.DNS_OR_POLICY,Stage.TIMEOUT)) {
@@ -351,7 +400,7 @@ class MediaResearchTest {
                                 request.substringBefore("Supported combinations:") +
                                     sample("high",if (swapped) 23 else 11) + "\n" + sample("low",if (swapped) 11 else 23)
                             }
-                            "later" -> header + "$level parameters follow\n" + "Section details.\n".repeat(1250) + request
+                            "later", "nextWindow" -> header + "$level parameters follow\n" + "Section details.\n".repeat(1250) + request
                             "spelling", "badWire", "badDisplay" -> request.replace("1440p = high","1440P").replace("1440p","1440P")
                             "route" -> request.replace("/v1/","/other/")
                             "version" -> request.replace("1.5","15")
@@ -384,6 +433,13 @@ class MediaResearchTest {
         val groups = JSONArray().put(axes(listOf(high),if (issue == "combo") listOf(11,23) else listOf(11)))
             .put(axes(listOf("960p"),listOf(23)))
         val capability = JSONObject().put("binding",binding).put("parameters",axes(listOf(high,"960p"),listOf(11,23))).put("allow",groups)
+        if (issue == "missingDurationBinding") {
+            fields.remove("duration"); proof.remove("duration"); proof.remove("allow")
+            capability.remove("allow"); capability.getJSONObject("parameters").remove("durations")
+            if (image) {
+                fields.remove("ratio"); proof.remove("ratio"); capability.getJSONObject("parameters").remove("ratios")
+            }
+        }
         val pixels = issue.startsWith("pixels")
         if (pixels) {
             proof.remove("ratio"); proof.remove("resolution"); proof.remove("allow"); proof.put("size",1)
@@ -405,6 +461,7 @@ class MediaResearchTest {
         if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
         val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
             action("find_in_page",docId).put("text",if (pixels) "1232x768" else level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
+        if (issue == "nextWindow") actions[3] = action("read_page",docId)
         if (issue == "missing") {
             actions.add(2,action("read_page",1))
             actions.add(3,action("read_page",1)) // a repeated ID must not fetch it again
@@ -430,7 +487,7 @@ class MediaResearchTest {
                                 assertFalse(data.getJSONArray("navigation").getJSONObject(0).getBoolean("eligible"))
                                 assertEquals(if (turns < 3) "[]" else "[1]",data.getJSONArray("evidenceIds").toString())
                             }
-                            if (issue == "later" && turns in 3..4) {
+                            if (issue in setOf("later","nextWindow") && turns in 3..4) {
                                 val data = JSONObject(input)
                                 assertEquals(16-turns,data.getInt("actionsLeft"))
                                 assertEquals(6,data.getInt("readsLeft"))
@@ -438,6 +495,7 @@ class MediaResearchTest {
                                 val page = data.getJSONArray("navigation").getJSONObject(docId)
                                 assertTrue(page.getBoolean("eligible"))
                                 assertFalse(page.getBoolean("completeText"))
+                                assertEquals(turns == 3,page.getBoolean("moreText"))
                                 val docs = data.getJSONArray("documents")
                                 assertEquals(turns == 4,docs.toString().contains("1440p"))
                                 if (turns == 4) assertTrue(docs.getJSONObject(0).getInt("offset") > 0)
@@ -455,6 +513,8 @@ class MediaResearchTest {
                                 assertTrue("完整型号" in prompt && "原生正文引用" in prompt)
                             } else {
                                 assertEquals(video, "evidence.duration" in prompt)
+                                assertEquals(video, "binding.fields.duration" in prompt)
+                                assertTrue("moreText=true" in prompt)
                                 if (pixels) assertTrue("binding.fields 只填 size" in prompt)
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)

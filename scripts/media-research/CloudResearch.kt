@@ -169,6 +169,33 @@ class CloudResearch {
         return exact && runCatching { permit.apply(output,body) }.isFailure
     }
 
+    // Inspect only the local navigation envelope. Never retain the text, search terms or URLs.
+    private fun windowStats(data: JSONObject): String {
+        val nav = data.getJSONArray("navigation")
+        val docs = data.getJSONArray("documents")
+        var unseen = 0
+        var partial = 0
+        var visible = 0
+        var qualified = 0
+        val ids = mutableSetOf<Int>()
+        for (i in 0 until docs.length()) {
+            val doc = docs.getJSONObject(i)
+            val id = doc.getInt("id")
+            val row = nav.getJSONObject(id)
+            check(ids.add(id) && row.getBoolean("eligible"))
+            val chars = row.getInt("chars")
+            val offset = doc.getInt("offset")
+            val size = doc.getString("text").length
+            check(size > 0 && offset in 0..(chars - size) && row.getBoolean("completeText") == (chars == size))
+            visible += size
+            qualified += chars
+            if (size < chars) partial++
+            if (row.getBoolean("moreText")) unseen++
+        }
+        check(visible <= 20500 && ids.size == (0 until nav.length()).count { nav.getJSONObject(it).optBoolean("eligible") })
+        return "window_pages=${ids.size};window_chars=$visible;qualified_chars=$qualified;partial_pages=$partial;unseen_pages=$unseen"
+    }
+
     private fun receiptFixtures() {
         val model = java.util.UUID.randomUUID().toString()
         val t = MediaTarget(model,"relay.example.org","responses",true,false,"test")
@@ -214,6 +241,14 @@ class CloudResearch {
             }
             check(verifyChoice(target,output,selected,mapping,report=false))
         }
+        val windows = MediaEvidenceWindow()
+        val nav = JSONArray().put(JSONObject().put("eligible",true).put("chars",24000))
+        windows.add(0,"a".repeat(24000),0)
+        fun snapshot() = windowStats(JSONObject().put("navigation",nav).put("documents",windows.render(nav)))
+        check(snapshot() == "window_pages=1;window_chars=20500;qualified_chars=24000;partial_pages=1;unseen_pages=1")
+        windows.more(0)
+        check(snapshot().endsWith("partial_pages=1;unseen_pages=0"))
+        record("window_fixture=true")
         record("citation_fixture=true;assembly_fixture=true;assembly_modes=4")
     }
 
@@ -346,6 +381,7 @@ class CloudResearch {
                                     else check(definitions.isEmpty())
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
+                                    if (!discovery) record(windowStats(JSONObject(text)))
                                     if (native && !discovery && posts.get() == 1) {
                                         val tr = requireNotNull(nativeTrace)
                                         val n = JSONObject(text).getJSONArray("navigation").length()

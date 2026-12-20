@@ -81,7 +81,8 @@ internal object MediaCapabilityLookup {
     internal fun parameterRules(video: Boolean, hasImage: Boolean): String {
         val format = if (hasImage) "正整数:正整数；仅当文档明确要求沿用原图比例时填“${MediaOption.FOLLOW_IMAGE}”，此时不填 size" else "正整数:正整数"
         val duration = if (video) "时长用 durations 整数秒数组，或 durationRange 对象（min、max、step 均为正整数，含两端且步长整除，1 至 120 秒），不可并用。仅连续整数区间的步长可写 1。" else "禁止时长相关字段。"
-        val required = if (video) "ratios、resolutions 和时长" else "ratios 和 resolutions"
+        val axes = if (hasImage) "resolutions（仅原厂无可选画幅且分辨率均为档位时可省略 ratios）" else "ratios 和 resolutions"
+        val required = if (video) "$axes 和时长" else axes
         val defaults = if (video) "ratio、resolution、duration（整数秒）" else "ratio、resolution"
         return """
             parameters 是对象：ratios 为比例字符串数组（$format），resolutions 为分辨率字符串数组（数字K、数字p或宽x高）。$duration

@@ -17,13 +17,13 @@ internal class MediaResearchAgent(
 ) {
     private val candidates = mutableListOf<Candidate>()
     private val pages = linkedMapOf<Int, MediaReading>()
-    private val qualified = mutableSetOf<Int>()
+    private val window = MediaEvidenceWindow()
+    private val qualified get() = window.ids
     private val visited = mutableSetOf<HttpUrl>()
     private val blocked = mutableSetOf<String>()
     private var readAttempts = 0
     private val searched = mutableSetOf<String>()
     private val listed = mutableSetOf<Int>()
-    private val excerpts = linkedMapOf<Pair<Int,Int>,String>()
     private val mode = mediaInputMode(t.video,t.hasImage)
     private val operation = when {
         t.video && t.hasImage -> "image to video"
@@ -52,27 +52,6 @@ internal class MediaResearchAgent(
         require(safe(query))
         if (searched.add(focus)) add(web.search(t,query,progress))
     }
-    private fun show(id: Int, offset: Int) {
-        val text = pages.getValue(id).text
-        require(offset in 0..text.length)
-        val slice = text.drop(offset).take(5200)
-        if (slice.isNotBlank()) excerpts[id to offset] = slice
-    }
-    private fun find(id: Int, key: String): String {
-        val text = pages.getValue(id).text
-        val spans = excerpts.filterKeys { it.first == id }.map { (k,v) -> k.second until k.second + v.length }
-        var start = 0
-        while (true) {
-            val pos = text.indexOf(key,start,ignoreCase=true)
-            if (pos < 0) return if (start == 0) "正文未命中" else "命中均在已读段落，勿重复查找"
-            val prior = spans.firstOrNull { pos in it && pos + key.length - 1 <= it.last }
-            if (prior == null) {
-                show(id,(pos - 900).coerceAtLeast(0))
-                return "已展示新命中，页 $id 位置 $pos"
-            }
-            start = prior.last + 2 - key.length
-        }
-    }
     private fun context(note: String, round: Int, stale: Int, nativeCount: Int): String {
         val data = JSONObject().put("model",t.model).put("mode",mode).put("last",note)
             .put("actionsLeft",16-round).put("readsLeft",8-readAttempts).put("stale",stale)
@@ -91,32 +70,11 @@ internal class MediaResearchAgent(
             else if (page == null) row.put("candidate",c.description).put("visited",c.url in visited)
             else row.put("page",page.url.host + page.url.encodedPath).put("chars",page.text.length).put("links",page.links.size)
             if (page != null) row.put("eligible",id in qualified)
-                .put("completeText",page.text.length <= 5200).put("listed",id in listed)
+                .put("listed",id in listed)
             navigation.put(row)
         }
-        val docs = JSONArray()
-        var remaining = 20500
-        // Keep navigation-only pages out of the evidence window. Prefer the complete
-        // qualified documents when they fit together, without displacing any other page.
-        val visible = excerpts.entries.reversed().filter { it.key.first in qualified }
-        val complete = qualified.sumOf { pages.getValue(it).text.length } <= remaining
-        val included = mutableSetOf<Int>()
-        for ((key,slice) in visible) {
-            val id = key.first
-            if (complete && id in included) continue
-            val text = if (complete) pages.getValue(id).text else slice
-            if (text.length > remaining) continue
-            included.add(id)
-            navigation.getJSONObject(id).put("completeText",complete || pages.getValue(id).text.length <= 5200)
-            val document = JSONObject().put("id",id).put("offset",if (complete) 0 else key.second).put("text",text)
-            // An orthography hint, never evidence. Only derive it from the current visible slice.
-            // The submitted mapping must still pass the original value and combination checks.
-            val spellings = MediaCapabilityRules.tierSpellings(text)
-            if (spellings.isNotEmpty()) document.put("tierSpellings",JSONObject(spellings))
-            docs.put(document)
-            remaining -= text.length
-        }
-        data.put("evidenceIds",JSONArray(included.toList()))
+        val docs = window.render(navigation)
+        data.put("evidenceIds",JSONArray(qualified.toList()))
         return data.put("navigation",navigation).put("documents",docs).toString()
     }
 
@@ -126,7 +84,7 @@ internal class MediaResearchAgent(
         val prompt = if (nativeCount == 0) instructions() else """
             原生搜索已经完成。nativeRemaining 仅列仍可读的原生引用编号，不是证据。
             首先 read_page 读取其中最有用的原厂文档。优先看原生引用和已读原厂页的同站链接。
-            search_web 会切换到普通检索；只在没有可继续核实的原厂资料、确实需要新来源时才补搜。
+            先查阅原厂页尚未展示的正文。search_web 会切换到普通检索；只在没有可继续核实的原厂资料、确实需要新来源时才补搜。
         """.trimIndent() + "\n" + instructions()
         if (candidates.isEmpty()) search("reference")
         var note = "发现候选，不是证据"
@@ -147,7 +105,7 @@ internal class MediaResearchAgent(
             if (action.length() == 0) throw MediaLookupFailure("现有资料无法核实该型号的${mode}参数",Code.LOOKUP_DOCUMENT)
             fun fields(vararg names: String) = require(action.length() == names.size + 1 && names.all { action.has(it) })
             fun id() = action.get("id") as Int
-            val before = candidates.size + pages.size + excerpts.size
+            val before = candidates.size + pages.size + window.progress
             val name = action.get("action") as String
             note = name
             when (name) {
@@ -163,7 +121,8 @@ internal class MediaResearchAgent(
                     val id = id()
                     val url = candidates[id].url
                     stage(Code.LOOKUP_DOCUMENT)
-                    if (url !in visited && url.host !in blocked) {
+                    if (id in qualified) note = window.more(id)
+                    else if (url !in visited && url.host !in blocked) {
                         if (++readAttempts > 8) limit()
                         val page = try {
                             web.read(t,url,{ eligible(it) && it.host == url.host && visited.add(it) },progress)
@@ -181,9 +140,9 @@ internal class MediaResearchAgent(
                             pages[id] = page.copy(text=body,links=page.links.filter { it.url.host == page.url.host && eligible(it.url) })
                             try {
                                 MediaPublicGuide.rendered(t,page.url.toString(),body,secret)
-                                qualified.add(id)
+                                val focus = MediaPublicGuide.printedName(t)?.find(body)?.range?.first ?: 0
+                                window.add(id,body,focus)
                             } catch (_: MediaLookupFailure) { /* Still useful for navigation. */ }
-                            if (id in qualified) show(id,0)
                             note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
                         }
                     }
@@ -200,7 +159,7 @@ internal class MediaResearchAgent(
                     fields("id","text")
                     val id = id()
                     val key = (action.get("text") as String).also { require(it.isNotBlank() && it.length <= 80) }
-                    note = if (id in qualified) find(id,key) else "仅可导航，不能查找参数或引用"
+                    note = if (id in qualified) window.find(id,key) else "仅可导航，不能查找参数或引用"
                 }
                 "submit_capability" -> {
                     fields("capability","evidence")
@@ -211,7 +170,7 @@ internal class MediaResearchAgent(
                 }
                 else -> throw MediaLookupFailure("查询回复含未知操作，已停止",Code.LOOKUP_RECEIPT)
             }
-            stale = if (before == candidates.size + pages.size + excerpts.size) stale + 1 else 0
+            stale = if (before == candidates.size + pages.size + window.progress) stale + 1 else 0
             if (stale >= 3) throw MediaLookupFailure("连续三次未取得新资料，已停止查参",Code.LOOKUP_LIMIT)
             if (stale > 0) note += "，未取得新资料，请换方向"
             progress()
@@ -222,6 +181,7 @@ internal class MediaResearchAgent(
     private fun limit(): Nothing = throw MediaLookupFailure("已达到本次查参的资料或调用上限", Code.LOOKUP_LIMIT)
 
     private fun instructions() = (if (t.video) """
+        视频提交必须同时有 parameters 的 durations 或 durationRange、binding.fields.duration 和 evidence.duration。只找到分辨率不能提交；缺时长时先翻阅未展示的正文，不能猜或填默认秒数。
         时长须逐值核对 evidence.duration 对应页中该字段的声明、整数秒范围或完整请求示例。不能从两个枚举值推算连续区间，不能借用其他字段的数字。
         仅在该页明确支持整个区间及步长时填写 durationRange。若只有离散秒数，用 durations；证据不足时继续查同站请求定义，不能用默认值凑齐允许组。
     """.trimIndent() + "\n" else """
@@ -233,10 +193,10 @@ internal class MediaResearchAgent(
         先辨明原厂，再核实完整型号版本、输入方式、请求对象及限制；排除第三方、中转、新闻和教程。冲突不猜。
         每轮只调用一个提供的工具，或只输出一个同名 JSON 动作。不返回网址、Markdown 或解释。完全无法核实才返回 {}。
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
-        {"action":"read_page","id":0} 读 navigation 编号；已读页面无需重读。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
-        已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不重复列链接或读此页。
+        {"action":"read_page","id":0} 读 navigation 编号；已读页 moreText=true 时再用同一编号只翻到未展示的本地正文，不消耗 readsLeft。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
+        已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不列链接；有 moreText 仍可本地翻页。
         {"action":"list_links","id":0} 仅列 links>0 且 listed=false 的已读页同站链接。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
-        {"action":"find_in_page","id":0,"text":"请求正文关键词"} 仅查 completeText=false 的页，找未展示的命中段。短页已读完。
+        {"action":"find_in_page","id":0,"text":"请求正文关键词"} 在合格页 completeText=false 时定位未展示的命中，也可调回已离开当前窗口的段落。offset 为原页位置，不能拼接不连续片段。
         actionsLeft 含本轮。连续三轮无新资料即停止。资料够就立即提交；stale>=2 时不要重复查阅，提交能核实的结果或换未读资料。
         提交动作名 submit_capability。最外层只能有 action、evidence、capability（工具调用不含 action）。
         capability 仅含 parameters、binding 和可选 allow、defaults；禁止在此另加型号、输入、说明、来源、字段或映射。
@@ -244,7 +204,7 @@ internal class MediaResearchAgent(
         evidence 不能用原始字段路径作键。无 allow 时不写对应证据。使用 size 代替比例和分辨率时，证据键也改为 size。
         所有 resolutions 与 defaults.resolution 必须用大写 K、小写 p 或小写 x 的纯尺寸，不可加单位、空格或档位标签。原文大小写不同也要在 binding.tiers 完整保留每档原值（展示→原值）。tierSpellings 仅提示正文中出现的写法，不能当作可选值或搭配依据。
         只根据 documents 正文提交。所有证据编号都必须来自 evidenceIds，同一页能核实多项时重复该编号，不得引用仅供导航的页。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
-        各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
+        所引各页完整 chars 按页去重后含页间换行合计不超过 24000。各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
         提交 allow 前逐组检查所有组合，枚举值同时出现不等于任意组合。允许组需有同一行的搭配依据、同一个完整请求 JSON（可跨行，型号、输入方式、各字段类型和值均一致），或明确独立组合说明。有完整请求示例时至少保留该实例的单值组，但不要扩大成任意搭配。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：
     """.trimIndent() + "\n" + MediaCapabilityLookup.parameterRules(t.video,t.hasImage) + "\n" + MediaDiscovery.bindingRules(t)
 

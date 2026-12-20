@@ -388,8 +388,21 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             if (role == "duration") {
                 val range = Regex("""(?i)\b(\d{1,3})\s*(?:-|–|~|至|to)\s*(\d{1,3})\b""")
                 val interval = Regex("""(?i)(?:范围|range|within)\s*(?:为|是|is|:|：)?\s*\[\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\]""")
-                require(caps.parameters.durations.all { n -> lines.any { text -> exact(n.toString()).containsMatchIn(text) ||
-                    (range.findAll(text) + interval.findAll(text)).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } || example && present(n.toString()) })
+                val missing = caps.parameters.durations.firstOrNull { n ->
+                    !(lines.any { text -> exact(n.toString()).containsMatchIn(text) ||
+                        (range.findAll(text) + interval.findAll(text)).any { n in it.groupValues[1].toInt()..it.groupValues[2].toInt() } } ||
+                        example && present(n.toString()))
+                }
+                if (missing != null) {
+                    // Diagnose only after rejection. Neither a number elsewhere nor a range near
+                    // another field can convert a miss into evidence.
+                    val gap = when {
+                        present(missing.toString()) -> MediaLookupFailure.DurationGap.OUTSIDE_FIELD
+                        lines.any { range.containsMatchIn(it) || interval.containsMatchIn(it) } -> MediaLookupFailure.DurationGap.RANGE_MISS
+                        else -> MediaLookupFailure.DurationGap.VALUE_ABSENT
+                    }
+                    throw MediaLookupFailure("原厂文档未能核实全部所选时长，未采用参数", Code.LOOKUP_OPTIONS, gap)
+                }
             }
         }
         val axes = caps.parameters

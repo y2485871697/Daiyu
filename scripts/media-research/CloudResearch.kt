@@ -54,7 +54,22 @@ class CloudResearch {
 
     // Count URL shapes in the final protocol rows only, without recording their contents.
     // These are diagnostic buckets; only the production lookup can admit a seed.
-    private fun citationShapes(rows: List<String>, target: MediaTarget) {
+    private fun citationShapes(rows: List<String>, target: MediaTarget): String {
+        // Compare only the raw HTTPS authority and path. A peer is not a citation, even if
+        // the query looks like tracking. Never construct, enqueue or return a URL here.
+        val plain = mutableSetOf<Pair<String,String>>()
+        val queried = mutableListOf<Pair<String,String>>()
+        fun document(url: String) = runCatching {
+            MediaSearchResults.document(url.toHttpUrl().newBuilder().fragment(null).build(),target)
+        }.getOrDefault(false)
+        fun observeSource(url: String?) {
+            if (url == null || !runCatching { MediaCapabilityLookup.safeSource(url) }.getOrDefault(false) || !document(url)) return
+            val uri = java.net.URI(url)
+            plain.add(uri.rawAuthority to uri.rawPath)
+        }
+        val utmPart = Regex("(?i)utm_[a-z0-9_]{1,32}=[^&;]+")
+        var blank = 0
+        var utmOnly = 0
         var query = 0
         var home = 0
         var unsafe = 0
@@ -62,6 +77,16 @@ class CloudResearch {
         var publicPath = 0
         for (raw in rows.take(128)) {
             val item = MessagesRequest.jsonObject(raw,24,true)
+            if (item.opt("type") == "web_search_call" && item.opt("status") == "completed") {
+                val action = item.optJSONObject("action") ?: continue
+                if (action.opt("type") in setOf("find_in_page","open_page")) observeSource(action.opt("url") as? String)
+                val hits = action.optJSONArray("sources") ?: continue
+                for (i in 0 until hits.length()) {
+                    val hit = hits.optJSONObject(i) ?: continue
+                    if (hit.opt("type") == "url") observeSource(hit.opt("url") as? String)
+                }
+                continue
+            }
             if (item.opt("type") != "message") continue
             val parts = item.optJSONArray("content") ?: continue
             for (i in 0 until parts.length()) {
@@ -74,20 +99,127 @@ class CloudResearch {
                     val url = note.opt("url") as? String ?: continue
                     val uri = runCatching { java.net.URI(url) }.getOrNull()
                     when {
-                        uri?.rawQuery != null -> query++
+                        uri?.rawQuery != null -> {
+                            query++
+                            val q = requireNotNull(uri.rawQuery)
+                            if (q.isEmpty()) blank++ else if (q.split('&').all(utmPart::matches)) utmOnly++
+                            if (uri.scheme == "https" && uri.host != null && uri.rawAuthority == uri.host)
+                                queried.add(uri.rawAuthority to uri.rawPath)
+                        }
                         uri?.rawPath?.trim('/') == "" -> home++
                         !runCatching { MediaCapabilityLookup.safeSource(url) }.getOrDefault(false) -> unsafe++
-                        !runCatching { MediaSearchResults.document(url.toHttpUrl().newBuilder().fragment(null).build(),target) }.getOrDefault(false) -> blocked++
+                        !document(url) -> blocked++
                         else -> publicPath++
                     }
                 }
             }
         }
-        record("cite_query=$query;cite_home=$home;cite_unsafe=$unsafe;cite_blocked=$blocked;cite_path=$publicPath")
+        return "cite_query=$query;cite_home=$home;cite_unsafe=$unsafe;cite_blocked=$blocked;cite_path=$publicPath;" +
+            "query_blank=$blank;query_utm_only=$utmOnly;query_other=${query-blank-utmOnly};" +
+            "source_paths=${plain.size};query_path_peers=${queried.count { it in plain }}"
+    }
+
+    // Read back the serialized object independently of MediaPlacement. A nonempty body is
+    // not proof that the selected values reached exactly the publisher's typed field paths.
+    private fun matchesAssembly(body: JSONObject, model: String, input: String, option: MediaOption, shape: PublisherShape): Boolean {
+        if (body.opt("model") != model || body.optJSONArray("input")?.toString() != input) return false
+        val fields = shape.fields.entries.associateBy { it.value.path }
+        var matched = 0
+        fun visit(node: JSONObject, prefix: String): Boolean {
+            if (node.length() == 0) return false
+            for (key in node.keys()) {
+                if (prefix.isEmpty() && key in setOf("input","model")) continue
+                if (key.isEmpty() || '.' in key) return false
+                val value = node.get(key)
+                val path = prefix + key
+                if (value is JSONObject) {
+                    if (prefix.count { it == '.' } >= 5 || !visit(value,"$path.")) return false
+                    continue
+                }
+                val (role,field) = fields[path] ?: return false
+                val expected: Any = when (role) {
+                    "ratio" -> shape.ratioCodes[option.ratio] ?: option.ratio
+                    "resolution" -> shape.tiers[option.resolution] ?: option.resolution
+                    "size" -> option.size ?: return false
+                    "duration" -> {
+                        val seconds = option.duration ?: return false
+                        if (field.type == "integer") seconds else seconds.toString()
+                    }
+                    else -> return false
+                }
+                if (value != expected) return false
+                matched++
+            }
+            return true
+        }
+        return visit(body,"") && matched == fields.size
+    }
+
+    private fun verifyChoice(t: MediaTarget, output: ModelSettings, choice: MediaOption,
+        shape: PublisherShape, report: Boolean): Boolean {
+        val permit = MediaWirePlan.resolve(t,choice,output,shape).newSend(output)
+        val parts = JSONArray().put(JSONObject().put("text",choice.instruction))
+        if (t.hasImage) parts.put(JSONObject().put("type","input_image"))
+        val body = JSONObject().put("model",t.model).put("input",JSONArray().put(JSONObject().put("role","user").put("content",parts)))
+        val input = body.getJSONArray("input").toString()
+        permit.apply(output,body)
+        val assembled = MessagesRequest.jsonObject(body.toString(),12,true)
+        val exact = matchesAssembly(assembled,t.model,input,choice,shape)
+        if (report) record("assembly_match=$exact;assembly_fields=${shape.fields.size}")
+        return exact && runCatching { permit.apply(output,body) }.isFailure
+    }
+
+    private fun receiptFixtures() {
+        val model = java.util.UUID.randomUUID().toString()
+        val t = MediaTarget(model,"relay.example.org","responses",true,false,"test")
+        val ref = "https://docs.example.org/reference"
+        val call = JSONObject().put("type","web_search_call").put("status","completed")
+            .put("action",JSONObject().put("type","search").put("sources",JSONArray()
+                .put(JSONObject().put("type","url").put("url",ref))))
+        val annotations = JSONArray()
+        for (address in listOf("$ref?utm_source=test", "$ref?", "$ref?utm_source=test&variant=x", "$ref/other?p=1"))
+            annotations.put(JSONObject().put("type","url_citation").put("url",address))
+        val msg = JSONObject().put("type","message").put("content",JSONArray().put(JSONObject()
+            .put("type","output_text").put("annotations",annotations)))
+        val counters = citationShapes(listOf(msg.toString(),call.toString()),t)
+        check(counters == "cite_query=4;cite_home=0;cite_unsafe=0;cite_blocked=0;cite_path=0;" +
+            "query_blank=1;query_utm_only=1;query_other=2;source_paths=1;query_path_peers=3")
+        val shape = PublisherShape(mapOf("ratio" to PublisherField("view.frame","string"),
+            "duration" to PublisherField("view.length","integer"),"resolution" to PublisherField("tier","string")),
+            mapOf("720p" to "low"))
+        val choice = MediaOption("4:3","720p",7)
+        val fields = JSONObject().put("frame","4:3").put("length",7)
+        val body = JSONObject().put("model",model).put("input",JSONArray()).put("view",fields).put("tier","low")
+        fun matches() = matchesAssembly(JSONObject(body.toString()),model,"[]",choice,shape)
+        check(matches())
+        fields.put("length","7"); check(!matches())
+        fields.put("length",7); body.put("tier","720p"); check(!matches())
+        body.put("tier","low"); fields.remove("frame"); check(!matches())
+        body.put("view.frame","4:3"); check(!matches())
+        body.remove("view.frame"); fields.put("frame","4:3"); fields.put("extra",7); check(!matches())
+        for (video in listOf(true,false)) for (image in listOf(true,false)) {
+            val output = ModelSettings("https://relay.example.org/v1",model,"no-generation-credential",false,
+                generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
+            val target = requireNotNull(MediaTarget.from("isolated",output,image))
+            val mapping = when {
+                video && !image -> shape
+                video -> shape.copy(fields=shape.fields + ("duration" to PublisherField("view.length","string")))
+                image -> PublisherShape(mapOf("size" to PublisherField("frame.pixels","string")))
+                else -> shape.copy(fields=shape.fields - "duration",ratioCodes=mapOf("4:3" to "classic"))
+            }
+            val selected = when {
+                video -> choice
+                image -> MediaOption("4:3","960x720",size="960x720")
+                else -> choice.copy(duration=null)
+            }
+            check(verifyChoice(target,output,selected,mapping,report=false))
+        }
+        record("citation_fixture=true;assembly_fixture=true;assembly_modes=4")
     }
 
     // In-memory comparison only. No network client, provider connection, device settings or key.
     @Test fun documentFrame() {
+        receiptFixtures()
         val browser = MediaDocumentBrowser(instrumentation.targetContext)
         val top = AtomicInteger()
         val scripts = AtomicInteger()
@@ -241,7 +373,7 @@ class CloudResearch {
                                                     }
                                                     sink(event)
                                                     if (discovery && event is ModelEvent.ProtocolOutput) {
-                                                        runCatching { citationShapes(event.items,t) }.onFailure { record("cite_unclassified=true") }
+                                                        runCatching { record(citationShapes(event.items,t)) }.onFailure { record("cite_unclassified=true") }
                                                     }
                                                 }
                                             } catch (e: ModelRequestException) {
@@ -264,12 +396,7 @@ class CloudResearch {
                     val seconds = p.durations.firstOrNull { caps.available(ratio,res,it) }
                     caps.choice(ratio,res,seconds)
                 }
-                val permit = MediaWirePlan.resolve(t,choice,output,result.publisher).newSend(output)
-                val parts = JSONArray().put(JSONObject().put("text",choice.instruction))
-                if (image) parts.put(JSONObject().put("type","input_image"))
-                val body = JSONObject().put("model",t.model).put("input",JSONArray().put(JSONObject().put("role","user").put("content",parts)))
-                permit.apply(output,body)
-                check(body.length() > 2 && runCatching { permit.apply(output,body) }.isFailure)
+                check(verifyChoice(t,output,choice,requireNotNull(result.publisher),report=true))
                 record("assembled=true;generation_posts=0")
                 check(!native || (seeded && readBeforePublicSearch && !publicSearch))
                 done = true
@@ -291,6 +418,7 @@ class CloudResearch {
                 }
             }
         } catch (e: Throwable) {
+            (e as? MediaLookupFailure)?.durationGap?.let { record("duration_gap=${it.name}") }
             val frames = e.stackTrace.filter { it.className.startsWith("app.daiyu.android.model.") }.take(5)
                 .joinToString(",") { "${it.className.substringAfterLast('.').substringBefore('$')}:${it.lineNumber}" }
             record("failure=${(e as? MediaLookupFailure)?.code?.name};type=${e.javaClass.simpleName};at=$frames")

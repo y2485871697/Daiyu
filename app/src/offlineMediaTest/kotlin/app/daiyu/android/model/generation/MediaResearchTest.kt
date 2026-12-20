@@ -159,6 +159,18 @@ class MediaResearchTest {
         }
         exercise(false,true,native=true,issue="uncited")
     }
+    @Test fun durationGapsRemainRejectionsInBothRoutes() {
+        for (native in listOf(false,true)) for (image in listOf(false,true)) {
+            for (gap in MediaLookupFailure.DurationGap.entries) {
+                val failure = runCatching { exercise(true,image,native,gap.name) }.exceptionOrNull()
+                assertTrue(failure is MediaLookupFailure)
+                failure as MediaLookupFailure
+                assertEquals(Code.LOOKUP_OPTIONS,failure.code)
+                assertEquals(gap,failure.durationGap)
+                assertFalse(failure.message.orEmpty().contains("23"))
+            }
+        }
+    }
     @Test fun rejectUnprovedActionsAndStopOnce() {
         for (issue in listOf("duplicate","unknown","conflict","route","version","hidden","response","unsafe","invented","cancel","network","combo")) {
             val result = runCatching { exercise(true,false,issue=issue) }
@@ -292,6 +304,9 @@ class MediaResearchTest {
                             "version" -> request.replace("1.5","15")
                             "hidden" -> request.replace("1440p","<span hidden>1440p</span>")
                             "response" -> request.replace("Request parameters","Response")
+                            "OUTSIDE_FIELD" -> request.replace("11, 23","11")
+                            "RANGE_MISS" -> request.replace("11, 23","11 to 18").replace(" | 23"," | 18")
+                            "VALUE_ABSENT" -> request.replace("11, 23","11").replace(" | 23"," | 11")
                             "conflict" -> request + "\n$seconds string: 11"
                             else -> request
                         }
@@ -369,8 +384,10 @@ class MediaResearchTest {
                             val seed = snapshot.requestOptions.nativeSearchRequested
                             assertEquals(if (native && !seed) 5 else 0,definitions.size)
                             if (seed) {
-                                assertTrue("不要改写链接" in prompt)
+                                assertTrue("不要改写链接" in prompt && "删除查询串" in prompt)
+                                assertTrue("完整型号" in prompt && "原生正文引用" in prompt)
                             } else {
+                                assertEquals(video, "evidence.duration" in prompt)
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)
                                 assertEquals(hasSeed, data.has("nativeRemaining"))

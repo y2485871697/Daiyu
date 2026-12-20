@@ -1,6 +1,7 @@
 package app.daiyu.android.model.generation
 
 import app.daiyu.android.GenerationPublicNetworkHttp
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.model.LookupBrowserTrace
 import app.daiyu.android.model.LookupBrowserTrace.Attempt
 import app.daiyu.android.model.LookupBrowserTrace.Attempt.Hint
@@ -68,13 +69,55 @@ internal object MediaSearchResults {
         }
     }
 
+    fun failedRead(attempt: Attempt): Nothing {
+        if (attempt.timedOut || attempt.stage == Stage.TIMEOUT)
+            throw MediaLookupFailure("读取公开资料超时，已停止", Code.LOOKUP_TIMEOUT)
+        val status = attempt.status
+        val message = if (status in 201..599) "读取公开资料失败（HTTP $status）" else "公开资料请求或页面读取失败，已停止"
+        throw MediaLookupFailure(message, Code.LOOKUP_DOCUMENT)
+    }
+
+    /** A completed 202 search is not a result page. Move only to an independent public
+     * index, never poll the origin, parse its body, or retry a document or model call. */
+    suspend fun research(t: MediaTarget, query: String, trace: LookupBrowserTrace?,
+        fetch: suspend (HttpUrl, Boolean, Attempt) -> String?): List<Candidate> {
+        // Network outcome must be available even with diagnostic recording disabled.
+        val attempts = trace ?: LookupBrowserTrace()
+        var pending = false
+        suspend fun read(url: HttpUrl, rss: Boolean, attempt: Attempt): String? {
+            currentCoroutineContext().ensureActive()
+            val rows = fetch(url, rss, attempt)
+            currentCoroutineContext().ensureActive()
+            if (attempt.timedOut || attempt.stage == Stage.TIMEOUT) failedRead(attempt)
+            if (attempt.stage == Stage.HTTP && attempt.status == 202) {
+                pending = true
+                return null
+            }
+            return rows ?: failedRead(attempt)
+        }
+        val hits = find(t, query, attempts) { url, rss, attempt -> read(url, rss, requireNotNull(attempt)) }
+        val ranked = MediaPageChoice.order(t, hits)
+        if (!pending || ranked.isNotEmpty()) return ranked
+        // A pending second index must not trigger its own feed. Use the existing independent index.
+        val url = alternate.newBuilder().addQueryParameter("p", query).build()
+        val attempt = attempts.start(Page.REFERENCE) ?: attempts.researchAttempt(Page.REFERENCE)
+        try {
+            val rows = read(url, false, attempt)
+            if (rows != null) {
+                val more = MediaPageChoice.order(t, parseCandidates(rows, url, t, attempt, 16))
+                if (more.isNotEmpty()) return more
+            }
+            throw MediaLookupFailure("公开搜索返回 HTTP 202，备用搜索也未找到可核对的文档", Code.LOOKUP_DOCUMENT)
+        } finally { attempt.finish() }
+    }
+
     suspend fun find(t: MediaTarget, query: String, trace: LookupBrowserTrace?,
         fetch: suspend (HttpUrl, Boolean, Attempt?) -> String?): List<Candidate> {
         for ((kind, base) in listOf(Page.DUCK to duck, Page.BING to bing, Page.BING_RSS to feed)) {
             currentCoroutineContext().ensureActive()
             val rss = kind == Page.BING_RSS
             val search = base.newBuilder().addQueryParameter("q", query).build()
-            val attempt = trace?.start(kind)
+            val attempt = trace?.start(kind) ?: trace?.researchAttempt(kind)
             try {
                 val raw = fetch(search, rss, attempt)
                 // Only consult the feed after an empty parsed Bing page. No replay on HTTP refusal.

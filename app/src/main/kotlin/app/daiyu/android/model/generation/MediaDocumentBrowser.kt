@@ -54,23 +54,9 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
     override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<MediaSearchResults.Candidate> {
         require(!SECRET.containsMatchIn(query) && !query.contains(t.host, true))
         val trace = currentCoroutineContext()[LookupBrowserTrace]
-        return MediaPageChoice.order(t, MediaSearchResults.find(t, query, trace) { url, rss, original ->
-            val attempt = original ?: trace?.researchAttempt(when {
-                rss -> Page.BING_RSS
-                url.queryParameter("q") != null && url.encodedPath == "/search" -> Page.BING
-                else -> Page.DUCK
-            })
-            try {
-                page(url, t, true, progress, attempt, rss)?.second ?: failedRead(attempt)
-            } finally { if (original == null) attempt?.finish() }
-        })
-    }
-
-    private fun failedRead(attempt: Attempt?): Nothing {
-        if (attempt?.timedOut == true || attempt?.stage == Stage.TIMEOUT)
-            throw MediaLookupFailure("读取公开资料超时，已停止", Code.LOOKUP_TIMEOUT)
-        if (attempt != null && attempt.status in 300..599) fail("读取公开资料失败（HTTP ${attempt.status}）")
-        fail("公开资料请求或页面读取失败，已停止")
+        return MediaSearchResults.research(t, query, trace) { url, rss, attempt ->
+            page(url, t, true, progress, attempt, rss)?.second
+        }
     }
 
     override suspend fun read(t: MediaTarget, url: HttpUrl, visit: (HttpUrl) -> Boolean, progress: () -> Unit): MediaReading {
@@ -78,7 +64,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
         val attempt = currentCoroutineContext()[LookupBrowserTrace]?.researchAttempt(Page.DOCUMENT) ?: Attempt(Page.DOCUMENT)
         val references = MediaReferences(t)
         try {
-            val result = page(url, t, false, progress, attempt, references = references, visit = visit) ?: failedRead(attempt)
+            val result = page(url, t, false, progress, attempt, references = references, visit = visit) ?: MediaSearchResults.failedRead(attempt)
             return MediaReading(result.first, result.second, references.results())
         } finally { attempt.finish() }
     }

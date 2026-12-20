@@ -36,7 +36,7 @@
   <string name="assistant_description_placeholder">這個助手擅長什麼</string>
   <string name="assistant_system_prompt">系統提示詞</string>
   <string name="assistant_save_changes">儲存修改</string>
-  <string name="assistant_skills_caption">開啟此助手需要的技能</string>
+  <string name="assistant_skills_caption">技能僅用於目前對話</string>
   <string name="assistant_independent_switches">獨立開關</string>
   <string name="assistant_manage_memory">自動管理記憶</string>
   <string name="assistant_memory_content">記憶內容</string>

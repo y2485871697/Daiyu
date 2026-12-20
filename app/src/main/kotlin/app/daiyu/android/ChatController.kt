@@ -2477,11 +2477,11 @@ class ChatController internal constructor(private val application:Application,
             val models = try {
                 val assistantId = database.assistantId(conversation) ?: throw MissingAssistantBindingException()
                 frozenAssistantId = assistantId
-                val profile = assistantStore.read(assistantId)?.let { it.copy(enabledSkillIds = it.enabledSkillIds.toList()) }
+                val profile = assistantStore.forConversation(conversation).read(assistantId)?.let { it.copy(enabledSkillIds = it.enabledSkillIds.toList()) }
                     ?: throw AssistantNotFoundException(assistantId)
-                val assistantContext = AssistantRunContext.capture(assistantStore, assistantId, assistantAssets)
+                val assistantContext = AssistantRunContext.capture(assistantStore.forConversation(conversation), assistantId, assistantAssets)
                 replyIdentity = AssistantReplyIdentity.capture(assistantContext, assistantAssets)
-                check(assistantStore.read(assistantId) == profile) { "assistant_profile_changed" }
+                check(assistantStore.forConversation(conversation).read(assistantId) == profile) { "assistant_profile_changed" }
                 val factory = ChildRunModelFactory(assistantContext.systemPrompt) { provider ->
                     val delegate = sessionModel?.invoke(provider, assistantContext, screenSessionContext(conversation))
                         ?: assistantModel?.invoke(provider, assistantContext) ?: model(provider.asModelSettings())
@@ -2499,7 +2499,7 @@ class ChatController internal constructor(private val application:Application,
             val workspace = freezeWorkspace(token, conversation)
             val platform = platformSettings.freeze()
             val browser = browserSettings.snapshot()
-            val directProfile = checkNotNull(assistantStore.read(checkNotNull(frozenAssistantId)))
+            val directProfile = checkNotNull(assistantStore.forConversation(conversation).read(checkNotNull(frozenAssistantId)))
             val directConfig = freezeConversationProvider(conversation).settings
             val childCapabilities = AndroidToolRegistry.capabilitiesFor(
                 if (platform.allDeviceTools) ReadOnlyTool.entries.toSet() else directConfig.enabledTools(), platform.platformAllowed) +
@@ -4026,8 +4026,8 @@ class ChatController internal constructor(private val application:Application,
         try {
             require(mode in setOf("async", "daemon"))
             val (profile, provider) = terminalConfiguration(conversation, freezePreparationProvider(token, conversation?.id))
-            val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
-            check(assistantStore.read(profile.id) == profile)
+            val context = AssistantRunContext.capture(assistantStore.forConversation(conversation?.id), profile.id, assistantAssets)
+            check(assistantStore.forConversation(conversation?.id).read(profile.id) == profile)
             val workspace = freezeWorkspace(token, conversation?.id)
             if (terminalConflict(conversation?.id, workspace.resolved.hostDirectory.toPath())) {
                 finishPreparation(token)
@@ -4122,7 +4122,7 @@ class ChatController internal constructor(private val application:Application,
     /** Snapshot outside the admission monitor: SQLite/settings reads are never under it. */
     internal fun terminalConfiguration(conversation: Conversation?, configuration: ProviderRunConfiguration? = null): Pair<AssistantProfile, ProviderSnapshot> {
         val id = if (conversation == null) assistantStore.selectedId.value else database.assistantId(conversation.id)
-        val profile = checkNotNull(assistantStore.read(checkNotNull(id)))
+        val profile = checkNotNull(assistantStore.forConversation(conversation?.id).read(checkNotNull(id)))
         return profile.copy(enabledSkillIds = profile.enabledSkillIds.toList()) to
             ProviderSnapshot.capture((configuration ?: freezeConversationProvider(conversation?.id)).settings)
     }
@@ -4140,8 +4140,8 @@ class ChatController internal constructor(private val application:Application,
         var pending: ControllerTerminalPreparation? = null
         try {
             val (profile, provider) = terminalConfiguration(conversation, freezePreparationProvider(token, conversation?.id))
-            val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
-            check(assistantStore.read(profile.id) == profile) { "assistant_profile_changed" }
+            val context = AssistantRunContext.capture(assistantStore.forConversation(conversation?.id), profile.id, assistantAssets)
+            check(assistantStore.forConversation(conversation?.id).read(profile.id) == profile) { "assistant_profile_changed" }
             val workspace = freezeWorkspace(token, conversation?.id)
             if (terminalConflict(conversation?.id, workspace.resolved.hostDirectory.toPath())) {
                 finishPreparation(token)
@@ -4255,9 +4255,9 @@ class ChatController internal constructor(private val application:Application,
         var pending: ControllerMcpPreparation? = null
         try {
             val binding = if (conversation == null) token.assistantId else database.assistantId(conversation.id)
-            val profile = assistantStore.read(checkNotNull(binding)) ?: error("mcp_assistant_missing")
-            val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
-            check(assistantStore.read(profile.id) == profile)
+            val profile = assistantStore.forConversation(conversation?.id).read(checkNotNull(binding)) ?: error("mcp_assistant_missing")
+            val context = AssistantRunContext.capture(assistantStore.forConversation(conversation?.id), profile.id, assistantAssets)
+            check(assistantStore.forConversation(conversation?.id).read(profile.id) == profile)
             val config = freezePreparationProvider(token, conversation?.id).settings
             val store = app.daiyu.android.mcp.McpSettingsStore(application)
             val frozen = store.snapshot()
@@ -4303,7 +4303,7 @@ class ChatController internal constructor(private val application:Application,
             val saved = try {
                 val binding = if (pending.conversation == null) token.assistantId else database.assistantId(pending.conversation.id)
                 if (preparationCancelled(token) || !pending.confirmed || binding != pending.assistant.id ||
-                    assistantStore.read(pending.assistant.id) != pending.assistant ||
+                    assistantStore.forConversation(pending.conversation?.id).read(pending.assistant.id) != pending.assistant ||
                     freezeConversationProvider(pending.conversation?.id).settings != pending.provider.asModelSettings()) null
                 else sendPrepared(token, pending.conversation, text, expectedDraftText = text, mcpPreparation = pending)
             } catch (_: Exception) { null }
@@ -4334,11 +4334,11 @@ class ChatController internal constructor(private val application:Application,
         }
         try {
             val id = if (conversation == null) token.assistantId else database.assistantId(conversation.id)
-            val profile = assistantStore.read(checkNotNull(id) { "会话未绑定助手" })
+            val profile = assistantStore.forConversation(conversation?.id).read(checkNotNull(id) { "会话未绑定助手" })
                 ?.let { it.copy(enabledSkillIds = it.enabledSkillIds.toList()) }
                 ?: error("会话助手不存在")
-            val context = AssistantRunContext.capture(assistantStore, profile.id, assistantAssets)
-            check(assistantStore.read(profile.id) == profile) { "assistant_profile_changed" }
+            val context = AssistantRunContext.capture(assistantStore.forConversation(conversation?.id), profile.id, assistantAssets)
+            check(assistantStore.forConversation(conversation?.id).read(profile.id) == profile) { "assistant_profile_changed" }
             val config = freezePreparationProvider(token, conversation?.id).settings
             val browserSettings = browserSettings.snapshot()
             val run = RunId(UUID.randomUUID().toString())
@@ -4617,7 +4617,7 @@ class ChatController internal constructor(private val application:Application,
             val binding=if(conversation==null) token.assistantId
                 else database.assistantId(conversation.id)
             if(binding==null) throw MissingAssistantBindingException()
-            AssistantRunContext.capture(assistantStore,binding,assistantAssets)
+            AssistantRunContext.capture(assistantStore.forConversation(conversation?.id),binding,assistantAssets)
         } catch (_:MissingAssistantBindingException) {
             localProblem("会话未绑定助手，请选择助手");notifyChanged();return null
         } catch (_:AssistantNotFoundException) {
@@ -4988,8 +4988,9 @@ class ChatController internal constructor(private val application:Application,
             if (mediaBlock != null) diagnostics?.recordAsync(mediaBlock)
             diagnostics?.recordAsync(DiagnosticEvent.RESPONSES_MEDIA_REFERENCE_ONLY)
         }
+        val liveAssistant = LiveAssistant(assistantContext, assistantStore.forConversation(conversationId), assistantAssets, voiceConversation)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
-            directMedia = directMedia,
+            assistantPrompt = { liveAssistant.current.systemPrompt }, directMedia = directMedia,
             approvedVideoAccepted = if (nativeVideo == null) null else {
                 val ids = submittedUser.blocks.videoAssets().mapTo(mutableSetOf()) { it.id }
                 val once = java.util.concurrent.atomic.AtomicBoolean()
@@ -5139,11 +5140,17 @@ class ChatController internal constructor(private val application:Application,
             frozenProvider.editor.slotId, requestProvider.model,
             frozenProvider.contextReceiptIdentity ?: "${frozenProvider.localModelIdentity}:${frozenProvider.configurationRevision}",
             reasoningIntent.wireValue)))
-        val observedModel = frozenReconnect.observeFailures(app.daiyu.android.model.usage.UsageRecorder.wrap(preparedModel, requestProvider, conversationId.value), ::postReconnectNotice)
+        val monitoredModel = frozenReconnect.observeFailures(app.daiyu.android.model.usage.UsageRecorder.wrap(preparedModel, requestProvider, conversationId.value), ::postReconnectNotice)
         var preparingTools: RunCatalogTools? = null
         var preparingDevices: RunDeviceResources? = null
         var preparingChildren: RunChildModels? = null
         var preparingLiveMcp: app.daiyu.android.mcp.McpLiveScope? = null
+        val observedModel = object : ModelPort by monitoredModel {
+            override fun prepareRequest() {
+                liveAssistant.prepare()
+                monitoredModel.prepareRequest()
+            }
+        }
         val ordinaryRun = !voiceConversation && platformAction == null && mcpPreparation == null && browserBinding == null &&
             browserPreparation == null && terminalRun == null && terminalJobRun == null && generation == null &&
             shizukuPreparation == null && shizukuAuthorization == null && gui == null
@@ -5232,8 +5239,9 @@ class ChatController internal constructor(private val application:Application,
                     setOf(SkillRunSession.READ, SkillRunSession.RESOURCE,
                         app.daiyu.android.integration.tools.RunChildTaskAccess.CAPABILITY) +
                     (if (voiceConversation) emptySet() else setOf(app.daiyu.android.integration.tools.WaitSecondsTool.CAPABILITY)) +
-                    (if (assistantContext.memoryReadPort == null) emptySet() else setOf(ScopedAssistantMemoryTools.READ)) +
-                    (if (assistantContext.memoryWritePort == null) emptySet() else setOf(ScopedAssistantMemoryTools.WRITE)) +
+                    // The request catalog still requires a current port and a checked write grant.
+                    setOf(ScopedAssistantMemoryTools.READ) +
+                    (if (voiceConversation) emptySet() else setOf(ScopedAssistantMemoryTools.WRITE)) +
                     (if (!voiceConversation && interactiveSnapshot.enabled && gui == null) setOf(AndroidToolRegistry.ASK_USER_CAPABILITY) else emptySet()) +
                     (if (children == null) emptySet() else setOf(RunChildModels.CAPABILITY,RunChildTasks.CAPABILITY)) +
                     (if (platformAction == null) emptySet() else setOf(platformAction.action.kind.capability)) +
@@ -5288,7 +5296,7 @@ class ChatController internal constructor(private val application:Application,
             }
             val terminalBusy = { terminalConflict(conversationId, workspace.resolved.hostDirectory.toPath()) }
             val tools = RunCatalogTools(registry, capabilities, toolLedger, conversationId, run, devices, children,
-                backgroundFactory, memoryContext=assistantContext, childTaskAccess=childTaskAccess, mcp=mcpPreparation?.scope, liveMcp=liveMcp,
+                backgroundFactory, memoryContext=assistantContext, liveAssistant=liveAssistant, childTaskAccess=childTaskAccess, mcp=mcpPreparation?.scope, liveMcp=liveMcp,
                 workspacePin = workspace, referenceReader = referenceReader, screenImages = screenToolImages,
                 allowedToolNames = if (voiceConversation) setOf(RunBrowserTools.READ_TOOL_NAME, RunBrowserTools.WRITE_TOOL_NAME) else null,
                 ordinaryFactory = if (voiceConversation) { realOwner, _, task ->
@@ -5466,7 +5474,7 @@ class ChatController internal constructor(private val application:Application,
                         } })
                 }) { grants, authorization ->
                 SkillToolRegistry(application).captureForRun(grants, authorization,
-                    selection = assistantContext.enabledSkillIds.toSet())
+                    selection = liveAssistant.current.enabledSkillIds.toSet())
             }
             token.workspaceTransferred = true
             preparingTools = tools
@@ -5533,6 +5541,10 @@ class ChatController internal constructor(private val application:Application,
                             replayProtocol = requestProvider.protocol, systemPrompt = assistantContext.systemPrompt,
                             archiveToolResult = contextService::archiveToolResult,
                             requestHeader = app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, assistantContext.systemPrompt),
+                            liveHeader = {
+                                val prompt = liveAssistant.current.systemPrompt
+                                prompt to app.daiyu.android.context.HarnessRequestPolicy.header(requestProvider, prompt)
+                            },
                             initialMeter = contextStart?.meter,
                             videoInputs = videoPlan?.inputs ?: modelVideoInputs) { activity ->
                             synchronized(this) {

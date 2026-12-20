@@ -36,7 +36,7 @@
   <string name="assistant_description_placeholder">这个助手擅长什么</string>
   <string name="assistant_system_prompt">系统提示词</string>
   <string name="assistant_save_changes">保存修改</string>
-  <string name="assistant_skills_caption">开启此助手需要的技能</string>
+  <string name="assistant_skills_caption">技能仅用于当前会话</string>
   <string name="assistant_independent_switches">独立开关</string>
   <string name="assistant_manage_memory">自动管理记忆</string>
   <string name="assistant_memory_content">记忆内容</string>

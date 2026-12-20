@@ -17,6 +17,7 @@ data class SessionGatewayContext(val conversationId: ConversationId,
     val mediaSend: app.daiyu.android.model.generation.MediaWireSend? = null,
     val directMedia: app.daiyu.android.model.DirectMediaPlan? = null,
     val approvedVideoAccepted: (() -> Unit)? = null,
+    val assistantPrompt: (() -> String)? = null,
     val screenImageReader: ((callId: String, receipt: String) -> ByteArray?)? = null) {
     /** No trusted project identity is currently available. Do not synthesize one from the app name. */
     val project: String? get() = null

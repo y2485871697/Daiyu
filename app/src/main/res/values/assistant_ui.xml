@@ -36,7 +36,7 @@
   <string name="assistant_description_placeholder">What this assistant is good at</string>
   <string name="assistant_system_prompt">System prompt</string>
   <string name="assistant_save_changes">Save changes</string>
-  <string name="assistant_skills_caption">Enable skills for this assistant</string>
+  <string name="assistant_skills_caption">Skills for this chat only</string>
   <string name="assistant_independent_switches">Independent toggles</string>
   <string name="assistant_manage_memory">Automatically manage memory</string>
   <string name="assistant_memory_content">Memory content</string>

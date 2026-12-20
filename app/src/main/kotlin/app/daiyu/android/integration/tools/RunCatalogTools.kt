@@ -72,6 +72,7 @@ internal class RunCatalogTools(
     private val workspacePin: AutoCloseable? = null,
     private val referenceReader: app.daiyu.android.references.ConversationReferenceReader? = null,
     private val allowedToolNames: Set<String>? = null,
+    private val liveAssistant: app.daiyu.android.assistants.LiveAssistant? = null,
     private val capture: (SessionCapabilities, TaskAuthorization) -> SkillRunSession
 ) : CatalogTool, ReceiptBatchToolExecutor, AutoCloseable {
     // No temporary owner or authorization for generation. Legacy read-only callers retain
@@ -127,7 +128,7 @@ internal class RunCatalogTools(
 
     // Serialize memory writes through final ledger feedback, not just through the file save.
     private fun needsDispatchLock(calls: List<ToolInvocation>) =
-        commandFactory != null || (memoryContext?.memoryWritePort != null && calls.any { it.name in memoryMutations })
+        commandFactory != null || ((liveAssistant?.current ?: memoryContext)?.memoryWritePort != null && calls.any { it.name in memoryMutations })
     private var observingClose = false
     private var activeCreations = 0
     private var pendingStops = 0
@@ -229,7 +230,50 @@ internal class RunCatalogTools(
         }
     }
 
-    override val definitions: List<app.daiyu.android.domain.ToolDefinition> get() = initialized().definitions
+    private var publishedContext: app.daiyu.android.assistants.AssistantRunContext? = null
+    @Volatile private var skillTools = emptyList<RegisteredTool>()
+    @Volatile private var memoryTools = emptyList<RegisteredTool>()
+
+    // The runner reads definitions once per model request. Dispatch keeps that same view even
+    // if an editor commits while a provider is streaming a batch of calls.
+    private fun refreshAssistantTools(bound: RunExecutionOwner, authorization: TaskAuthorization) {
+        val next = liveAssistant?.current ?: memoryContext
+        val previous = publishedContext
+        val old = skills
+        if (old == null || previous?.enabledSkillIds != next?.enabledSkillIds) {
+            val fresh = capture(capabilities, authorization)
+            val scope = if (old == null) fresh else try { old.refreshed(fresh) } finally { fresh.close() }
+            try {
+                val tools = ScopedSkillTools.create(scope, authorization)
+                synchronized(closeLock) {
+                    check(!closed.get()) { "run_closed" }
+                    skills = scope
+                    skillTools = tools
+                }
+            } catch (failure: Throwable) {
+                scope.close()
+                throw failure
+            }
+            old?.close()
+        }
+        if (next != null && (old == null || previous?.memoryReadPort !== next.memoryReadPort ||
+                previous?.memoryWritePort !== next.memoryWritePort)) {
+            memoryTools = ScopedAssistantMemoryTools.create(next) {
+                synchronized(closeLock) { !closed.get() && owner === bound && boundAuthorization === authorization }
+            }
+        }
+        publishedContext = next
+    }
+
+    override val definitions: List<app.daiyu.android.domain.ToolDefinition> get() {
+        val catalog = initialized()
+        if (liveAssistant != null) synchronized(setupLock) {
+            check(!closed.get()) { "run_closed" }
+            if (publishedContext !== liveAssistant.current)
+                refreshAssistantTools(checkNotNull(owner), checkNotNull(boundAuthorization))
+        }
+        return catalog.definitions
+    }
 
     private fun initialized(): CatalogModelBridge {
         var creating = false
@@ -240,22 +284,7 @@ internal class RunCatalogTools(
                 val bound = checkNotNull(owner) { "tool_owner_not_bound" }
                 val authorization = checkNotNull(boundAuthorization) { "tool_owner_not_bound" }
                 beginCreation(); creating = true
-                val scope = capture(capabilities, authorization)
-                val publish = synchronized(closeLock) {
-                    if (closed.get()) false else { skills = scope; true }
-                }
-                if (!publish) {
-                    stopResources(listOf(scope))
-                    error("run_closed")
-                }
-                ScopedSkillTools.create(scope, authorization).forEach { registry.register(it) }
-                memoryContext?.let { context ->
-                    ScopedAssistantMemoryTools.create(context) {
-                        synchronized(closeLock) {
-                            !closed.get() && owner === bound && boundAuthorization === authorization
-                        }
-                    }.forEach { registry.register(it) }
-                }
+                refreshAssistantTools(bound, authorization)
                 childTaskAccess?.tools()?.forEach { registry.register(it) }
                 val retained = background
                 if (retained == null) {
@@ -283,7 +312,7 @@ internal class RunCatalogTools(
                     "gui_user_barrier_not_supported"
                 }
                 val result = CatalogModelBridge(snapshot, capabilities, ledger, conversationId, runId, authorization) {
-                    val additional = liveMcp?.registeredTools().orEmpty() +
+                    val additional = skillTools + memoryTools + liveMcp?.registeredTools().orEmpty() +
                         ordinary.filterIsInstance<RunOrdinaryGenerationTools>().flatMap { it.tools }
                     val latest = if (additional.isEmpty()) snapshot else snapshot.withAdditional(additional)
                     allowedToolNames?.let(latest::restrictedTo) ?: latest

@@ -148,7 +148,7 @@ class MessagesModel internal constructor(
                 settings.requestOptions.applyToDetachedRequest(MessagesRequest.body(settings.model, transcript.requestRows(), tools, maxTokens,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.MESSAGES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools)),
-                assistantInstructions,
+                sessionContext?.assistantPrompt?.invoke() ?: assistantInstructions,
             )
             val screenInput = ScreenToolImageInput.prepare(request, messages, settings, capability,
                 (imagePlan?.media.orEmpty() + quotedStreams).map { it.bytes.toInt() }, cancelled::get, sessionContext?.screenImageReader, outputs.map { it.callId.value }.toSet())

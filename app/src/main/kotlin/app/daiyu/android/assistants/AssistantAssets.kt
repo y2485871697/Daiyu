@@ -82,6 +82,7 @@ class FileAssistantAssets(context: Context) : AssistantAssets {
         catch (error: Throwable) { file.failWrite(output); throw error }
         val committed = memory(id)
         check(committed.revision == snapshot(bytes).revision) { "无法确认记忆保存结果" }
+        LiveAssistant.changed()
         return committed
     }
     @Synchronized

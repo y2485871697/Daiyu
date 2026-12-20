@@ -408,7 +408,7 @@ class ResponsesModel internal constructor(
             var request = ResponsesRequest.withAssistantInstructions(
                 settings.requestOptions.applyToDetachedRequest(ResponsesRequest.body(settings.model, transcript.requestRows(), tools, settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools), settings.endpoint), ProviderProtocol.RESPONSES,
                     settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)),
-                assistantInstructions,
+                sessionContext?.assistantPrompt?.invoke() ?: assistantInstructions,
             )
             // Validate custom-body history before trusted tool-image projection changes it.
             videoPlan?.validateRequest(settings, request, input)

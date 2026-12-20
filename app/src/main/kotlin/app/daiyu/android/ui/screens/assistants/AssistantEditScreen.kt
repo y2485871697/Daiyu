@@ -214,7 +214,7 @@ fun AssistantEditScreen(
             }
             AssistantMemorySection(
                 memoryLabel = stringResource(R.string.ui_memory_b55ff5),
-                managementLabel = if (store is SqliteAssistantStore) stringResource(R.string.assistant_manage_memory) else null,
+                managementLabel = if (store is SqliteAssistantStore || store is SqliteAssistantStore.ConversationView) stringResource(R.string.assistant_manage_memory) else null,
                 memoryEnabled = memoryEnabled, autoManage = autoMemoryManagement, saving = saving,
                 onMemoryChange = {
                     if (session.isActive && !saving) {

@@ -1,6 +1,7 @@
 package app.daiyu.android.storage
 
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.assistants.ConversationSkills
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -74,6 +75,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         app.daiyu.android.context.DatabaseTransactions { db }.run { transaction ->
             app.daiyu.android.context.CompressionHistoryRevision.install(transaction)
             app.daiyu.android.assistants.SqliteAssistantStore.installDeleteMemoryColumn(transaction)
+            ConversationSkills.install(transaction)
             RetainedDisplayWindow.install(transaction)
             CheckpointDisplayEvidence.install(transaction)
             RunningHistoryFrame.install(transaction)
@@ -483,7 +485,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             UsageStatisticsStore.created(db, value.id.value, value.updatedAt)
             if (temporaryVoice) ConversationModelSelections.write(db, value.id,
                 VoiceCallModelMemory.readOrInitialize(db) { ConversationModelSelections.read(db, modelSource) })
-            else ConversationModelSelections.inherit(db, modelSource, value.id)
+            else {
+                ConversationModelSelections.inherit(db, modelSource, value.id)
+                ConversationSkills.inherit(db, modelSource, value.id)
+            }
             check(workspaceBinding(db, value.id) == workspaceBinding) { "创建工作区绑定回执不匹配" }
         }
         return value
@@ -892,6 +897,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 check(newConversationRowId != -1L) {"新会话未持久化"}
                 UsageStatisticsStore.created(db, value.id.value, value.updatedAt)
                 ConversationModelSelections.inherit(db, null, value.id)
+                ConversationSkills.inherit(db, null, value.id)
                 // Sending copies the workspace template; only the submitted text draft is consumed.
                 if (!preserveComposerDraft) {
                     val composerPredicate = if (currentWorkspace == null) "workspace_binding IS NULL" else "workspace_binding=?"

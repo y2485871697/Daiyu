@@ -1,5 +1,6 @@
 package app.daiyu.android.assistants
 
+import app.daiyu.android.domain.ConversationId
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.storage.ConversationDatabase
@@ -33,6 +34,31 @@ class SqliteAssistantStore(private val database: ConversationDatabase) : Assista
 
     override fun read(id: String): AssistantProfile? = current().snapshot.profiles.firstOrNull { it.id == id }
 
+    /** Only skill selection is local. The editor never writes it back into the shared profile. */
+    internal fun forConversation(owner: ConversationId?): AssistantStore = ConversationView(owner)
+
+    internal inner class ConversationView(private val owner: ConversationId?) : AssistantStore by this@SqliteAssistantStore {
+        override fun read(id: String): AssistantProfile? = app.daiyu.android.context.DatabaseTransactions {
+            database.readableDatabase
+        }.run { db ->
+            readSnapshot(db).profiles.firstOrNull { it.id == id }?.let { ConversationSkills.resolve(db, owner, it) }
+        }
+
+        override fun automaticMemoryWriteGrant(profile: AssistantProfile): Long? = synchronized(mutationLock) {
+            val shared = this@SqliteAssistantStore.read(profile.id) ?: return@synchronized null
+            if (read(profile.id) != profile) null else this@SqliteAssistantStore.automaticMemoryWriteGrant(shared)
+        }
+
+        override fun compareAndSet(expected: AssistantProfile, updated: AssistantProfile): AssistantProfile = change { db ->
+            val shared = readSnapshot(db).profiles.singleOrNull { it.id == expected.id }
+                ?: throw StaleAssistantProfileException()
+            if (ConversationSkills.resolve(db, owner, shared) != expected) throw StaleAssistantProfileException()
+            val saved = updateProfile(db, shared, updated.copy(enabledSkillIds = shared.enabledSkillIds))
+            if (updated.enabledSkillIds != expected.enabledSkillIds) ConversationSkills.save(db, owner, updated)
+            ConversationSkills.resolve(db, owner, saved)
+        }
+    }
+
     override fun automaticMemoryWriteGrant(profile: AssistantProfile): Long? = synchronized(mutationLock) {
         val state = current()
         state.revision.takeIf { profile.memoryEnabled && profile.autoMemoryWriteEnabled &&
@@ -62,6 +88,7 @@ class SqliteAssistantStore(private val database: ConversationDatabase) : Assista
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         // Publish only after SQLite commits.
+        LiveAssistant.changed()
         synchronized(publicationLock) {
             if(next.revision > publishedRevision) {
                 profiles.value = next.snapshot.profiles
@@ -86,7 +113,10 @@ class SqliteAssistantStore(private val database: ConversationDatabase) : Assista
         value
     }
 
-    override fun compareAndSet(expected: AssistantProfile, updated: AssistantProfile): AssistantProfile = change { db ->
+    override fun compareAndSet(expected: AssistantProfile, updated: AssistantProfile): AssistantProfile =
+        change { db -> updateProfile(db, expected, updated) }
+
+    private fun updateProfile(db: SQLiteDatabase, expected: AssistantProfile, updated: AssistantProfile): AssistantProfile {
         require(expected.id == updated.id)
         AssistantStorage.id(updated.id)
         // The same SQLite transaction owns comparison AND UPDATE. No insert/upsert here:
@@ -100,7 +130,7 @@ class SqliteAssistantStore(private val database: ConversationDatabase) : Assista
         }
         check(db.update("assistants", values(value, position), "id=?", arrayOf(expected.id)) == 1)
         check(readSnapshot(db).profiles.single { it.id == value.id } == value) { "助手保存回执不匹配" }
-        value
+        return value
     }
 
     override fun delete(id: String) = change { db ->

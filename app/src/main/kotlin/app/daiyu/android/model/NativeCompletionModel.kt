@@ -71,7 +71,7 @@ class NativeCompletionModel internal constructor(
         private var usable = true
         private var started = false
         private var pending = emptyMap<String, String>()
-        init { NativeCompletionRequest.body(settings, rows, tools, instructions) }
+        init { NativeCompletionRequest.body(settings, rows, tools, sessionContext?.assistantPrompt?.invoke() ?: instructions) }
         private fun checkCancelled() { if (cancelled.get()) throw InterruptedException() }
 
         @Synchronized
@@ -154,7 +154,7 @@ class NativeCompletionModel internal constructor(
                     transcript.append(row)
                 }
             }
-            var request = settings.requestOptions.applyToDetachedRequest(NativeCompletionRequest.body(settings, rows, tools, instructions), settings.protocol,
+            var request = settings.requestOptions.applyToDetachedRequest(NativeCompletionRequest.body(settings, rows, tools, sessionContext?.assistantPrompt?.invoke() ?: instructions), settings.protocol,
                 settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools))
             if (settings.protocol == ProviderProtocol.GEMINI) sessionContext?.outputImageRatio?.let { ratio ->
                 val config = request.optJSONObject("generationConfig") ?: org.json.JSONObject().also { request.put("generationConfig", it) }

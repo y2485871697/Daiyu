@@ -1,6 +1,9 @@
 package app.daiyu.android
 
 import android.view.KeyEvent
+import app.daiyu.android.assistants.AssistantRunContext
+import app.daiyu.android.assistants.LiveAssistant
+import app.daiyu.android.assistants.StaleAssistantProfileException
 
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -365,5 +368,90 @@ class AssistantPickerVisualTest : WiredActivityTestCase() {
             useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithTag("assistant-done").performClick()
         ui.waitUntil(5_000) { ui.runOnIdle { dismissed } }
+    }
+
+    private fun captureAssistantScreen(name: String) {
+        ui.waitForIdle()
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/assistant-live").apply { mkdirs() }
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            java.io.File(directory, "$name.png").outputStream().use {
+                check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { screen.recycle() }
+    }
+
+    fun testLongPressAndSaveWhileReplyIsRunning() {
+        val session = fixture.session(holdSeconds = 120)
+        try {
+            setDraft("请稍候")
+            ui.waitUntil(5000) { ui.onAllNodes(hasTestTag("chat-send") and isEnabled()).fetchSemanticsNodes().size == 1 }
+            node("chat-send").performClick()
+            awaitTextSendResult(activity)
+            assertTrue(session.entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val owner = checkNotNull(fixture.controller.active)
+            val id = checkNotNull(fixture.database.assistantId(owner.conversationId))
+            val entry = node("chat-assistant")
+            awaitNodeTouchReady(entry)
+            entry.assertIsEnabled().performClick()
+            awaitUniqueTag("assistant-list")
+            awaitDialogTouchReady(node("assistant-list"))
+            val item = node("assistant-item-$id")
+            awaitNodeTouchReady(item)
+            item.performTouchInput { longClick() }
+            awaitUniqueTag("assistant-action-edit")
+            val action = node("assistant-action-edit")
+            awaitDialogTouchReady(action)
+            captureAssistantScreen("actions")
+            action.performClick()
+            awaitUniqueTag("assistant-editor")
+            awaitDialogEnter(node("assistant-editor"))
+            node("assistant-edit-name").scrollToVisible().performSemanticsAction(SemanticsActions.SetText) {
+                it(AnnotatedString("工作助手"))
+            }
+            dismissIme()
+            node("assistant-skills").scrollToVisible()
+            captureAssistantScreen("editor")
+            node("assistant-edit-save").assertIsEnabled().performClick()
+            awaitUniqueTag("assistant-action-edit")
+            assertEquals("工作助手", fixture.controller.assistantStore.read(id)?.name)
+            assertEquals(owner.runId, fixture.controller.active?.runId)
+            assertEquals(id, fixture.database.assistantId(owner.conversationId))
+        } finally { session.release.countDown() }
+    }
+
+    fun testSharedMemoryAndIndependentInheritedSkillsAtRequestBoundaries() {
+        val store = fixture.controller.assistantStore
+        val assets = fixture.controller.assistantAssets
+        val id = store.selectedId.value
+        val source = fixture.database.create(id)
+        val a = store.forConversation(source.id)
+        val before = checkNotNull(a.read(id))
+        val configured = a.compareAndSet(before, before.copy(enabledSkillIds = listOf("user:notes")))
+        val target = fixture.database.create(id, modelSource = source.id)
+        val b = store.forConversation(target.id)
+        assertEquals(configured, b.read(id))
+        val first = LiveAssistant(AssistantRunContext.capture(a, id, assets), a, assets)
+        val second = LiveAssistant(AssistantRunContext.capture(b, id, assets), b, assets)
+        first.prepare(); second.prepare()
+        b.compareAndSet(configured, configured.copy(enabledSkillIds = emptyList()))
+        try { b.compareAndSet(configured, configured); fail("Stale editor accepted") }
+        catch (_: StaleAssistantProfileException) { }
+        a.compareAndSet(configured, configured.copy(prompt = "shared prompt"))
+        assets.saveMemory(id, "shared memory", assets.memory(id).revision)
+        assertFalse(first.current.systemPrompt.contains("shared memory"))
+        assertEquals(configured.enabledSkillIds, second.current.enabledSkillIds)
+        first.prepare(); second.prepare()
+        assertEquals(configured.enabledSkillIds, first.current.enabledSkillIds)
+        assertTrue(second.current.enabledSkillIds.isEmpty())
+        for (live in listOf(first, second)) {
+            assertTrue(live.current.systemPrompt.contains("shared prompt"))
+            assertTrue(live.current.systemPrompt.contains("shared memory"))
+        }
+        val updated = checkNotNull(a.read(id))
+        a.compareAndSet(updated, updated.copy(memoryEnabled = false))
+        second.prepare()
+        assertNull(second.current.memoryReadPort)
+        assertFalse(second.current.systemPrompt.contains("shared memory"))
     }
 }

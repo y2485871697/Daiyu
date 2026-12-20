@@ -84,6 +84,13 @@ class SkillRunSession private constructor(
         return text
     }
 
+    /** A changed selection must not reset the per-run read budget or widen permissions. */
+    internal fun refreshed(next: SkillRunSession): SkillRunSession {
+        require(next.authorization === authorization && parent == null && next.parent == null)
+        return SkillRunSession(authorization, permissions.intersect(next.permissions), next.entries.values.toList(),
+            returnedBytes = returnedBytes)
+    }
+
     /** Child grants may only narrow this captured run; do not recapture settings or stores. */
     fun child(caller: TaskAuthorization, child: TaskAuthorization, capabilities: SessionCapabilities): SkillRunSession {
         requireAccess(caller, READ)

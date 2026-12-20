@@ -62,7 +62,7 @@ internal class AssistantMemoryWriteRejected(val code: String) : IllegalStateExce
 internal class AssistantMemoryWritePort(
     val assistantId: String,
     private val state: AssistantMemoryRunState,
-    private val grant: Long,
+    internal val grant: Long,
     private val store: AssistantStore,
     private val assets: AssistantAssets,
     val canDelete: Boolean,

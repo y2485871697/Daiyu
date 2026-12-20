@@ -26,7 +26,7 @@ internal class ProductionRunContext(
     private val agentLabel: String = "主代理",
     private val taskId: String? = null,
     override val canCompact: Boolean = true,
-    override val systemPrompt: String = "",
+    systemPrompt: String = "",
     private val requestHeader: String = "",
     override val initialMeter: ContextMeterCheckpoint? = null,
     private val replayProtocol: app.daiyu.android.model.ProviderProtocol? = null,
@@ -35,22 +35,28 @@ internal class ProductionRunContext(
     private val videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
     private val progress: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {},
     private val activityState: CompressionActivityState = CompressionActivityState(),
+    private val liveHeader: (() -> Pair<String, String>)? = null,
 ) : RunContextRuntime {
+    private val initialPrompt = systemPrompt
+    override val systemPrompt: String get() = liveHeader?.invoke()?.first ?: initialPrompt
+    private val currentHeader get() = liveHeader?.invoke()?.second ?: requestHeader
+
     constructor(frozen: FrozenContextPreparation, parent: Message,
         systemPrompt: String = "", requestHeader: String = "", initialMeter: ContextMeterCheckpoint? = null,
         replayProtocol: app.daiyu.android.model.ProviderProtocol? = null,
         archiveToolResult: ((Message, ContextPreparationCancellation) -> String)? = null,
         videoInputs: List<app.daiyu.android.model.videos.MessageVideoInput> = emptyList(),
+        liveHeader: (() -> Pair<String, String>)? = null,
         progress: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {}) :
         this(frozen.policy, parent, frozen.runtimeModel, frozen.policy.enabled && frozen.runtimeModel != null,
             systemPrompt = systemPrompt, requestHeader = requestHeader, initialMeter = initialMeter,
             runtimeSnapshot = frozen.runtimeSnapshot, replayProtocol = replayProtocol,
-            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs)
+            archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs, liveHeader = liveHeader)
     override fun compressionSnapshot(): RunContextRuntime {
         val current = runtimeSnapshot?.invoke() ?: return this
         return ProductionRunContext(policy, parent, current.resolve, current.automatic,
             agentLabel = agentLabel, taskId = taskId, canCompact = canCompact, systemPrompt = systemPrompt,
-            requestHeader = requestHeader, initialMeter = initialMeter, replayProtocol = replayProtocol,
+            requestHeader = currentHeader, initialMeter = initialMeter, replayProtocol = replayProtocol,
             archiveToolResult = archiveToolResult, progress = progress, videoInputs = videoInputs,
             activityState = activityState).also { it.definitions = definitions.toList() }
     }
@@ -71,7 +77,7 @@ internal class ProductionRunContext(
     private var definitions = emptyList<ToolDefinition>()
     override fun headerIdentity(tools: List<ToolDefinition>): String {
         definitions = tools.toList()
-        val value = requestHeader + "\n" + tools.joinToString("\n") { "${it.name}\n${it.description}\n${it.parameters}" }
+        val value = currentHeader + "\n" + tools.joinToString("\n") { "${it.name}\n${it.description}\n${it.parameters}" }
         return java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }

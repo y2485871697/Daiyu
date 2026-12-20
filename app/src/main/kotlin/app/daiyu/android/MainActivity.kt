@@ -1262,7 +1262,7 @@ class MainActivity : ComponentActivity() {
                         val conversation = pick.owner.conversationId
                         val assistantId = if (conversation == null) assistantStore.selectedId.value
                             else controller.database.assistantId(conversation)
-                        val enabled = assistantId?.let { assistantStore.read(it) }?.enabledSkillIds.orEmpty().toSet()
+                        val enabled = assistantId?.let { assistantStore.forConversation(conversation).read(it) }?.enabledSkillIds.orEmpty().toSet()
                         state.assistantSkills().filter { it.id !in selected && it.selectedBy(enabled) }
                             .map { app.daiyu.android.ui.screens.chat.conversation.ComposerShortcutChoice(
                                 it.id, it.name, it.description) }
@@ -2943,7 +2943,8 @@ class MainActivity : ComponentActivity() {
                             if (sidebarVisible) selectCurrentConversationAssistant(id, renderedAssistantConversation, renderedAssistantGeneration)
                         } },
                         onEditAssistant = { id -> guard {
-                            if (!allowTaskConfigurationChange()) return@guard
+                            if (!sidebarVisible || controller.dataBusy || selected?.id != renderedAssistantConversation ||
+                                editorGeneration != renderedAssistantGeneration) return@guard
                             checkNotNull(assistantStore.read(id)) { "助手已不存在" }
                             assistantEditReturnPage = retainedPage
                             assistantEditReturnToSidebar = true
@@ -3684,7 +3685,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     AssistantEditScreen(assistantId = id, onBack = { closeAssistantEditor() },
-                        store = assistantStore, assets = assistantAssets, installedSkills = skills,
+                        store = remember(id, assistantStore) { assistantStore.forConversation(selected?.id) },
+                        assets = assistantAssets, installedSkills = skills,
                         onOutsideDismiss = {
                             if (retainedPage == "assistant-edit" && assistantEditingId == id) dismissAssistantFlow()
                         },
@@ -3803,7 +3805,7 @@ class MainActivity : ComponentActivity() {
                         selectedId = confirmedAssistantId, useGlobalSelection = false,
                         editing = retainedPage == "assistant-edit",
                         canMutate = { assistantOwnerMatches(owner) && !controller.dataBusy },
-                        canInteract = { assistantOwnerMatches(owner) && allowTaskConfigurationChange() },
+                        canInteract = { assistantOwnerMatches(owner) && !controller.dataBusy },
                         canSelect = { assistantOwnerMatches(owner) && allowAssistantSelection(owner) },
                         onDelete = { id -> guard {
                             if (!assistantOwnerMatches(owner) || !allowTaskConfigurationChange()) return@guard
@@ -3821,7 +3823,7 @@ class MainActivity : ComponentActivity() {
                             confirmedAssistantId = id
                             refresh()
                         } },
-                        onEdit = { id -> if (allowTaskConfigurationChange()) editAssistant(id) },
+                        onEdit = { id -> if (!controller.dataBusy) editAssistant(id) },
                         onCreate = { guard {
                             if (assistantOwnerMatches(owner) && retainedPage != "assistant-edit") {
                                 editAssistant(assistantStore.create().id)

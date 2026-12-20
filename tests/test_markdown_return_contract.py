@@ -26,7 +26,11 @@ class MarkdownReturnContract(unittest.TestCase):
         self.assertIn("remember(MarkdownParserIdentity(parser))", self.ui)
 
     def test_cache_has_source_parser_identity_and_two_memory_limits(self):
-        for token in ["maxEntries: Int = 64", "maxSourceChars: Int = 262_144", "parser === other.parser",
+        budget = (ROOT / "app/src/main/kotlin/app/daiyu/android/storage/ChatCacheBudget.kt").read_text()
+        self.assertRegex(budget, r"(?m)^    private const val MIB = 1024 \* 1024$")
+        self.assertRegex(budget, r"(?m)^    const val MARKDOWN_CHARS = MIB / 4$")  # 262,144
+        for token in ["maxEntries: Int = 64", "maxSourceChars: Int = app.daiyu.android.storage.ChatCacheBudget.MARKDOWN_CHARS,",
+                      "parser === other.parser",
                       "private data class Key(val sources: List<String>, val parser: MarkdownParserIdentity, val windows: List<MarkdownSourceWindow?> = emptyList())",
                       "System.identityHashCode(parser)", "@Synchronized",
                       "LinkedHashMap<Key, Entry>(16, .75f, true)", "it.length.toLong()",

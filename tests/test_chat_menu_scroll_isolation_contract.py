@@ -45,10 +45,12 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
                 retainedPage != "chat" || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
             chatReturnRefresh = null
             if (request.conversation != selected?.id || request.editor != editorGeneration) return
-            if (request.full || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+            if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
         }
         """), normalized_code(finish))
         self.assertEqual(1, (restore + finish).count('refresh()'))
+        pending = source.split('private fun streamPending(): Boolean =', 1)[1].split('private fun streamChanged(', 1)[0]
+        self.assertIn('it.owner == selected?.id && it.editor == editorGeneration', normalized_code(pending))
         host = source.split('val returnRefreshRequest = chatReturnRefresh', 1)[1].split(
             'BackHandler(enabled = retainedPage != "chat") {', 1)[0]
         self.assertIn('app.daiyu.android.ui.navigation.PageBackGestureHost(', host)

@@ -488,6 +488,7 @@ internal fun StreamingTailContainer(
     rowStartVisible: () -> Boolean = { false },
     relayTopEdge: (Float) -> Boolean = { false },
     switchMeasure: SidebarLandingWork.Counter? = null,
+    bodyModifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val questionArrival = remember(state, initialContent) {
@@ -547,7 +548,7 @@ internal fun StreamingTailContainer(
                 LocalStreamingTextClearance provides state.textClearance.takeIf { preserveTextClearance }) {
                 // Once the viewport is capped, new lines grow only this content: neither the viewport nor the
                 // row changes size, so no row-level positioning callback runs before draw. Report it here.
-                Column(if (!trackViewport || onContentPositioned == null) Modifier else Modifier.onGloballyPositioned {
+                Column(if (!trackViewport || onContentPositioned == null) bodyModifier else bodyModifier.onGloballyPositioned {
                     if (it.isAttached) onContentPositioned()
                 }, content = { content() })
             }
@@ -747,11 +748,12 @@ private class ArchiveMotionWindow {
 // Preserve only the missing extent, not the old pixels or an input target. Measure
 // naturally on every pass and retire the floor as soon as the row catches up.
 private class ArchiveRowFloor(val index: Int, private var height: Int) {
-    fun applyTo(modifier: Modifier): Modifier = modifier.layout { measurable, constraints ->
+    fun applyTo(modifier: Modifier, alignBottom: Boolean = false): Modifier = modifier.layout { measurable, constraints ->
         val child = measurable.measure(constraints)
         if (child.height >= height) height = 0
-        layout(child.width, maxOf(child.height, height.coerceAtMost(constraints.maxHeight))) {
-            child.placeRelative(0, 0)
+        val extent = maxOf(child.height, height.coerceAtMost(constraints.maxHeight))
+        layout(child.width, extent) {
+            child.placeRelative(0, if (alignBottom) extent - child.height else 0)
         }
     }
 }
@@ -1655,6 +1657,26 @@ private fun ChatMessageListContent(
             }
         }
     } else null
+
+    // A direct prepend can also remount the *live* tail without a preview. Its sections
+    // may be incomplete for one measure. Preserve the aligned body inside the viewport:
+    // padding only the lazy item would still clamp the inner scroll and move the ink.
+    val liveBodyModifier = if (historyAnchor != null && archiveMotion != null && followBottom &&
+        tailAssistant != null && tailAssistant.status == RunStatus.RUNNING && tailAssistant.listKey == currentTailKey) {
+        remember(archiveMotion, indexedPrefixSize, tailSnapshot, density, currentTailIndex) {
+            Snapshot.withoutReadObservation {
+                val layout = listState.layoutInfo
+                val last = layout.visibleItemsInfo.lastOrNull()
+                val shift = indexedPrefixSize - archiveMotion.shown
+                if (shift > 0 && canFollowBottom() && !handoffPointer.pressed && !listState.isScrollInProgress &&
+                    last != null && last.index == layout.totalItemsCount - 1 && last.index + shift == tailIndex &&
+                    last.key == tailAssistant.listKey && last.offset + last.size == layout.viewportEndOffset - layout.afterContentPadding &&
+                    nestedTail.bounded && nestedTail.paintHeight == last.size && projectionReady(tailAssistant)) {
+                    ArchiveRowFloor(tailIndex, last.size).applyTo(Modifier, alignBottom = true)
+                } else Modifier
+            }
+        }
+    } else Modifier
 
     // Expanding the recent window can split a single indexed item into several live rows.
     // Its first key may survive, but its old pixel offset is no longer a stable anchor. Use
@@ -3743,6 +3765,7 @@ private fun ChatMessageListContent(
                     }
                     StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
                         switchMeasure = if (isTailRow) landingWork?.tailMeasure else landingWork?.earlierMeasure,
+                        bodyModifier = if (isTailRow) liveBodyModifier else Modifier,
                         userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
                         follows = { turn.listKey == assistantOwnerKey && followBottom && (initialPositionPending || canFollowBottom()) },
                         clearance = { currentOcclusionPx + currentFollowClearancePx },

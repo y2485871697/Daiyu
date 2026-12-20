@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -731,6 +732,85 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         val heights = measured.toMap()
         assertTrue(heights.toString(), heights.getValue(1) < heights.getValue(0))
         assertEquals(heights.getValue(0), heights.getValue(2))
+    }
+
+    fun testSidebarDirectPrependKeepsRunningTailAndItsVisibleEndStill() {
+        val id = app.daiyu.android.domain.ConversationId("direct-running-tail")
+        val archive = archiveFor(id, 174)
+        val recent = listOf(ChatTurnUi.User("question", "检查当前进度"),
+            ChatTurnUi.Assistant("earlier", status = RunStatus.RUNNING),
+            ChatTurnUi.Assistant("live", status = RunStatus.RUNNING))
+        val frames = CopyOnWriteArrayList<String>()
+        val heights = CopyOnWriteArrayList<Pair<Int, Int>>()
+        var stage by mutableStateOf(0)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 380.dp).background(Color.White)) {
+                        ChatPageHost(id, onSidebarSwitchListDraw = { frames += it() }) { _, ready ->
+                            val phase = stage
+                            ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(1L,
+                                allowPendingProjection = true, bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                                indexedHistory = archive.takeIf { phase > 0 }, indexedPrefixSize = if (phase > 0) 174 else 0,
+                                turnExtras = { row ->
+                                    if (row.listKey == "live") {
+                                        // Recreate a temporarily missing leading section, not new output.
+                                        Box(Modifier.fillMaxWidth().height(when (phase) {
+                                            1 -> 8.dp
+                                            3 -> 320.dp
+                                            else -> 210.dp
+                                        }).onGloballyPositioned { heights += phase to it.size.height })
+                                        repeat(8) { line ->
+                                            Box(Modifier.fillMaxWidth().height(39.dp)) {
+                                                androidx.compose.foundation.text.BasicText("正在处理第 ${line + 1} 项任务")
+                                            }
+                                        }
+                                    } else Box(Modifier.fillMaxWidth().height(180.dp))
+                                }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) { frames.any { "total=3 " in it && "pendingRunning=0 " in it && "rows=a2:-" in it } }
+        ui.waitForIdle()
+        val baseline = frames.last()
+        val row = baseline.substringAfter("rows=a2:").substringBefore(' ')
+        val inner = baseline.substringAfter("tail=2:").substringBefore(' ')
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/sidebar-prepend")
+        check(directory.isDirectory || directory.mkdirs())
+        fun capture(phase: Int): Float {
+            val top = ui.onNodeWithText("正在处理第 8 项任务", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            java.io.File(directory, "phase-$phase.png").outputStream().use { output ->
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            }
+            return top
+        }
+        val end = capture(0)
+        assertTrue(baseline, end > 0f)
+        for (phase in 1..2) {
+            val before = frames.size
+            mainThread { stage = phase }
+            ui.waitUntil(5_000) { heights.any { it.first == phase } && frames.size > before }
+            ui.waitForIdle()
+            assertEquals("Last visible line moved at phase $phase", end, capture(phase), 1f)
+            frames.drop(before).filter { "total=177 " in it }.also { samples ->
+                assertTrue(samples.isNotEmpty())
+                samples.forEach { frame ->
+                    assertTrue("Live reply jumped: $frame; before=$baseline", "rows=a176:$row " in frame &&
+                        "tail=176:$inner " in frame && "tailOverflow=0 " in frame)
+                }
+            }
+        }
+        val sizes = heights.toMap()
+        assertTrue(sizes.toString(), sizes.getValue(1) < sizes.getValue(0))
+        assertEquals(sizes.getValue(0), sizes.getValue(2))
+        // Subsequent growth still uses normal live follow, not the old extent.
+        mainThread { stage = 3 }
+        ui.waitUntil(8_000) { frames.any { "tail=176:" in it && "tail=176:$inner " !in it && "tailOverflow=0 " in it } }
+        ui.waitForIdle()
+        assertEquals(end, capture(3), 1f)
     }
 
     fun testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw() {

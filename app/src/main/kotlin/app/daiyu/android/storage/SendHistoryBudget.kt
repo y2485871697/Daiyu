@@ -1,41 +1,17 @@
 package app.daiyu.android.storage
 
 import app.daiyu.android.domain.Message
-import app.daiyu.android.diagnostics.RuntimeDiagnostics
-import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import java.util.concurrent.CancellationException
 
-/** Per traversal. No time-based admission, estimated history cap or reservation
- * based on SQL size. A fixed sample is only supplied by the isolated pressure probe. */
+/** Retain compact rows and honour cancellation. Only the isolated pressure
+ * probe supplies a fixed sample; never infer send eligibility from ART usage. */
 internal class SendHistoryBudget(private val cancelled: () -> Boolean,
     private val budget: HistoryMemoryBudget? = null) {
     private val retained = RetainedHistory()
 
-    companion object {
-        // Same emergency reserve at read and commit. Recheck without forcing
-        // collection or replaying a partially prepared send.
-        internal fun guardLiveHeap() {
-            val runtime = Runtime.getRuntime()
-            val max = runtime.maxMemory()
-            val reserve = minOf(16L * 1024 * 1024, max / 16)
-            val remaining = max - (runtime.totalMemory() - runtime.freeMemory())
-            if (remaining >= reserve) return
-            val now = max - (runtime.totalMemory() - runtime.freeMemory())
-            if (Thread.currentThread().isInterrupted) throw CancellationException()
-            if (now < reserve) {
-                RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONTEXT_PRESSURE, Code.HISTORY_HEAP_RESERVE,
-                    size = now.coerceAtLeast(0), count = reserve)
-                throw SendHistoryPressureException()
-            }
-            RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONTEXT_PRESSURE, Code.HISTORY_HEAP_RECOVERED,
-                size = now, count = reserve)
-        }
-    }
-
     fun checkSpace() {
         if (Thread.currentThread().isInterrupted || cancelled()) throw CancellationException()
         if (budget != null && budget.remainingHeap < budget.emergencyReserve) throw SendHistoryPressureException()
-        guardLiveHeap()
     }
 
     fun retain(row: Message): Message {

@@ -785,14 +785,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         var verifiedBytes = 0L
         // Route by the bytes actually present, not the proposed message shape.
         // A trigger can replace a tiny row with a large one between the two passes.
-        SendHistoryRead.guard()
+        SendHistoryRead.checkInterrupted()
         return db.rawQuery("SELECT id,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages " +
             "WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
             for (row in expected) {
                 if (!cursor.moveToNext() || cursor.getString(0) != row.id.value || cursor.isNull(1)) return@use false
                 val bytes = cursor.getLong(1)
                 verifiedBytes += bytes - ChatHistoryPayload.ROW_OVERHEAD
-                if (bytes >= SendHistoryRead.LARGE || cursor.position % 16 == 0) SendHistoryRead.guard()
+                if (bytes >= SendHistoryRead.LARGE || cursor.position % 16 == 0) SendHistoryRead.checkInterrupted()
                 if (bytes >= SendHistoryRead.LARGE) {
                     val local = scratch ?: ContextMessageColumns.Proof().also { scratch = it }
                     if (!provenSendRow(db, id, row, strictBlocks, local, bytes)) return@use false

@@ -9,13 +9,14 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import org.json.JSONObject
 
-/** Reject a new send before a near-exhausted heap can enter another large read.
- * This is a last-resort admission check, not a substitute for bounded verification. */
+/** Used only with the isolated replay's explicitly injected budget. */
 internal class SendHistoryPressureException : IllegalStateException("send_history_memory_pressure")
 
 internal object SendHistoryRead {
     const val LARGE = 128 * 1024L
-    fun guard() = SendHistoryBudget.guardLiveHeap()
+    fun checkInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+    }
 
     // Nullable plain text is independent of the three JSON columns. Do not
     // bind a UTF-16 string as SQL TEXT: embedded NULs and suffixes matter.
@@ -41,8 +42,7 @@ internal object SendHistoryRead {
     fun matchesAlternate(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
         strict: Boolean, receipts: ScreenHistoryReceiptReuse): Boolean {
         check(db.inTransaction())
-        // Alternate encodings use the same live-heap check as canonical rows.
-        guard()
+        checkInterrupted()
         fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =
             SQLiteText.withReader(db, "messages", column, "id", row.id.value) { source ->
                 val reader = JsonReader(source).apply { strictness = Strictness.STRICT }

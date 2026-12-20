@@ -377,12 +377,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         }
         val history = if (replacementText == null) authorize(db, target) else {
             validateTargetBinding(db, target)
-            try {
-                app.daiyu.android.context.ContextHistoryRows(db, target.conversationId,
-                    sendBudget = SendHistoryBudget(cancelled)).all().also { validateTarget(target, it) }
-            } catch (failure: SendHistoryPressureException) {
-                throw IllegalArgumentException("当前可用内存不足以安全核对历史消息；原消息未变更", failure)
-            }
+            app.daiyu.android.context.ContextHistoryRows(db, target.conversationId,
+                sendBudget = SendHistoryBudget(cancelled)).all().also { validateTarget(target, it) }
         }
         val logical = MessageHistory.expand(history)
         val index = MessageHistoryCut.index(history, target)

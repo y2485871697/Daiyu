@@ -221,10 +221,16 @@ internal object MediaSearchResults {
             const label = ((heading && heading.textContent) || a.textContent || '').trim() ||
                 a.getAttribute('aria-label') || a.getAttribute('title') || '';
             if (!label.trim()) return;
-            const s = box.querySelector(':scope > a + div,.result__snippet,.b_caption p,.b_lineclamp2,.b_lineclamp3,p');
+            const s = box.querySelector(':scope > a + div,.sw-Card__summary,.result__snippet,.b_caption p,.b_lineclamp2,.b_lineclamp3,p');
             seen.add(href);
             out.push([href, label.slice(0,220), s ? s.textContent.slice(0,400) : '']);
         };
+        for (const box of document.querySelectorAll('.sw-Card.Algo')) {
+            const heading = box.querySelector('.sw-Card__titleMain,h2,h3,[role=heading]');
+            const a = heading && heading.closest('a[href]');
+            if (a && box.contains(a)) add(a, a, heading);
+            if (out.length >= 32) return out;
+        }
         for (const a of document.querySelectorAll('#web > ol > li > a[href]:first-child')) {
             add(a, a.parentElement, null);
         }

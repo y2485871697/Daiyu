@@ -7,7 +7,7 @@ import java.nio.charset.CharacterCodingException
  * Preserve prose, tables and POST request bodies, not arbitrary SDK or response code. */
 internal object MediaDocumentText {
     const val ACCEPT = "text/markdown, text/html;q=0.9"
-    private val fence = Regex("^ {0,3}(`{3,}|~{3,}).*$")
+    private val fence = Regex("^[ \\t]*(`{3,}|~{3,}).*$")
     private val post = Regex("""(?i)\bcurl\b.*\bPOST\b""")
     private val data = Regex("""^\s*(?:-d|--data(?:-raw|-binary)?|--json)\s+'(\{.*)$""")
     private val secret = Regex("""(?i)authorization|\bbearer\s|api[_-]?key|password|set-cookie|access[_-]?token""")

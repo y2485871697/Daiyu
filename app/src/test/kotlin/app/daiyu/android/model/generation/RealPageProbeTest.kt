@@ -24,6 +24,7 @@ class RealPageProbeTest {
         }
     }
     private fun cards(bytes:ByteArray):String {
+        println("response=${bytes.size} mobile=${String(bytes).contains("sw-Card Algo")} simple=${String(bytes).contains("id=\"web\"")}")
         val dir=Files.createTempDirectory("dy-cards").toFile()
         try {
             val page=File(dir,"cards.html");val out=File(dir,"out")

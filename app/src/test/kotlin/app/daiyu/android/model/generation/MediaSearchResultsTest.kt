@@ -172,6 +172,10 @@ class MediaSearchResultsTest {
                 <div class="b_algo"><a href="$url/role"><span role="heading">API</span></a></div>
                 <li class="b_algo"><h2><a href="$url/desktop">Desktop</a></h2></li>
                 <div class="result"><a class="result__a" href="$url/duck">Duck</a></div>
+                <div class="sw-Card Algo Algo-Default"><section><div><a href="$url/compact">
+                <div>host label</div><h3 class="sw-Card__titleMain"><b>Generation</b> API</h3>
+                <div><p class="sw-Card__summary">Request details</p></div></a></div></section></div>
+                <div class="sw-Card Algo" data-ad><a href="$url/paid"><h3>Paid</h3></a></div>
                 <div id="web"><ol><li><a href="$url/organic"><b>API</b> reference</a><div>Model fields</div></li>
                 <li data-ad><a href="$url/ad2">Sponsored</a></li></ol></div>
                 <div><a href="$url/nav2">navigation</a></div>
@@ -183,9 +187,11 @@ class MediaSearchResultsTest {
                 assertTrue(process.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, process.exitValue())
                 val rows = JSONArray(out.readText().substringAfter("<body>").substringBefore("</body>"))
-                assertEquals(6, rows.length())
-                assertEquals("Model fields", rows.getJSONArray(0).getString(2))
-                assertEquals(setOf("mobile", "card", "role", "desktop", "duck", "organic"),
+                assertEquals(7, rows.length())
+                assertEquals("Generation API", rows.getJSONArray(0).getString(1))
+                assertEquals("Request details", rows.getJSONArray(0).getString(2))
+                assertEquals("Model fields", rows.getJSONArray(1).getString(2))
+                assertEquals(setOf("mobile", "card", "role", "desktop", "duck", "organic", "compact"),
                     (0 until rows.length()).map { rows.getJSONArray(it).getString(0).substringAfterLast('/') }.toSet())
             } finally { if (process.isAlive) process.destroyForcibly() }
         } finally { dir.deleteRecursively() }

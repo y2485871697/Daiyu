@@ -1,0 +1,154 @@
+package app.daiyu.android.model
+
+import app.daiyu.android.ControllerVideoFile
+import app.daiyu.android.diagnostics.DiagnosticEvent
+import app.daiyu.android.domain.*
+import app.daiyu.android.media.video.MessageVideoOwner
+import app.daiyu.android.media.video.MessageVideoReference
+import app.daiyu.android.model.sessiongateway.SessionGatewayContext
+import app.daiyu.android.storage.*
+import app.daiyu.android.videoFileModelHistory
+import java.io.ByteArrayOutputStream
+import java.net.URL
+import java.security.MessageDigest
+import java.security.cert.Certificate
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** JVM transport fixture: the very same plan is projected, verified, uploaded and referenced. */
+class ResponsesVideoRevisionTest {
+    private val config = ModelSettings("https://fixture.invalid/v1", "undocumented-model", "fixture", false)
+    private val data = ByteArray(819183) { (it * 17).toByte() }
+    private val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun video(id: String) = MessageVideoReference(MessageVideoOwner("room", id), UUID.randomUUID().toString(),
+        "video/mp4", data.size.toLong(), digest, 842, 1080, 2344)
+    private val clip = video("question")
+    private val removed = video("question")
+    private val old = video("previous").copy(bytes = 19533309)
+    private val marker = SelectedMedia.mark("文件引用（未读取）：/storage/clip.mp3\n附件信息（按需读取）：录音.mp3（123 字节）；共享标识：${"b".repeat(64)}",
+        "audio/mpeg", 123L, digest)
+    private fun row(id: String, refs: List<MessageVideoReference>, text: String = "watch") = Message(
+        MessageId(id), ConversationId("room"), RunId("original"), Message.USER_ROLE,
+        listOf(MessageBlock.Text("body", text)) + refs.map(MessageVideoBlockCodec::fromAsset), RunStatus.COMPLETED)
+    private val previous = row("previous", listOf(old))
+    private fun revision(edit: Boolean, selected: List<MessageVideoReference> = listOf(clip)): MessageRevision {
+        val base = row("question", if (edit) listOf(removed, clip) else listOf(clip))
+        val targetId = if (edit) base.id else MessageId("reply")
+        val target = MessageActionTarget(base.conversationId, targetId, targetId, base.runId,
+            if (edit) Message.USER_ROLE else Message.ASSISTANT_ROLE, "snapshot", null)
+        val current = if (edit) row("question", selected, "edited\n$marker") else base
+        return MessageRevision(target, listOf(previous, base), listOf(previous), current, base,
+            current.inlineVideoInputs(), if (edit) null else listOf(previous, base))
+    }
+    private val events = mutableListOf<DiagnosticEvent>()
+    private var opens = 0
+    private var uploads = 0
+    private var uploadStatus = 200
+    private var corrupt = false
+    private val deleted = CountDownLatch(1)
+    private val requests = mutableListOf<JSONObject>()
+    private fun capture(user: Message, revision: MessageRevision?) = DirectMediaPlan.capture(config, user, {
+        assertEquals(clip, it); opens++
+        (if (corrupt) ByteArray(data.size) else data).inputStream()
+    }, { error("must not reopen text references") }, { events.add(it) }, revision)
+    private inner class Wire(url: URL) : HttpsURLConnection(url) {
+        private val bytes = ByteArrayOutputStream()
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+        override fun getCipherSuite() = "fixture"
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        override fun getServerCertificates(): Array<Certificate> = emptyArray()
+        override fun getOutputStream() = bytes
+        override fun getContentType() = "text/event-stream; charset=utf-8"
+        override fun getResponseCode(): Int {
+            assertFalse(instanceFollowRedirects)
+            assertEquals("fixture.invalid", url.host)
+            return when (url.path) {
+                "/v1/files" -> {
+                    assertEquals("POST", requestMethod); uploads++
+                    val raw = bytes.toByteArray()
+                    val prefix = String(raw, 0, 1024, Charsets.ISO_8859_1)
+                    val start = prefix.indexOf("video/mp4\r\n\r\n") + "video/mp4\r\n\r\n".length
+                    assertTrue(start > 100); assertArrayEquals(data, raw.copyOfRange(start, start + data.size))
+                    uploadStatus
+                }
+                "/v1/responses" -> { assertEquals("POST", requestMethod); requests.add(JSONObject(bytes.toString("UTF-8"))); 200 }
+                "/v1/files/file-synthetic" -> { assertEquals("DELETE", requestMethod); deleted.countDown(); 200 }
+                else -> error("unexpected route")
+            }
+        }
+        override fun getInputStream() = if (url.path.endsWith("/files"))
+            """{"id":"file-synthetic","purpose":"user_data","bytes":${data.size}}""".byteInputStream()
+        else ("""data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}]}}""" + "\n\n").byteInputStream()
+    }
+    private fun send(revision: MessageRevision?) {
+        val current = if (revision == null) row("question", listOf(clip)) else if (revision.regenerationRetained == null)
+            revision.user.copy(runId = RunId("resend")) else revision.user
+        val plan = checkNotNull(capture(current, revision))
+        assertTrue(plan.inlineMedia.isEmpty()); assertEquals(1, plan.responseVideos.size)
+        val history = videoFileModelHistory(listOf(previous, current), listOf(old, clip).map {
+            ControllerVideoFile(it.owner, it, "/workspace/${it.owner.messageId}", "/host/${it.owner.messageId}")
+        })
+        val model = ResponsesModel(config, { Wire(it) }, null, sessionContext = SessionGatewayContext(current.conversationId, directMedia = plan))
+        model.open(history).next(emptyList()) { }
+    }
+    private fun assertSent(revision: MessageRevision?) {
+        send(revision)
+        assertEquals(1, opens); assertEquals(1, uploads)
+        val input = requests.single().getJSONArray("input")
+        val first = input.getJSONObject(0).toString()
+        val current = input.getJSONObject(1).toString()
+        assertTrue(first.contains("视频没有直接上传")); assertFalse(first.contains("input_video_reference"))
+        assertFalse(current.contains("视频没有直接上传")); assertTrue(current.contains("input_video_reference"))
+        assertTrue(current.contains("file-synthetic")); assertFalse(current.contains("input_audio"))
+        assertTrue(requests.single().getJSONArray("tools").toString().contains("video_read"))
+        assertTrue(deleted.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("PLAN_READY", "HISTORY_BOUND", "PREFLIGHT", "VERIFYING", "UPLOAD_STARTED", "UPLOAD_SENT",
+            "FILES_RECEIPT", "UPLOADED", "REQUEST_READY", "REFERENCED"), events.map { it.name.removePrefix("RESPONSES_VIDEO_") })
+    }
+    @Test fun freshSend() = assertSent(null)
+    @Test fun regenerateOnlyThisQuestion() = assertSent(revision(false))
+    @Test fun editOnlyKeptVideoNotPastedAudio() {
+        assertNotNull(DirectMediaRoute.from(config).file(marker))
+        assertSent(revision(true))
+    }
+    @Test fun dropForgedRemovedAndReorderedSelections() {
+        for (refs in listOf(emptyList(), listOf(clip.copy(width = 101)), listOf(clip, removed), listOf(clip, clip), listOf(old))) {
+            val r = revision(true, refs)
+            assertNull(capture(r.user, r))
+        }
+        val r = revision(false)
+        assertNull(capture(previous, r))
+        assertNull(capture(r.user.copy(conversationId = ConversationId("other")), r))
+        assertEquals(0, opens)
+    }
+    @Test fun staleHistoryNeverOpensOriginal() {
+        val r = revision(true)
+        val plan = checkNotNull(capture(r.user, r))
+        assertNull(plan.forHistory(config, listOf(r.originalUser)))
+        assertNull(plan.forHistory(config, listOf(r.user, r.user)))
+        assertEquals(0, opens)
+    }
+    @Test fun corruptOriginalStaysLocal() {
+        corrupt = true; send(revision(false))
+        assertEquals(0, uploads); assertTrue(requests.single().toString().contains("视频没有直接上传"))
+        assertTrue(DiagnosticEvent.RESPONSES_MEDIA_LOCAL_FALLBACK in events)
+    }
+    @Test fun filesUnsupportedUsesManifestOnce() {
+        uploadStatus = 404; send(revision(true))
+        assertEquals(1, uploads); assertTrue(requests.single().toString().contains("视频没有直接上传"))
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_UNSUPPORTED in events)
+    }
+    @Test fun filesRateLimitDoesNotReplay() {
+        uploadStatus = 429
+        assertTrue(runCatching { send(revision(false)) }.isFailure)
+        assertEquals(1, uploads); assertTrue(requests.isEmpty())
+        assertTrue(DiagnosticEvent.RESPONSES_VIDEO_FILES_RATE_LIMIT in events)
+    }
+}

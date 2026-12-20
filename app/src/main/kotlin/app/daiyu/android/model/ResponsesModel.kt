@@ -255,6 +255,7 @@ class ResponsesModel internal constructor(
                 sessionContext?.directMedia?.let { plan ->
                     plan.forHistory(settings, snapshot).also {
                         if (it == null) plan.record(DiagnosticEvent.RESPONSES_MEDIA_HISTORY_MISMATCH)
+                        else if (plan.responseVideos.isNotEmpty()) plan.record(DiagnosticEvent.RESPONSES_VIDEO_HISTORY_BOUND)
                     }
                 }
             fallbackHistory = snapshot.takeIf { direct != null }
@@ -456,6 +457,7 @@ class ResponsesModel internal constructor(
             val inline = originals?.inlineMedia.orEmpty()
             val requestBytes = try {
                 val hostedVideo = originals?.responseVideos?.isNotEmpty() == true
+                if (firstMedia && hostedVideo) originals?.record(DiagnosticEvent.RESPONSES_VIDEO_PREFLIGHT)
                 // Check the complete merged request and inline streams before any auxiliary POST.
                 if (hostedVideo || (imagePlan != null && OfficialImageFiles.supported(settings) && backgroundResume == null)) {
                     ImageRequestPreflight.prepare(projectedRequest, settings, imagePlan, cancelled::get, videoPlan,
@@ -475,6 +477,8 @@ class ResponsesModel internal constructor(
                 }
                 throw failure
             }
+            if (firstMedia && originals != null && originals.responseVideos.isNotEmpty())
+                originals.record(DiagnosticEvent.RESPONSES_VIDEO_REQUEST_READY)
             VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, wireRequest)
             var deliveryFailure: Exception? = null
             var voiceSearch: VoiceSearchRequestTrace? = null

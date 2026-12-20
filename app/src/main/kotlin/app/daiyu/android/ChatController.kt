@@ -4969,7 +4969,6 @@ class ChatController internal constructor(private val application:Application,
             mediaSend != null -> DiagnosticEvent.RESPONSES_MEDIA_GENERATION
             voiceConversation -> DiagnosticEvent.RESPONSES_MEDIA_VOICE
             gui != null -> DiagnosticEvent.RESPONSES_MEDIA_GUI
-            responsesMedia && actionRevision != null -> DiagnosticEvent.RESPONSES_MEDIA_REVISION
             else -> null
         }
         val directMedia = if (mediaBlock != null || (responsesMedia && nativeVideo != null)) null else
@@ -4978,7 +4977,7 @@ class ChatController internal constructor(private val application:Application,
                 openFile = { ref ->
                     check(isRunUnfenced(assistant))
                     app.daiyu.android.attachments.OpenedFileStore(application).openSelected(ref, workspace.resolved.hostDirectory)
-                }, diagnostic = { event -> diagnostics?.recordAsync(event) })
+                }, diagnostic = { event -> diagnostics?.recordAsync(event) }, revision = actionRevision)
         if (responsesMedia && directMedia == null && nativeVideo == null && user.blocks.any {
                 it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
             }) {

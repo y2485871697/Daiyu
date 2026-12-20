@@ -191,6 +191,7 @@ jobs:
           ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle :app:testDebugUnitTest \
             --tests 'app.daiyu.android.model.ProviderDetailedFailureTest' \
             --tests 'app.daiyu.android.model.ModelStreamProgressTest' \
+            --tests 'app.daiyu.android.model.ResponsesVideoRevisionTest' \
             --tests 'app.daiyu.android.diagnostics.DiagnosticLogStoreTest'
       - name: 上传 JVM 单测报告
         if: always()
@@ -200,6 +201,7 @@ jobs:
           path: |
             app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.model.ProviderDetailedFailureTest.xml
             app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.model.ModelStreamProgressTest.xml
+            app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.model.ResponsesVideoRevisionTest.xml
             app/build/test-results/testDebugUnitTest/TEST-app.daiyu.android.diagnostics.DiagnosticLogStoreTest.xml
           if-no-files-found: warn
   delegation-matrix:

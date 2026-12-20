@@ -6,6 +6,7 @@ import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageId
 import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.model.images.FrozenMessageImagePlan
+import app.daiyu.android.storage.MessageRevision
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.videoAssets
 import java.io.InputStream
@@ -97,15 +98,41 @@ class DirectMediaPlan private constructor(
     }
 
     internal companion object {
+        /** Bound by prepareRegeneration to one logical user. An edit changes runId, not ownership. */
+        private fun MessageRevision.retainsVideosOf(current: Message): Boolean {
+            if (regenerationRetained == null) {
+                if (target.role != Message.USER_ROLE || target.messageId != current.id) return false
+            } else if (target.role != Message.ASSISTANT_ROLE) return false
+            val input = videos.singleOrNull() ?: return false
+            if (current.role != Message.USER_ROLE || originalUser.role != Message.USER_ROLE ||
+                current.conversationId != target.conversationId || current.conversationId != originalUser.conversationId ||
+                current.id != originalUser.id || current.id != user.id || current.conversationId != user.conversationId ||
+                input.owner.conversationId != current.conversationId.value || input.owner.messageId != current.id.value) return false
+            val refs = input.references
+            if (refs.isEmpty() || refs.size > DirectMediaRoute.MAX_ITEMS ||
+                refs.any { it.owner != input.owner } || refs.distinctBy { it.id }.size != refs.size ||
+                refs != current.blocks.videoAssets() || refs != user.blocks.videoAssets()) return false
+            val originals = originalUser.blocks.videoAssets()
+            return if (regenerationRetained != null) refs == originals else originals.filter { it in refs } == refs
+        }
+
         fun capture(settings: ModelSettings, user: Message, openVideo: (MessageVideoReference) -> InputStream,
                     openFile: (SelectedMedia) -> InputStream,
-                    diagnostic: (DiagnosticEvent) -> Unit = {}): DirectMediaPlan? {
+                    diagnostic: (DiagnosticEvent) -> Unit = {},
+                    revision: MessageRevision? = null): DirectMediaPlan? {
             val trace = settings.protocol == ProviderProtocol.RESPONSES && user.blocks.any {
                 it is MessageBlock.Video || (it is MessageBlock.Text && "；媒体原件：" in it.text)
             }
             if (settings.protocol !in setOf(ProviderProtocol.GEMINI, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES) ||
                 user.role != Message.USER_ROLE || user.protocolItems.isNotEmpty()) {
                 if (trace) diagnostic(DiagnosticEvent.RESPONSES_MEDIA_INVALID_USER)
+                return null
+            }
+            // Only a retained structured attachment can be re-submitted. Edited text (including
+            // a pasted selection marker) cannot authorize opening a previously selected file.
+            val videoRevision = revision.takeIf { settings.protocol == ProviderProtocol.RESPONSES }
+            if (videoRevision != null && !videoRevision.retainsVideosOf(user)) {
+                if (trace) diagnostic(DiagnosticEvent.RESPONSES_MEDIA_REVISION)
                 return null
             }
             val route = DirectMediaRoute.from(settings)
@@ -140,7 +167,7 @@ class DirectMediaPlan private constructor(
                 }
             }
             val files = linkedMapOf<String, Pair<SelectedMedia, StreamingMedia>>()
-            for (block in user.blocks) {
+            if (videoRevision == null) for (block in user.blocks) {
                 if (block !is MessageBlock.Text || "；媒体原件：" !in block.text) continue
                 var previous = ""
                 for (line in block.text.lineSequence()) {

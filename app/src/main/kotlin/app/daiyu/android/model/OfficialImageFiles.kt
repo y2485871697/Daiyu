@@ -46,10 +46,14 @@ internal class OfficialImageFiles(
         tools.put(JSONObject().put("type", "video_read").put("execution", "server"))
         for ((token, node) in slots) {
             active()
-            val id = synchronized(files) { files[token] } ?: withVerifiedVideo(sources.getValue(token), ::active) { frozen ->
-                upload(frozen, "video/mp4").also { newId ->
-                    synchronized(files) { files[token] = newId }
-                    plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
+            val id = synchronized(files) { files[token] } ?: run {
+                plan.record(DiagnosticEvent.RESPONSES_VIDEO_VERIFYING)
+                withVerifiedVideo(sources.getValue(token), ::active) { frozen ->
+                    plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_STARTED)
+                    upload(frozen, "video/mp4", plan::record).also { newId ->
+                        synchronized(files) { files[token] = newId }
+                        plan.record(DiagnosticEvent.RESPONSES_VIDEO_UPLOADED)
+                    }
                 }
             }
             active()
@@ -92,7 +96,7 @@ internal class OfficialImageFiles(
         return replaced
     }
 
-    private fun upload(source: StreamingMedia, mime: String): String {
+    private fun upload(source: StreamingMedia, mime: String, videoEvent: ((DiagnosticEvent) -> Unit)? = null): String {
         active()
         check(videoRegistry == (mime == "video/mp4"))
         val purpose = if (videoRegistry) "user_data" else "vision"
@@ -134,7 +138,16 @@ internal class OfficialImageFiles(
                 }
                 output.write(suffix)
             }
-            val status = connection.responseCode()
+            val status = connection.responseCode { videoEvent?.invoke(DiagnosticEvent.RESPONSES_VIDEO_UPLOAD_SENT) }
+            videoEvent?.invoke(when (status) {
+                in 200..299 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_RECEIPT
+                401, 403 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_DENIED
+                413 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_TOO_LARGE
+                400, 422 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_INVALID
+                429 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_RATE_LIMIT
+                in 500..599 -> DiagnosticEvent.RESPONSES_VIDEO_FILES_SERVER_ERROR
+                else -> DiagnosticEvent.RESPONSES_VIDEO_FILES_HTTP_ERROR
+            })
             if (videoRegistry && status in setOf(404, 405, 415)) throw VideoFilesUnsupported()
             require(status in 200..299) { "文件上传失败（HTTP $status）" }
             val response = connection.inputStream.use { input ->

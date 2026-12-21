@@ -65,6 +65,9 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
     private var disposals = 0
     private val rootEvents = mutableListOf<String>()
     private var rootMeasures = 0
+    private var rootPlaces = 0
+    private var rootDraws = 0
+    private var coverStack: Throwable? = null
     private var lastInset = -1
     private var measureInput by mutableStateOf(0)
     private var rootBacks = 0
@@ -112,11 +115,15 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     val inset = measureInput
                                     rootMeasures++
                                     rootEvents.add("measure(inset=$inset,committedActive=$rootActive)")
+                                    if (!rootActive && inset != 0 && coverStack == null) {
+                                        coverStack = Throwable("first covered measure")
+                                    }
                                     lastInset = inset
                                     val width = (constraints.maxWidth - inset).coerceAtLeast(0)
                                     val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
-                                    layout(child.width, child.height) { child.place(0, 0) }
-                                }.background(Color.Red).testTag("retained-root"))
+                                    layout(child.width, child.height) { rootPlaces++; child.place(0, 0) }
+                                }.drawWithContent { rootDraws++; drawContent() }
+                                    .background(Color.Red).testTag("retained-root"))
                             } },
                         ) {
                             if (rendered != "chat") {
@@ -227,11 +234,23 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         val original = ui.onNodeWithTag("retained-root").fetchSemanticsNode().id
         val owner = checkNotNull(rootOwner)
         val measured = ui.runOnIdle { rootMeasures }
+        val placed = ui.runOnIdle { rootPlaces }
+        val drawn = ui.runOnIdle { rootDraws }
         mainThread { route = "settings"; measureInput++ }
         ui.onNodeWithTag("detail-root").assertIsDisplayed()
-        mainThread { measureInput++ }
+        mainThread {
+            rootEvents.add("after-cover(m=$rootMeasures,p=${rootPlaces-placed},d=${rootDraws-drawn})")
+            measureInput++
+        }
         ui.runOnIdle {
-            assertEquals("cover + inset, then covered inset: $rootEvents", measured, rootMeasures)
+            rootEvents.add("after-inset(m=$rootMeasures,p=${rootPlaces-placed},d=${rootDraws-drawn})")
+            val failure = coverStack
+            if (failure != null) android.util.Log.w("RetainedMeasure", rootEvents.toString(), failure)
+            val chain = failure?.stackTrace?.filter { it.className.startsWith("androidx.compose.ui.node.") }
+                ?.take(24)?.joinToString(" > ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+            assertEquals("cover + inset, then covered inset: $rootEvents chain=$chain", measured, rootMeasures)
+            assertEquals(placed, rootPlaces)
+            assertEquals(drawn, rootDraws)
             assertEquals(Lifecycle.State.CREATED, owner.lifecycle.currentState)
             assertEquals(0, disposals)
         }

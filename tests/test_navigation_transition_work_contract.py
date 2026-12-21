@@ -33,20 +33,14 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_covered_root_retains_lifecycle_and_slots_but_bypasses_measurement(self):
         source = (APP / 'navigation/PageRetainedContent.kt').read_text()
         self.assertIn('import androidx.compose.ui.layout.Layout', source)
-        self.assertIn('content = { content(active) }', source)
+        self.assertIn('content = { Box(Modifier.fillMaxSize()) { content(active) } }', source)
         layout = source.split(') { children, constraints ->', 1)[1]
         covered, visible = layout.split('} else {', 1)
         self.assertIn('if (!visible)', covered)
         self.assertNotIn('.measure(', covered)
         self.assertNotIn('.place(', covered)
+        self.assertIn('children.single().measure(constraints)', visible)
         self.assertNotIn('.placeRelative(', covered)
-        self.assertIn('val loose = constraints.copy(minWidth = 0, minHeight = 0)', visible)
-        fixed, flexible = visible.split('if (constraints.hasFixedWidth && constraints.hasFixedHeight) {', 1)[1].split('} else if (children.size == 1)', 1)
-        before, placement = fixed.split('layout(constraints.maxWidth, constraints.maxHeight) {', 1)
-        self.assertNotIn('.measure(', before)
-        self.assertIn('children[index].measure(loose).placeRelative(0, 0)', placement)
-        self.assertIn('children.single().measure(loose)', flexible)
-        self.assertIn('children.map { it.measure(loose) }', visible)
         self.assertIn('remember(*inputs) { create() }', source)
         main = (APP.parent / 'MainActivity.kt').read_text()
         inputs = main.split('= rememberRetainedRootContent(', 1)[1].split(') {', 1)[0]

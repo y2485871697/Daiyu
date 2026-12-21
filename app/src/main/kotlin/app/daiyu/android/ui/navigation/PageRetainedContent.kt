@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -78,34 +79,13 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
         Layout(
             modifier = Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
                 .then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
-            // The visibility gate owns the page measurables directly.
-            content = { content(active) },
+            content = { Box(Modifier.fillMaxSize()) { content(active) } },
         ) { children, constraints ->
             if (!visible) {
                 layout(constraints.minWidth, constraints.minHeight) {}
             } else {
-                // Same loose minimums and logical top-start as a fillMaxSize Box.
-                val loose = constraints.copy(minWidth = 0, minHeight = 0)
-                // A full-screen page cannot affect the parent's size. Measure in
-                // placement instead of registering a size dependency that Compose
-                // may service before unplacing a newly covered page. No frame delay.
-                if (constraints.hasFixedWidth && constraints.hasFixedHeight) {
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        for (index in children.indices) {
-                            children[index].measure(loose).placeRelative(0, 0)
-                        }
-                    }
-                } else if (children.size == 1) {
-                    val page = children.single().measure(loose)
-                    layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
-                        page.placeRelative(0, 0)
-                    }
-                } else {
-                    val pages = children.map { it.measure(loose) }
-                    val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
-                    val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
-                    layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }
-                }
+                val placeable = children.single().measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
             }
         }
     }

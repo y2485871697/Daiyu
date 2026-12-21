@@ -3,6 +3,7 @@ package app.daiyu.android.context
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
+import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.CommitMessageDecodeReuse
@@ -254,49 +255,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             List(3) { c.getLong(it) }
         }
         if (lengths.any { it !in 32768L..4194304L }) return value
-        val saved = lengths.mapIndexed { i, length -> capture?.get(row.id, i, length.toInt()) }
-        val columns = if (saved.all { it != null }) {
-            cancelled()
-            saved.map { checkNotNull(it) }
-        } else if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
-            lengths.sum() <= 6L * 1024 * 1024) {
-            // Already decoded in this snapshot. Stream the independent evidence
-            // directly into the bounded buffers, avoiding CursorWindow chunks.
-            db.createRawStatement("SELECT CAST(blocks AS BLOB),CAST(protocol AS BLOB)," +
-                "CAST(history_segments AS BLOB) FROM messages WHERE id=? AND conversation_id=?").use { query ->
-                query.bindText(1, id); query.bindText(2, row.conversationId.value)
-                check(query.step())
-                // Three independently verified columns, one loan. The actual length,
-                // not slab capacity, is authoritative for both encodings.
-                val missing = lengths.indices.filter { saved[it] == null }
-                buffer(missing.maxOf { lengths[it] }.toInt(), allowLarger = true) { raw ->
-                    lengths.mapIndexed { i, length ->
-                        cancelled()
-                        val size = length.toInt()
-                        check(query.getColumnLength(i) == size)
-                        saved[i]?.let { return@mapIndexed it }
-                        check(query.readColumnBlob(i, raw, 0, size, 0) == size)
-                        codec.packPrefix(raw, size, 128 * 1024) ?: return value
-                    }
-                }
-            }
-        } else names.mapIndexed { i, name ->
-            cancelled()
-            val size = lengths[i].toInt()
-            saved[i]?.let { return@mapIndexed it }
-            buffer(size, allowLarger = true) { raw ->
-                SQLiteText.withUtf8Bytes(db, "messages", name, "id", id, ::cancelled, signal) { source ->
-                    var off = 0
-                    while (off < size) {
-                        val n = source.read(raw, off, size - off)
-                        check(n > 0); off += n
-                    }
-                    check(source.read() == -1)
-                    codec.packPrefix(raw, size, 128 * 1024)
-                }
-            } ?: return value
-        }
-        RuntimeDiagnostics.checkpointPressure?.historyWindow?.captured?.addAndGet(saved.sumOf { it?.size?.toLong() ?: 0L })
+        val columns = collectColumns(row, lengths, capture) ?: return value
         val cost = columns.sumOf { it.charge } + (value.protocolItems as SharedReceiptProtocol).charge + 16384
         if (pendingCost + cost <= 4 * 1024 * 1024 && pending.size < 48) {
             pending.add(Entry(value, receipts, columns, cost))
@@ -304,6 +263,70 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
         return value
     }
+
+    // One private result for this transaction. No partial list can enter pending.
+    // Keep iteration outside nested inline maps, buffer loans and non-local returns.
+    private fun collectColumns(row: Message, lengths: List<Long>, capture: Capture?): List<PackedSqlBytes>? {
+        val saved = arrayOfNulls<PackedSqlBytes>(names.size)
+        var captured = 0L
+        var largestMissing = 0
+        for (i in names.indices) {
+            val size = lengths[i].toInt()
+            val found = capture?.get(row.id, i, size)
+            if (found == null) largestMissing = maxOf(largestMissing, size) else captured += size
+            saved[i] = found
+        }
+        cancelled()
+        if (largestMissing > 0 && android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
+            lengths.sum() <= 6L * 1024 * 1024) {
+            if (!fillNative(row, lengths, saved, largestMissing)) return null
+        }
+        val columns = ArrayList<PackedSqlBytes>(names.size)
+        for (i in names.indices) {
+            cancelled()
+            val column = saved[i] ?: readColumn(row.id.value, names[i], lengths[i].toInt()) ?: return null
+            columns.add(column)
+        }
+        cancelled()
+        RuntimeDiagnostics.checkpointPressure?.historyWindow?.captured?.addAndGet(captured)
+        return columns
+    }
+
+    // All lengths were bounded before entry. Check the native result even for
+    // captured columns. Only missing bytes use the loan; never use its capacity.
+    @android.annotation.TargetApi(35)
+    private fun fillNative(row: Message, lengths: List<Long>, saved: Array<PackedSqlBytes?>, largest: Int): Boolean {
+        return db.createRawStatement("SELECT CAST(blocks AS BLOB),CAST(protocol AS BLOB)," +
+            "CAST(history_segments AS BLOB) FROM messages WHERE id=? AND conversation_id=?").use { query ->
+            query.bindText(1, row.id.value); query.bindText(2, row.conversationId.value)
+            check(query.step())
+            buffer(largest, allowLarger = true) { raw ->
+                for (i in names.indices) {
+                    cancelled()
+                    val size = lengths[i].toInt()
+                    check(query.getColumnLength(i) == size)
+                    if (saved[i] != null) continue
+                    check(query.readColumnBlob(i, raw, 0, size, 0) == size)
+                    saved[i] = codec.packPrefix(raw, size, 128 * 1024) ?: return@buffer false
+                }
+                true
+            }
+        }
+    }
+
+    private fun readColumn(id: String, name: String, size: Int): PackedSqlBytes? =
+        buffer(size, allowLarger = true) { raw ->
+            SQLiteText.withUtf8Bytes(db, "messages", name, "id", id, ::cancelled, signal) { source ->
+                var off = 0
+                while (off < size) {
+                    val n = source.read(raw, off, size - off)
+                    check(n > 0); off += n
+                }
+                check(source.read() == -1)
+                codec.packPrefix(raw, size, 128 * 1024)
+            }
+        }
+
     fun publish() {
         if (pending.isEmpty()) return
         check(!db.inTransaction())
@@ -441,6 +464,10 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
         private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
             val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
+            val raw = borrow(size, allowLarger, observation)
+            try { return work(raw) } finally { recycle(raw, observation) }
+        }
+        private fun borrow(size: Int, allowLarger: Boolean, observation: CheckpointPressure.HistoryWindow?): ByteArray {
             observation?.requested?.addAndGet(size.toLong())
             val raw = synchronized(lock) {
                 var i = scratch.indexOfLast { it.size == size }
@@ -455,15 +482,16 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                 if (i < 0) null else scratch.removeAt(i)
             } ?: ByteArray(size).also { observation?.allocated?.addAndGet(size.toLong()) }
             if (raw.size > size) observation?.larger?.addAndGet(size.toLong())
-            try { return work(raw) } finally {
-                raw.fill(0)
-                if (raw.size <= BUFFER_LIMIT) synchronized(lock) {
-                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) {
-                        val evicted = scratch.removeAt(0)
-                        observation?.evicted?.addAndGet(evicted.size.toLong())
-                    }
-                    if (scratch.size < 24) scratch.add(raw)
+            return raw
+        }
+        private fun recycle(raw: ByteArray, observation: CheckpointPressure.HistoryWindow?) {
+            raw.fill(0)
+            if (raw.size <= BUFFER_LIMIT) synchronized(lock) {
+                while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) {
+                    val evicted = scratch.removeAt(0)
+                    observation?.evicted?.addAndGet(evicted.size.toLong())
                 }
+                if (scratch.size < 24) scratch.add(raw)
             }
         }
     }

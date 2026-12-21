@@ -261,6 +261,75 @@ class CloudResearch {
             "frames=${t.sseFrames};terminal=${t.completionReceived};eof=${t.eofSeen};partial=${t.partialFrame};" +
             "local_disconnect=${t.localDisconnectRequested}"
 
+    // Compare two independently verified lookups without logging values, request text,
+    // endpoints or source pages. Order and group partitioning are not choices. Every
+    // component below has passed the bounded field/axis grammar (no | or newline).
+    private fun choiceDigest(caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget): String {
+        val root = JSONObject(caps.encode())
+        val rules = MediaCapabilityRules.read(root,t.video,t.hasImage)
+        val rows = mutableListOf("format|1|${t.video}|${t.hasImage}|${caps.fixedSizeOnly}","model|${t.model}")
+        for ((role,field) in shape.fields) rows.add("field|$role|${field.path}|${field.type}")
+        val p = rules.parameters
+        for (r in p.ratios) rows.add("ratio|$r|${shape.ratioCodes[r] ?: r}")
+        for (v in p.resolutions) rows.add("resolution|$v|${shape.tiers[v] ?: v}")
+        for (d in p.durations) rows.add("duration|$d")
+        root.optJSONObject("defaults")?.let { defaults ->
+            for (key in defaults.keys()) rows.add("default|$key|${defaults.get(key)}")
+        }
+        // Same bound as the proof; do not cross-multiply independent inventories.
+        var count = 0
+        for (group in rules.allowed) {
+            val axes = group.axes
+            for (ratio in axes.ratios.ifEmpty { listOf("") }) for (res in axes.resolutions) {
+                for (seconds in axes.durations.ifEmpty { listOf(0) }) {
+                    check(++count <= 24000)
+                    val size = group.size ?: res.takeIf { 'x' in it }
+                    rows.add("choice|$ratio|$res|$seconds|${size.orEmpty()}")
+                }
+            }
+        }
+        rows.sort()
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (row in rows) digest.update((row + "\n").toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun choiceFixtures(t: MediaTarget, ref: String) {
+        val mapping = PublisherShape(mapOf("ratio" to PublisherField("shape","string"),
+            "resolution" to PublisherField("quality","string"),"duration" to PublisherField("clip.time","integer")))
+        fun axes(res: List<String>, seconds: List<Int>) = JSONObject().put("ratios",JSONArray(listOf("7:5")))
+            .put("resolutions",JSONArray(res)).put("durations",JSONArray(seconds))
+        val levels = listOf("640p","960p")
+        val times = listOf(6,9)
+        fun proof(groups: JSONArray, binding: PublisherShape = mapping, reverse: Boolean = false): String {
+            val inventory = if (reverse) axes(levels.reversed(),times.reversed()) else axes(levels,times)
+            val root = JSONObject().put("source",ref).put("parameters",inventory).put("allow",groups)
+            return choiceDigest(MediaCapabilities.parse(root.toString(),t),binding,t)
+        }
+        val complete = JSONArray().put(axes(levels,times))
+        val split = JSONArray().put(axes(levels,listOf(9))).put(axes(levels,listOf(6)))
+        check(proof(complete) == proof(split,reverse=true))
+        check(proof(complete) != proof(complete,mapping.copy(tiers=mapOf("640p" to "l","960p" to "h"))))
+        check(proof(complete) != proof(complete,mapping.copy(fields=mapping.fields +
+            ("duration" to PublisherField("clip.time","string")))))
+        fun pairs(first: Int, second: Int) = JSONArray().put(axes(listOf("640p"),listOf(first)))
+            .put(axes(listOf("960p"),listOf(second)))
+        check(proof(pairs(6,9)) != proof(pairs(9,6)))
+        val still = t.copy(video=false,hasImage=false)
+        val shape = PublisherShape(mapOf("size" to PublisherField("output.frame","string")))
+        fun sizes(a: String, b: String, preferred: String? = null): String {
+            val root = JSONObject().put("source",ref).put("parameters",JSONObject().put("resolutions",JSONArray(listOf(a,b))))
+            if (preferred != null) root.put("defaults",JSONObject().put("resolution",preferred))
+            return choiceDigest(MediaCapabilities.parse(root.toString(),still),shape,still)
+        }
+        val square = "864x864"
+        val wide = "1152x768"
+        check(sizes(square,wide) == sizes(wide,square))
+        check(sizes(square,wide) != sizes(square,"768x1152"))
+        check(sizes(square,wide,square) != sizes(square,wide,wide))
+        record("choice_fixture=true")
+    }
+
     private fun receiptFixtures() {
         val trace = ProviderRequestTrace()
         trace.headersReceived(200)
@@ -294,6 +363,7 @@ class CloudResearch {
         check(resolutionStats(mixed,null).endsWith(";cited_visible=false;invalid_seen=0"))
         record("resolution_fixture=true")
         val ref = "https://docs.example.org/reference"
+        choiceFixtures(t,ref)
         val still = MediaTarget(model,"relay.example.org","chat",false,false,"test")
         val page = MediaPublicGuide.rendered(still,ref,"$model text to image API reference. Request parameters\n" +
             "view.frame string: enum 1280x896, 896x1280\nother string: default 960x960") { false }
@@ -555,7 +625,9 @@ class CloudResearch {
                     val seconds = p.durations.firstOrNull { caps.available(ratio,res,it) }
                     caps.choice(ratio,res,seconds)
                 }
-                check(verifyChoice(t,output,choice,requireNotNull(result.publisher),report=true))
+                val publisher = requireNotNull(result.publisher)
+                check(verifyChoice(t,output,choice,publisher,report=true))
+                record("choices_sha256=" + choiceDigest(caps,publisher,t))
                 record("assembled=true;generation_posts=0")
                 check(!native || (seeded && readBeforePublicSearch && !publicSearch))
                 done = true

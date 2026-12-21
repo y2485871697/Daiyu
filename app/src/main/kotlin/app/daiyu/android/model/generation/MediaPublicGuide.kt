@@ -389,7 +389,9 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         }
     }
 
-    private fun listedSizes(field: PublisherField): Set<String> {
+    private fun listedSizes(t: MediaTarget, field: PublisherField): Set<String> {
+        // A first-line summary must not override a conflicting or incomplete child list.
+        if (!t.video) MediaFieldLists.read(excerpt,field,t.model,pixel)?.let { return it }
         val label = Regex("""(?i)^(?:allowed(?: values| sizes)?|valid (?:values|sizes)|one of|enum|supported sizes|standard sizes|可选值|枚举|支持的尺寸|标准尺寸)\s*[:：=]?\s*""")
         val header = Regex("""(?i)^\s*[|:` ()*-]*(?:(?:optional|required)\s+)?(?:string\b|字符串)[|:` ()*-]*\s*""")
         val listed = mutableSetOf<String>()
@@ -441,7 +443,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         val paths = typedPath.findAll(excerpt).map { it.groupValues[1] }.distinct().take(16)
         for (path in paths) {
             val field = runCatching { PublisherField(path,"string") }.getOrNull() ?: continue
-            add(path,listedSizes(field))
+            add(path,listedSizes(t,field))
         }
         return hints
     }
@@ -450,7 +452,7 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
     // any displayed hints and without accepting a subset of the submitted values.
     internal fun checkFixedSizes(t: MediaTarget, field: PublisherField, values: List<String>) {
         val samples = exampleValues(field,t,strictModel=true).filterIsInstance<String>().toSet()
-        val listed = listedSizes(field)
+        val listed = listedSizes(t,field)
         if (values.isNotEmpty() && values.all { it in listed || it in samples }) return
         val gap = when {
             listed.isEmpty() && samples.isEmpty() -> MediaLookupFailure.SizeGap.NO_FIELD_VALUES

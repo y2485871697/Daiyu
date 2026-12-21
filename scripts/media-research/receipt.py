@@ -34,7 +34,7 @@ def verified(status, junit_ok, live, native):
             raise SystemExit('Missing or incomplete query result; batch stopped')
         return False
     # One result per stage. A positive line cannot erase a contradictory one.
-    required = ['public_search=', 'proof=', 'assembly_match=', 'assembled=']
+    required = ['public_search=', 'proof=', 'assembly_match=', 'choices_sha256=', 'assembled=']
     if native:
         required.extend(['events=', 'seeded=', 'search_tool='])
     if any(sum(s.startswith(key) for s in status) != 1 for key in required):
@@ -44,6 +44,8 @@ def verified(status, junit_ok, live, native):
 
     def once(pattern):
         return sum(bool(re.fullmatch(pattern, s)) for s in status) == 1
+    if not once(r'choices_sha256=[0-9a-f]{64}'):
+        raise SystemExit('Invalid choices digest; batch stopped')
     fixed = [s.partition('=')[2] for s in status if s.startswith('fixed_choices=')]
     if fixed:
         if not (len(fixed) == 1 and re.fullmatch('[1-9][0-9]{0,2}', fixed[0]) and
@@ -73,7 +75,8 @@ if __name__ == '__main__':
     direct = ['public_search=true']
     search = ['native_event=COMPLETED', 'public_search=false', 'search_tool=true;required=true;sources=true', 'seeded=true;count=2',
               'events=3;citations=2;fallback=null;read_seed=true;check=null']
-    assembly = ['assembly_match=true;assembly_fields=2', 'assembled=true;generation_posts=0', 'requests=3;complete=true']
+    fingerprint = 'choices_sha256=' + 'a' * 64
+    assembly = ['assembly_match=true;assembly_fields=2', fingerprint, 'assembled=true;generation_posts=0', 'requests=3;complete=true']
     miss = start + ['failure=LOOKUP_OPTIONS;type=MediaLookupFailure'] + end
     for native in (False, True):
         route = search if native else direct
@@ -83,8 +86,10 @@ if __name__ == '__main__':
                                   'fixed_choices=2', 'assembly_match=true;assembly_fields=1'] + assembly[1:]
         assert verified(pixels, True, True, native)
         assert not verified(miss, False, True, native)
-        for rows, junit in [(start,False), (miss + end,False), (end,False), (ok,False), (ok[:-3] + ok[-2:],True),
-                            (pixels[:-4] + pixels[-3:],True), (pixels[:-3] + assembly,True),
+        for rows, junit in [(start,False), (miss + end,False), (end,False), (ok,False), (ok[:-4] + ok[-3:],True),
+                            (pixels[:-5] + pixels[-4:],True), (pixels[:-4] + assembly,True),
+                            (ok[:-3] + ok[-2:],True), (ok[:-3] + ['choices_sha256=missing'] + ok[-2:],True),
+                            (ok[:-3] + [fingerprint] + ok[-3:],True),
                             (start + proof + assembly,True), (start + route + assembly,True),
                             (start + (direct if native else search) + proof + assembly,True),
                             (ok[:-1] + ['public_search=' + str(native).lower()] + ok[-1:],True),

@@ -481,10 +481,7 @@ class TextSendActivityTest private constructor(
                     else result is ChatController.TextSendResult.Accepted)
                 assertNotNull(pendingSend(activity))
                 assertTrue(delivery.heldCount > 0)
-                val publish = MainActivity::class.java.declaredMethods.single {
-                    it.name == "publishChat" && it.parameterCount == 2
-                }.apply { isAccessible = true }
-                publish.invoke(activity, false, null)
+                invokeHost(activity, "publishChat", false, null, false)
                 val getter = MainActivity::class.java.declaredMethods.single {
                     it.name == "getChatState" && it.parameterCount == 0
                 }.apply { isAccessible = true }

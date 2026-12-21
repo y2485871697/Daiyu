@@ -129,7 +129,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         activity = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/TextSendActivityTest.kt').read_text()
         for oracle in ('testCommittedReceiptKeepsPreparingControlUntilUiConsumesIt',
                        'testRejectedReceiptKeepsPreparingControlUntilUiConsumesIt',
-                       'TextSendDeliveryGate(fixture.controller)', 'publish.invoke(activity, false, null)',
+                       'TextSendDeliveryGate(fixture.controller)', 'invokeHost(activity, "publishChat", false, null, false)',
                        'assertEquals(submission.ticket.previewKey, projected.composer.preparingSendKey)',
                        'assertSame(submission.ticket, checkNotNull(fixture.controller.textSendState()).ticket)'):
             self.assertIn(oracle, activity)

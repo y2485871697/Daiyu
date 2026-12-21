@@ -193,7 +193,7 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
 
     def test_real_chat_drawer_visual_state_does_not_follow_lifecycle_activation(self):
         activity = (APP / 'MainActivity.kt').read_text()
-        root = activity.split('val rootChatContent: @Composable (Boolean) -> Unit = { routeActive ->', 1)[1]
+        root = activity.split('val rootChatContent: @Composable (Boolean) -> Unit = rememberRetainedRootContent(', 1)[1]
         call = root.split('ConversationSidePaneScaffold(', 1)[1].split('onOpen =', 1)[0]
         self.assertIn('visible = chatRouteSelected && sidebarVisible', call)
         self.assertIn('backHandlerEnabled = routeActive', call)

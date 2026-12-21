@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -46,6 +45,15 @@ private class RetainedPageLifecycle : LifecycleOwner {
     }
 }
 
+// Create a new tracked lambda only when one of its non-snapshot inputs changes.
+// Remembering an already-created composable lambda is too late: the caller can
+// update its block in place and invalidate the hidden consumer before we run.
+@Composable
+internal fun rememberRetainedRootContent(
+    vararg inputs: Any?,
+    create: () -> (@Composable (Boolean) -> Unit),
+): @Composable (Boolean) -> Unit = remember(*inputs) { create() }
+
 /** Keep the visited composition, but do not measure, place, or start it while covered. */
 @Composable
 internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: Boolean = active, content: @Composable (Boolean) -> Unit) {
@@ -70,13 +78,26 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
         Layout(
             modifier = Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
                 .then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
-            content = { Box(Modifier.fillMaxSize()) { content(active) } },
+            // A wrapping Box would keep a stale child measurement dependency until
+            // placement. The visibility gate must itself own the page measurables.
+            content = { content(active) },
         ) { children, constraints ->
             if (!visible) {
                 layout(constraints.minWidth, constraints.minHeight) {}
             } else {
-                val placeable = children.single().measure(constraints)
-                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                // Same loose minimums and logical top-start as a fillMaxSize Box.
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                if (children.size == 1) {
+                    val page = children.single().measure(loose)
+                    layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
+                        page.placeRelative(0, 0)
+                    }
+                } else {
+                    val pages = children.map { it.measure(loose) }
+                    val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
+                    val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
+                    layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }
+                }
             }
         }
     }

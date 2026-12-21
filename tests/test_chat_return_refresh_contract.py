@@ -35,7 +35,14 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
                       'retainedPage != "chat"', 'Lifecycle.State.RESUMED', 'request.conversation != selected?.id',
                       'request.editor != editorGeneration'):
             self.assertIn(guard, settled)
-        self.assertIn('if (request.full || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)', settled)
+        # While covered, a stream invalidates the visible snapshot without rebuilding it.
+        # It is a full-refresh reason only for this conversation and editor generation.
+        pending = self.main.split('private fun streamPending(): Boolean =', 1)[1].split('private fun streamChanged(', 1)[0]
+        self.assertEqual('deferredStream?.let { it.owner == selected?.id && it.editor == editorGeneration } == true',
+                         ' '.join(pending.split()))
+        self.assertIn('if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)', settled)
+        self.assertEqual(1, settled.count('refresh()'))
+        self.assertLess(settled.index('request.editor != editorGeneration'), settled.index('streamPending()'))
         self.assertLess(settled.index('chatReturnRefresh = null'), settled.index('if (request.full'))
         self.assertIn('private fun returnToChat() = returnToChat(refreshState = true)', self.main)
         self.assertIn('private val listener: () -> Unit = { refresh() }', self.main)
@@ -59,12 +66,22 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('idleRequestKey = returnRefreshRequest', self.main)
         self.assertIn('composer = projectedVoiceComposer().copy(', self.main)
         self.assertNotIn('it.enabled && routeActive', self.main)
-        for signature in ('private fun composerShortcutAvailable()', 'private fun currentChatControlAvailable()'):
-            self.assertNotIn('chatReturnRefresh', self.main.split(signature, 1)[1].split('\n', 1)[0])
+        for signature in ('private fun composerShortcutAvailable()', 'private fun currentChatControlAvailable()',
+                          'private fun composerPageAvailable(', 'private fun composerProjectionCurrent(',
+                          'private fun composerInputIdle('):
+            expression = self.main.split(signature, 1)[1].split('\n    private ', 1)[0]
+            self.assertNotIn('chatReturnRefresh', expression)
         self.assertIn('voiceForeground && messageActionVisit', self.main)
         self.assertIn('private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && controller.ready && selectionReady', self.main)
         self.assertNotIn('if (chatReturnRefresh != null) return@guard', self.main)
-        self.assertNotIn('chatReturnRefresh == null', self.main)
+        # The only null guard deduplicates a pending stream catch-up on a direct
+        # route change (e.g. an external intent). It must never gate a control.
+        route = body(self.main, 'private var retainedPage: String')
+        catch_up = ('if (value == "chat" && streamPending() && voiceForeground && chatReturnRefresh == null) '
+                    'chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, true)')
+        self.assertIn(catch_up, ' '.join(route.split()))
+        self.assertEqual(1, self.main.count('chatReturnRefresh == null'))
+        self.assertNotIn('null == chatReturnRefresh', self.main)
         self.assertIn('val allowed = composerAvailable && currentPage', self.main)
         admission = body(self.main, 'private fun withComposerAdmission(')
         self.assertIn('val currentPage = composerProjectionCurrent(composer)', admission)

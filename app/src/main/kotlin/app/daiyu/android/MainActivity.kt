@@ -69,6 +69,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.daiyu.android.ui.navigation.RootExitConfirmation
+import app.daiyu.android.ui.navigation.rememberRetainedRootContent
 import androidx.lifecycle.lifecycleScope
 import app.daiyu.android.tasksurface.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -2903,7 +2904,12 @@ class MainActivity : ComponentActivity() {
                 val conversationDrawerControlsState = rememberConversationDrawerControlsState()
                 val rootBodyRoute = if (retainedPage == "assistant-edit") assistantEditReturnPage else retainedPage
                 val chatBodyVisible = chatBodyVisibleOn(rootBodyRoute)
-                val rootChatContent: @Composable (Boolean) -> Unit = { routeActive ->
+                // Route names are not chat inputs. Keep the live state delegates, but
+                // replace captured values when the owner, editor or presentation changes.
+                val rootChatContent: @Composable (Boolean) -> Unit = rememberRetainedRootContent(
+                    conversationDrawerControlsState, conversationDrawerListState, settingsPageState, settingsHomeKey,
+                    renderedAssistantConversation, renderedAssistantGeneration, balanceState, chatPageState, chatBodyVisible,
+                ) { { routeActive ->
                     val rootWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROOT)
                     ConversationSidePaneScaffold(
                         controlsState = conversationDrawerControlsState,
@@ -3241,7 +3247,7 @@ class MainActivity : ComponentActivity() {
                             )
                     }
                     rootWork?.finish(if (routeActive) 0 else 1)
-                }
+                } }
                 val returnRefreshRequest = chatReturnRefresh
                 app.daiyu.android.ui.navigation.PageBackGestureHost(
                     routeKey = if (retainedPage == "chat" && sidebarVisible) "chat-sidebar" else retainedPage,

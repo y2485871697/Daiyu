@@ -92,7 +92,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                             dispatchBack = { activity.onBackPressedDispatcher.onBackPressed() },
                             backTargetKey = if (rendered == "chat") null else "chat",
                             retainedRootKey = "chat", retainedRootScopeKey = scopeKey,
-                            retainedRootContent = { active ->
+                            retainedRootContent = rememberRetainedRootContent(revision) { { active ->
                                 val owner = LocalLifecycleOwner.current
                                 DisposableEffect(Unit) {
                                     mounts++
@@ -117,7 +117,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                                     layout(child.width, child.height) { child.place(0, 0) }
                                 }.background(Color.Red).testTag("retained-root"))
-                            },
+                            } },
                         ) {
                             if (rendered != "chat") {
                                 PageBackHandler { detailBacks++; route = "chat" }
@@ -210,7 +210,10 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         ui.runOnIdle { assertEquals(1, observedRevision); route = "settings" }
         ui.onNodeWithTag("detail-root").assertIsDisplayed()
         ui.runOnIdle { parentRevision = 2 }
-        ui.runOnIdle { route = "chat" }
+        ui.runOnIdle {
+            assertEquals("real parent input must still reach a covered root", 2, observedRevision)
+            route = "chat"
+        }
         ui.onNodeWithTag("retained-root").assertIsDisplayed()
         ui.runOnIdle {
             assertEquals(2, observedRevision)
@@ -565,8 +568,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             assertNotNull("the first drawer drag works while return work is pending", invokeHost(activity, "getChatReturnRefresh"))
             instrumentation.runOnMainSync {
                 val state = invokeHost(activity, "getChatState") as ChatScreenState
-                app.daiyu.android.MainActivity::class.java.declaredMethods.single { it.name == "publishChat" && it.parameterCount == 2 }
-                    .apply { isAccessible = true }.invoke(activity, false, state.scrollRequest)
+                invokeHost(activity, "publishChat", false, state.scrollRequest, false)
             }
             ui.mainClock.advanceTimeByFrame()
             ui.onNodeWithTag("chat-model").assertIsEnabled()

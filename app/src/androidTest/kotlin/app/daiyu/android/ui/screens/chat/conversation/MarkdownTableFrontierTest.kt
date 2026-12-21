@@ -6,6 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,6 +36,114 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 class MarkdownTableFrontierTest : WiredActivityTestCase() {
     override val requiresWindowDraw = true
     private val source = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|"
+
+    fun testEntirelyDeferredTableAloneHoldsPublicationUntilDisposed() {
+        val table = MarkdownParser.parse(source).single() as MarkdownBlock.Table
+        val offsets = markdownTableCellOffsets(table)
+        val end = markdownBlockLength(table)
+        val limit = mutableIntStateOf(end)
+        val selection = mutableStateOf(false)
+        val mounted = mutableStateOf(true)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        val columns = List(2) { MarkdownTableColumn(Modifier, 90, TextStyle.Default, TextStyle.Default) }
+        val widths = List(2) { 110.dp }
+        mainThread { activity.setContent {
+            if (mounted.value) Layout(content = {
+                CompositionLocalProvider(LocalMarkdownPaintPublication provides publication) {
+                    WindowedTableRows(table, widths, columns, viewport, selection, limit, offsets, end,
+                        guard, null, false, false) { i -> BasicText("deferred-$i") }
+                }
+            }, modifier = Modifier.size(300.dp, 196.dp).clipToBounds().onPlaced {
+                list = it
+                guard.update(it, it, 0, 0, it.size.height, protect = true, clampToViewport = true)
+            }) { items, constraints ->
+                val child = items.single().measure(Constraints())
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    child.placeRelative(0, constraints.maxHeight + 180.dp.roundToPx())
+                }
+            }
+        } }
+        ui.waitForIdle()
+        for (i in 0..3) ui.onNodeWithText("deferred-$i", useUnmergedTree = true).assertDoesNotExist()
+        mainThread {
+            // There are no other native leaves, reservations or source installations.
+            assertFalse(publication.ready)
+            mounted.value = false
+        }
+        ui.waitForIdle()
+        mainThread { assertTrue(publication.ready) }
+    }
+
+    fun testGuardedSpentRowsRetainPendingUntilNativeReturnAndDraw() {
+        val text = buildString {
+            append("|阶段|状态|\n|---|---|\n")
+            for (i in 1..16) append("|记录$i|完成$i|\n")
+            append("\n以上为本次进度。")
+        }
+        val blocks = MarkdownParser.parse(text)
+        val end = markdownBlocksDisplayText(blocks).length
+        val ink = MarkdownInk(0).apply { restorePrefix(end) }
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        val showEnd = mutableStateOf(false)
+        val mounted = mutableStateOf(true)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                if (mounted.value) Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                            LocalMarkdownPaintPublication provides publication) {
+                            Box { ParsedMessageMarkdown(text, blocks) }
+                        }
+                    }, modifier = Modifier.size(300.dp, 196.dp).testTag("guarded-table").clipToBounds()
+                        .background(MiuixTheme.colorScheme.background).onPlaced {
+                            list = it
+                            guard.update(it, it, 0, 0, it.size.height, protect = true, clampToViewport = true)
+                        }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        val height = constraints.maxHeight
+                        layout(constraints.maxWidth, height) {
+                            child.placeRelative(0, if (showEnd.value) height - child.height else 0)
+                        }
+                    }
+                }
+            }
+        } }
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/table-guard")
+        check(dir.isDirectory || dir.mkdirs())
+        fun frame(name: String) {
+            ui.waitForIdle()
+            val image = captureScreenNode(ui.onNodeWithTag("guarded-table"))
+            File(dir, "$name.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        frame("top")
+        ui.onNodeWithText("记录1", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("记录16", useUnmergedTree = true).assertDoesNotExist()
+        mainThread {
+            assertFalse(publication.ready)
+            assertTrue(ink.diagnosticDrawCursor < end.toDouble())
+            showEnd.value = true
+        }
+        frame("end")
+        ui.onNodeWithText("记录16", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("以上为本次进度。", useUnmergedTree = true).assertIsDisplayed()
+        ui.waitUntil(5_000) { publication.ready && ink.diagnosticDrawCursor == end.toDouble() }
+        mainThread { showEnd.value = false }
+        frame("return")
+        ui.onNodeWithText("记录1", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("记录16", useUnmergedTree = true).assertDoesNotExist()
+        mainThread { assertFalse(publication.ready); mounted.value = false }
+        ui.waitForIdle()
+        mainThread { assertTrue(publication.ready) }
+    }
 
     fun testKeptWindowRemeasuresOnlyCurrentNativePrefix() {
         val table = MarkdownParser.parse(source).single() as MarkdownBlock.Table

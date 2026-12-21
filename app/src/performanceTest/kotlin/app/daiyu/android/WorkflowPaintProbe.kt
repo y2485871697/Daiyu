@@ -96,6 +96,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var filtered = 0
         var allowed = 0
         var drawn = 0
+        var headers = 0
+        var clippedHeaders = 0
+        var preparingToRunning = 0
+        var preparingToResult = 0
         var missingTarget = 0
         var nonTerminal = 0
         var awaitingDispatch = 0
@@ -103,6 +107,42 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var card = 0
         fun bit(round: Int, index: Int): Int =
             if (round - first in 0..5) 1 shl ((round - first) * 5 + index) else 0
+    }
+    // Cumulative across the synthetic replay including page transitions and flings.
+    // A background owner need not belong to the foreground lane. Never attribute
+    // these to a visit or use them in the visibility scorecard.
+    private var resumes = 0L
+    private var hits = 0L
+    private var skipped = 0L
+    private var bodySections = 0L
+    private var firstHits = 0L
+    private var viewportHits = 0L
+    private var bodyParts = 0L
+    private var keptParts = 0L
+    private var keptChars = 0L
+    private var restoredParts = 0L
+    private var restoredCharsTotal = 0L
+    override fun backgroundResume(skipped: Int, bodies: Int, firstInput: Boolean, viewport: Boolean) {
+        resumes++
+        this.skipped += skipped
+        if (bodies > 0) {
+            hits++
+            bodySections += bodies
+            if (firstInput) firstHits++
+            if (viewport) viewportHits++
+        }
+    }
+    override fun backgroundBody(retainedChars: Int, restoredChars: Int) {
+        bodyParts++
+        if (retainedChars > 0) { keptParts++; keptChars += retainedChars }
+        if (restoredChars > 0) { restoredParts++; restoredCharsTotal += restoredChars }
+    }
+    private fun reportReuse() {
+        android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_reuse_total",
+            "bg_resumes" to resumes, "bg_hits" to hits, "bg_sections" to skipped,
+            "bg_body_sections" to bodySections, "bg_first_hits" to firstHits, "bg_viewport_hits" to viewportHits,
+            "bg_parts" to bodyParts, "bg_kept_parts" to keptParts, "bg_kept_chars" to keptChars,
+            "bg_restored_parts" to restoredParts, "bg_restored_chars" to restoredCharsTotal)).toString())
     }
     private var prep = Preparing(0)
     private var publicationTap: ObserverHandle? = null
@@ -383,6 +423,16 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             }
         }
     }
+    override fun preparingHeader(id: Long, clipped: Boolean) {
+        if (foreground?.invoke() != true) return
+        val pass = checkNotNull(sessions[lane].stream).completed.get()
+        for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
+            if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
+            val bit = prep.bit(round, index)
+            if (clipped) prep.clippedHeaders = prep.clippedHeaders or bit else prep.headers = prep.headers or bit
+            return
+        }
+    }
     override fun step(id: Long, activity: Int, screenshot: Boolean) {
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
@@ -393,9 +443,14 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             detailDraws++
             if (index == 2) terminalDraws++
             states = states or (1 shl activity)
-            if (activity == ToolActivityUi.RUNNING.ordinal) running += id
+            val bit = prep.bit(round, index)
+            if (activity == ToolActivityUi.RUNNING.ordinal) {
+                running += id
+                prep.preparingToRunning = prep.preparingToRunning or (prep.drawn and bit)
+            }
             if (activity == ToolActivityUi.SUCCESS.ordinal || activity == ToolActivityUi.FAILED.ordinal) {
                 if (id in running) changed += id
+                prep.preparingToResult = prep.preparingToResult or (prep.preparingToRunning and bit)
                 if (activity == (if (index == 4) ToolActivityUi.FAILED else ToolActivityUi.SUCCESS).ordinal)
                     received = received or (1 shl index)
                 if (index == 3 && screenshot) image = true
@@ -474,7 +529,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "closing_motion" to prep.closingMotion, "closing_done" to prep.closingDone,
             "observed_shrink" to cards.values.count { it.shrinking },
             "admitted_running" to prep.admittedRunning, "running_no_target" to prep.runningNoTarget,
-            "ready_undispatched" to prep.readyUndispatched)).toString())
+            "ready_undispatched" to prep.readyUndispatched, "preparing_headers" to prep.headers,
+            "preparing_clipped" to prep.clippedHeaders, "preparing_running" to prep.preparingToRunning,
+            "preparing_running_result" to prep.preparingToResult)).toString())
+        reportReuse()
     }
     override fun close() {
         publicationTap?.dispose(); publicationTap = null
@@ -482,6 +540,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = null
         ChatGeometryTrace.replayWorkflow = null
         observer.close()
+        reportReuse()
     }
     fun verify(plan: MixedVisitPlan?) {
         val targets = plan?.order?.toSet() ?: conversations.indices.toSet()

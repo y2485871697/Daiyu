@@ -2898,28 +2898,43 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     private var changedDispatchPending = false
+    private var dispatchTicket: Any? = null
+    private var batchDispatchPending = false
     private fun notifyChanged() = enqueueChange(null)
-    private fun enqueueChange(stream: ConversationId?) {
+    private fun enqueueChange(stream: ConversationId?, batchEdge: Boolean = false) {
         synchronized(this) {
             if (closed) return
             // Merge ALL owners even if the handler is already queued. Never narrow a
             // mixed batch: controls, timeline, terminal and data changes win.
             if (stream == null) globalChange = true
             else if (!globalChange) changedStreams[stream] = ++streamVersion
+            // A batch edge may be shorter than the chunk coalescing window. Bring the
+            // existing dispatch forward without waiting for UI or replaying stale state.
+            // The delayed callback must not be able to drain a subsequent generation.
+            val ticket = dispatchTicket ?: Any().also { dispatchTicket = it }
+            if (batchEdge && !batchDispatchPending) {
+                batchDispatchPending = true
+                changedDispatchPending = true
+                handler.post { drainChanges(ticket) }
+            }
             if (changedDispatchPending) return
             changedDispatchPending = true
             // Batch model chunks, not reveal frames; Handler also delivers while the display is off.
-            handler.postDelayed({
-                val updates = synchronized(this) {
-                    changedDispatchPending = false
-                    val batch = if (globalChange) null else changedStreams
-                    if (changedStreams.isNotEmpty()) changedStreams = linkedMapOf()
-                    globalChange = false
-                    batch
-                }
-                dispatchChanged(updates)
-            }, 16L)
+            handler.postDelayed({ drainChanges(ticket) }, 16L)
         }
+    }
+    private fun drainChanges(ticket: Any) {
+        val updates = synchronized(this) {
+            if (dispatchTicket !== ticket) return
+            dispatchTicket = null
+            batchDispatchPending = false
+            changedDispatchPending = false
+            val batch = if (globalChange) null else changedStreams
+            if (changedStreams.isNotEmpty()) changedStreams = linkedMapOf()
+            globalChange = false
+            batch
+        }
+        dispatchChanged(updates)
     }
 
     /** Real accepted runner events only; no persistence, snapshot replay or model interception.
@@ -5564,7 +5579,7 @@ class ChatController internal constructor(private val application:Application,
                     onToolBatchActivity = { owner -> synchronized(this) {
                         val original = reconnectResources
                         if (original != null && installed(original) && !original.fenced && !closed &&
-                            owner.owns(original.initial)) enqueueChange(owner.conversationId)
+                            owner.owns(original.initial)) enqueueChange(owner.conversationId, batchEdge = true)
                     } },
                     onToolPresentationChanged = { owner -> synchronized(this) {
                         val original = reconnectResources

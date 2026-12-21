@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -211,10 +212,15 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
     }
 }
 
+// All omitted cells below the clearance fence would own a pending publication.
+// Keep a single blocker for that suffix, distinct from every real native leaf.
+// The next placement registers returning leaves before retiring the blocker.
+private class DeferredTableRows(private val publication: MarkdownPaintPublication) {
+    fun pending(value: Boolean) = publication.setPending(this, value)
+}
+
 /** Place the real native rows immediately, including on placement-only scrolling.
- * No effect, previous-frame offset, guessed spacer or synthetic paint receipt.
- * A row below a live typing cursor's viewport can still hold publication: only
- * wholly earlier rows can be omitted in that case. */
+ * No previous-frame offset, guessed spacer or synthetic paint receipt. */
 @Composable
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
@@ -229,6 +235,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         count <= 128) LocalScrollTextOrigin.current?.landing else null
     if (boundaries.short != null) shortTrace?.short(ShortEvent.STATIC_SLOT)
+    val publication = if (count in 4..128 && !pinEndpoint && guard != null)
+        LocalMarkdownPaintPublication.current else null
+    val deferred = if (publication != null) remember(publication, guard) { DeferredTableRows(publication) } else null
+    if (deferred != null) DisposableEffect(deferred) { onDispose { deferred.pending(false) } }
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
@@ -268,6 +278,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 playback?.paused == true -> ShortEvent.PAUSED
                 else -> ShortEvent.STOPPED
             })
+            val lookaheadPass = isLookingAhead
             val all = if (admitted < end) prefix(admitted) else if (batch == null) List(count) { native(it) } else {
                 val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
                 check(rows.size == count)
@@ -277,6 +288,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 incoming.constrainHeight(all.sumOf { it.height })) {
                 var y = 0
                 all.forEach { it.placeRelative(0, y); y += it.height }
+                if (!lookaheadPass) deferred?.pending(false)
             }
         } else {
             val edges = boundaries.edges.value
@@ -287,6 +299,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (current < end) {
                     var y = 0
                     prefix(current).forEach { it.placeRelative(0, y); y += it.height }
+                    deferred?.pending(false)
                     return@layout
                 }
                 val here = coordinates
@@ -300,6 +313,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // cutoffs. A partial table still takes the exact per-row path.
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last()))) {
+                    deferred?.pending(false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
                 }
@@ -330,6 +344,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     }
                     return@layout
                 }
+                var heldBelow = false
                 var mounted = 0
                 var changed = false
                 for (i in 0 until count) {
@@ -339,6 +354,16 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     // native call still owns acknowledgement, never this layout.
                     if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&
                         (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
+                    // The row and all subsequent rows are outside the physical list
+                    // plus its return buffer. A lost guard, selection, retraction,
+                    // pause or unknown geometry always takes the native path.
+                    if (deferred != null && guard != null && attached && y.isFinite() &&
+                        y >= height.toFloat() + margin && guard.protectsBelow(checkNotNull(list), checkNotNull(here), edges[i])) {
+                        deferred.pending(true)
+                        heldBelow = true
+                        shortTrace?.short(ShortEvent.DEFERRED, count - i)
+                        break
+                    }
                     val row = native(i)
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
@@ -357,6 +382,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (row.height != h || row.width != width) changed = true
                     row.placeRelative(0, edges[i])
                 }
+                if (!heldBelow) deferred?.pending(false)
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
                 ScrollTextTiming.replay?.tablePlacement(count, mounted, changed, guard != null)

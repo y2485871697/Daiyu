@@ -72,6 +72,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         var previousFrame = 0L
         val identity = MarkdownParserIdentity(parser)
         val prefix = visualScope.backgroundPrefix(playback.control, identity, epoch)
+        var firstResume = true
         try {
             snapshotFlow {
                 recheck.intValue
@@ -385,7 +386,21 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 // cannot spend later text's cursor while the window is detached.
                 // Only skip whole boundaries that this scope actually completed in
                 // order. A rewrite invalidates the suffix, including an equal later row.
-                for (index in prefix.resume(rowKey, sections)..sections.lastIndex) {
+                val first = prefix.resume(rowKey, sections)
+                if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
+                    ChatGeometryTrace.replayWorkflow?.let { replay ->
+                        // Count the actual skipped range, never the unvalidated boundary count.
+                        var bodies = 0
+                        for (i in 0 until first) {
+                            val section = sections[i]
+                            if (section.body.any { it is MessageContentUi.Text && it.text.isNotEmpty() } ||
+                                section.leading.any { it is MessageContentUi.Text && it.text.isNotEmpty() }) bodies++
+                        }
+                        replay.backgroundResume(first, bodies, firstResume, detachedAtAcquire)
+                    }
+                    firstResume = false
+                }
+                for (index in first..sections.lastIndex) {
                     if (!advanceSection(index, sections[index])) break
                 }
             }
@@ -413,9 +428,19 @@ internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSour
             it == source || it.id == source.id && it.text == source.text &&
                 markdownTypingAppends(listOf(it), listOf(source))
         }) text.length else 0
-    val ink = previous?.resumeDetached(source) ?: MarkdownInk(maxOf(baseline, restored), source).also {
+    val retained = previous?.resumeDetached(source)
+    val ink = retained ?: MarkdownInk(maxOf(baseline, restored), source).also {
         if (previous != null) HapticTrace.mark(HC.BODY_SOURCE_CHANGED)
         lane.inks[source.id] = it
+    }
+    if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && kind == DetachedLane.BODY) {
+        ChatGeometryTrace.replayWorkflow?.let { replay ->
+            // Units are projected UTF-16 offsets per acquisition, not unique characters.
+            // Do not credit a lane baseline, a rejected cursor or the same prefix twice.
+            val kept = retained?.position?.toInt()?.coerceIn(0, text.length) ?: 0
+            val start = if (retained == null) baseline else kept
+            replay.backgroundBody(kept, (restored.coerceAtMost(text.length) - start).coerceAtLeast(0))
+        }
     }
     if (restored > 0) ink.restorePrefix(restored)
     ink.targetLength(text.length)

@@ -1072,7 +1072,16 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val historyEndpoint = boundary && (LocalTableHistory.current || LocalArchiveTurnCount.current > 0)
         val pinned = historyEndpoint && playback == null && guard == null &&
             checkNotNull(currentInk).let { it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining }
-        val windowed = fullyShown && (compact || pinned || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        // Decide once on mount / full admission, not on every ink tick. A table
+        // newly traversed on screen keeps its existing native selection tree.
+        val spentPrefix = fullyShown && guard != null && table.rows.size in 3..127 &&
+            paintOffset.toLong() + end >= checkNotNull(currentInk).baselineEnd &&
+            remember(currentInk, paintOffset, end) {
+                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                    checkNotNull(currentInk).pastTable(paintOffset, end)
+                }
+            }
+        val windowed = fullyShown && (compact || pinned || spentPrefix || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
         // Earlier cells may also window during a live reply. Only borrow geometry for
         // a static baseline using the same fully admitted native plain-cell path.
         val stableShort = windowed && table.rows.size in 3..127 && (compact || pinned) &&
@@ -1093,6 +1102,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             if (guard != null) shortTrace.short(ShortEvent.GUARDED)
             if (canWindow) shortTrace.short(ShortEvent.CAN)
             if (fullyShown) shortTrace.short(ShortEvent.FULL)
+            if (spentPrefix) shortTrace.short(ShortEvent.SPENT_PREFIX)
             shortTrace.short(when {
                 windowed -> ShortEvent.WINDOW
                 viewport == null -> ShortEvent.NO_VIEW
@@ -1153,7 +1163,9 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
                             firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
-                            modifier = Modifier, restored = compact || pinned, shortTrace = shortTrace)
+                            // Full spent plain cells use the same input as exactEdges, not a new
+                            // partial word-wrap plan on remount. ClearanceText still owns paint.
+                            modifier = Modifier, restored = compact || pinned || spentPrefix, shortTrace = shortTrace)
                     }
                 }
             } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {

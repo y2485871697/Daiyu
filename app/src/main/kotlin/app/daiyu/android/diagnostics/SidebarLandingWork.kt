@@ -72,6 +72,7 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
             SELECTION("stSelect"), PAUSED("stPause"), STOPPED("stStop"),
             MOUNT("stMount"), MEASURED("stMeasured"), ABOVE("stAbove"), NEAR("stNear"),
             GUARD_BELOW("stGuardBelow"), GUARD_ABOVE("stGuardAbove"), STATIC_SLOT("stSlot"),
+            SPENT_PREFIX("stSpent"), DEFERRED("stDeferred"),
             BELOW("stBelow"), UNKNOWN("stUnknown"), EDGES("stEdgeN"), SHAPES("stEdgeCells")
         }
         private val counts = AtomicIntegerArray(Short.entries.size)

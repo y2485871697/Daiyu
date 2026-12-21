@@ -164,6 +164,36 @@ class ChatTurnMapperTest {
         assertEquals(before, visible(project(returned, queued, receipt = ToolReceiptUi(WorkStepState.NOT_EXECUTED))))
     }
 
+    @Test fun liveReceiptIsSampledOncePerStepAndNotRetainedAcrossPublications() {
+        val block = tool("edge", null)
+        val live = message(block, status = RunStatus.RUNNING)
+        var reads = 0
+        fun publish(): WorkStepUi {
+            val turn = ChatTurnMapper.map(listOf(live), toolState = { _, _ -> error("unexpected fallback") },
+                toolReceipt = { _, actual ->
+                    assertSame(block, actual)
+                    reads++
+                    when (reads) {
+                        1 -> ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.PREPARING, dispatched = true)
+                        2 -> ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING)
+                        else -> ToolReceiptUi(WorkStepState.OK)
+                    }
+                }).single() as ChatTurnUi.Assistant
+            return turn.workProcess!!.segments.flatMap { it.steps }.single()
+        }
+        val preparing = publish()
+        assertEquals(1, reads)
+        assertTrue(preparing.isVisibleInWorkflow)
+        assertEquals(ToolActivityUi.PREPARING, preparing.displayActivity)
+        val running = publish()
+        assertEquals(preparing.renderKey, running.renderKey)
+        assertEquals(ToolActivityUi.RUNNING, running.displayActivity)
+        val result = publish()
+        assertEquals(WorkStepState.OK, result.state)
+        assertEquals(ToolActivityUi.SUCCESS, result.displayActivity)
+        assertEquals(3, reads)
+    }
+
     @Test fun liveWaitTimingBelongsToTheCurrentCallAndEndsBeforeItsReceiptArrives() {
         val call = ToolInvocation(ToolCallId("wait"), "wait_seconds", """{"seconds":5}""")
         val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)

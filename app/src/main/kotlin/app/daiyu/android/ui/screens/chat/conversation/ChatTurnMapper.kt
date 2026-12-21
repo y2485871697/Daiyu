@@ -82,10 +82,12 @@ object ChatTurnMapper {
         val errors: (RenderMessage, MessageBlock.Tool) -> Boolean? = { message, block -> confirmedToolError(source(message, block), block) }
         val dedicated: (RenderMessage, MessageBlock.Tool) -> String? = { message, block -> dedicatedTool(source(message, block), block) }
         val states: (RenderMessage, MessageBlock.Tool) -> WorkStepState? = { message, block ->
-            val original = source(message, block)
-            toolReceipt(original, block)?.state ?: toolState(original, block)
+            toolState(source(message, block), block)
         }
-        val activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi? = { message, block -> toolReceipt(source(message, block), block) }
+        val activity: (RenderMessage, MessageBlock.Tool) -> ToolReceiptUi? = { message, block ->
+            val original = source(message, block)
+            toolReceipt(original, block)
+        }
         val databaseOwners = if (!hasSegments) emptyMap() else buildMap<TurnOwner, String> {
             for (owner in messages) for (segment in owner.historySegments) {
                 put(TurnOwner(owner.conversationId.value, owner.runId.value, segment.messageId.value), owner.id.value)
@@ -131,7 +133,7 @@ object ChatTurnMapper {
         presentations?.retainBlocks(history.asSequence().flatMap { it.blocks.asSequence() })
         fun receipt(message: RenderMessage, block: MessageBlock.Tool) = toolReceipt(
             WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)
-        return mapRows(history, owners, { _, _ -> null }, { message, block -> receipt(message, block)?.state },
+        return mapRows(history, owners, { _, _ -> null }, { _, _ -> null },
             { message, block -> dedicatedTool(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block) },
             ::receipt, { timestamp(it.createdAt) }, boundariesAfter, { message, owner ->
                 originals[Triple(message.conversationId, message.runId, app.daiyu.android.domain.MessageId(owner))]?.assistantIdentity
@@ -429,7 +431,7 @@ object ChatTurnMapper {
                     }
                     is MessageBlock.Image -> MessageContentUi.Image(MessageImageUi(owner, block.reference))
                     is MessageBlock.Tool -> MessageContentUi.Tool(
-                        steps?.next() ?: workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
+                        steps?.next() ?: workStep(message, block, confirmedToolError(message, block), toolState, dedicatedTool(message, block), activity(message, block), presentations,
                             message.toolOccurrence(block), childTaskNames),
                     )
                 })
@@ -447,8 +449,13 @@ object ChatTurnMapper {
         listOf(message.conversationId.value, message.runId.value, message.id.value,
             block.invocation.id.value, occurrence.toString()).joinToString("", prefix = "tool:") { "${it.length}:$it" }
 
-    private fun workStep(message: RenderMessage, block: MessageBlock.Tool, confirmedError: Boolean?, receipt: WorkStepState?, dedicatedKey: String?, projection: ToolReceiptUi?, presentations: ToolPresentationCache?, occurrence: Int = message.toolOccurrence(block),
+    private fun workStep(message: RenderMessage, block: MessageBlock.Tool, confirmedError: Boolean?,
+        toolState: (RenderMessage, MessageBlock.Tool) -> WorkStepState?, dedicatedKey: String?, projection: ToolReceiptUi?,
+        presentations: ToolPresentationCache?, occurrence: Int = message.toolOccurrence(block),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap()): WorkStepUi {
+        // The live reader can cross an execution boundary. Use one receipt for this
+        // occurrence's state, activity and dispatch, never a second read or a call-id cache.
+        val receipt = projection?.state ?: toolState(message, block)
         val cached = presentations?.present(block) ?: ToolCardPresentations.presentForChat(block.invocation.name, block.invocation.arguments, block.result)
         val display = childTaskNamedPresentation(cached, message.conversationId.value, block.invocation.name,
             block.invocation.arguments, block.result, childTaskNames)
@@ -540,7 +547,7 @@ object ChatTurnMapper {
                 when (block) {
                     is MessageBlock.Video, is MessageBlock.Image, is MessageBlock.Text -> Unit
                     is MessageBlock.Tool -> {
-                        val step = workStep(message, block, confirmedToolError(message, block), toolState(message, block), dedicatedTool(message, block), activity(message, block), presentations,
+                        val step = workStep(message, block, confirmedToolError(message, block), toolState, dedicatedTool(message, block), activity(message, block), presentations,
                             message.toolOccurrence(block), childTaskNames)
                         val group = currentSteps ?: ArrayList<WorkStepUi>(1).also {
                             if (segments.isEmpty()) segments += WorkSegmentUi(steps = it)

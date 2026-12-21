@@ -29,6 +29,10 @@ internal object ChatGeometryTrace {
         // Eligibility is not paint. Only the existing step callback carries a draw receipt.
         fun preparing(id: Long, visible: Boolean, terminal: Boolean, missingTarget: Boolean,
             awaitingDispatch: Boolean, raw: Boolean, atCard: Boolean) {}
+        // Eligibility, composition and background cursor reuse never earn paint.
+        fun preparingHeader(id: Long, clipped: Boolean) {}
+        fun backgroundResume(skipped: Int, bodies: Int, firstInput: Boolean, viewport: Boolean) {}
+        fun backgroundBody(retainedChars: Int, restoredChars: Int) {}
         fun step(id: Long, activity: Int, screenshot: Boolean)
     }
     @Volatile internal var replayWorkflow: WorkflowPaint? = null

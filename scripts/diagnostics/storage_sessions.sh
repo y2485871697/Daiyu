@@ -40,7 +40,7 @@ mdNativeN mdNativeUs mdNativeMaxUs mdTailN mdTailUs mdGuardN mdGuardUs stEdgeUs 
 stN stRows stCells stTail stGuard stCan stFull stWin stNoView stNoForce stNoInk stGroup stHidden
 stWidthHeader stTiny stWidth stNotPlain stPartial stPast stEndPlay stEndGuard stEndLive stEndInk
 stPrefix stLook stBounds stMismatch stSelect stPause stStop stMount stMeasured stAbove stNear
-stGuardBelow stGuardAbove stSlot stBelow stUnknown stEdgeN stEdgeCells
+stGuardBelow stGuardAbove stSlot stSpent stDeferred stBelow stUnknown stEdgeN stEdgeCells
 posFrameN posFrameUs posFrameMaxUs posSeekN posSeekUs posSeekMaxUs posCorrectN posCorrectUs posCorrectMaxUs
 laidOut ready committed active parentReady inputOwned routeVisible
 listN listUs listMaxUs placeN placeUs placeMaxUs tailN tailUs tailMaxUs priorN priorUs priorMaxUs

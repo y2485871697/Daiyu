@@ -7,6 +7,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealInvalidationTest {
+    @Test fun tableWindowRequiresSpentFeedbackAndPublishedLayoutStrictlyBeyondLastCell() {
+        val ink = MarkdownInk(0)
+        ink.restorePrefix(15)
+        assertFalse(ink.pastTable(5, 10))
+        assertTrue(ink.pastTable(5, 9))
+        assertFalse(ink.pastTable(-1, 1))
+        assertFalse(ink.pastTable(1, 0))
+        assertFalse(ink.pastTable(Int.MAX_VALUE, Int.MAX_VALUE))
+        assertFalse(ink.hasPaintedGlyph)
+        assertEquals(-1.0, ink.diagnosticDrawCursor, 0.0)
+        val text = "字".repeat(100)
+        ink.detached = true
+        ink.bodyBelowViewport(true)
+        ink.advanceDetachedGraphemes(text, MarkdownTextBoundaries(text), .025, viewportBody = true)
+        assertTrue(ink.feedbackFrontier > 15)
+        assertFalse(ink.pastTable(5, 10))
+        ink.detached = false
+        assertTrue(ink.pastTable(5, 10))
+        assertEquals(0, ink.layoutEnd(text.length, true))
+        assertFalse(ink.hasPaintedGlyph)
+    }
+
     @Test fun detachedBodyBatchesOnlyNativePublicationAndFlushesOnApproachAndRelease() {
         val text = "字".repeat(180) + "😀末"
         val bounds = MarkdownTextBoundaries(text)

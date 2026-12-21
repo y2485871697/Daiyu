@@ -89,7 +89,7 @@ class SidebarLandingWorkContract(unittest.TestCase):
 stN stRows stCells stTail stGuard stCan stFull stWin stNoView stNoForce stNoInk stGroup stHidden
 stWidthHeader stTiny stWidth stNotPlain stPartial stPast stEndPlay stEndGuard stEndLive stEndInk
 stPrefix stLook stBounds stMismatch stSelect stPause stStop stMount stMeasured stAbove stNear
-stGuardBelow stGuardAbove stSlot stBelow stUnknown stEdgeN stEdgeCells""".split()
+stGuardBelow stGuardAbove stSlot stSpent stDeferred stBelow stUnknown stEdgeN stEdgeCells""".split()
         self.assertEqual(len(set(fields)), len(fields))
         self.assertEqual(set(re.findall(r'\("(st[A-Z][A-Za-z]*)"\)', WORK)),
                          {x for x in fields if x.startswith('st') and x not in ('stEdgeUs', 'stEdgeMaxUs')})

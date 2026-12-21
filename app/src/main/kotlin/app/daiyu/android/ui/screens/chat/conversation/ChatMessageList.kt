@@ -384,6 +384,16 @@ internal class StreamingTextClearance {
         return list.size.height > 0 && bottom > list.size.height * 1.25f
     }
 
+    // A deferred native row must have zero available height. Never infer
+    // protection from the mere presence of the clearance object: it also
+    // survives a detached scroll, when there is no lower admission fence.
+    fun protectsBelow(list: LayoutCoordinates, table: LayoutCoordinates, rowTop: Int): Boolean {
+        val current = geometry ?: return false
+        if (!positioned || current.list !== list || !list.isAttached || !table.isAttached ||
+            current.viewport?.isAttached != true || list.size.height <= 0) return false
+        return availableHeight(table) <= rowTop.toFloat()
+    }
+
     fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int): Boolean {
         if (!positioned || height <= 0) return false
         val current = viewportGeometry ?: return false

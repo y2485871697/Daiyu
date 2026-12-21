@@ -391,6 +391,12 @@ private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
     val frame = remember(step.renderKey) { ToolCardPaintFrame() }
+    val preparing = step.displayActivity == ToolActivityUi.PREPARING
+    if (preparing) androidx.compose.runtime.SideEffect {
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = false)
+        }
+    }
     return onPlaced { frame.coordinates = it }.drawWithContent {
         drawContent()
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
@@ -400,6 +406,8 @@ private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
                 if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f)
                     trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
                         step.displayActivity.ordinal, step.hasScreenScreenshot)
+                else if (preparing) trace.replayWorkflow?.preparingHeader(
+                    checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = true)
             }
         }
     }

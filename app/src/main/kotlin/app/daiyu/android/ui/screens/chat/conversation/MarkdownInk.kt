@@ -84,6 +84,14 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
     private var tickFrontier = start
     val feedbackFrontier: Int get() = tickFrontier
+
+    // Re-entering an appended part may reuse the original cursor with an older
+    // baseline. Require BOTH the layout and the already spent feedback range to
+    // be strictly past this table. This is never evidence of a native draw.
+    fun pastTable(start: Int, length: Int): Boolean {
+        val end = start.toLong() + length
+        return start >= 0 && length > 0 && end < tickFrontier && end.toDouble() < layoutPosition
+    }
     /** Restored received ink isn't a newly drawn glyph or a new feedback pulse. */
     fun restorePrefix(end: Int) {
         tickFrontier = maxOf(tickFrontier, end)

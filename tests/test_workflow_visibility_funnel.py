@@ -79,6 +79,36 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
                           'if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue'):
                 self.assertIn(token, phase)
 
+    def test_background_and_header_observation_never_score_and_totals_do_not_require_focus(self):
+        body = (CHAT / 'BackgroundReplyBody.kt').read_text()
+        for token in ('val first = prefix.resume(rowKey, sections)', 'for (i in 0 until first)',
+                      'replay.backgroundResume(first, bodies, firstResume, detachedAtAcquire)',
+                      'for (index in first..sections.lastIndex)', 'previous?.resumeDetached(source)',
+                      'val start = if (retained == null) baseline else kept',
+                      'restored.coerceAtMost(text.length) - start'):
+            self.assertIn(token, body)
+        reuse = PROBE.split('override fun backgroundResume(', 1)[1].split('private var prep = Preparing', 1)[0]
+        self.assertIn('if (bodies > 0)', reuse)
+        self.assertNotIn('foreground', reuse)
+        header = PROBE.split('override fun preparingHeader(', 1)[1].split('override fun step(', 1)[0]
+        for token in ('activities =', 'states =', 'prep.drawn', 'running +=', 'changed +=', 'received ='):
+            self.assertNotIn(token, header + reuse)
+        step = PROBE.split('override fun step(', 1)[1].split('fun finish()', 1)[0]
+        self.assertIn('prep.preparingToRunning or (prep.drawn and bit)', step)
+        self.assertIn('prep.preparingToResult or (prep.preparingToRunning and bit)', step)
+
+    def test_batch_edge_promotes_one_pending_generation_without_capturing_a_receipt(self):
+        controller = (MAIN / 'ChatController.kt').read_text()
+        section = controller.split('private fun enqueueChange(', 1)[1].split('/** Real accepted runner events', 1)[0]
+        self.assertLess(section.index('changedStreams[stream] = ++streamVersion'), section.index('if (batchEdge'))
+        self.assertIn('if (batchEdge && !batchDispatchPending)', section)
+        self.assertIn('handler.post { drainChanges(ticket) }', section)
+        self.assertIn('handler.postDelayed({ drainChanges(ticket) }, 16L)', section)
+        self.assertLess(section.index('if (dispatchTicket !== ticket) return'), section.index('dispatchTicket = null'))
+        self.assertLess(section.index('batchDispatchPending = false'), section.index('dispatchChanged(updates)'))
+        self.assertEqual(1, controller.count('batchEdge = true'))
+        self.assertIn('owner.owns(original.initial)) enqueueChange(owner.conversationId, batchEdge = true)', controller)
+
     def test_fixed_slots_do_not_alias_neighboring_rounds_or_lanes(self):
         self.assertIn('prep = Preparing(maxOf(0, roundStart - 2))', PROBE)
         self.assertIn('if (round - first in 0..5) 1 shl ((round - first) * 5 + index) else 0', PROBE)

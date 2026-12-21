@@ -72,6 +72,20 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertNotIn('baselineDraw(', self.viewport)
         self.assertIn('drawContent()\n                ink.baselineDraw(inkOffset, text.length)', self.message)
 
+    def test_spent_plain_rows_keep_a_blocker_without_impersonating_a_draw(self):
+        ink = (UI / 'MarkdownInk.kt').read_text()
+        self.assertIn('end < tickFrontier && end.toDouble() < layoutPosition', ink)
+        self.assertIn('val spentPrefix = fullyShown && guard != null && table.rows.size in 3..127', self.message)
+        self.assertIn('restored = compact || pinned || spentPrefix', self.message)
+        for token in ('count in 4..128 && !pinEndpoint && guard != null', 'onDispose { deferred.pending(false) }',
+                      'y >= height.toFloat() + margin && guard.protectsBelow(', 'deferred.pending(true)',
+                      'if (!heldBelow) deferred?.pending(false)', 'if (!lookaheadPass) deferred?.pending(false)'):
+            self.assertIn(token, self.viewport)
+        self.assertLess(self.viewport.index('row.placeRelative(0, edges[i])', self.viewport.index('var heldBelow = false')),
+                        self.viewport.index('if (!heldBelow) deferred?.pending(false)'))
+        for token in ('acknowledgeDraw(', 'paintPosition(', 'reportDraw(', 'baselineDraw('):
+            self.assertNotIn(token, self.viewport)
+
     def test_separate_measurement_and_check_groups(self):
         timing = (MAIN / 'diagnostics/ScrollTextTiming.kt').read_text()
         replay = (PERF / 'ComplexMotionReplay.kt').read_text()

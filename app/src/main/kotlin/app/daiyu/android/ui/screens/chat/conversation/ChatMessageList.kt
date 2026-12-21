@@ -4157,7 +4157,7 @@ private fun AssistantTurnContent(
                 }
                 true
             } else false
-            if (last && observedLive && replayExpandedCards) {
+            if (last && observedLive && replayWorkflowSampling) {
                 val thought = (section.steps.lastOrNull { it is MessageContentUi.Reasoning } as? MessageContentUi.Reasoning)?.reported
                 if (thought != null) {
                     val waitingBody = !admitSection && index > 0 && sections[index - 1].body.isNotEmpty() &&
@@ -4404,7 +4404,7 @@ private fun AssistantTurnSection(
         !turn.reasoningStopped && !stoppedAtVisible && generationComplete && revealSettled && workflowSettled.value
     val paint = remember(turn.listKey, revealResetEpoch, WorkflowSnapshotKey(sourceWorkflow)) { SectionPaint() }
     val terminalDrawn = paintEligible && paint.drawn
-    if (sectionComplete && observedLive && replayExpandedCards) {
+    if (sectionComplete && observedLive && replayWorkflowSampling) {
         val mask = (if (!textSettled) 1 else 0) or (if (!reasoningReady) 2 else 0) or
             (if (!bodyVisible && ordered.body.isNotEmpty()) 4 else 0) or (if (!workflowSettled.value) 8 else 0) or
             (if (!generationComplete) 16 else 0)

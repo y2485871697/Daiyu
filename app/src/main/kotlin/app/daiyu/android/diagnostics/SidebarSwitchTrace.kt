@@ -79,6 +79,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     fun published(generation: Long, attempt: Int) {
         shownGeneration = generation
         landing = ScrollTextTiming.replay?.let { SidebarLandingWork(it, closed) }
+            ?: if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && replayDraw != null)
+                SidebarLandingWork(null, closed) else null
         stage("published", attempt)
     }
 
@@ -156,7 +158,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
                 log(phase, "historyReady=${bit(1)} retaining=${bit(2)} positionPending=${bit(4)} " +
                     "active=${bit(8)} resumed=${bit(32)} empty=${bit(64)} scrollSettled=${bit(128)} " +
                     "visible=${bit(512)} projectionMissing=${snapshot.missing} rows=${snapshot.rows} " +
-                    "viewport=${snapshot.width}x${snapshot.height} historyGap=${snapshot.historyGap}")
+                    "viewport=${snapshot.width}x${snapshot.height} historyGap=${snapshot.historyGap}" +
+                    (landing?.let { " " + it.costs() } ?: ""))
             }
             else -> Unit
         }
@@ -208,7 +211,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         firstDrawObserved = finish("first_draw", "drawerOpen=$sidebarOpen")
         if (firstDrawObserved) landing?.let { work ->
             work.mark("draw")
-            log("landing_work", work.describe())
+            log("landing_cost", work.costs())
+            if (ScrollTextTiming.replay != null) log("landing_work", work.describe())
         }
         if (firstDrawObserved && ChatGeometryTrace.active) ChatGeometryTrace.sample("sidebar_switch_first_draw",
             "switch" to token, "since_click_ms" to SystemClock.uptimeMillis() - started, "drawer_open" to sidebarOpen)

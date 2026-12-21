@@ -11,6 +11,12 @@ trap 'rm -f "$report"' EXIT
 lanes=${DB_LANES:-5}
 [[ "$lanes" =~ ^(5|10|15|20)$ ]]
 [[ "$lanes" == 5 || "${DB_WORKFLOW:-false}" == true ]]
+if [[ "${DB_RICH:-false}" == true ]]; then
+  # Read only. An absent value uses Android's default; the test checks the
+  # process setting as well. Do not repair a bad environment in place.
+  scale=$(adb shell settings get global animator_duration_scale | tr -d '\r')
+  [[ "$scale" == null || "$scale" =~ ^1(\.0+)?$ ]] || { echo non_default_motion_environment; exit 1; }
+fi
 outcome=0
 timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" || outcome=$?
@@ -26,9 +32,11 @@ thumbnails_begin thumbnails_ready tool_presentation_begin tool_presentation_read
 markdown_begin tool_receipts_begin model_selection_begin model_selection_ready snapshot_finalize_begin
 recent_prepared revision_retry timeline_refresh_begin timeline_refresh_ready publish_begin published
 history_near_attached history_index_attached history_near_prepared page_handoff list_readiness
-visible_projection_ready list_draw_geometry first_draw main_stall no_first_draw cancelled failed not_published""".split())
+visible_projection_ready list_draw_geometry landing_cost first_draw main_stall no_first_draw cancelled failed not_published""".split())
 keys = set("""switch ms attempt rows deferred total draft conversation lookup metadata scan rebuild
 mainQueueWaitMs stallSamples laidOut ready committed active parentReady inputOwned routeVisible
+listN listUs listMaxUs placeN placeUs placeMaxUs tailN tailUs tailMaxUs priorN priorUs priorMaxUs
+tailComposeN tailComposeUs tailComposeMaxUs priorComposeN priorComposeUs priorComposeMaxUs
 resumed historyReady retaining positionPending scrollSettled visible projectionMissing historyGap""".split())
 for line in sys.stdin:
     if not re.match(r"^mount=\d+ switch=\d+ phase=\w+ ms=\d+(?: |$)", line): continue

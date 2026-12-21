@@ -12,6 +12,10 @@ import androidx.compose.ui.layout.onPlaced
 import app.daiyu.android.BuildConfig
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 
+// Sampling a handoff must not force a collapsed card or its children open.
+internal val replayWorkflowSampling: Boolean
+    get() = BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && ChatGeometryTrace.replayWorkflow != null
+
 internal val replayExpandedCards: Boolean
     get() = BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && ChatGeometryTrace.replayWorkflow?.expandCards == true
 

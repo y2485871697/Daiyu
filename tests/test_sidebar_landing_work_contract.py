@@ -21,8 +21,8 @@ class SidebarLandingWorkContract(unittest.TestCase):
 
     def test_brackets_existing_work_not_a_second_measure(self):
         for before, operation, after in (
-            ('switchMeasure?.begin()', 'chatScrollTrace("daiyu.chat.tail.measure")', 'switchMeasure?.end(measureStart)'),
-            ('landingWork?.listMeasure?.begin()', 'chatScrollTrace("daiyu.chat.list.measure")', 'landingWork?.listMeasure?.end(listStart)'),
+            ('switchMeasure?.begin()', 'chatScrollTrace("daiyu.chat.tail.measure")', 'switchMeasure?.end(measureStart, body.height)'),
+            ('landingWork?.listMeasure?.begin()', 'chatScrollTrace("daiyu.chat.list.measure")', 'landingWork?.listMeasure?.end(listStart, list.height)'),
             ('composition?.begin()', 'ReconnectedAssistantTurn(turn,', 'composition?.end(composeStart)'),
         ):
             section = LIST.split(before, 1)[1].split(after, 1)[0]
@@ -30,6 +30,23 @@ class SidebarLandingWorkContract(unittest.TestCase):
             if 'measure' in operation:
                 self.assertEqual(section.count('.measure('), 1)
         self.assertIn('if (isTailRow) landingWork?.tailMeasure else landingWork?.earlierMeasure', LIST)
+
+    def test_unexpanded_replay_keeps_default_motion_and_local_measure_counters(self):
+        repo = Path(__file__).resolve().parents[1]
+        run = (repo / '.github/workflows/build.yml').read_text().split('  database-replay:', 1)[1].split('  candidate:', 1)[0]
+        self.assertIn("disable-animations: ${{ env.DB_RICH != 'true' }}", run)
+        script = (repo / 'scripts/diagnostics/storage_sessions.sh').read_text()
+        self.assertIn('settings get global animator_duration_scale', script)
+        self.assertNotIn('settings put', script)
+        self.assertIn('check(main { android.animation.ValueAnimator.areAnimatorsEnabled() })',
+                      (repo / 'app/src/performanceTest/kotlin/app/daiyu/android/StorageSessionPressureTest.kt').read_text())
+        self.assertIn('BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && replayDraw != null', TRACE)
+        self.assertIn('SidebarLandingWork(null, closed)', TRACE)
+        self.assertIn('if (replay == null || baseline == null) return', WORK)
+        for name in ('list', 'place', 'tail', 'prior', 'tailCompose', 'priorCompose'):
+            self.assertIn(f'.fields("{name}")', WORK)
+            for suffix in ('N', 'Us', 'MaxUs'):
+                self.assertIn(name + suffix, script)
 
     def test_bounded_numeric_samples_emitted_only_after_real_draw(self):
         self.assertIn('marks.size >= 10 && stage != "draw"', WORK)

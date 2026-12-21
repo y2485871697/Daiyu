@@ -23,7 +23,8 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         for token in ('BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic"', 'Stage.RESUMED',
                       'Snapshot.withoutReadObservation', 'prep !== window', 'foreground?.invoke() != true',
                       'page.conversationKey != conversations[lane].id.value', 'state in changes',
-                      'Thread.currentThread() === thread', 'tail.workProcess?.segments?.lastOrNull()?.steps',
+                      'Thread.currentThread() === thread', 'val work = tail.workProcess ?: return@withoutReadObservation',
+                      'val last = work.segments.lastOrNull() ?: return@withoutReadObservation', 'val steps = last.steps',
                       'targets[step.toolCallId] ?: continue', 'step.replayPreparing(this, atCard = false)'):
             self.assertIn(token, tap)
         self.assertNotIn('withResolvedTerminalCards()', tap)
@@ -50,6 +51,15 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         self.assertLess(card.index('remember(work)'), card.index('step.replayPreparing('))
         self.assertLess(card.index('step.replayPreparing('), card.index('work.withResolvedTerminalCards()'))
         self.assertIn('if (!step.isVisibleInWorkflow) return', CARD)
+
+    def test_section_sampling_does_not_depend_on_force_expansion(self):
+        listing = (CHAT / 'ChatMessageList.kt').read_text()
+        self.assertIn('if (last && observedLive && replayWorkflowSampling)', listing)
+        self.assertIn('if (sectionComplete && observedLive && replayWorkflowSampling)', listing)
+        paint = (CHAT / 'ExpandedWorkflowPaint.kt').read_text()
+        self.assertIn('BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && ChatGeometryTrace.replayWorkflow != null', paint)
+        self.assertIn('ChatGeometryTrace.replayWorkflow?.expandCards == true', paint)
+        self.assertNotIn('replayWorkflowSampling', CARD)
 
     def test_only_existing_qualified_draw_earns_paint(self):
         draw = CARD.split('private fun Modifier.replayStepPaint(', 1)[1].split('internal fun Modifier.toolCardPaintFeedback', 1)[0]
@@ -92,7 +102,12 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         payload = json.dumps(dict.fromkeys(keys[-10:], (1 << 30) - 1), separators=(',', ':'))
         self.assertLessEqual(len(payload.encode()) - 1, 200)  # replace braces with one comma
         # Pin the ordered original keys and the entire eight-check verify block, not just its labels.
-        self.assertEqual(hashlib.sha256('\n'.join(keys[:-10]).encode()).hexdigest(),
+        additions = """gate_open gate_blocked prior_body_unsettled prior_text prior_reason prior_hidden prior_work
+            prior_generation prior_unknown prior_ready prior_displayed prior_drawn thought_clipped terminal_clipped
+            thought_draws first_ink_ms first_growth_ms last_growth_ms projection_samples projection_running
+            projection_growth surface_calls surface_open surface_clipped projection_attached""".split()
+        self.assertEqual(keys[-10-len(additions):-10], additions)
+        self.assertEqual(hashlib.sha256('\n'.join(keys[:-10-len(additions)]).encode()).hexdigest(),
                          '4fd2be4d8b09e44bdc113ce12bb733124ba97fe8289b06ab95011bedb289b63b')
         verify = PROBE[PROBE.index('    fun verify('):]
         self.assertEqual(8, verify.count('check('))

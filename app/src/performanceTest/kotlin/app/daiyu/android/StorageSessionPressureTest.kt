@@ -229,6 +229,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 until("rich_window_not_ready") { main {
                     !host.isFinishing && host.window.decorView.isAttachedToWindow && host.hasWindowFocus()
                 } }
+                // A zero duration scale can close a card without one intermediate frame.
+                // Inspect the actual test process, never override the animation clock.
+                check(main { android.animation.ValueAnimator.areAnimatorsEnabled() }) { "replay_animators_disabled" }
                 sample("window_ready", lanes)
             }
             val frames = activity?.let { SyntheticFrameCollector(instrumentation, it.window) }

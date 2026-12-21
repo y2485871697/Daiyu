@@ -588,6 +588,9 @@ jobs:
           cores: 4
           emulator-options: -memory 4096 -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none -no-snapshot -no-metrics -feature -Uwb -qemu -chardev netsim,id=uwb -device virtserialport,chardev=uwb,name=uwb
           emulator-boot-timeout: 240
+          # A motion run must see the stock emulator. The runner otherwise writes
+          # zero to all three global scales before starting instrumentation.
+          disable-animations: ${{ env.DB_RICH != 'true' }}
           script: bash scripts/diagnostics/storage_sessions.sh
       - name: 只归档合成回放的数值和阶段
         if: always()

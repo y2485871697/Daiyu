@@ -86,7 +86,9 @@ internal object MediaCapabilityLookup {
         val required = if (video) "$axes 和时长" else axes
         val defaults = if (video) "ratio、resolution、duration（整数秒）" else "ratio、resolution"
         return """
-            parameters 是对象：ratios 为比例字符串数组（$format），resolutions 为分辨率字符串数组（数字K、数字p或宽x高）。$duration
+            parameters 是对象：ratios 为比例字符串数组（$format），resolutions 为分辨率字符串数组（大写 K 档、小写 p 档或宽x高）。$duration
+            每个分辨率（含 allow、defaults）必须整串匹配 ${MediaCapabilityRules.resolutionSyntax.pattern}。无前导零，K 前整数部分 1 至 2 位，可带一位小数；p 前、宽和高均为 2 至 5 位正整数。像素面积至多 128000000，宽高比 0.1 至 10。
+            不符合格式的原厂代码不能直接当展示分辨率，不能加空格、附加单位或标签。只保留正文能核实且可表达的档位；没有明确对应关系时，不补单位、不四舍五入、不换算、不造映射。
             只填文档明确给出的字段，至少一项。各数组非空、不重复。defaults 对象仅写文档明示且属于上述取值的 $defaults 中已知的字段，仅供展示。示例值不是默认值；文档未明确标为默认的字段不要写入 defaults。
             allow 是可选的允许组数组。每组沿用 parameters 的字段格式，必须包含 $required，取值必须是 parameters 的子集。
             每组表示该组内任意搭配均有明确依据。按限制拆为 1 至 120 个互不重叠的组。仅当原厂明确允许独立组合时才把全部范围放在同一组。

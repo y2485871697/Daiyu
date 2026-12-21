@@ -25,8 +25,45 @@ class CloudResearch {
         instrumentation.sendStatus(2, Bundle().apply { putString("research", value) })
     }
 
+    // Counts only. A substring in the cited visible slice is a diagnostic, never
+    // a test of field membership, an assertion of support, or an assembly receipt.
+    private fun resolutionStats(list: JSONArray, visible: String?): String {
+        var caseOnly = 0
+        var nonText = 0
+        var numeric = 0
+        var tier = 0
+        var dimensions = 0
+        var unknown = 0
+        var seen = 0
+        val syntax = MediaCapabilityRules.resolutionSyntax
+        val number = Regex("""[0-9]+(?:\.[0-9]+)?""")
+        val level = Regex("""[0-9]+(?:\.[0-9]+)?\s*[kKpP]""")
+        val dimensionsLike = Regex("""[0-9]+\s*[xX×]\s*[0-9]+""")
+        for (i in 0 until minOf(list.length(),120)) {
+            val value = list.opt(i) as? String
+            when {
+                value == null -> nonText++
+                value.length !in 1..24 -> unknown++
+                syntax.matches(value) -> continue
+                else -> {
+                    if (visible != null && visible.contains(value)) seen++
+                    when {
+                        syntax.matches(value.replace('k','K').replace('P','p')) -> caseOnly++
+                        number.matches(value) -> numeric++
+                        level.matches(value) -> tier++
+                        dimensionsLike.matches(value) -> dimensions++
+                        else -> unknown++
+                    }
+                }
+            }
+        }
+        val other = nonText + numeric + tier + dimensions + unknown
+        return "res_count=${list.length()};res_case=$caseOnly;res_other=$other;non_text=$nonText;numeric=$numeric;" +
+            "tier_form=$tier;dimensions=$dimensions;unknown=$unknown;cited_visible=${visible != null};invalid_seen=$seen"
+    }
+
     // Never print untrusted keys, argument values, document material or provider messages.
-    private fun shape(raw: String) {
+    private fun shape(raw: String, docs: JSONArray?) {
         val obj = runCatching { MessagesRequest.jsonObject(raw,7,true) }.getOrNull()
         if (obj == null) { record("strict=false"); return }
         fun mask(row: JSONObject?, vararg keys: String) = if (row == null) "-" else
@@ -34,18 +71,11 @@ class CloudResearch {
         fun structure(row: JSONObject?) = mask(row,"evidence","capability","parameters","binding","allow","defaults","source")
         val cap = obj.optJSONObject("capability")
         val proof = obj.optJSONObject("evidence")
-        // Never print a provider value, even if an invalid tier contains arbitrary text.
-        val list = cap?.optJSONObject("parameters")?.optJSONArray("resolutions")
-        if (list != null) {
-            var caseOnly = 0
-            var other = 0
-            for (i in 0 until minOf(list.length(),120)) {
-                val v = list.opt(i) as? String
-                if (v == null || v.length > 24) other++
-                else if (v.matches(Regex("""[1-9][0-9]?(?:\.[0-9])?k|[1-9][0-9]{1,4}P"""))) caseOnly++
-                else if (!v.matches(Regex("""[1-9][0-9]?(?:\.[0-9])?K|[1-9][0-9]{1,4}p|[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"""))) other++
-            }
-            record("res_count=${list.length()};res_case=$caseOnly;res_other=$other")
+        cap?.optJSONObject("parameters")?.optJSONArray("resolutions")?.let { list ->
+            val id = (proof?.opt("resolution") ?: proof?.opt("size")) as? Int
+            val cited = docs?.let { rows -> (0 until rows.length()).map { rows.getJSONObject(it) }
+                .singleOrNull { it.getInt("id") == id }?.getString("text") }
+            record(resolutionStats(list,cited))
         }
         val roles = arrayOf("model","ratio","resolution","duration","size","allow")
         record("strict=true;outer=${structure(obj)};inner=${structure(cap)};roles=${mask(proof,*roles)};" +
@@ -218,6 +248,11 @@ class CloudResearch {
             .put(JSONObject().put("page",model).put("eligible",true))
         check(navigationStats(t, leads) == "unread_candidates=2;visible_named=2;visible_relevant=1")
         record("navigation_fixture=true")
+        val mixed = JSONArray(listOf("3K","960P","990x990","480","3.14K","33×33",42,"unreported"))
+        val counts = resolutionStats(mixed,"480 3.14K")
+        check(counts == "res_count=8;res_case=1;res_other=5;non_text=1;numeric=1;tier_form=1;dimensions=1;unknown=1;cited_visible=true;invalid_seen=2")
+        check(resolutionStats(mixed,null).endsWith(";cited_visible=false;invalid_seen=0"))
+        record("resolution_fixture=true")
         val ref = "https://docs.example.org/reference"
         val still = MediaTarget(model,"relay.example.org","chat",false,false,"test")
         val page = MediaPublicGuide.rendered(still,ref,"$model text to image API reference. Request parameters\n" +
@@ -410,15 +445,17 @@ class CloudResearch {
                                     else check(definitions.isEmpty())
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
-                                    if (!discovery) {
-                                        val data = JSONObject(text)
+                                    val documents = if (discovery) null else JSONObject(text).let { data ->
                                         record(navigationStats(t, data.getJSONArray("navigation")))
                                         record(windowStats(data))
+                                        val docs = data.getJSONArray("documents")
+                                        val counts = (0 until docs.length()).map { docs.getJSONObject(it).optJSONArray("tierLabels")?.length() ?: 0 }
+                                        record("tier_pages=${counts.count { it > 0 }};tier_labels=${counts.sum()}")
                                         if (!t.video) {
-                                            val docs = data.getJSONArray("documents")
                                             val shown = (0 until docs.length()).mapNotNull { docs.getJSONObject(it).optJSONObject("pixelFields") }
                                             record("pixel_pages=${shown.size};pixel_nonempty=${shown.count { it.length() > 0 }}")
                                         }
+                                        docs
                                     }
                                     if (native && !discovery && posts.get() == 1) {
                                         val tr = requireNotNull(nativeTrace)
@@ -437,13 +474,13 @@ class CloudResearch {
                                                 session.next(outputs) { event ->
                                                     if (event is ModelEvent.NativeSearch) record("native_event=${event.phase.name}")
                                                     if (event is ModelEvent.ToolReady) record("tool=${MediaResearchAgent.tools.indexOfFirst { it.name == event.invocation.name }}")
-                                                    if (event is ModelEvent.ToolReady && event.invocation.name == "submit_capability") shape(event.invocation.arguments)
+                                                    if (event is ModelEvent.ToolReady && event.invocation.name == "submit_capability") shape(event.invocation.arguments,documents)
                                                     if (event is ModelEvent.Usage) record("input=${event.inputTokens};output=${event.outputTokens}")
                                                     if (!discovery && event is ModelEvent.TextFinal) {
                                                         val action = runCatching { JSONObject(event.text).optString("action") }.getOrNull()
                                                         val code = listOf("search_web","read_page","list_links","find_in_page","submit_capability").indexOf(action ?: "")
                                                         record("action=$code;chars=${event.text.length}")
-                                                        if (code == 4 || code < 0) shape(event.text)
+                                                        if (code == 4 || code < 0) shape(event.text,documents)
                                                     }
                                                     sink(event)
                                                     if (discovery && event is ModelEvent.ProtocolOutput) {

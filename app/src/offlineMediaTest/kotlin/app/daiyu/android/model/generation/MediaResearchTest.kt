@@ -85,6 +85,49 @@ class MediaResearchTest {
         }
     }
 
+    @Test fun tierLabelsNeverBorrowOutsideTheCurrentWindowOrCompleteCutTokens() {
+        val nav = JSONArray().put(JSONObject())
+        val window = MediaEvidenceWindow()
+        val text = "720P 3K 2.5k 3k 4.51K 8K-clip 480 960p".padEnd(20496) + "540Pro " + "x".repeat(1500) + " 1080P"
+        window.add(0,text,0)
+        val first = window.render(nav).getJSONObject(0)
+        assertTrue(first.getString("text").endsWith("540P"))
+        assertEquals(listOf("720p","2.5K","960p"),window.tierLabels(0))
+        assertFalse(first.getJSONObject("tierSpellings").has("540p"))
+        window.more(0)
+        val last = window.render(nav).getJSONObject(0)
+        assertTrue(last.getString("text").endsWith("1080P"))
+        assertEquals(listOf("1080p"),window.tierLabels(0))
+        assertEquals(mapOf("10K" to "10K"),MediaCapabilityRules.tierSpellings(
+            "340P 10K 2k.",cutLeft=true,cutRight=true,includeCanonical=true))
+        val overflow = (10..42).joinToString(" ") { "${it}p" }
+        assertTrue(MediaCapabilityRules.tierSpellings(overflow,includeCanonical=true).isEmpty())
+    }
+
+    @Test fun exactResolutionGrammarDoesNotCoerceCodesOrBypassPixelLimits() {
+        fun parse(value: Any) = MediaCapabilityRules.read(JSONObject().put("parameters",
+            JSONObject().put("resolutions",JSONArray().put(value))),false,false)
+        for (literal in listOf("1K","99.9K","10p","99999p","640x480")) {
+            assertTrue(MediaCapabilityRules.resolutionSyntax.matches(literal))
+            assertEquals(listOf(literal),parse(literal).parameters.resolutions)
+        }
+        for (bad in listOf("5.25K","01K","720P","2k","high","480","400×400","8p","2 K","720p ",720))
+            assertTrue(runCatching { parse(bad) }.isFailure)
+        for (tooBig in listOf("32000x32000","1000x12")) {
+            assertTrue(MediaCapabilityRules.resolutionSyntax.matches(tooBig))
+            assertTrue(runCatching { parse(tooBig) }.isFailure)
+        }
+    }
+
+    @Test fun mixedTierSubmissionStopsOnceAndInventoryDoesNotCreateCombinations() {
+        for (native in listOf(false,true)) for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            exercise(video,image,native,"inventoryOnly")
+            exercise(video,image,native,"spelling")
+            val failure = runCatching { exercise(video,image,native,"mixedTiers") }.exceptionOrNull()
+            assertTrue(failure is MediaLookupFailure && failure.code == Code.LOOKUP_OPTIONS)
+        }
+    }
+
     @Test fun noPaidTurnWhenAllReadsAreExhaustedWithoutEvidence() = runBlocking {
         val t = MediaTarget("unknown-one", "relay.example.org", "responses", true, false, "check")
         val web = object : MediaResearchWeb {
@@ -596,6 +639,13 @@ class MediaResearchTest {
                 proof.put("allow",1)
             }
         }
+        if (issue in setOf("inventoryOnly","mixedTiers")) {
+            capability.remove("allow"); proof.remove("allow")
+            if (issue == "mixedTiers") {
+                capability.getJSONObject("parameters").getJSONArray("resolutions").put("high")
+                binding.remove("tiers")
+            }
+        }
         if (issue == "extraKey") capability.put("model",model)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
         val docId = if (issue == "missing") 2 else 1
@@ -623,11 +673,13 @@ class MediaResearchTest {
                                 assertEquals(0,nav.getJSONArray("documents").length())
                                 assertEquals(0,nav.getJSONArray("evidenceIds").length())
                             }
-                            if (issue == "spelling") {
+                            if (issue == "spelling" && !snapshot.requestOptions.nativeSearchRequested) {
                                 assertEquals(video, "\"duration\":0" in prompt)
                                 if (turns >= 3) {
                                     val doc = JSONObject(input).getJSONArray("documents").getJSONObject(0)
                                     assertEquals("1440P",doc.getJSONObject("tierSpellings").getString("1440p"))
+                                    val labels = doc.getJSONArray("tierLabels")
+                                    assertEquals(listOf("1440p","960p"),(0 until labels.length()).map { labels.getString(it) })
                                 }
                             }
                             if (issue == "directory" && turns >= 1) {
@@ -664,6 +716,8 @@ class MediaResearchTest {
                                 assertEquals(video, "evidence.duration" in prompt)
                                 assertEquals(video, "binding.fields.duration" in prompt)
                                 assertTrue("moreText=true" in prompt)
+                                assertTrue(MediaCapabilityRules.resolutionSyntax.pattern in prompt)
+                                assertTrue("tierLabels" in prompt && "无 allow 只能查看" in prompt)
                                 if (pixels) assertTrue("binding.fields 只填 size" in prompt)
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)
@@ -726,6 +780,13 @@ class MediaResearchTest {
             assertEquals(proof.length(),result.provenance.size)
             val caps = requireNotNull(result.resolve(target,true))
             assertFalse("2160p" in caps.parameters.resolutions)
+            if (issue == "inventoryOnly") {
+                assertFalse(result.selectable)
+                assertTrue(caps.viewOnly)
+                assertEquals(0,caps.groupCount)
+                assertNull(caps.choice("7:5",high,if (video) 11 else null))
+                return
+            }
             if (video) assertNull(caps.choice("7:5",high,23))
             val option = if (pixels) {
                 assertTrue(caps.fixedSizeOnly && caps.parameters.ratios.isEmpty())
@@ -745,6 +806,7 @@ class MediaResearchTest {
             if (video) assertEquals(11,body.getJSONObject("clip").get("t$random")) else assertFalse(body.has("clip"))
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {
+            if (issue == "mixedTiers") { assertEquals(actions.size,turns); assertEquals(listOf(entry,detail),reads) }
             if (issue == "duplicate") { assertEquals(1,reads.size); assertEquals(4,turns) }
             if (issue == "network" || issue == "cancel") { assertEquals(1,turns); assertEquals(1,reads.size) }
             if (issue == "unknown") assertTrue(reads.isEmpty())

@@ -9,6 +9,7 @@ import org.json.JSONObject
 internal class MediaEvidenceWindow {
     private class Page(val text: String, var focus: Int) {
         val shown = BitSet(text.length)
+        var labels = emptyList<String>()
         var start = 0
         var end = 0
     }
@@ -22,6 +23,9 @@ internal class MediaEvidenceWindow {
         require(pages.size < 8 && id !in pages && text.length in 100..24000 && focus in text.indices)
         pages[id] = Page(text,focus)
     }
+
+    // Optional hints only, rebuilt from the current slice each time render moves it.
+    fun tierLabels(id: Int): List<String> = pages.getValue(id).labels
 
     fun more(id: Int): String {
         val page = pages.getValue(id)
@@ -75,7 +79,10 @@ internal class MediaEvidenceWindow {
                 .put("moreText",page.shown.nextClearBit(0) < page.text.length)
             val doc = JSONObject().put("id",id).put("offset",page.start).put("text",slice)
             // Only hint at spellings present in this exact visible window, not earlier windows.
-            val spellings = MediaCapabilityRules.tierSpellings(slice)
+            val tiers = MediaCapabilityRules.tierSpellings(slice, cutLeft = page.start > 0,
+                cutRight = page.end < page.text.length, includeCanonical = true)
+            page.labels = tiers.keys.toList()
+            val spellings = tiers.filter { (display, original) -> display != original }
             if (spellings.isNotEmpty()) doc.put("tierSpellings",JSONObject(spellings))
             docs.put(doc)
         }

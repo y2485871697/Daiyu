@@ -88,7 +88,7 @@ internal class MediaResearchAgent(
         // Optional detail cannot displace evidence or push this turn past either cap.
         val compact = data.toString()
         var room = minOf(4096,budget - compact.length)
-        if (room <= 0 || (clippedLeads.isEmpty() && pixelHints.isEmpty())) return compact
+        if (room <= 0 || (clippedLeads.isEmpty() && docs.length() == 0)) return compact
         for ((id,label) in clippedLeads) {
             val row = navigation.getJSONObject(id)
             if (!row.has("candidate")) continue
@@ -106,6 +106,17 @@ internal class MediaResearchAgent(
             if (delta > room) continue
             doc.put("pixelFields",fields)
             room -= delta
+        }
+        // Format hints come last. They cannot displace documents, links or field evidence.
+        for (i in 0 until docs.length()) {
+            val doc = docs.getJSONObject(i)
+            val labels = window.tierLabels(doc.getInt("id"))
+            if (labels.isEmpty()) continue
+            val list = JSONArray(labels)
+            val extra = JSONObject().put("tierLabels",list).toString()
+            if (extra.length > room || !safe(extra)) continue
+            doc.put("tierLabels",list)
+            room -= extra.length
         }
         return data.toString().takeIf { it.length <= budget } ?: compact
     }
@@ -246,7 +257,8 @@ internal class MediaResearchAgent(
         capability 仅含 parameters、binding 和可选 allow、defaults；禁止在此另加型号、输入、说明、来源、字段或映射。
         evidence 结构示意（按实际字段增删、编号换成实际值）：${if (t.video) """{"model":0,"ratio":0,"resolution":0,"duration":0,"allow":0}""" else """{"model":0,"ratio":0,"resolution":0,"allow":0}"""}
         evidence 不能用原始字段路径作键。无 allow 时不写对应证据。使用 size 代替比例和分辨率时，证据键也改为 size。
-        所有 resolutions 与 defaults.resolution 必须用大写 K、小写 p 或小写 x 的纯尺寸，不可加单位、空格或档位标签。原文大小写不同也要在 binding.tiers 完整保留每档原值（展示→原值）。tierSpellings 仅提示正文中出现的写法，不能当作可选值或搭配依据。
+        tierLabels 只提示当前正文片段中符合格式的展示档位，tierSpellings 提示大小写差异。两者可能缺省，不证明字段、可选值或搭配。回看请求字段逐项核实，原厂代码不同（含大小写）时 binding.tiers 必须完整保留每档原值（展示→原值）。
+        除图片单字段固定尺寸外，无 allow 只能查看、不能组装。先定位同一请求实例或支持组合的表格行，再核对其他选项。只有分开的枚举时，优先翻页或查同站示例与约束；找不到组合依据仍不得添加 allow。
         只根据 documents 正文提交。所有证据编号都必须来自 evidenceIds，同一页能核实多项时重复该编号，不得引用仅供导航的页。evidence 的键是 model、binding.fields 每个键、有 allow 时加 allow，值为对应已读页编号。
         所引各页完整 chars 按页去重后含页间换行合计不超过 24000。各证据页应明示同一型号和模式，跨页需同站且接口一致、互有链接或同一 POST 路径。字段须有类型与取值依据。
         提交 allow 前逐组检查所有组合，枚举值同时出现不等于任意组合。允许组需有同一行的搭配依据、同一个完整请求 JSON（可跨行，型号、输入方式、各字段类型和值均一致），或明确独立组合说明。有完整请求示例时至少保留该实例的单值组，但不要扩大成任意搭配。若无依据保留参数但不填 allow。不能用不同示例拼接。capability 规则：

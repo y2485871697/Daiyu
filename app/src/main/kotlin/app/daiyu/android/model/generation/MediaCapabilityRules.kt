@@ -28,18 +28,28 @@ internal data class MediaCapabilityRules(
         private val tier = Regex("[1-9][0-9]?(?:\\.[0-9])?K|[1-9][0-9]{1,4}p")
         private val pixels = Regex("[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
 
+        // One grammar for instructions, validation and redacted diagnostics. This says
+        // nothing about bounds, availability or the original wire spelling.
+        val resolutionSyntax = Regex("(?:${tier.pattern}|${pixels.pattern})")
+
         // Casing guidance only. Never normalize submitted values or silently infer a publisher code.
         private val spelling = Regex("""(?<![a-zA-Z0-9_.+-])([1-9][0-9]{0,4}(?:\.[0-9])?)([pPKk])(?![a-zA-Z0-9_+-]|\.[a-zA-Z0-9])""")
-        fun tierSpellings(text: String): Map<String,String> {
+        fun tierSpellings(text: String, cutLeft: Boolean = false, cutRight: Boolean = false,
+            includeCanonical: Boolean = false): Map<String,String> {
             val codes = linkedMapOf<String, String>()
             val ambiguous = mutableSetOf<String>()
             for (hit in spelling.findAll(text)) {
+                // A cut could leave the tail of a larger number or the prefix of a label.
+                // Even a trailing period could continue into a version in the next slice.
+                if (cutLeft && hit.range.first == 0) continue
+                if (cutRight && (hit.range.last == text.lastIndex ||
+                    hit.range.last == text.lastIndex - 1 && text.last() == '.')) continue
                 val display = hit.groupValues[1] + if (hit.groupValues[2].equals("p",true)) "p" else "K"
                 if (!tier.matches(display)) continue
                 if (codes.size >= 32 && display !in codes) return emptyMap()
                 if (codes.getOrPut(display) { hit.value } != hit.value) ambiguous.add(display)
             }
-            return codes.filter { (key,value) -> key != value && key !in ambiguous }
+            return codes.filter { (key,value) -> (includeCanonical || key != value) && key !in ambiguous }
         }
 
         private fun JSONObject.only(vararg fields: String) {
@@ -72,10 +82,11 @@ internal data class MediaCapabilityRules(
             }
             val resolutions = obj.values("resolutions") { value ->
                 val res = value as String
+                require(resolutionSyntax.matches(res))
                 if (pixels.matches(res)) {
                     val (x, y) = res.split('x').map(String::toLong)
                     require(x * y <= 128_000_000 && x.toDouble() / y in 0.1..10.0)
-                } else require(tier.matches(res))
+                }
                 res
             }
             require(video || (!obj.has("durations") && !obj.has("durationRange")))

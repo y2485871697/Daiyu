@@ -33,7 +33,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal class MediaLookupFailure(message: String, val code: Code? = null,
-    val durationGap: DurationGap? = null, val sizeGap: SizeGap? = null) : Exception(message) {
+    val durationGap: DurationGap? = null, val sizeGap: SizeGap? = null,
+    val actionSyntax: ActionSyntax? = null) : Exception(message) {
+    // First non-JSON-whitespace token of the rejected terminal value, not a recovered action.
+    enum class ActionSyntax { EMPTY, FENCE, ARRAY, QUOTED, OBJECT, OTHER }
     enum class SizeGap { NO_FIELD_VALUES, VALUE_MISMATCH, PARTIAL }
     // Local classification only. Do not retain the field, actual seconds, or a document excerpt.
     enum class DurationGap { OUTSIDE_FIELD, RANGE_MISS, VALUE_ABSENT }
@@ -211,7 +214,7 @@ internal object MediaCapabilityLookup {
                         val tools = if (snapshot.protocol == ProviderProtocol.RESPONSES) MediaResearchAgent.tools else emptyList()
                         val agent = MediaResearchAgent(direct, research, documentReady, { sensitive(it,settings) }, { phase = it })
                         return@withContext withContext(trace?.browser ?: kotlin.coroutines.EmptyCoroutineContext) {
-                            agent.run(seeds) { prompt,payload ->
+                            agent.run(seeds,toolsOffered = tools.isNotEmpty()) { prompt,payload ->
                                 val receipt = readOnce(open(snapshot,prompt,payload,tools),trace,{ event ->
                                     if (event is ModelEvent.NativeSearch)
                                         throw MediaLookupFailure("文档查阅期间不允许原生搜索",Code.LOOKUP_RECEIPT)
@@ -365,16 +368,35 @@ internal object MediaCapabilityLookup {
     private class Receipt(val trace: LookupSearchTrace?, private val allowResearchTool: Boolean) {
         private var invocation: ToolInvocation? = null
         fun action(protocol: ProviderProtocol, stage: (Code) -> Unit): JSONObject {
-            val call = invocation ?: return documentReply(protocol,items,null,stage)
+            val call = invocation
+            if (call == null) return parseAction(documentText(protocol,items,null),stage)
             // The streaming event is never authority on its own. Bind to exactly one final call.
             val row = items.map { MessagesRequest.jsonObject(it,24,true) }.filterNot { it.opt("type") == "reasoning" }.single()
             require(protocol == ProviderProtocol.RESPONSES && row.opt("type") == "function_call" &&
                 (!row.has("status") || row.opt("status") == "completed") && row.opt("name") == call.name &&
                 row.opt("arguments") == call.arguments && row.opt("call_id") == call.id.value)
-            stage(Code.LOOKUP_JSON)
-            val args = MessagesRequest.jsonObject(call.arguments,7,true)
+            val args = parseAction(call.arguments,stage)
             require(!args.has("action"))
             return args.put("action",call.name)
+        }
+
+        private fun parseAction(raw: String, stage: (Code) -> Unit): JSONObject {
+            stage(Code.LOOKUP_JSON)
+            try {
+                return MessagesRequest.jsonObject(raw,7,rejectDuplicateKeys = true)
+            } catch (_: org.json.JSONException) {
+                // Do not unwrap, scan for a nested command, retain text or start a repair request.
+                val i = raw.indexOfFirst { it !in " \t\r\n" }
+                val syntax = when {
+                    i < 0 -> MediaLookupFailure.ActionSyntax.EMPTY
+                    raw.startsWith("```",i) -> MediaLookupFailure.ActionSyntax.FENCE
+                    raw[i] == '[' -> MediaLookupFailure.ActionSyntax.ARRAY
+                    raw[i] == '"' -> MediaLookupFailure.ActionSyntax.QUOTED
+                    raw[i] == '{' -> MediaLookupFailure.ActionSyntax.OBJECT
+                    else -> MediaLookupFailure.ActionSyntax.OTHER
+                }
+                throw MediaLookupFailure("查询模型未返回规范的 JSON 对象", Code.LOOKUP_JSON, actionSyntax = syntax)
+            }
         }
 
         var items: List<String> = emptyList()

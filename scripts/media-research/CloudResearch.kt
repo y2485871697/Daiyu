@@ -578,6 +578,7 @@ class CloudResearch {
                 }
             }
         } catch (e: Throwable) {
+            (e as? MediaLookupFailure)?.actionSyntax?.let { record("action_syntax=${it.name}") }
             (e as? MediaLookupFailure)?.durationGap?.let { record("duration_gap=${it.name}") }
             (e as? MediaLookupFailure)?.sizeGap?.let { record("size_gap=${it.name}") }
             val frames = e.stackTrace.filter { it.className.startsWith("app.daiyu.android.model.") }.take(5)

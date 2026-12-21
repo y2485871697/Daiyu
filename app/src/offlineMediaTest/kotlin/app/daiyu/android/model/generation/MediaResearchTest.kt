@@ -425,6 +425,49 @@ class MediaResearchTest {
             }
         }
     }
+    @Test fun malformedTerminalActionNeverExecutesEmbeddedCommandsOrRetries() {
+        val next = """{"action":"list_links","id":0}"""
+        val rejected = listOf(
+            " \n\t" to MediaLookupFailure.ActionSyntax.EMPTY,
+            " \r\n```json\n$next\n```" to MediaLookupFailure.ActionSyntax.FENCE,
+            "[$next]" to MediaLookupFailure.ActionSyntax.ARRAY,
+            JSONObject.quote(next) to MediaLookupFailure.ActionSyntax.QUOTED,
+            "$next$next" to MediaLookupFailure.ActionSyntax.OBJECT,
+            """{"action":"list_links","id":0,"id":1}""" to MediaLookupFailure.ActionSyntax.OBJECT,
+            ("private-sentinel "+next).padEnd(158) to MediaLookupFailure.ActionSyntax.OTHER,
+        )
+        for (native in listOf(false,true)) for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            for ((raw,expected) in rejected) {
+                val failure = assertThrows(MediaLookupFailure::class.java) {
+                    exercise(video,image,native,malformed = raw)
+                }
+                assertEquals(Code.LOOKUP_JSON,failure.code)
+                assertEquals(expected,failure.actionSyntax)
+                assertNull(failure.cause)
+                assertFalse(failure.toString().contains("private-sentinel"))
+            }
+        }
+    }
+
+    @Test fun actionContractUsesOfferedToolsNotSeedPresence() {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            exercise(video,image,false)
+            exercise(video,image,true)
+            exercise(video,image,true,"uncited")
+        }
+    }
+
+    @Test fun toolCapableReaderMayUseCompletedProtocolTextButNotDisplayText() {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            exercise(video,image,true,"replyText")
+            val failure = assertThrows(MediaLookupFailure::class.java) {
+                exercise(video,image,true,"replyText",malformed = """说明 {"action":"list_links","id":0}""")
+            }
+            assertEquals(Code.LOOKUP_JSON,failure.code)
+            assertEquals(MediaLookupFailure.ActionSyntax.OTHER,failure.actionSyntax)
+        }
+    }
+
     @Test fun rejectUnprovedActionsAndStopOnce() {
         for (issue in listOf("duplicate","unknown","conflict","route","version","hidden","response","unsafe","invented","cancel","network","combo")) {
             val result = runCatching { exercise(true,false,issue=issue) }
@@ -482,7 +525,8 @@ class MediaResearchTest {
         assertEquals(3,calls)
     }
 
-    private fun exercise(video: Boolean, image: Boolean, native: Boolean = false, issue: String = "") {
+    private fun exercise(video: Boolean, image: Boolean, native: Boolean = false, issue: String = "",
+        malformed: String? = null) {
         val random = UUID.randomUUID().toString().take(8)
         val model = "plane-$random-1.5"
         val mode = mediaInputMode(video,image)
@@ -745,6 +789,9 @@ class MediaResearchTest {
                                 assertTrue("不要改写链接" in prompt && "删除查询串" in prompt)
                                 assertTrue("完整型号" in prompt && "原生正文引用" in prompt)
                             } else {
+                                assertEquals(definitions.isEmpty(), "本轮没有工具可调用" in prompt)
+                                assertEquals(definitions.isNotEmpty(), "只调用一个已提供的查参工具" in prompt)
+                                assertTrue(prompt.substringAfterLast('\n').startsWith("文本回复只能是一个严格 JSON 对象"))
                                 assertEquals(video, "evidence.duration" in prompt)
                                 assertEquals(video, "binding.fields.duration" in prompt)
                                 assertTrue("moreText=true" in prompt)
@@ -795,12 +842,18 @@ class MediaResearchTest {
                                         else -> actions[turns]
                                     }
                                     turns++
-                                    val row = if (native) {
+                                    val rejected = malformed.takeIf { turns == 2 }
+                                    if (rejected != null) sink(ModelEvent.TextFinal("display",act.toString()))
+                                    val row = if (native && issue == "replyText") {
+                                        val part = JSONObject().put("type","output_text").put("text",rejected ?: act.toString())
+                                        JSONObject().put("type","message").put("role","assistant").put("status","completed")
+                                            .put("content",JSONArray().put(part))
+                                    } else if (native) {
                                         val name = act.remove("action") as String
-                                        val args = act.toString()
+                                        val args = rejected ?: act.toString()
                                         sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("step"),name,args)))
                                         JSONObject().put("type","function_call").put("call_id","step").put("name",name).put("arguments",args)
-                                    } else JSONObject().put("role","assistant").put("content",act.toString())
+                                    } else JSONObject().put("role","assistant").put("content",rejected ?: act.toString())
                                     sink(ModelEvent.ProtocolOutput(listOf(row.toString())))
                                 }
                             }
@@ -838,6 +891,7 @@ class MediaResearchTest {
             if (video) assertEquals(11,body.getJSONObject("clip").get("t$random")) else assertFalse(body.has("clip"))
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {
+            if (malformed != null) { assertEquals(2,turns); assertEquals(listOf(entry),reads); assertEquals(if (native) 0 else 1,searches) }
             if (issue == "mixedTiers") { assertEquals(actions.size,turns); assertEquals(listOf(entry,detail),reads) }
             if (issue == "duplicate") { assertEquals(1,reads.size); assertEquals(4,turns) }
             if (issue == "network" || issue == "cancel") { assertEquals(1,turns); assertEquals(1,reads.size) }

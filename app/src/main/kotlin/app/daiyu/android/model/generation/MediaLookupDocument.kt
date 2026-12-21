@@ -141,6 +141,13 @@ internal class MediaLookupDocument private constructor(
 /** Both the index selection and extraction must be a completed, tool-free JSON reply. */
 internal fun documentReply(protocol: ProviderProtocol, items: List<String>, trace: LookupSearchTrace?,
     stage: (Code) -> Unit): JSONObject {
+    val text = documentText(protocol, items, trace)
+    stage(Code.LOOKUP_JSON)
+    return MessagesRequest.jsonObject(text, 7, rejectDuplicateKeys = true)
+}
+
+/** Read only completed protocol text, never the display projection or its appended citations. */
+internal fun documentText(protocol: ProviderProtocol, items: List<String>, trace: LookupSearchTrace?): String {
     val rows = items.map { MessagesRequest.jsonObject(it, 24, rejectDuplicateKeys = true) }
     val text = StringBuilder()
     fun append(value: Any?) {
@@ -190,6 +197,5 @@ internal fun documentReply(protocol: ProviderProtocol, items: List<String>, trac
         }
         else -> error("unsupported document protocol")
     }
-    stage(Code.LOOKUP_JSON)
-    return MessagesRequest.jsonObject(text.toString(), 7, rejectDuplicateKeys = true)
+    return text.toString()
 }

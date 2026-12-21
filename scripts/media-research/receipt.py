@@ -18,6 +18,8 @@ def verified(status, junit_ok, live, native):
     # Android counter means instrumentation returned, not that the model replied.
     if any(s.startswith(('model=', 'output_limit=', 'stream_signal=', 'native_stop=NO_COMPLETION')) for s in status):
         raise SystemExit('Query refusal or incomplete model result; batch stopped')
+    if any(s.startswith('action_syntax=') for s in status):
+        raise SystemExit('Malformed query action; batch stopped')
     failures = [s.split(';', 1)[0] for s in status if s.startswith('failure=')]
     if complete != junit_ok or (complete and failures):
         raise SystemExit('Conflicting test result; batch stopped')
@@ -90,6 +92,8 @@ if __name__ == '__main__':
                             (start + search[1:] + proof + assembly,True),
                             (miss,True), (ok + ['requests=1;complete=true'],True),
                             (start + ['failure=LOOKUP_RECEIPT'] + end,False),
+                            (ok[:-1] + ['action_syntax=OBJECT'] + ok[-1:],True),
+                            (start + ['action_syntax=OTHER','failure=LOOKUP_JSON;type=MediaLookupFailure'] + end,False),
                             (ok[:-1] + ['stream_signal=OTHER'] + ok[-1:],True),
                             (start + ['stream_signal=OUTPUT_LIMIT'] + miss[1:],False),
                             (start + ['native_stop=NO_COMPLETION'] + miss[1:],False)] + [

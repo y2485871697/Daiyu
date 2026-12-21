@@ -90,7 +90,13 @@ internal object SQLiteText {
             check(it.moveToFirst())
             if (it.isNull(0)) null else {
                 val length = it.getLong(0)
-                require(length in 0..maxBytes)
+                require(length in 0..maxBytes) {
+                    // A field can exceed its own cap well before the whole backup does.
+                    // Report the actual bound without including any row identity or text.
+                    val mib = 1024L * 1024
+                    val limit = if (maxBytes % mib == 0L) "${maxBytes / mib}MiB" else "$maxBytes 字节"
+                    "单个文本字段超过${limit}读取上限"
+                }
                 RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(when (table) {
                     "runtime_history_frames" -> 10
                     "prepared_chat_display" -> 11

@@ -2,6 +2,7 @@ package app.daiyu.android.diagnostics
 
 import android.os.Debug
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicIntegerArray
 
 /** Isolated replay only. Cumulative from publication; diff adjacent marks, never add
  * nested costs. The list includes lazy subcomposition. Item bodies exclude independent
@@ -57,8 +58,57 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
                 ScrollTextTiming.InputChange.SAME_TEXT -> same++
             }
         }
+
+        // Decisions count compositions of short groups (<128 body rows), not unique tables.
+        // Mounts count admitted row instances. Window measurements include repeated passes.
+        enum class Short(val field: String) {
+            TABLE("stN"), ROWS("stRows"), CELLS("stCells"), TAIL("stTail"), GUARDED("stGuard"),
+            CAN("stCan"), FULL("stFull"), WINDOW("stWin"),
+            NO_VIEW("stNoView"), NO_FORCE("stNoForce"), NO_INK("stNoInk"), GROUP("stGroup"),
+            HIDDEN("stHidden"), WIDTH_HEADER("stWidthHeader"), TINY("stTiny"), WIDTH("stWidth"),
+            NOT_PLAIN("stNotPlain"), PARTIAL("stPartial"), PAST("stPast"), END_PLAY("stEndPlay"),
+            END_GUARD("stEndGuard"), END_LIVE("stEndLive"), END_INK("stEndInk"),
+            PREFIX("stPrefix"), LOOKAHEAD("stLook"), BOUNDS("stBounds"), MISMATCH("stMismatch"),
+            SELECTION("stSelect"), PAUSED("stPause"), STOPPED("stStop"),
+            MOUNT("stMount"), MEASURED("stMeasured"), ABOVE("stAbove"), NEAR("stNear"),
+            GUARD_BELOW("stGuardBelow"), GUARD_ABOVE("stGuardAbove"), STATIC_SLOT("stSlot"),
+            BELOW("stBelow"), UNKNOWN("stUnknown"), EDGES("stEdgeN"), SHAPES("stEdgeCells")
+        }
+        private val counts = AtomicIntegerArray(Short.entries.size)
+        fun short(event: Short, units: Int = 1) {
+            if (!closed.get()) counts.addAndGet(event.ordinal, units)
+        }
+        @Volatile private var edgeNs = 0L
+        @Volatile private var edgeMaxNs = 0L
+        fun edges(shapes: Int, elapsed: Long) {
+            if (closed.get()) return
+            short(Short.EDGES)
+            short(Short.SHAPES, shapes)
+            edgeNs += elapsed
+            edgeMaxNs = maxOf(edgeMaxNs, elapsed)
+        }
+        @Volatile private var nativeCalls = 0
+        @Volatile private var nativeNs = 0L
+        @Volatile private var nativeMaxNs = 0L
+        @Volatile private var tailCalls = 0
+        @Volatile private var tailNs = 0L
+        @Volatile private var guardCalls = 0
+        @Volatile private var guardNs = 0L
+        // Completed native text measurements only. Tail and clearance are overlapping subsets.
+        fun nativeText(elapsed: Long, tail: Boolean, guarded: Boolean) {
+            if (closed.get()) return
+            nativeCalls++
+            nativeNs += elapsed
+            nativeMaxNs = maxOf(nativeMaxNs, elapsed)
+            if (tail) { tailCalls++; tailNs += elapsed }
+            if (guarded) { guardCalls++; guardNs += elapsed }
+        }
         fun fields() = "indexCalls=$rowCalls indexMounts=$rowMounts indexTurns=$rowTurns indexMax=$rowMax " +
-            "mdBody=$bodyCalls mdFirst=$first mdChanged=$changed mdSame=$same"
+            "mdBody=$bodyCalls mdFirst=$first mdChanged=$changed mdSame=$same " +
+            "mdNativeN=$nativeCalls mdNativeUs=${nativeNs / 1000} mdNativeMaxUs=${nativeMaxNs / 1000} " +
+            "mdTailN=$tailCalls mdTailUs=${tailNs / 1000} mdGuardN=$guardCalls mdGuardUs=${guardNs / 1000} " +
+            "stEdgeUs=${edgeNs / 1000} stEdgeMaxUs=${edgeMaxNs / 1000} " +
+            Short.entries.joinToString(" ") { "${it.field}=${counts.get(it.ordinal)}" }
     }
     val detail = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") Detail(closed) else null
     val listMeasure = Counter()

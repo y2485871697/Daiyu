@@ -39,7 +39,8 @@ data class ToolReceiptUi(val state: WorkStepState, val activity: ToolActivityUi 
 
 internal fun toolReceiptPresentation(disposition: ToolDisposition, liveOwner: Boolean,
     phase: ExecutionPhase, pauseRequested: Boolean = false,
-    stopRequested: Boolean = false, runStatus: RunStatus? = null, activeCall: Boolean = false): ToolReceiptUi {
+    stopRequested: Boolean = false, runStatus: RunStatus? = null, activeCall: Boolean = false,
+    preparingBatch: Boolean = false): ToolReceiptUi {
     val state = when (disposition) {
         ToolDisposition.SUCCEEDED -> WorkStepState.OK
         ToolDisposition.FAILED -> WorkStepState.FAILED
@@ -53,6 +54,9 @@ internal fun toolReceiptPresentation(disposition: ToolDisposition, liveOwner: Bo
         runStatus == RunStatus.STOPPED -> ToolActivityUi.STOPPED
         runStatus == RunStatus.INTERRUPTED -> ToolActivityUi.INTERRUPTED
         liveOwner && stopRequested && (state == WorkStepState.PENDING || activeCall) -> ToolActivityUi.STOPPING
+        // This refines the label only. In particular it must never grant dispatch to a queued call.
+        preparingBatch && liveOwner && activeCall && phase == ExecutionPhase.TOOL_EXECUTING &&
+            state == WorkStepState.PENDING && !pauseRequested -> ToolActivityUi.PREPARING
         disposition in setOf(ToolDisposition.UNKNOWN, ToolDisposition.READY) && liveOwner && activeCall &&
             phase in setOf(ExecutionPhase.TOOL_EXECUTING, ExecutionPhase.WAITING_USER) ->
             if (pauseRequested) ToolActivityUi.PAUSING

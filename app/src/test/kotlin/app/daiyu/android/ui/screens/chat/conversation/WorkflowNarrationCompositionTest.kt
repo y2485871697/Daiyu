@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.LocalContext
 import app.daiyu.android.domain.ReportedReasoning
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -23,6 +24,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -108,6 +110,124 @@ class WorkflowNarrationCompositionTest {
         assertEquals(1, scope.backgroundSectionCount(row, listOf(changed) + sections.drop(1)))
     }
 
+    @Test fun remountedBackgroundWorkerAcquiresTheFirstUnfinishedBodyWithoutReplayingCompletedSections() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        var composition = Composition(NoNodes(), recomposer)
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, id, "", WorkStepState.OK))
+        val turn = ChatTurnUi.Assistant("remount", status = app.daiyu.android.domain.RunStatus.COMPLETED,
+            content = listOf(tool("one"), MessageContentUi.Text("a", "first"), tool("two"),
+                MessageContentUi.Text("b", "second"), tool("three"), MessageContentUi.Text("c", "tail".repeat(80))))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val playback = ReplyPlayback(control, false)
+        val parser = MarkdownParserIdentity(defaultMarkdownParser)
+        fun lane(index: Int) = control.lane("body:${workflowSectionKey(turn.listKey, index)}", parser, 0L) { emptyList() }
+        val first = lane(0)
+        val second = lane(1)
+        val tail = lane(2)
+        fun mount() {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody(turn.listKey, playback, control.workflowScope, 0L, { true }, { turn },
+                        { _, _ -> }, requestComplete = true, viewportDetached = { true })
+                }
+            }
+        }
+        var time = 1_000_000_000L
+        try {
+            mount()
+            withTimeout(10_000) {
+                while (tail.inks["c"]?.detached != true) {
+                    Snapshot.sendApplyNotifications()
+                    if (clock.hasAwaiters) { time += 16_000_000L; clock.sendFrame(time) }
+                    yield()
+                }
+            }
+            val unfinished = requireNotNull(tail.inks["c"])
+            assertTrue(unfinished.hasRemaining)
+            composition.dispose()
+            withTimeout(10_000) { while (unfinished.detached) yield() }
+            val before = unfinished.position
+            composition = Composition(NoNodes(), recomposer)
+            mount()
+            // Acquisition precedes the first frame. No frame is available to traverse an old section.
+            withTimeout(10_000) {
+                while (first.inks["a"]?.detached != true && second.inks["b"]?.detached != true && !unfinished.detached) yield()
+            }
+            assertTrue(unfinished.detached)
+            assertEquals(before, unfinished.position, 0.0)
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
+    @Test fun backgroundResumeStopsAtTheFirstInvalidBoundaryAndDropsTheSuffix() {
+        val row = "resume"
+        val control = ReplyPresentationControl(row, true)
+        val scope = control.workflowScope
+        val parser = MarkdownParserIdentity(defaultMarkdownParser)
+        val sections = List(3) { i -> AssistantWorkflowContent(null, emptyList(), listOf(MessageContentUi.Text("$i", "body$i"))) }
+        fun prefix() = scope.backgroundPrefix(control, parser, 0L)
+        fun finish(index: Int): ReplyTypingLane {
+            val key = workflowSectionKey(row, index)
+            val section = sections[index]
+            val lane = control.lane("body:$key", parser, 0L) { emptyList() }
+            val source = section.bodyTypingSources().single()
+            lane.inks[source.id] = MarkdownInk(source.text.length, source)
+            scope.finishBackgroundSection(key, section)
+            prefix().complete(index, section, lane, listOf(source to source.text.length))
+            return lane
+        }
+        assertEquals(0, prefix().resume(row, sections))
+        val first = finish(0)
+        finish(1)
+        assertEquals(2, prefix().resume(row, sections))
+        val rewrite = sections.first().copy(body = listOf(MessageContentUi.Text("0", "rewrite")))
+        assertEquals(0, prefix().resume(row, listOf(rewrite) + sections.drop(1)))
+        finish(0)
+        assertEquals(1, prefix().resume(row, sections))
+        finish(1)
+        first.inks["0"] = MarkdownInk(0, sections.first().bodyTypingSources().single())
+        assertEquals(0, prefix().resume(row, sections))
+        finish(0)
+        assertEquals(1, prefix().resume(row, sections))
+        assertEquals(0, WorkflowVisualScope(false).backgroundPrefix(control, parser, 0L).resume(row, sections))
+        assertEquals(0, scope.backgroundPrefix(control, parser, 1L).resume(row, sections))
+        assertEquals(0, prefix().resume(row, sections))
+        finish(0)
+        assertEquals(0, prefix().resume("other", sections))
+        assertEquals(0, prefix().resume(row, sections))
+        finish(0)
+        assertEquals(0, scope.backgroundPrefix(control, MarkdownParserIdentity { emptyList() }, 0L).resume(row, sections))
+    }
+
+    @Test fun closureUnadmittedEntriesAndPendingTailsAreNotReusableBackgroundCompletion() {
+        val row = "blocked"
+        val control = ReplyPresentationControl(row, true)
+        val scope = control.workflowScope
+        val prefix = scope.backgroundPrefix(control, MarkdownParserIdentity(defaultMarkdownParser), 0L)
+        val steps = listOf(MessageContentUi.Tool(WorkStepUi("tool", "Tool", "", WorkStepState.OK)))
+        val section = AssistantWorkflowContent(WorkProcessUi(emptyList(), "done", running = false), steps, emptyList())
+        val pending = section.copy(pending = listOf(MessageContentUi.Text("pending", "not admitted")))
+        val tail = AssistantWorkflowContent(null, emptyList(), emptyList())
+        val lane = ReplyTypingLane(emptyList())
+        fun resume(first: AssistantWorkflowContent) = prefix.resume(row, listOf(first, tail))
+        scope.closeInBackground(row, steps)
+        assertEquals(0, resume(section))
+        scope.finishBackgroundSection(row, section)
+        prefix.complete(0, section, lane, emptyList())
+        assertEquals(0, resume(section))
+        scope.advanceBackgroundEntry(row, steps, through = steps.size)
+        scope.finishBackgroundSection(row, pending)
+        prefix.complete(0, pending, lane, emptyList())
+        assertEquals(0, resume(pending))
+        scope.finishBackgroundSection(row, section)
+        prefix.complete(0, section, lane, emptyList())
+        assertEquals(1, resume(section))
+        scope.closeInBackground(row, emptyList())
+        assertEquals(0, resume(section))
+    }
+
     @Test fun reopenedWorkflowAdmitsOnlyTheReceivedSnapshotAcrossSections() {
         fun tool(id: String, state: WorkStepState) = MessageContentUi.Tool(WorkStepUi(id, id, "", state))
         val first = tool("first", WorkStepState.OK)
@@ -172,6 +292,98 @@ class WorkflowNarrationCompositionTest {
         ink.advance(pending.text, MarkdownTextBoundaries(pending.text), pending.text.length, 0.016)
         assertTrue(ink.position > 0 && ink.position < pending.text.length)
         assertSame(ink, reveal.inkFor(pending.itemId, false))
+    }
+
+    // Acquire through the real collector without a foreground composition or a single playback frame.
+    private fun acquireReopenedBody(turn: ChatTurnUi.Assistant, snapshot: AssistantWorkflowContent,
+        requestComplete: Boolean = true, part: ReconnectPart? = null, retained: MarkdownInk? = null): ReplyTypingLane = runBlocking {
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val scope = control.workflowScope
+        val row = part?.turn?.listKey ?: turn.listKey
+        WorkflowVisualAdmissions(setOf(turn.listKey)).attach(turn.listKey, scope)
+        scope.restoreWorkflowSnapshot(row, snapshot)
+        val first = (part?.workflow ?: turn.workflowContent()).presentationSections().first()
+        val lane = control.lane("body:$row", MarkdownParserIdentity(defaultMarkdownParser), 0L) {
+            scope.bodyBaseline(row, first.admitAnswerTail(requestComplete).bodyTypingSources())
+        }
+        if (retained != null) lane.inks["ahead"] = retained
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        var advances = 0
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody(turn.listKey, ReplyPlayback(control, false), scope, 0L, { true }, { turn },
+                        { _, _ -> advances++ }, requestComplete, viewportDetached = { true }, livePart = { part })
+                }
+            }
+            withTimeout(10_000) { while (lane.inks.values.none { it.detached }) yield() }
+            assertEquals(0, advances)
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+            assertTrue(lane.inks.values.none { it.hasPaintedGlyph || it.diagnosticDrawCursor >= 0 })
+            lane
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
+    @Test fun backgroundFirstReopenMapsOnlyTheClosedCardsDisplayedPrefix() {
+        fun tool(id: String) = MessageContentUi.Tool(WorkStepUi(id, id, "", WorkStepState.OK))
+        val body = MessageContentUi.Text("body", "**old**")
+        val snapshot = ChatTurnUi.Assistant("reopen", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(tool("one"), body, tool("two")))
+        val appended = body.copy(text = body.text + " new suffix")
+        val current = snapshot.copy(content = listOf(tool("one"), appended, tool("two")))
+        val ink = acquireReopenedBody(current, snapshot.workflowContent()).inks.getValue("body")
+        assertEquals(3.0, ink.position, 0.0)
+        assertEquals(3, ink.feedbackFrontier)
+        assertTrue(ink.hasRemaining)
+        // Same prose, different card: the old closure no longer proves release.
+        val changed = current.copy(content = listOf(tool("replacement"), appended, tool("two")))
+        assertEquals(0.0, acquireReopenedBody(changed, snapshot.workflowContent()).inks.getValue("body").position, 0.0)
+    }
+
+    @Test fun backgroundFirstReopenDoesNotTreatNewStreamingTextAsHistory() {
+        val before = ChatTurnUi.Assistant("stream", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            finalText = "old", isStreaming = true)
+        val snapshot = before.workflowContent()
+        val appended = acquireReopenedBody(before.copy(finalText = "old plus"), snapshot, requestComplete = false)
+        assertEquals(3.0, appended.inks.getValue("final").position, 0.0)
+        val rewritten = acquireReopenedBody(before.copy(finalText = "other"), snapshot, requestComplete = false)
+        assertEquals(0.0, rewritten.inks.getValue("final").position, 0.0)
+    }
+
+    @Test fun backgroundFirstReopenRestoresLeadingButNeverThePendingAnswer() {
+        val intro = MessageContentUi.Text("intro", "intro")
+        val tool = MessageContentUi.Tool(WorkStepUi("tool", "tool", "", WorkStepState.OK))
+        val turn = ChatTurnUi.Assistant("pending", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(intro, tool, MessageContentUi.Text("answer", "not shown")))
+        val snapshot = turn.workflowContent()
+        val waiting = acquireReopenedBody(turn, snapshot, requestComplete = false)
+        assertEquals(5.0, waiting.inks.getValue("intro").position, 0.0)
+        assertNull(waiting.inks["answer"])
+        val released = acquireReopenedBody(turn, snapshot)
+        assertEquals(5.0, released.inks.getValue("intro").position, 0.0)
+        assertEquals(0.0, released.inks.getValue("answer").position, 0.0)
+    }
+
+    @Test fun backgroundFirstReopenKeepsTheLivePartWindowAndMoreAdvancedInk() {
+        val turn = ChatTurnUi.Assistant("reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val window = app.daiyu.android.MarkdownSourceWindow("abcabc", 0, 3)
+        val old = MessageContentUi.Text("slice", "abc", window)
+        val before = turn.copy(listKey = "reply:reconnect-part:1", content = listOf(old,
+            MessageContentUi.Text("same", "same"), MessageContentUi.Text("ahead", "ab")))
+        val live = before.copy(content = listOf(old.copy(markdownWindow = window.copy(start = 3, end = 6)),
+            MessageContentUi.Text("same", "same"), MessageContentUi.Text("ahead", "abcdef"),
+            MessageContentUi.Text("new", "new")))
+        val retained = MarkdownInk(4, MarkdownTypingSource("ahead", "abcdef"))
+        val lane = acquireReopenedBody(turn, before.workflowContent(), part = ReconnectPart(live, emptyList(), live.workflowContent()),
+            retained = retained)
+        assertEquals(0.0, lane.inks.getValue("slice").position, 0.0)
+        assertEquals(4.0, lane.inks.getValue("same").position, 0.0)
+        assertSame(retained, lane.inks["ahead"])
+        assertEquals(4.0, retained.position, 0.0)
+        assertEquals(0.0, lane.inks.getValue("new").position, 0.0)
     }
 
     @Test fun retentionIsBoundedAndOnlyAnActivePageRefreshesRecency() {

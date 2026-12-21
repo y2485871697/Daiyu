@@ -179,6 +179,8 @@ class RunnerOptions(
     /** A completed request drained; the child may wait before tools or final publication. */
     val onRequestCompletedBoundary: () -> Unit = {},
     val onToolPresentationChanged: (RunExecutionOwner) -> Unit = {},
+    /** Scoped display invalidation only. No request, result or execution permission. */
+    val onToolBatchActivity: (RunExecutionOwner) -> Unit = {},
     val replyAdmission: ReplyAdmissionGate? = null,
     val onWorkflowClosureRequested: () -> Unit = {},
     // A completed child has no future conversation that can reuse a terminal summary.
@@ -208,6 +210,9 @@ data class ExecutionState(
     val activeToolCalls: Set<ToolCallId> = emptySet(),
     val terminalTargets: Map<ToolInvocation, TerminalExecutionTarget> = emptyMap(),
     val waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap(),
+    /** Only the active batch, while the runner is writing its pre-execution checkpoints.
+     * Never persisted or replayed; READY alone cannot set this flag. */
+    val preparingBatch: Boolean = false,
 )
 
 /** Process death is a terminal interruption, not authorization to retry an uncertain request/tool. */

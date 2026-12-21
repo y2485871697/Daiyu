@@ -198,6 +198,22 @@ class AssistantWorkflowContentTest {
         assertEquals(owner, (ordered.steps[2] as MessageContentUi.Image).image.expectedOwner)
         assertEquals(2, ordered.steps.filterIsInstance<MessageContentUi.Tool>().size)
     }
+    @Test fun footerAndCopyAgreeWithoutAdmittingTheTrailingAnswer() {
+        val pending = map(source(listOf(tool("t1"), MessageBlock.Text("a", "answer")), listOf(thought),
+            status = RunStatus.RUNNING))
+        val workflow = pending.workflowContent()
+        assertEquals(listOf("text:a"), keys(workflow.pending))
+        assertFalse(workflow.hasMessageActionText())
+        assertNull(pending.messageActionText())
+        val leading = map(source(listOf(MessageBlock.Text("n", "narration"), tool("t1"),
+            MessageBlock.Text("a", "answer")), listOf(thought), status = RunStatus.RUNNING))
+        assertTrue(leading.workflowContent().hasMessageActionText())
+        assertEquals("narration", leading.messageActionText())
+        val complete = pending.copy(status = RunStatus.COMPLETED,
+            workProcess = pending.workProcess?.copy(running = false))
+        assertTrue(complete.workflowContent().hasMessageActionText())
+        assertEquals("answer", complete.messageActionText())
+    }
     @Test fun copyKeepsAllProseInSourceOrderAcrossIndependentCards() {
         val turn = map(source(listOf(MessageBlock.Text("n", "narration"), tool("t1"), MessageBlock.Text("a", "answer")), listOf(thought), status = RunStatus.COMPLETED))
         val ordered = turn.workflowContent()

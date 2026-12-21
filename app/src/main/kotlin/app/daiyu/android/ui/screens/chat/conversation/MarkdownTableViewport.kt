@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
 
 internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
     val geometry = PinnedTableGeometry()
@@ -46,11 +47,12 @@ internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
 private data class CellShape(val width: Int, val style: TextStyle, val text: String)
 
 private inline fun exactEdges(rows: Int, columns: Int, inset: Int, measurer: TextMeasurer,
+    shortTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null,
     shape: (Int, Int) -> CellShape,
 ): IntArray {
     val capture = ScrollTextTiming.replay
     val cpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
-    val wall = if (capture != null) System.nanoTime() else 0L
+    val wall = if (capture != null || shortTrace?.collecting() == true) System.nanoTime() else 0L
     val heights = HashMap<CellShape, Int>()
     val edges = IntArray(rows + 2)
     for (i in 0..rows) {
@@ -67,6 +69,7 @@ private inline fun exactEdges(rows: Int, columns: Int, inset: Int, measurer: Tex
         }
         edges[i + 1] = edges[i] + tallest + inset
     }
+    if (wall != 0L) shortTrace?.edges(heights.size, System.nanoTime() - wall)
     capture?.tableEnd(if (rows >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
         else ScrollTextTiming.TablePhase.SHORT_EDGES, heights.size, wall, cpu)
     return edges
@@ -145,9 +148,13 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
         }
         if (result != null) return result
     }
-    return remember(table, columns, measurer, inset) {
+    // Only the non-retained path can capture the selection. Shared geometry never
+    // captures a trace from an earlier visit or charges cache hits as shaping.
+    val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
+        table.rows.size < 128) LocalScrollTextOrigin.current?.landing else null
+    return remember(table, columns, measurer, inset, shortTrace) {
         TableBoundaries(derivedStateOf {
-            exactEdges(table.rows.size, columns.size, inset, measurer) { i, j ->
+            exactEdges(table.rows.size, columns.size, inset, measurer, shortTrace) { i, j ->
                 val row = if (i == 0) table.header else table.rows[i - 1]
                 val spec = columns[j]
                 CellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body,
@@ -219,11 +226,16 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         remember(count, content) { PinnedBatch(content) } else null
     val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
     val boundaries = tableBoundaries(table, columns, if (batch != null) viewport.geometry else null, shortSlot)
+    val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
+        count <= 128) LocalScrollTextOrigin.current?.landing else null
+    if (boundaries.short != null) shortTrace?.short(ShortEvent.STATIC_SLOT)
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
-        fun native(index: Int) = subcompose(index) { content(index) }.single().measure(incoming)
+        fun native(index: Int) = subcompose(index) { content(index) }.single().measure(incoming).also {
+            shortTrace?.short(ShortEvent.MEASURED)
+        }
         // A stop can retract layoutEnd to the last real draw before the parent
         // recomposes. Anchor correction can synchronously remeasure this old tree.
         // Use MarkdownTableRow's strict start test, including a partial last row.
@@ -247,6 +259,15 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
                 replay.tableDecision(reason, count)
             }
+            shortTrace?.short(when {
+                admitted < end -> ShortEvent.PREFIX
+                isLookingAhead -> ShortEvent.LOOKAHEAD
+                incoming.hasBoundedHeight || incoming.hasBoundedWidth || width < incoming.minWidth || incoming.minHeight != 0 -> ShortEvent.BOUNDS
+                mismatch.value -> ShortEvent.MISMATCH
+                selection.value -> ShortEvent.SELECTION
+                playback?.paused == true -> ShortEvent.PAUSED
+                else -> ShortEvent.STOPPED
+            })
             val all = if (admitted < end) prefix(admitted) else if (batch == null) List(count) { native(it) } else {
                 val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
                 check(rows.size == count)
@@ -319,6 +340,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&
                         (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
                     val row = native(i)
+                    if (shortTrace != null && shortTrace.collecting()) {
+                        val area = when {
+                            !attached || !y.isFinite() -> ShortEvent.UNKNOWN
+                            segmentNearViewport(y, h, height, margin) -> ShortEvent.NEAR
+                            y < 0 -> ShortEvent.ABOVE
+                            else -> ShortEvent.BELOW
+                        }
+                        shortTrace.short(area)
+                        if (guard != null && !pinEndpoint) {
+                            if (area == ShortEvent.BELOW) shortTrace.short(ShortEvent.GUARD_BELOW)
+                            if (area == ShortEvent.ABOVE) shortTrace.short(ShortEvent.GUARD_ABOVE)
+                        }
+                    }
                     mounted++
                     if (row.height != h || row.width != width) changed = true
                     row.placeRelative(0, edges[i])

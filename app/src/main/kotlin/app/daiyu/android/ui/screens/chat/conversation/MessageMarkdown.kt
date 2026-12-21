@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
 import app.daiyu.android.diagnostics.ScrollTextTiming.Part
 import app.daiyu.android.ui.haptics.TouchHaptics
 import androidx.compose.ui.platform.LocalView
@@ -1078,6 +1079,39 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             guard == null && playback == null && paintOffset >= 0 && checkNotNull(currentInk).let {
                 paintOffset.toLong() + end <= it.baselineEnd && it.staticBaseline(it.baselineEnd, null) && !it.hasRemaining
             }
+        // Count existing short-group decisions separately from actual admitted mounts. No
+        // probing of playback, parsing of cells or subscriptions to additional state.
+        val shortOrigin = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
+            table.rows.size < 128) LocalScrollTextOrigin.current else null
+        val shortTrace = shortOrigin?.landing?.takeIf { it.collecting() }
+        if (shortTrace != null) {
+            val rows = table.rows.size + if (table.headerVisible) 1 else 0
+            shortTrace.short(ShortEvent.TABLE)
+            shortTrace.short(ShortEvent.ROWS, rows)
+            shortTrace.short(ShortEvent.CELLS, rows * columns.size)
+            if (shortOrigin?.kind == ScrollTextTiming.RowKind.TAIL) shortTrace.short(ShortEvent.TAIL)
+            if (guard != null) shortTrace.short(ShortEvent.GUARDED)
+            if (canWindow) shortTrace.short(ShortEvent.CAN)
+            if (fullyShown) shortTrace.short(ShortEvent.FULL)
+            shortTrace.short(when {
+                windowed -> ShortEvent.WINDOW
+                viewport == null -> ShortEvent.NO_VIEW
+                forceRows == null -> ShortEvent.NO_FORCE
+                currentInk == null -> ShortEvent.NO_INK
+                cellOffsets != null -> ShortEvent.GROUP
+                !table.headerVisible -> ShortEvent.HIDDEN
+                table.widthHeader != null -> ShortEvent.WIDTH_HEADER
+                table.rows.size < 3 -> ShortEvent.TINY
+                !constraints.hasBoundedWidth || columns.any { (it.innerPx ?: 0) <= 0 } -> ShortEvent.WIDTH
+                !canWindow -> ShortEvent.NOT_PLAIN
+                !fullyShown -> ShortEvent.PARTIAL
+                !boundary -> ShortEvent.PAST
+                playback != null -> ShortEvent.END_PLAY
+                guard != null -> ShortEvent.END_GUARD
+                !historyEndpoint -> ShortEvent.END_LIVE
+                else -> ShortEvent.END_INK
+            })
+        }
         if (table.rows.size >= 128) ScrollTextTiming.replay?.let { replay ->
             // No content, ids, coordinates or additional playback state reads.
             val reason = when {
@@ -1119,7 +1153,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
                             firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
-                            modifier = Modifier, restored = compact || pinned)
+                            modifier = Modifier, restored = compact || pinned, shortTrace = shortTrace)
                     }
                 }
             } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
@@ -1135,7 +1169,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,
                         firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset,
-                        modifier = record, restored = compact)
+                        modifier = record, restored = compact, shortTrace = shortTrace)
                 }
                 if (!direct && segment != null && selection != null) {
                     ReplySegmentSlot(segment, force = selection.value, content = render)
@@ -1152,9 +1186,14 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
     columns: List<MarkdownTableColumn>, widths: List<androidx.compose.ui.unit.Dp>, visibility: State<Int>,
     openLink: (String) -> Unit, gridStroke: Int, gridColor: Color, headerBackground: Color,
     firstVisibleRow: Boolean, paintOffset: Int, modifier: Modifier, restored: Boolean,
+    shortTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail?,
 ) {
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0] } }
     if (!shown.value) return
+    if (shortTrace != null) DisposableEffect(shortTrace) {
+        shortTrace.short(ShortEvent.MOUNT)
+        onDispose { }
+    }
     Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)

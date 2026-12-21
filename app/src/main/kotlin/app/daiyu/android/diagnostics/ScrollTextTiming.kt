@@ -226,13 +226,13 @@ internal class ScrollTextTiming {
             if (capture == null && detail?.collecting() != true) return work()
             val change = describeInput()
             detail?.measure(change)
-            if (capture == null) return work()
-            val cpuStart = Debug.threadCpuTimeNanos()
+            val cpuStart = if (capture != null) Debug.threadCpuTimeNanos() else 0L
             val start = System.nanoTime()
             return try { work() } finally {
                 val end = System.nanoTime()
-                val cpuEnd = Debug.threadCpuTimeNanos()
-                capture.add(Part.MEASURE, start, end, path, if (cpuStart > 0 && cpuEnd >= cpuStart) cpuEnd - cpuStart else -1,
+                val cpuEnd = if (capture != null) Debug.threadCpuTimeNanos() else 0L
+                detail?.nativeText(end - start, origin?.kind == RowKind.TAIL, path == MeasurePath.CLEARANCE)
+                capture?.add(Part.MEASURE, start, end, path, if (cpuStart > 0 && cpuEnd >= cpuStart) cpuEnd - cpuStart else -1,
                     change, textLength, maxWidthPx.takeUnless { it == Int.MAX_VALUE } ?: -1, leafOffset, origin)
             }
         }

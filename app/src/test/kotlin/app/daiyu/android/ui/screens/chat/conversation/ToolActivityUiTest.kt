@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import app.daiyu.android.domain.*
 import app.daiyu.android.ui.RetainedToolOutcomes
 import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.ExecutionState
 import app.daiyu.android.domain.runtime.ToolDisposition
 import org.junit.Assert.*
 import org.junit.Test
@@ -94,5 +95,43 @@ class ToolActivityUiTest {
             assertEquals(ToolActivityUi.SUCCESS, toolReceiptPresentation(ToolDisposition.SUCCEEDED, true, phase).activity)
             assertEquals(ToolActivityUi.FAILED, toolReceiptPresentation(ToolDisposition.FAILED, true, phase).activity)
         }
+    }
+
+    @Test fun batchLabelCannotCreateDispatchOrReplaceAResult() {
+        for (disposition in ToolDisposition.entries) for (owner in listOf(true, false))
+            for (active in listOf(true, false)) for (phase in ExecutionPhase.entries)
+                for (pause in listOf(true, false)) for (stop in listOf(true, false)) {
+                    val original = toolReceiptPresentation(disposition, owner, phase, pause, stop,
+                        RunStatus.RUNNING, active)
+                    val preparing = toolReceiptPresentation(disposition, owner, phase, pause, stop,
+                        RunStatus.RUNNING, active, preparingBatch = true)
+                    val eligible = disposition in listOf(ToolDisposition.READY, ToolDisposition.IN_FLIGHT) &&
+                        owner && active && phase == ExecutionPhase.TOOL_EXECUTING && !pause && !stop
+                    assertEquals(if (eligible) original.copy(activity = ToolActivityUi.PREPARING) else original, preparing)
+                }
+        fun call(name: String) = MessageBlock.Tool(ToolInvocation(ToolCallId(name), name, "{}"))
+        val file = call("read_text_file")
+        val waiting = call("search_apps")
+        val shell = call("terminal_exec")
+        val message = Message(MessageId("m"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            listOf(file, waiting, shell), RunStatus.RUNNING)
+        val preparing = ExecutionState(ExecutionPhase.TOOL_EXECUTING,
+            activeToolCalls = setOf(file.invocation.id, shell.invocation.id), preparingBatch = true)
+        fun visible(state: ExecutionState): List<WorkStepUi> {
+            val turn = ChatTurnMapper.map(listOf(message), toolReceipt = { row, block ->
+                RetainedToolOutcomes.pendingProjection(row, block, state)
+            }).single() as ChatTurnUi.Assistant
+            return turn.workflowContent().withResolvedTerminalCards().steps.filterIsInstance<MessageContentUi.Tool>().map { it.step }
+        }
+        val shown = visible(preparing).single()
+        assertEquals(file.invocation.id.value, shown.id)
+        assertEquals(ToolActivityUi.PREPARING, shown.displayActivity)
+        assertFalse(shown.awaitingDispatch)
+        val running = visible(preparing.copy(preparingBatch = false)).single()
+        assertEquals(shown.renderKey, running.renderKey)
+        assertEquals(ToolActivityUi.RUNNING, running.displayActivity)
+        assertNull(RetainedToolOutcomes.pendingProjection(message, waiting, preparing))
+        assertEquals(ToolReceiptUi(WorkStepState.UNKNOWN, ToolActivityUi.UNKNOWN),
+            RetainedToolOutcomes.pendingProjection(message, file.copy(result = "returned"), preparing))
     }
 }

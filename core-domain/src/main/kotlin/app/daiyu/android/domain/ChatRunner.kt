@@ -476,6 +476,13 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             (options.runtimeStore as? PreparationRuntimeStore)?.preparationUsage(initial).orEmpty()
         val executionOwner = RunExecutionOwner.issue(initial, options.onToolPresentationChanged, toolStarts)
         targetOwner = executionOwner
+        fun notifyBatchActivity() {
+            try { options.onToolBatchActivity(executionOwner) } catch (_: Exception) { /* Display only. */ }
+        }
+        fun finishBatchPreparation() {
+            synchronized(terminalLock) { execution = execution.copy(preparingBatch = false) }
+            notifyBatchActivity()
+        }
         val owner = executionOwner.ownerId
         var ownerBound = false
         var pendingCheckpoint: PendingToolCheckpoint? = null
@@ -1589,12 +1596,17 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 if (stopped.get() || terminalReserved) throw InterruptedException()
                 val batch = options.batchExecutor
                 val receiptBatch = options.receiptBatchExecutor
+                // Admission has not moved: never show a ToolReady event or a paused batch as dispatched.
+                // The active batch still has two real writes before it can enter its executor.
+                val batched = batch != null || receiptBatch != null
                 synchronized(terminalLock) {
                     setPhase(ExecutionPhase.TOOL_EXECUTING)
-                    execution = execution.copy(activeToolCalls = if (batch != null || receiptBatch != null) pending.map { it.id }.toSet() else emptySet())
+                    execution = execution.copy(activeToolCalls = if (batched) pending.map { it.id }.toSet() else emptySet(),
+                        preparingBatch = batched)
                 }
-                checkpoint()
                 try {
+                if (batched) notifyBatchActivity()
+                checkpoint()
                 if (receiptBatch != null) {
                     pending.forEach { records[it.id] = ToolRecord(it, ToolDisposition.IN_FLIGHT) }
                     checkpoint()
@@ -1605,6 +1617,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             if ((call.name to call.arguments) in unknownOperations) "unknown_effect_no_replay"
                             else "batch_contains_unknown_replay"))
                     } else try {
+                        finishBatchPreparation()
+                        if (stopped.get() || terminalReserved) throw InterruptedException()
                         val start = if (allowBarrier) {
                             diagnostic(RunDiagnosticStage.TOOL_EXECUTION) { receiptBatch.start(current, pending.toList(), stopped::get) }
                         } else {
@@ -1668,7 +1682,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                         }
                     }
-                    execution = execution.copy(activeToolCalls = emptySet())
+                    execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false)
                     outputs = reported.map { (id, result) -> ToolOutput(id, result) }
                     // UNKNOWN closes the model protocol only; it never confirms the ledger or tool record.
                     apply(current.copy(blocks = current.blocks.map {
@@ -1678,6 +1692,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 } else if (batch != null) {
                     pending.forEach { records[it.id] = ToolRecord(it, ToolDisposition.IN_FLIGHT) }
                     checkpoint()
+                    if (stopped.get() || terminalReserved) throw InterruptedException()
+                    finishBatchPreparation()
                     if (stopped.get() || terminalReserved) throw InterruptedException()
                     val batchOutputs = try { diagnostic(RunDiagnosticStage.TOOL_EXECUTION) { batch.execute(current, pending.toList(), toolStarts) } } catch (_: Exception) {
                         execution = execution.copy(activeToolCalls = emptySet())
@@ -1746,7 +1762,9 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     ToolOutput(call.id, result)
                     } finally { execution = execution.copy(activeToolCalls = emptySet()) }
                 }
-                } finally { execution = execution.copy(activeToolCalls = emptySet()) }
+                } finally {
+                    synchronized(terminalLock) { execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false) }
+                }
                 if (contextRuntime != null && compactAtBoundary()) {
                     cancelSession(active); active = open(); reopenAfterCompaction = false
                 } else checkpoint()

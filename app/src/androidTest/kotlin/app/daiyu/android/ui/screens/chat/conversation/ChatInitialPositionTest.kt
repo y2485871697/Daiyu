@@ -37,6 +37,16 @@ import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.RunId
+import app.daiyu.android.domain.ToolCallId
+import app.daiyu.android.domain.ToolInvocation
+import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.ExecutionState
+import app.daiyu.android.ui.RetainedToolOutcomes
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -1008,6 +1018,67 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         java.io.File(dir, "placed.png").outputStream().use { output ->
             check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
         }
+    }
+
+    fun testSidebar360KeepsAdmittedBatchVisibleThroughPreparationAndExecution() {
+        val id = ConversationId("sidebar-batch")
+        val archive = archiveFor(id, 360)
+        val history = List(12) { ChatTurnUi.User("question-$it", "第 ${it + 1} 项检查") }
+        fun call(name: String) = MessageBlock.Tool(ToolInvocation(ToolCallId(name), name, "{}"))
+        val file = call("read_text_file")
+        val waiting = call("search_apps")
+        val terminal = call("terminal_exec")
+        val message = Message(MessageId("batch"), id, RunId("live"), Message.ASSISTANT_ROLE,
+            listOf(file, waiting, terminal), RunStatus.RUNNING)
+        fun rows(preparing: Boolean): List<ChatTurnUi> {
+            val live = ExecutionState(ExecutionPhase.TOOL_EXECUTING,
+                activeToolCalls = setOf(file.invocation.id, terminal.invocation.id), preparingBatch = preparing)
+            return history + ChatTurnMapper.map(listOf(message), toolReceipt = { row, block ->
+                RetainedToolOutcomes.pendingProjection(row, block, live)
+            })
+        }
+        var recent by mutableStateOf(rows(true))
+        var attached by mutableStateOf(false)
+        val work = app.daiyu.android.diagnostics.SidebarLandingWork(null, java.util.concurrent.atomic.AtomicBoolean())
+        val draws = CopyOnWriteArrayList<String>()
+        val progress = app.daiyu.android.diagnostics.SidebarLandingWork.Progress(work) { phase, snapshot ->
+            if (phase == app.daiyu.android.diagnostics.ChatPresentationPhase.LIST && snapshot.rows == 13 &&
+                snapshot.height > 0 && snapshot.flags and 4L != 0L) attached = true
+        }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 380.dp).background(Color.White)) {
+                    ChatPageHost(id, onPresentationProgress = progress, onSidebarSwitchListDraw = { draws += it() }) { _, ready ->
+                        ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(1L,
+                            allowPendingProjection = true, bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                            indexedHistory = archive.takeIf { attached }, indexedPrefixSize = if (attached) 360 else 0,
+                            onPresentationReady = ready)
+                    }
+                }
+            }
+        } }
+        ui.waitUntil(8_000) { draws.any { "total=373 " in it && "tail=372:" in it } }
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/sidebar-batch")
+        check(dir.isDirectory || dir.mkdirs())
+        fun checkStep(label: String, frame: String) {
+            ui.waitForIdle()
+            val header = hasTestTag("tool-step-header:read_text_file")
+            ui.onNode(header, useUnmergedTree = true).assertIsDisplayed()
+            ui.onNode(hasText(label) and hasAnyAncestor(header), useUnmergedTree = true).assertIsDisplayed()
+            for (name in listOf("search_apps", "terminal_exec"))
+                ui.onNodeWithTag("tool-step-header:$name", useUnmergedTree = true).assertDoesNotExist()
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            java.io.File(dir, "$frame.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        checkStep("准备中", "preparing")
+        mainThread { recent = rows(false) }
+        checkStep("执行中", "running")
+        val result = work.placement()
+        assertTrue(result, "position=ALIGNED " in result && "posStarts=1 " in result && "posAborts=0" in result)
+        for (draw in draws) assertTrue(draw, ("total=13 " in draw && "tail=12:" in draw ||
+            "total=373 " in draw && "tail=372:" in draw) && "tailOverflow=0 " in draw)
     }
 
     fun testSidebarDirectPrependKeepsRunningTailAndItsVisibleEndStill() {

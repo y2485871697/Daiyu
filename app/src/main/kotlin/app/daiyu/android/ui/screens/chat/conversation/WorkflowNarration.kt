@@ -90,6 +90,57 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         return first
     }
 
+    // Foreground section admission survives a lane reset; it is not by itself proof
+    // that this background owner spent the ink. Retain only its contiguous run.
+    private var retainedPrefix: BackgroundPrefix? = null
+    fun backgroundPrefix(control: ReplyPresentationControl, parser: MarkdownParserIdentity, epoch: Long): BackgroundPrefix =
+        retainedPrefix?.takeIf { it.control === control && it.parser == parser && it.epoch == epoch }
+            ?: BackgroundPrefix(control, parser, epoch).also { retainedPrefix = it }
+
+    private class CompletedBody(val section: AssistantWorkflowContent, val lane: ReplyTypingLane,
+        val parts: List<Pair<MarkdownTypingSource, Int>>) {
+        // The mounted row can replace an ink while the collector is absent.
+        fun intact() = parts.all { (source, length) ->
+            val ink = lane.inks[source.id]
+            ink != null && !ink.hasRemaining && ink.covers(source, length)
+        }
+    }
+
+    inner class BackgroundPrefix(val control: ReplyPresentationControl, val parser: MarkdownParserIdentity, val epoch: Long) {
+        private var row: String? = null
+        private val completed = mutableListOf<CompletedBody>()
+
+        fun resume(rowKey: String, sections: List<AssistantWorkflowContent>): Int {
+            if (row != rowKey) {
+                row = rowKey
+                completed.clear()
+            }
+            val limit = minOf(completed.size, resumeBackgroundAt(rowKey, sections))
+            var first = 0
+            while (first < limit) {
+                val body = completed[first]
+                if (body.section != sections[first] || !body.intact()) break
+                // Restoring another snapshot can replace the closure while this worker is absent.
+                if (body.section.steps.isNotEmpty() &&
+                    !backgroundClosed(workflowSectionKey(rowKey, first), body.section.steps)) break
+                first++
+            }
+            if (first < completed.size) completed.subList(first, completed.size).clear()
+            return first
+        }
+
+        fun complete(index: Int, section: AssistantWorkflowContent, lane: ReplyTypingLane,
+            parts: List<Pair<MarkdownTypingSource, Int>>) {
+            if (index != completed.size || section.pending.isNotEmpty() || section.work?.running == true) return
+            val key = workflowSectionKey(row ?: return, index)
+            if (section.steps.isNotEmpty() && (!backgroundClosed(key, section.steps) ||
+                    owners[key]?.settled(section.steps) != true)) return
+            if (section.steps.any { it is MessageContentUi.Tool &&
+                    (it.step.state == WorkStepState.PENDING || it.step.state == WorkStepState.AWAITING_EXIT) }) return
+            completed.add(CompletedBody(section, lane, parts))
+        }
+    }
+
     // This is a presentation baseline, never a visible tool-card receipt.
     fun advanceBackgroundEntry(ownerKey: String, steps: List<MessageContentUi>, through: Int) {
         val prefix = steps.take(through)
@@ -124,12 +175,11 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             }
             // A live tail can be received while the card still owns the screen. Only
             // admitted prose is a silent prefix; retained ink owns any real progress.
-            val body = (section.leading + section.body).filterIsInstance<MessageContentUi.Text>()
-                .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+            val body = section.bodyTypingSources()
             if (body.isEmpty()) reopenedBodies.remove(key) else reopenedBodies[key] = body
-            // The request may finish between capturing the snapshot and mounting the row.
-            // Don't let the initial history seed swallow the newly admitted tail either.
-            if (section.pending.any { it is MessageContentUi.Text }) historicalBodies[key] = false
+            // The explicit live snapshot, not the first mount's possibly longer or
+            // rewritten sources, bounds restoration even when history seeded this row.
+            historicalBodies[key] = false
         }
         reopenedSectionCounts[row] = sections.size
     }

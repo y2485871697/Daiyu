@@ -80,6 +80,36 @@ class SidebarLandingWorkContract(unittest.TestCase):
         self.assertNotIn('stack=$stack', TRACE)
         self.assertIn('LIMIT_MS = 12_000L', TRACE)
 
+    def test_short_table_samples_allow_only_counters_and_never_report_text(self):
+        import json, re, subprocess, sys
+        root = Path(__file__).resolve().parents[1]
+        script = (root / 'scripts/diagnostics/storage_sessions.sh').read_text()
+        parser = script.split("| python3 -c '\n", 1)[1].split("\n' >> db-replay/motion.jsonl", 1)[0]
+        fields = """mdNativeN mdNativeUs mdNativeMaxUs mdTailN mdTailUs mdGuardN mdGuardUs stEdgeUs stEdgeMaxUs
+stN stRows stCells stTail stGuard stCan stFull stWin stNoView stNoForce stNoInk stGroup stHidden
+stWidthHeader stTiny stWidth stNotPlain stPartial stPast stEndPlay stEndGuard stEndLive stEndInk
+stPrefix stLook stBounds stMismatch stSelect stPause stStop stMount stMeasured stAbove stNear
+stGuardBelow stGuardAbove stSlot stBelow stUnknown stEdgeN stEdgeCells""".split()
+        self.assertEqual(len(set(fields)), len(fields))
+        self.assertEqual(set(re.findall(r'\("(st[A-Z][A-Za-z]*)"\)', WORK)),
+                         {x for x in fields if x.startswith('st') and x not in ('stEdgeUs', 'stEdgeMaxUs')})
+        values = {name: n for n, name in enumerate(fields, 1)}
+        line = 'mount=1 switch=6 phase=main_stall stage=list_readiness ms=1251 '
+        data = [line + ' '.join(f'{name}={v}' for name, v in values.items()) + ' stRaw=8 stack=private stN=0',
+                line + 'stN=private stMount=-1 stGuardBelow=1.0 mdNativeUs=99999999999999999999 text=private']
+        output = subprocess.run([sys.executable, '-c', parser], input='\n'.join(data), text=True,
+                                capture_output=True, check=True).stdout
+        expected = dict(kind='switch_stage', phase='main_stall', stage='list_readiness', switch=6, ms=1251)
+        self.assertEqual([dict(expected, **values), expected], list(map(json.loads, output.splitlines())))
+        chat = SRC / 'ui/screens/chat/conversation'
+        table = (chat / 'MessageMarkdown.kt').read_text()
+        viewport = (chat / 'MarkdownTableViewport.kt').read_text()
+        self.assertIn('if (!shown.value) return', table.split('private fun MarkdownTableRow(', 1)[1].split('ShortEvent.MOUNT', 1)[0])
+        self.assertIn('guard.whollyAboveViewport(here, edges[i + 1]))) continue', viewport)
+        self.assertLess(viewport.index('val row = native(i)'), viewport.index('shortTrace.short(ShortEvent.GUARD_BELOW)'))
+        self.assertIn('shortTrace?.edges(heights.size, System.nanoTime() - wall)', viewport)
+        self.assertIn('detail?.nativeText(end - start', (SRC / 'diagnostics/ScrollTextTiming.kt').read_text())
+
     def test_additional_slots_belong_to_synthetic_work_only(self):
         self.assertIn('if (work?.detail != null) work.sampleStage() else -1', TRACE)
         self.assertIn('stackSamples < 8 && slot >= 0 && sampleCounts[slot] < 2', TRACE)

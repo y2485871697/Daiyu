@@ -4470,11 +4470,15 @@ private fun AssistantTurnSection(
     val skipFooter = settledHistory && !actionSlotOwner && !showActions
     val actionSnapshot = ReplySnapshotKey(actionTurn)
     val preparedFooter = if (skipFooter) null else LocalArchivePlan.current?.footer(actionTurn)
-    val actionSlotSources = if (skipFooter) emptyList() else preparedFooter ?: remember(actionSnapshot) {
+    // Slot reservation includes pending text; copy/share must not. Use one unfiltered
+    // snapshot for both decisions, not the resolved card or an admitted answer tail.
+    val actionFooter = if (skipFooter) null else remember(actionSnapshot, preparedFooter) {
         val workflow = actionTurn.workflowContent()
-        (workflow.leading + workflow.body + workflow.pending).filterIsInstance<MessageContentUi.Text>()
-            .map { MarkdownTypingSource(it.itemId, it.text) }
+        val sources = preparedFooter ?: (workflow.leading + workflow.body + workflow.pending)
+            .filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text) }
+        sources to workflow.hasMessageActionText()
     }
+    val actionSlotSources = actionFooter?.first.orEmpty()
     var actionSlotHeightPx by remember(actionTurn.actionKey, actionTurn.status == RunStatus.RUNNING, actionSlotOwner) {
         mutableStateOf(0)
     }
@@ -4484,7 +4488,7 @@ private fun AssistantTurnSection(
     val stoppedFooter = actionTurn.status == RunStatus.STOPPED ||
         actionTurn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true
     val actionRunning = actionTurn.status == RunStatus.RUNNING
-    val hasTextActions = !skipFooter && remember(actionSnapshot) { actionTurn.hasMessageActionText() }
+    val hasTextActions = actionFooter?.second == true
     val responseVisible = remember(ReplySnapshotKey(turn)) { turn.hasVisibleResponse() }
     val actionResponseVisible = if (actionTurn === turn) responseVisible
         else remember(actionSnapshot) { actionTurn.hasVisibleResponse() }

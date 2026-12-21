@@ -186,7 +186,8 @@ internal object RetainedToolOutcomes {
                 toolReceiptPresentation(disposition, liveOwner = live != null && source.status == RunStatus.RUNNING,
                     phase = live?.phase ?: ExecutionPhase.IDLE, pauseRequested = live?.pauseRequested == true,
                     stopRequested = compatible && stopping(identity), runStatus = source.status,
-                    activeCall = block.invocation.id in live?.activeToolCalls.orEmpty())
+                    activeCall = block.invocation.id in live?.activeToolCalls.orEmpty(),
+                    preparingBatch = block.result == null && live?.preparingBatch == true)
             }
         }
 
@@ -207,7 +208,8 @@ internal object RetainedToolOutcomes {
                     toolReceiptPresentation(it, liveOwner = current != null && message.status == RunStatus.RUNNING,
                         phase = current?.phase ?: ExecutionPhase.IDLE,
                         pauseRequested = current?.pauseRequested == true, stopRequested = stopping(message), runStatus = message.status,
-                        activeCall = block.invocation.id in current?.activeToolCalls.orEmpty())
+                        activeCall = block.invocation.id in current?.activeToolCalls.orEmpty(),
+                        preparingBatch = block.result == null && current?.preparingBatch == true)
                 }
             }
             }
@@ -266,7 +268,7 @@ internal object RetainedToolOutcomes {
             if (status != RunStatus.RUNNING || liveState == null || block.invocation.id !in liveState.activeToolCalls ||
                 liveState.phase !in setOf(ExecutionPhase.TOOL_EXECUTING, ExecutionPhase.WAITING_USER)) return null
             return toolReceiptPresentation(ToolDisposition.READY, true, liveState.phase,
-                liveState.pauseRequested, stopping, status, activeCall = true)
+                liveState.pauseRequested, stopping, status, activeCall = true, preparingBatch = liveState.preparingBatch)
         }
         // The tool has returned. Pending receipt IO and run-level activity cannot make it execute again.
         return ToolReceiptUi(WorkStepState.UNKNOWN, ToolActivityUi.UNKNOWN)

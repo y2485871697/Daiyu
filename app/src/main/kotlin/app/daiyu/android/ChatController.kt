@@ -5561,6 +5561,11 @@ class ChatController internal constructor(private val application:Application,
                     onUsage = { synchronized(this) {
                         if (!closed && runFor(assistant) != null) notifyChanged()
                     } },
+                    onToolBatchActivity = { owner -> synchronized(this) {
+                        val original = reconnectResources
+                        if (original != null && installed(original) && !original.fenced && !closed &&
+                            owner.owns(original.initial)) enqueueChange(owner.conversationId)
+                    } },
                     onToolPresentationChanged = { owner -> synchronized(this) {
                         val original = reconnectResources
                         if (original != null && installed(original) && !original.fenced && !closed &&

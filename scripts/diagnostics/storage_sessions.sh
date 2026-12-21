@@ -36,6 +36,11 @@ visible_projection_ready list_draw_geometry landing_cost first_draw main_stall n
 keys = set("""switch ms attempt rows deferred total draft conversation lookup metadata scan rebuild
 mainQueueWaitMs stallSamples publishWallUs mainCpuUs posStarts posRetries posOverflows posEmpty posProjections posAborts
 indexCalls indexMounts indexTurns indexMax mdBody mdFirst mdChanged mdSame
+mdNativeN mdNativeUs mdNativeMaxUs mdTailN mdTailUs mdGuardN mdGuardUs stEdgeUs stEdgeMaxUs
+stN stRows stCells stTail stGuard stCan stFull stWin stNoView stNoForce stNoInk stGroup stHidden
+stWidthHeader stTiny stWidth stNotPlain stPartial stPast stEndPlay stEndGuard stEndLive stEndInk
+stPrefix stLook stBounds stMismatch stSelect stPause stStop stMount stMeasured stAbove stNear
+stGuardBelow stGuardAbove stSlot stBelow stUnknown stEdgeN stEdgeCells
 posFrameN posFrameUs posFrameMaxUs posSeekN posSeekUs posSeekMaxUs posCorrectN posCorrectUs posCorrectMaxUs
 laidOut ready committed active parentReady inputOwned routeVisible
 listN listUs listMaxUs placeN placeUs placeMaxUs tailN tailUs tailMaxUs priorN priorUs priorMaxUs

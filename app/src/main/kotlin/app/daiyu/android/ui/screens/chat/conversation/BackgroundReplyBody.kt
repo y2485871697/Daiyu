@@ -70,8 +70,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         // only for the same cursor within this effect (owner, parser, epoch, route).
         var previousInk: MarkdownInk? = null
         var previousFrame = 0L
-        var completedRow: String? = null
-        var completedPrefix = 0
+        val identity = MarkdownParserIdentity(parser)
+        val prefix = visualScope.backgroundPrefix(playback.control, identity, epoch)
         try {
             snapshotFlow {
                 recheck.intValue
@@ -119,7 +119,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     return@collectLatest
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input
-                if (!playback.control.pending(turn)) {
+                if (turn.stopRequested || !playback.control.pending(turn)) {
                     previousInk = null
                     viewportDiagnostic(HC.VIEWPORT_REPLY_NO_PENDING)
                     HapticTrace.mark(HC.BACKGROUND_NO_PENDING)
@@ -180,9 +180,27 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         val projected = projectMarkdown(inputs.map { it.text }, mode, windows = inputs.map { it.window })
                         indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
                     }
-                    if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return false
+                    val leadingCount = content.leading.count { it is MessageContentUi.Text }
                     val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
-                    val identity = MarkdownParserIdentity(parser)
+                    val reopened = visualScope.reopenedBody(displayKey)
+                    val restored = if (reopened.isEmpty() || bodySources.isEmpty()) emptyMap() else {
+                        // Leading prose precedes the card. A request boundary alone proves neither
+                        // that the card closed nor that the newly admitted pending tail was seen.
+                        val closed = content.work == null || visualScope.bodyWasReleased(displayKey) &&
+                            visualScope.backgroundClosed(displayKey, content.steps)
+                        val answerCount = if (released && closed) section.body.count { it is MessageContentUi.Text } else 0
+                        val parts = sources.mapIndexedNotNull { i, item ->
+                            if (item.kind != DetachedLane.BODY) null
+                            else MarkdownTypingPart(item.source, display[i].length, display[i])
+                        }.take(leadingCount + answerCount)
+                        // As in rememberMarkdownReveal, project the captured sources with the
+                        // configured parser, then map into the current (possibly streaming) display.
+                        val projection = if (parts.isEmpty() || reopened == bodySources) null else
+                            projectMarkdown(reopened.map { it.text }, parser, windows = reopened.map { it.window })
+                        reopenedMarkdownInk(reopened, projection, parts)
+                    }
+                    if (!currentBackground() || currentPlayback.paused || playback.control.stopped ||
+                        playback.control.finished || currentRead(key) != turn) return false
                     val bodyLane = playback.control.lane("body:$displayKey", identity, epoch) {
                         visualScope.bodyBaseline(displayKey, bodySources)
                     }
@@ -190,9 +208,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         val lane = if (source.kind == DetachedLane.BODY) bodyLane
                             else playback.control.lane(reasoningPresentationLane(displayKey, source.source.id), identity, epoch) { emptyList() }
                         val shown = source.source
-                        backgroundInkPart(lane, shown, display[index], source.kind)
+                        backgroundInkPart(lane, shown, display[index], source.kind,
+                            if (source.kind == DetachedLane.BODY) restored[shown.id] ?: 0 else 0)
                     }
-                    val leadingCount = content.leading.count { it is MessageContentUi.Text }
                     val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
                     val handoff = visualScope.handoff(displayKey, reasoning.map { it.reported })
                     val workflowAdmission = content.work?.let { visualScope.owner(displayKey, content.steps, running = true) }
@@ -314,7 +332,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                     (content.leading + content.body).all { it is MessageContentUi.Text })
                                     playback.control.settleBackgroundBody(turn, bodyLane)
                                 if (released && content.pending.isEmpty()) {
-                                    if (index < sections.lastIndex) visualScope.finishBackgroundSection(displayKey, section)
+                                    if (index < sections.lastIndex) {
+                                        visualScope.finishBackgroundSection(displayKey, section)
+                                        prefix.complete(index, section, bodyLane, sources.mapIndexedNotNull { i, item ->
+                                            if (item.kind == DetachedLane.BODY) item.source to display[i].length else null
+                                        })
+                                    }
                                     return true
                                 }
                                 break
@@ -362,15 +385,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 // cannot spend later text's cursor while the window is detached.
                 // Only skip whole boundaries that this scope actually completed in
                 // order. A rewrite invalidates the suffix, including an equal later row.
-                if (completedRow != rowKey) {
-                    completedRow = rowKey
-                    completedPrefix = 0
-                }
-                completedPrefix = minOf(completedPrefix, visualScope.resumeBackgroundAt(rowKey, sections))
-                for (index in completedPrefix..sections.lastIndex) {
-                    val section = sections[index]
-                    if (!advanceSection(index, section)) break
-                    if (index < sections.lastIndex) completedPrefix = index + 1
+                for (index in prefix.resume(rowKey, sections)..sections.lastIndex) {
+                    if (!advanceSection(index, sections[index])) break
                 }
             }
         } finally {
@@ -391,16 +407,17 @@ internal class BackgroundInkPart(val ink: MarkdownInk, val text: String, val kin
 }
 
 internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSource, text: String,
-    kind: DetachedLane): BackgroundInkPart {
+    kind: DetachedLane, restored: Int = 0): BackgroundInkPart {
     val previous = lane.inks[source.id]
     val baseline = if (kind == DetachedLane.ENDED_REASON || lane.baseline.any {
             it == source || it.id == source.id && it.text == source.text &&
                 markdownTypingAppends(listOf(it), listOf(source))
         }) text.length else 0
-    val ink = previous?.resumeDetached(source) ?: MarkdownInk(baseline, source).also {
+    val ink = previous?.resumeDetached(source) ?: MarkdownInk(maxOf(baseline, restored), source).also {
         if (previous != null) HapticTrace.mark(HC.BODY_SOURCE_CHANGED)
         lane.inks[source.id] = it
     }
+    if (restored > 0) ink.restorePrefix(restored)
     ink.targetLength(text.length)
     return BackgroundInkPart(ink, text, kind)
 }

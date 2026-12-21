@@ -498,15 +498,18 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
     }
 
     fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget,
-        durationPage: MediaPublicGuide? = null) {
+        durationPage: MediaPublicGuide? = null, tables: MediaTableEvidence? = null) {
         fun present(word: String) = exact(word).containsMatchIn(excerpt)
         for ((role, field) in shape.fields) {
-            val page = if (role == "duration" && durationPage != null) durationPage else this
+            val page = if (role == "duration" && durationPage != null && tables == null) durationPage else this
             require(exact(field.path).containsMatchIn(page.excerpt) || page.exampleValues(field,t,durationPage != null && role == "duration").isNotEmpty())
             val lines = fieldLines(field)
             val types = lines.mapNotNull { Regex("""(?i)^\s*[|:` ()-]*\s*(integer|string|int\b|整数|字符串)""").find(it)?.groupValues?.get(1)?.lowercase() }
             require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
-            if (role == "duration") page.checkDuration(t,field,caps.parameters.durations,durationPage != null)
+            if (role == "duration") {
+                if (tables != null) require(tables.documents(caps.parameters))
+                else page.checkDuration(t,field,caps.parameters.durations,durationPage != null)
+            }
         }
         val axes = caps.parameters
         fun documented(value: String, code: String?) = if (code != null && value.equals(code, true)) present(code)

@@ -300,6 +300,8 @@ internal class MediaResearchAgent(
     private fun instructions() = (if (t.video) """
         视频提交必须同时有 parameters 的 durations 或 durationRange、binding.fields.duration 和 evidence.duration。只找到分辨率不能提交；缺时长时先翻阅未展示的正文，不能猜或填默认秒数。
         时长须逐值核对 evidence.duration 对应页中该字段的声明、整数秒范围或完整请求示例。不能从两个枚举值推算连续区间，不能借用其他字段的数字。
+        若请求字段直接链接到同站的型号时长表和画幅像素表，须读齐两页。此时 evidence.model 指向有字段声明的请求页，evidence.duration、evidence.size 和 evidence.allow 指向含两表的页。用声明中的原字段路径和类型。
+        两表只按明确的共同档位逐行核对：先找精确型号的该档整数秒，其他可选条件下只保留共同支持的秒数；再按同档和表头画幅取像素原值。用 size 和 duration 两个字段，每个画幅和档位一组，组内必须填 size，不能从像素推算画幅。无明确对应不能拼表。
         仅在该页明确支持整个区间及步长时填写 durationRange。若只有离散秒数，用 durations；证据不足时继续查同站请求定义，不能用默认值凑齐允许组。
     """.trimIndent() + "\n" else """
         如果原厂仅用一个字符串字段逐项列出固定像素尺寸，没有可独立选择的画幅或档位，宽x高本身就是一个选项。

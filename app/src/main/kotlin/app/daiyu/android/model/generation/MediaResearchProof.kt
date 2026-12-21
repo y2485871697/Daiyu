@@ -42,13 +42,22 @@ internal object MediaResearchProof {
         val all = selected.joinToString("\n") { it.text }
         require(all.length <= 24000)
         val durationPage = if (t.video) guides.getValue(pages.getValue(ids.getValue("duration")).url) else null
-        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t,durationPage)
+        val tables = ids["allow"]?.let { id ->
+            // Keep the declaration and the values attributable to the actual cited pages.
+            val cited = pages.getValue(id)
+            if (selected.any { guides.getValue(it.url).excerpt != it.text }) null
+            else MediaTableEvidence.resolve(t,shape,selected,cited)
+        }
+        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t,durationPage,tables)
         val versions = selected.associate { page ->
             val digest = MessageDigest.getInstance("SHA-256").digest(page.text.toByteArray())
             page.url to (page.url.toString() + "#" + digest.joinToString("") { "%02x".format(it) })
         }
         fun source(role: String) = pages.getValue(ids.getValue(role)).text
         for ((role, field) in shape.fields) {
+            // The linked-table path already checked the exact declaration, scalar type,
+            // model and units on the referenced pages. Every allowed tuple is checked below.
+            if (tables != null && role in setOf("duration","size")) continue
             val body = source(role)
             val values = when (role) {
                 "resolution" -> rules.parameters.resolutions.map { shape.tiers[it] ?: it }
@@ -122,8 +131,9 @@ internal object MediaResearchProof {
                             val (number, deniedNumber) = times.getValue(n)
                             fun supports(row: String) = number.containsMatchIn(row) || inRange(n,row)
                             // Never weaken a negative restriction because a positive row needs stricter tokens.
-                            require(blocked.none { deniedNumber.containsMatchIn(it) || inRange(n,it) } &&
-                                (freely || matches.any(::supports) || together(r,res,n,group.size)))
+                            require(blocked.none { deniedNumber.containsMatchIn(it) || inRange(n,it) })
+                            if (tables != null) require(tables.supports(r,res,n,group.size))
+                            else require(freely || matches.any(::supports) || together(r,res,n,group.size))
                         }
                     }
                 }

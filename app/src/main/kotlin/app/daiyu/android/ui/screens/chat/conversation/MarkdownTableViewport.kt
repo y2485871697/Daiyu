@@ -20,6 +20,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownBlock
@@ -208,7 +210,8 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
  * wholly earlier rows can be omitted in that case. */
 @Composable
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
-    viewport: MarkdownTableViewport, selection: State<Boolean>, guard: StreamingTextClearance?,
+    viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
+    offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
@@ -221,7 +224,16 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
         fun native(index: Int) = subcompose(index) { content(index) }.single().measure(incoming)
-        if (isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
+        // A stop can retract layoutEnd to the last real draw before the parent
+        // recomposes. Anchor correction can synchronously remeasure this old tree.
+        // Use MarkdownTableRow's strict start test, including a partial last row.
+        // A revoked endpoint must not be pinned or publish full-table geometry.
+        fun prefix(limit: Int): List<androidx.compose.ui.layout.Placeable> {
+            val hidden = offsets.indexOfFirst { limit <= it[0] }
+            return List(if (hidden < 0) count else hidden) { native(it) }
+        }
+        val admitted = visibility.value
+        if (admitted < end || isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
             width < incoming.minWidth || incoming.minHeight != 0 || mismatch.value || selection.value ||
             playback?.paused == true || playback?.control?.stopped == true) {
             ScrollTextTiming.replay?.let { replay ->
@@ -235,18 +247,27 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
                 replay.tableDecision(reason, count)
             }
-            val all = if (batch == null) List(count) { native(it) } else {
+            val all = if (admitted < end) prefix(admitted) else if (batch == null) List(count) { native(it) } else {
                 val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
                 check(rows.size == count)
                 rows.map { it.measure(incoming) }
             }
-            layout(all.maxOf { it.width }, all.sumOf { it.height }) {
+            layout(incoming.constrainWidth(all.maxOfOrNull { it.width } ?: 0),
+                incoming.constrainHeight(all.sumOf { it.height })) {
                 var y = 0
                 all.forEach { it.placeRelative(0, y); y += it.height }
             }
         } else {
             val edges = boundaries.edges.value
             layout(width, edges.last()) {
+                // A placement-only scroll may see the retraction first. The measure
+                // read above also invalidates the old extent; don't place stale ink.
+                val current = visibility.value
+                if (current < end) {
+                    var y = 0
+                    prefix(current).forEach { it.placeRelative(0, y); y += it.height }
+                    return@layout
+                }
                 val here = coordinates
                 val list = viewport.list()
                 val attached = here != null && list != null && here.isAttached && list.isAttached &&

@@ -1110,7 +1110,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 // ClearanceText still acknowledges each real native draw, including the last.
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                        guard, playback, pinned, stableShort) { rowIndex ->
+                        visibility, offsets, end, guard, playback, pinned, stableShort) { rowIndex ->
                         val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,

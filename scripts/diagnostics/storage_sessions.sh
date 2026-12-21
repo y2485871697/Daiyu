@@ -17,6 +17,32 @@ timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow 
 adb logcat -d -v raw DaiyuDbReplay:I '*:S' | grep '^{' > db-replay/stages.jsonl || true
 if [[ "${DB_RICH:-false}" == true ]]; then
   adb logcat -d -v raw DaiyuMotion:I '*:S' | grep '^{' > db-replay/motion.jsonl || true
+  # Retain the watchdog's own timings even on a failed switch. Only synthetic
+  # replay, fixed phases, numeric counters and flags; never copy stacks or text.
+  adb logcat -d -v raw DaiyuChatSwitch:I '*:S' | python3 -c '
+import json, re, sys
+phases = set("""click read recent_read_begin recent_read recent_cost old_history_begin old_history_ready
+thumbnails_begin thumbnails_ready tool_presentation_begin tool_presentation_ready timeline_begin
+markdown_begin tool_receipts_begin model_selection_begin model_selection_ready snapshot_finalize_begin
+recent_prepared revision_retry timeline_refresh_begin timeline_refresh_ready publish_begin published
+history_near_attached history_index_attached history_near_prepared page_handoff list_readiness
+visible_projection_ready list_draw_geometry first_draw main_stall no_first_draw cancelled failed not_published""".split())
+keys = set("""switch ms attempt rows deferred total draft conversation lookup metadata scan rebuild
+mainQueueWaitMs stallSamples laidOut ready committed active parentReady inputOwned routeVisible
+resumed historyReady retaining positionPending scrollSettled visible projectionMissing historyGap""".split())
+for line in sys.stdin:
+    if not re.match(r"^mount=\d+ switch=\d+ phase=\w+ ms=\d+(?: |$)", line): continue
+    fields = dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
+    if fields["phase"] not in phases: continue
+    out = {"kind": "switch_stage", "phase": fields["phase"]}
+    for key in ("lastStage", "stage"):
+        if fields.get(key) in phases: out[key] = fields[key]
+    for key in keys & fields.keys():
+        v = fields[key]
+        if re.fullmatch(r"[0-9]{1,19}", v): out[key] = int(v)
+        elif v in ("true", "false"): out[key] = v == "true"
+    print(json.dumps(out, separators=(",", ":")))
+' >> db-replay/motion.jsonl
 fi
 grep -E '^(OK \(|INSTRUMENTATION_CODE:|INSTRUMENTATION_STATUS_CODE:|[[:space:]]*at app\.daiyu\.android\.[A-Za-z]+\.|[a-zA-Z0-9.]+(Error|Exception):)' "$report" | cut -c1-180 || true
 if [[ "${DB_WORKFLOW:-false}" == true ]]; then

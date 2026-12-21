@@ -74,6 +74,14 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             divider.assertIsNotDisplayed()
             val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/compression-scroll")
             check(dir.isDirectory || dir.mkdirs())
+            // LazyColumn can measure its top padding with an offscreen prefix during
+            // initial positioning. Keep those events, but verify the new mount caused
+            // by the gesture, not the discarded layout that preceded it.
+            val landing = evidence.toList()
+            java.io.File(dir, "landing.jsonl").writeText(landing.joinToString("\n"))
+            markdownProjectionCache.clear()
+            assertNull(markdownProjectionCache.getBlocks(text, defaultMarkdownParser))
+            val start = evidence.size
             for (index in 1..5) {
                 list.performTouchInput {
                     down(center.copy(y = height * .20f))
@@ -92,10 +100,14 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
                 }
             }
             divider.assertIsDisplayed()
-            java.io.File(dir, "first-paint.jsonl").writeText(evidence.joinToString("\n"))
-            val first = evidence.first { it.optString("event") == "reply_reveal_source" }
+            val gesture = evidence.drop(start)
+            java.io.File(dir, "first-paint.jsonl").writeText(gesture.joinToString("\n"))
+            val first = gesture.first { it.optString("event") == "reply_reveal_source" }
             assertTrue("The first layout needs exact body blocks: $first", first.optBoolean("projection_exact"))
-            val paint = evidence.first { it.optString("event") == "reply_text_draw" }
+            assertTrue("Must actually remount on scroll", landing.none { it.getLong("owner") == first.getLong("owner") })
+            val paint = gesture.first { it.optString("event") == "reply_text_draw" }
+            assertEquals(first.getLong("owner"), paint.getLong("owner"))
+            assertEquals(text.length, paint.getInt("ink_baseline_chars"))
             assertEquals("No zero-height prose before the divider: $paint", text.length, paint.getInt("visible_chars"))
         }
     }

@@ -11,11 +11,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Remeasurement
+import androidx.compose.ui.layout.RemeasurementModifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -55,12 +56,31 @@ internal fun rememberRetainedRootContent(
     create: () -> (@Composable (Boolean) -> Unit),
 ): @Composable (Boolean) -> Unit = remember(*inputs) { create() }
 
+// Compose may drain queued measures before it runs the new placement block.
+// Finish only this host's empty placement on the cover edge, so direct page
+// roots have already lost their previous placement when that queue is drained.
+private class RetainedPageGate : RemeasurementModifier {
+    private var host: Remeasurement? = null
+    private var wasVisible = false
+
+    override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
+        host = remeasurement
+    }
+
+    fun commit(visible: Boolean) {
+        val covering = wasVisible && !visible
+        wasVisible = visible
+        if (covering) host?.forceRemeasure()
+    }
+}
+
 /** Keep the visited composition, but do not measure, place, or start it while covered. */
 @Composable
 internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: Boolean = active, content: @Composable (Boolean) -> Unit) {
     var visited by remember { mutableStateOf(false) }
     SideEffect { if (visible) visited = true }
     if (!visible && !visited) return
+    val gate = remember { RetainedPageGate() }
     val parent = LocalLifecycleOwner.current
     val currentActive = rememberUpdatedState(active)
     val owner = remember(parent) { RetainedPageLifecycle().also { it.update(parent.lifecycle.currentState, active) } }
@@ -70,22 +90,38 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
         parent.lifecycle.addObserver(observer)
         onDispose { parent.lifecycle.removeObserver(observer) }
     }
-    SideEffect { owner.update(parent.lifecycle.currentState, active) }
+    SideEffect {
+        gate.commit(visible)
+        owner.update(parent.lifecycle.currentState, active)
+    }
     DisposableEffect(owner) { onDispose { owner.close() } }
     CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalPageContentActive provides active,
         LocalPageInputOwned provides inputOwned) {
         // A layout modifier can skip its own inner coordinator while leaving the
         // same node placed. Use a separate parent so the whole child is unplaced.
         Layout(
-            modifier = Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
+            modifier = Modifier.then(gate).fillMaxSize().focusProperties { canFocus = inputOwned }
                 .then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
-            content = { Box(Modifier.fillMaxSize()) { content(active) } },
+            // A wrapping Box would keep a stale child measurement dependency until
+            // placement. The visibility gate must itself own the page measurables.
+            content = { content(active) },
         ) { children, constraints ->
             if (!visible) {
                 layout(constraints.minWidth, constraints.minHeight) {}
             } else {
-                val placeable = children.single().measure(constraints)
-                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                // Same loose minimums and logical top-start as a fillMaxSize Box.
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                if (children.size == 1) {
+                    val page = children.single().measure(loose)
+                    layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
+                        page.placeRelative(0, 0)
+                    }
+                } else {
+                    val pages = children.map { it.measure(loose) }
+                    val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
+                    val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
+                    layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }
+                }
             }
         }
     }

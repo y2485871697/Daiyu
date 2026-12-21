@@ -33,14 +33,20 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_covered_root_retains_lifecycle_and_slots_but_bypasses_measurement(self):
         source = (APP / 'navigation/PageRetainedContent.kt').read_text()
         self.assertIn('import androidx.compose.ui.layout.Layout', source)
-        self.assertIn('content = { Box(Modifier.fillMaxSize()) { content(active) } }', source)
+        self.assertIn('content = { content(active) }', source)
+        self.assertIn('Modifier.then(gate)', source)
+        self.assertIn('val covering = wasVisible && !visible', source)
+        self.assertIn('if (covering) host?.forceRemeasure()', source)
+        self.assertIn('SideEffect {\n        gate.commit(visible)', source)
         layout = source.split(') { children, constraints ->', 1)[1]
         covered, visible = layout.split('} else {', 1)
         self.assertIn('if (!visible)', covered)
         self.assertNotIn('.measure(', covered)
         self.assertNotIn('.place(', covered)
-        self.assertIn('children.single().measure(constraints)', visible)
         self.assertNotIn('.placeRelative(', covered)
+        self.assertIn('val loose = constraints.copy(minWidth = 0, minHeight = 0)', visible)
+        self.assertIn('children.single().measure(loose)', visible)
+        self.assertIn('children.map { it.measure(loose) }', visible)
         self.assertIn('remember(*inputs) { create() }', source)
         main = (APP.parent / 'MainActivity.kt').read_text()
         inputs = main.split('= rememberRetainedRootContent(', 1)[1].split(') {', 1)[0]

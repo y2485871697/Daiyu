@@ -39,9 +39,15 @@ class CheckpointTailTraceTest {
             ticket.second, ticket.columns, ticket.update, ticket.verify, marks[6])
         val rowWork = LongArray(cuts.lastIndex) { cuts[it + 1] - cuts[it] }
         val pairs = ticket.pairs
+        val checkpointPrefix = ticket.checkpointPrefixBytes
+        val measures = ticket.columnMeasures
+        val columns = ticket.columnScans
+        val checks = ticket.checkScans
+        val copied = ticket.columnPrefixBytes
         val proof = longArrayOf(ticket.sqlEnd - ticket.pairStart, ticket.bodyEnd - ticket.sqlEnd,
             ticket.historyEnd - ticket.bodyEnd)
         init {
+            check(checkpointPrefix >= 0 && measures >= 0 && columns >= 0 && checks >= 0 && copied >= 0)
             check(total > 0L && parts.all { it >= 0L } && parts.sum() == total)
             check(gate.all { it >= 0L } && gate.sum() == parts[0])
             check(hold.all { it >= 0L } && hold.sum() == parts[3])
@@ -158,6 +164,13 @@ class CheckpointTailTraceTest {
                 val rows = LongArray(9) { k -> holds.sumOf { it.rowWork[k] } }
                 val proofs = LongArray(3) { k -> holds.sumOf { it.proof[k] } }
                 check(rows.sum() == all[0] && proofs.sum() <= rows.last())
+                // Split within the same wave. A large string scan can also be a
+                // suffix-only scan: report actual copied prefix bytes separately.
+                val withScan = holds.filter { it.columns != 0L }
+                println("SCAN wave=${wave+1} emitted=${holds.count { it.checkpointPrefix > 0 }} " +
+                    "calls=${withScan.size} covered=${withScan.count { it.checkpointPrefix > 0 }} " +
+                    "counts=${holds.sumOf { it.measures }},${holds.sumOf { it.columns }},${holds.sumOf { it.checks }} " +
+                    "bytes=${holds.sumOf { it.copied }} work_ns=${withScan.sumOf { it.rowWork[6] }},${withScan.sumOf { it.rowWork[8] }}")
                 println("ROWS wave=${wave+1} own_ns=${last.rowWork.joinToString(",")} " +
                     "slow_ns=${slow.rowWork.joinToString(",")} all_ns=${rows.joinToString(",")} " +
                     "proofs=${holds.sumOf { it.pairs }} proof_ns=${proofs.joinToString(",")}")

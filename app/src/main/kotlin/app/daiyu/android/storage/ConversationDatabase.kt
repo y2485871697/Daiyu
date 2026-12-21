@@ -1023,6 +1023,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             pressure?.secondChecked(secondStart)
             val columnsStart = pressure?.mark() ?: 0L
+            val trace = pressure?.replayEvent?.get()?.ticket
+            trace?.let {
+                it.columnMeasures = writer.measuredLargeStrings
+                it.columnScans = writer.utf8StringQuoteCalls
+                it.columnPrefixBytes = writer.appendedPrefixBytes
+            }
             val running = message.status == RunStatus.RUNNING
             fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
                 else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
@@ -1039,6 +1045,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts).also { candidate?.history = it })
             val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
                 if (running) "" else compactRunningColumns(db, message.id.value, changed)
+            trace?.let {
+                it.columnMeasures = writer.measuredLargeStrings - it.columnMeasures
+                it.columnScans = writer.utf8StringQuoteCalls - it.columnScans
+                it.columnPrefixBytes = writer.appendedPrefixBytes - it.columnPrefixBytes
+                it.checkScans = writer.utf8StringQuoteCalls
+            }
             pressure?.columnsBuilt(columnsStart)
             val updateStart = pressure?.mark() ?: 0L
             db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
@@ -1061,6 +1073,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value,
                 writtenHistory, writtenBlocks, textHint, writer,
                 if (textHint == null) null else message.historySegments.singleOrNull(), written = message, candidate = candidate)
+            trace?.let { it.checkScans = writer.utf8StringQuoteCalls - it.checkScans }
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                 RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },

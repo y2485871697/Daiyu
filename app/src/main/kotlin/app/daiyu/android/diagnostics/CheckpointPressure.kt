@@ -141,6 +141,12 @@ internal class CheckpointPressure {
             var sqlEnd = 0L
             var bodyEnd = 0L
             var historyEnd = 0L
+            // Only for the opt-in tail trace. Never retain text or a buffer.
+            var checkpointPrefixBytes = 0
+            var columnMeasures = 0L
+            var columnScans = 0L
+            var checkScans = 0L
+            var columnPrefixBytes = 0L
         }
         var ticket: TicketTimes? = null
         private var tailStart = 0L

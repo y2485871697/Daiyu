@@ -148,7 +148,8 @@ jobs:
           rows = [r for r in out if r.startswith('TAIL ')]
           nested = [r for r in out if r.startswith('NEST ')]
           work = [r for r in out if r.startswith('ROWS ')]
-          assert len(rows) == len(nested) == len(work) == 256
+          scans = [r for r in out if r.startswith('SCAN ')]
+          assert len(rows) == len(nested) == len(work) == len(scans) == 256
           for i, r in enumerate(rows, 1):
               m = re.fullmatch(r'TAIL wave=(\d+) total_ns=(\d+) parts_ns=(\d+(?:,\d+){4}) overlap_ns=(\d+) max_hold_ns=(\d+) wave_us=(\d+(?:,\d+){13}) collections=(\d+)', r)
               assert m and int(m[1]) == i
@@ -165,6 +166,13 @@ jobs:
               assert [sum(focus),sum(longest),sum(totals)] == [own[0],slow[0],wave[0]]
               assert all(a >= max(b,c) for a,b,c in zip(totals, longest, focus))
               assert sum(proof) <= totals[-1] and (int(w[5]) or sum(proof) == 0)
+              scan = re.fullmatch(r'SCAN wave=(\d+) emitted=(\d+) calls=(\d+) covered=(\d+) counts=(\d+),(\d+),(\d+) bytes=(\d+) work_ns=(\d+),(\d+)', scans[i-1])
+              assert scan and int(scan[1]) == i
+              emitted, calls, covered, measures, writes, checks, copied, build, verify = map(int, scan.groups()[1:])
+              assert 0 <= covered <= min(emitted, calls) and emitted + calls - covered <= 20
+              assert calls <= writes and build <= totals[6] and verify <= totals[8]
+              assert calls or (writes == build == verify == 0)
+              print(scans[i-1])
               print(work[i-1])
               print(nested[i-1])
               print(r)

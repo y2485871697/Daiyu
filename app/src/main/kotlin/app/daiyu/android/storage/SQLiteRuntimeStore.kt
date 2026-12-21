@@ -280,6 +280,7 @@ internal class SQLiteRuntimeStore private constructor(
                 }
             }
             val copied = checkpointJsonWriter.copiedSpan()
+            pressure?.replayEvent?.get()?.ticket?.checkpointPrefixBytes = copied?.bytes ?: 0
             checkpointJsonWriter.endAppend()
             messageDecodeReuse.historyReceipts.forgetPrefix()
             lateinit var encoded: ByteArray

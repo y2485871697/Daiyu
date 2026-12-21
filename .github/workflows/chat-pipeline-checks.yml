@@ -43,7 +43,7 @@ jobs:
         id: contracts
         continue-on-error: true
         run: |
-          PYTHONPATH=tests python3 -B -m unittest -v test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract test_media_presentation_handoff_contract test_gui_temporary_screenshot_cleanup_contract test_tool_receipt_pause_contract test_tool_receipt_snapshot_contract test_media_send_contract test_streaming_preparation_contract test_markdown_typing_contract test_markdown_stream_optimization_contract test_current_ink_fixture_contract test_reasoning_stream_cost_contract test_page_frame_logging_contract test_checkpoint_encoding_hotpath_contract test_runtime_checkpoint_reuse_contract test_message_display_contract test_streaming_freeze_contract test_page_back_gesture_contract test_chat_resume_scroll_contract test_compose_scroll_schedule_contract test_workflow_narration_contract.WorkflowNarrationContract.test_pending_never_enters_either_reveal_owner test_workflow_body_scope.WorkflowBodySmokeScopeTests.test_leading_body_is_rendered_before_the_workflow_and_reconnect_preserves_its_role
+          PYTHONPATH=tests python3 -B -m unittest -v test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract test_media_presentation_handoff_contract test_gui_temporary_screenshot_cleanup_contract test_tool_receipt_pause_contract test_tool_receipt_snapshot_contract test_media_send_contract test_streaming_preparation_contract test_markdown_typing_contract test_markdown_stream_optimization_contract test_current_ink_fixture_contract test_reasoning_stream_cost_contract test_page_frame_logging_contract test_checkpoint_encoding_hotpath_contract test_runtime_checkpoint_reuse_contract test_message_display_contract test_streaming_freeze_contract test_page_back_gesture_contract test_navigation_transition_work_contract test_chat_return_refresh_contract test_chat_ime_lifecycle_contract test_chat_resume_scroll_contract test_compose_scroll_schedule_contract test_workflow_narration_contract.WorkflowNarrationContract.test_pending_never_enters_either_reveal_owner test_workflow_body_scope.WorkflowBodySmokeScopeTests.test_leading_body_is_rendered_before_the_workflow_and_reconnect_preserves_its_role
       - name: 运行器、协议、检查点及历史窗口定向单测
         run: |
           ./gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
@@ -65,6 +65,15 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ReconnectMarkdownRestoreAcceptanceTest \
             --tests app.daiyu.android.model.AllProtocolRequestRetryTest \
             --tests app.daiyu.android.storage.CheckpointJsonWriterTest \
+            --tests app.daiyu.android.storage.AndroidCheckpointJsonWriterTest \
+            --tests app.daiyu.android.storage.CheckpointAppendTest.suffixMatchesIndependentEncodingAndMismatchesDoNotMutateProofs \
+            --tests app.daiyu.android.storage.CheckpointAppendTest.boundaryOffsetsPaddingAndAliasedProofsAreSafe \
+            --tests app.daiyu.android.storage.CheckpointAppendSQLiteTest.priorProofIsRetiredOnlyOnExactMatchAndRollbackKeepsDurableVersion \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.extremeWrittenRowRequiresFullFreshProofAndRejectsEqualLengthChanges \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.extremePackedSpellingSurvivesCommitAndRetirementWithoutAliasing \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.allThreeValidationPointsReadSqlButUnchangedRowsDecodeOnlyOnce \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.checkpointUpdateTriggerChangingOldHistoryAlsoRollsBackAndKeepsDurableAck \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.messageUpdateTriggerCorruptingNewHistoryIsCaughtByThirdReadAndRollsBack \
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapperTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCacheTest \
             --tests app.daiyu.android.diagnostics.FramePerformanceLogTest \
@@ -86,15 +95,29 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          from collections import Counter
+          writers = {}
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
               root = ET.parse(path).getroot()
               name = root.get('name').split('.')[-1]
               if name in expected:
                   print(name, root.get('tests'), 'tests', flush=True)
                   assert int(root.get('tests')) > 0 and all(int(root.get(k, '0')) == 0 for k in ('skipped','failures','errors'))
+                  methods = Counter(t.get('name').split('[')[0] for t in root.findall('testcase'))
+                  if name in ('CheckpointJsonWriterTest', 'AndroidCheckpointJsonWriterTest'):
+                      writers[name] = methods
+                  if name == 'ConversationMessageDecodeReuseSQLiteTest':
+                      assert len(methods) >= 5, methods
+                  if name == 'CheckpointAppendTest':
+                      assert len(methods) >= 2, methods
                   expected.remove(name)
           assert not expected, expected
+          plain = writers['CheckpointJsonWriterTest']
+          android = writers['AndroidCheckpointJsonWriterTest']
+          for name in ('columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab',
+                       'evictedSpanIsNotPublishedBeforeTheWholeColumnMatches'):
+              assert plain[name] == 1 and android[name] == 2, (name, plain, android)
           assert os.environ['CONTRACTS'] == 'success'
           PY
       - name: 单独核对最慢保存的等待与持锁边界（非手机、非基线）

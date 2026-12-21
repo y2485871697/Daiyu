@@ -320,9 +320,15 @@ internal class CheckpointJsonWriter(
         return result
     }
 
-    // Only the serialized lease writer may lend its existing immutable fragments.
-    // No digest, no prefix assumption. Compare ALL bytes, including the final
-    // partial slab and the exact logical end before bounded SQL space padding.
+    // Only this exact pass knows the position of a JSON string value. A full
+    // comparison still works after all optional chunks have been evicted. The
+    // range is local; no mutable output, scratch array or JSON tree escapes.
+    private class ColumnRange(val source: String) {
+        var position = 0
+        var start = -1
+        var end = -1
+    }
+
     internal fun matchesColumn(array: JSONArray, raw: ByteArray, text: String? = null,
         capture: ((Spelling) -> Unit)? = null): Boolean {
         fun cancelled() {
@@ -334,22 +340,11 @@ internal class CheckpointJsonWriter(
         // an unaligned last fragment. No temporary copy or new retained data.
         val compare = if (android.os.Build.VERSION.SDK_INT >= 35 && raw.size >= 65536) null
             else comparisonScratch
-        val pieces = if (text != null && text.length >= 65536 && capture != null)
-            utf8Strings[FragmentKey(text)]?.takeIf { it.lossless && it.chunks.isNotEmpty() } else null
-        var spanStart = -1
-        var matched = 0
+        val range = if (text != null && text.length >= 65536 && capture != null) ColumnRange(text) else null
         return try {
-            appendUtf8(array, exact = true) { bytes, start, count ->
+            appendUtf8(array, exact = true, range = range) { bytes, start, count ->
                 cancelled()
                 if (count > raw.size - offset) throw UnequalUtf8()
-                // Fragment identity is local to this synchronous traversal. Require
-                // every slab, including the last partial one, in consecutive order.
-                if (pieces != null && matched < pieces.chunks.size) {
-                    if (pieces.chunks[matched] === bytes && start == 0 && count == bytes.size) {
-                        if (matched == 0) spanStart = offset
-                        matched++
-                    } else if (matched != 0) { matched = 0; spanStart = -1 }
-                }
                 if (compare == null && count >= 64 && android.os.Build.VERSION.SDK_INT >= 35) {
                     if (!java.util.Arrays.equals(raw, offset, offset + count, bytes, start, start + count))
                         throw UnequalUtf8()
@@ -360,11 +355,14 @@ internal class CheckpointJsonWriter(
                     for (i in 0 until count) if (raw[offset + i] != bytes[start + i]) throw UnequalUtf8()
                 }
                 offset += count
+                if (range != null) range.position = offset
             }
             cancelled()
             val equal = raw.size - offset < COLUMN_BUCKET && (offset until raw.size).all { raw[it] == 32.toByte() }
-            if (equal && pieces != null && matched == pieces.chunks.size && spanStart >= 0) {
-                capture?.invoke(Spelling(checkNotNull(text), spanStart, pieces.bytes))
+            // A bad suffix, non-space padding or lossy surrogate anywhere
+            // invalidates the entire column, even after observing the text.
+            if (equal && range != null && range.start >= 0 && range.end > range.start) {
+                capture?.invoke(Spelling(range.source, range.start, range.end - range.start))
             }
             equal
         } catch (_: UnequalUtf8) { false }
@@ -476,7 +474,7 @@ internal class CheckpointJsonWriter(
     }
 
     private fun appendUtf8(value: Any?, exact: Boolean = false, stable: Boolean = false,
-        emit: (ByteArray, Int, Int) -> Unit) {
+        range: ColumnRange? = null, emit: (ByteArray, Int, Int) -> Unit) {
         fun token(text: String) {
             // Reuse the same token bytes for output and exact comparisons.
             val bytes = when (text) {
@@ -590,7 +588,7 @@ internal class CheckpointJsonWriter(
                     val field = if (key.length < minCacheChars && key.length <= 20) FIELD_TOKENS[key] else null
                     if (field != null) emit(field, 0, field.size)
                     else { string(key); token(":") }
-                    appendUtf8(value.opt(key), exact, stable && key == "payload", emit)
+                    appendUtf8(value.opt(key), exact, stable && key == "payload", range, emit)
                 }
                 token("}")
             }
@@ -609,12 +607,20 @@ internal class CheckpointJsonWriter(
                 }
                 for (index in first until value.length()) {
                     if (index != 0) token(",")
-                    appendUtf8(value.opt(index), exact, false, emit)
+                    appendUtf8(value.opt(index), exact, false, range, emit)
                     if (index + 1 == count) checkNotNull(plan).finish(outputPosition)
                 }
                 token("]")
             }
-            value is String -> string(value)
+            value is String -> {
+                // Observe the actual value, never a key, an equal sibling or a
+                // matching byte sequence. Exclude both one-byte JSON quotes.
+                if (range != null && value === range.source && range.start == -1) {
+                    range.start = range.position + 1
+                    string(value)
+                    range.end = range.position - 1
+                } else string(value)
+            }
             value is Number -> token(JSONObject.numberToString(value))
             value is Boolean -> token(value.toString())
             else -> error("Unsupported checkpoint JSON value")

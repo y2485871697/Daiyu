@@ -63,6 +63,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
     private var scopeKey by mutableStateOf(0)
     private var mounts = 0
     private var disposals = 0
+    private val rootEvents = mutableListOf<String>()
     private var rootMeasures = 0
     private var lastInset = -1
     private var measureInput by mutableStateOf(0)
@@ -103,12 +104,14 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
                                     rootActive = active
                                     observedRevision = revision
                                     rootCompositions++
+                                    rootEvents.add("commit(active=$active,revision=$revision)")
                                 }
                                 PageBackHandler { rootBacks++ }
                                 Box(Modifier.fillMaxSize().layout { measurable, constraints ->
                                     // A new input requests a real remeasure, not just a recomposition.
                                     val inset = measureInput
                                     rootMeasures++
+                                    rootEvents.add("measure(inset=$inset,committedActive=$rootActive)")
                                     lastInset = inset
                                     val width = (constraints.maxWidth - inset).coerceAtLeast(0)
                                     val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
@@ -141,7 +144,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
             mainThread { route = next }
             ui.onNodeWithTag("detail-root").assertIsDisplayed()
             val committed = ui.runOnIdle { rootCompositions }
-            coveredCount?.let { assertEquals("destination-only change re-entered hidden root", it, committed) }
+            coveredCount?.let { assertEquals("destination-only change re-entered hidden root: $next $rootEvents", it, committed) }
             coveredCount = committed
             ui.onNodeWithTag("retained-root").assertDoesNotExist()
             assertEquals(1, mounts)
@@ -162,6 +165,43 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         assertEquals(0, rootBacks)
         assertTrue(rootActive)
         assertEquals(Lifecycle.State.RESUMED, owner.lifecycle.currentState)
+    }
+
+    // Separate destination churn inside the host from replacement of a caller's
+    // captured content. The original mount() above still tests both together.
+    fun testRouteChangesWithOneStableRetainedContentOwner() {
+        var commits = 0
+        val stable: @androidx.compose.runtime.Composable (Boolean) -> Unit = { active ->
+            SideEffect { commits++; rootActive = active }
+            PageBackHandler { rootBacks++ }
+            Box(Modifier.fillMaxSize().testTag("stable-root"))
+        }
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    val current = route
+                    PageBackGestureHost(routeKey = current, contentKey = current,
+                        canNavigateBack = current != "chat", swipeDismissEnabled = true,
+                        predictiveBackEnabled = true, animateBackEnabled = false, dispatchBack = {},
+                        backTargetKey = if (current == "chat") null else "chat",
+                        retainedRootKey = "chat", retainedRootContent = stable) {
+                        if (current != "chat") Box(Modifier.fillMaxSize().testTag("stable-detail"))
+                    }
+                }
+            }
+        }
+        val original = node("stable-root").assertIsDisplayed().fetchSemanticsNode().id
+        mainThread { route = "settings" }
+        node("stable-detail").assertIsDisplayed()
+        val covered = ui.runOnIdle { assertFalse(rootActive); commits }
+        for (next in listOf("providers", "models")) {
+            mainThread { route = next }
+            node("stable-root").assertDoesNotExist()
+            ui.runOnIdle { assertEquals("stable owner: $next", covered, commits) }
+        }
+        mainThread { route = "chat" }
+        assertEquals(original, node("stable-root").assertIsDisplayed().fetchSemanticsNode().id)
+        ui.runOnIdle { assertTrue(rootActive) }
     }
 
     fun testParentUpdatesReachTheSameVisibleAndRestoredRoot() {
@@ -188,7 +228,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         ui.onNodeWithTag("detail-root").assertIsDisplayed()
         mainThread { measureInput++ }
         ui.runOnIdle {
-            assertEquals(measured, rootMeasures)
+            assertEquals("cover + inset, then covered inset: $rootEvents", measured, rootMeasures)
             assertEquals(Lifecycle.State.CREATED, owner.lifecycle.currentState)
             assertEquals(0, disposals)
         }
@@ -472,10 +512,25 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         } finally { runtime.clear(); runtime.enabled = previousEnabled }
     }
 
+    // FirstChatModeTest completed setup in the package context. Each wired
+    // controller has a different preference namespace and its own guide window.
+    // Do not edit a draft via semantics behind it or relax the screenshot fence.
+    private fun enterWiredChat() {
+        node("first-mode").assertDoesNotExist()
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
+    }
+
     fun testRealChatReturnFirstDrawerSwipeAndControlsWorkBeforeMotionIdle() {
         val drawingWasEnabled = HardwareRendererCompat.isDrawingEnabled()
         if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(true)
         try {
+            enterWiredChat()
             setDraft("return interaction draft")
             openSettings()
             captureScreenNode(ui.onNodeWithTag("page-back-surface"))
@@ -1212,6 +1267,7 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         val drawingWasEnabled = HardwareRendererCompat.isDrawingEnabled()
         if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(true)
         try {
+            enterWiredChat()
             setDraft("production nested return draft")
             openSettings()
             captureScreenNode(ui.onNodeWithTag("page-back-host"))

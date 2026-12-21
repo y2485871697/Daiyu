@@ -11,6 +11,73 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab() {
+        val text = "x".repeat(65_535) + "中\n\"🙂</尾<"
+        val equal = fresh(text)
+        assertNotSame(text, equal)
+        val prefix = JSONObject().put(text, "键").put("copy", equal)
+        val row = JSONArray().put(prefix).put(JSONArray().put(text)).put("末尾")
+        val raw = row.toString().toByteArray()
+        val expected = JSONObject.quote(text).drop(1).dropLast(1).toByteArray()
+        val start = ("[" + prefix.toString() + ",[\"").toByteArray().size
+        val limit = 1024 * 1024
+        val hot = CheckpointJsonWriter().also { it.writeJsonUtf8(row, limit) }
+        val evicted = CheckpointJsonWriter().also {
+            it.writeJsonUtf8(row, limit)
+            assertTrue(it.retainedUtf8Bytes > 0L)
+            it.trimOptionalText(0)
+            assertEquals(0L, it.optionalTextBytes)
+        }
+        val pressure = CheckpointCachePressure(heap = 512L * 1024 * 1024,
+            usage = CheckpointCachePressure.Usage { 512L * 1024 * 1024 })
+        val paused = CheckpointJsonWriter(pressure = pressure).also { it.trimBeforeCheckpoint() }
+        assertTrue(pressure.paused)
+        for (writer in listOf(hot, evicted, paused, CheckpointJsonWriter(maxEntries = 0))) {
+            var found: CheckpointJsonWriter.Spelling? = null
+            val padded = raw + ByteArray(4095) { 32 }
+            assertTrue(writer.matchesColumn(row, padded, text) { assertNull(found); found = it })
+            val spelling = checkNotNull(found)
+            assertSame(text, spelling.source)
+            assertEquals(start, spelling.start)
+            assertEquals(expected.size, spelling.bytes)
+            assertArrayEquals(expected, padded.copyOfRange(start, start + spelling.bytes))
+            assertTrue(writer.matchesColumn(row, raw, fresh(text)) { fail("equal but not identical") })
+            val onlyKey = JSONArray().put(prefix)
+            assertTrue(writer.matchesColumn(onlyKey, onlyKey.toString().toByteArray(), text) { fail("key") })
+            val next = text + "/新🙂"
+            writer.beginAppend(next, spelling, padded)
+            // Cross the stable checkpoint boundary independently of the column size.
+            val root = JSONObject().put("history", "h".repeat(512 * 1024)).put("message", next)
+            val bytes = writer.writeRunningUtf8(root, limit)
+            val copy = checkNotNull(writer.copiedSpan())
+            assertSame(next, copy.source)
+            assertEquals(spelling.bytes, copy.bytes)
+            assertArrayEquals(expected, bytes.copyOfRange(copy.start, copy.start + copy.bytes))
+            assertArrayEquals(CheckpointJsonWriter().writeRunningUtf8(root, limit), bytes)
+            writer.endAppend()
+            assertNull(writer.copiedSpan())
+            assertArrayEquals(raw, padded.copyOf(raw.size))
+        }
+        assertEquals(0L, paused.optionalTextBytes)
+    }
+
+    @Test fun evictedSpanIsNotPublishedBeforeTheWholeColumnMatches() {
+        val text = "a".repeat(65_536)
+        val writer = CheckpointJsonWriter(retainUtf8Fragments = false)
+        val row = JSONArray().put(text).put("after")
+        val bytes = writer.writeJsonUtf8(row, 128 * 1024)
+        for (bad in listOf(bytes.copyOf(bytes.size - 1), bytes.copyOf().apply { this[lastIndex - 2] = 88 },
+            bytes + byteArrayOf(32, 9), bytes + ByteArray(4096) { 32 })) {
+            assertFalse(writer.matchesColumn(row, bad, text) { fail("late mismatch") })
+        }
+        val lossy = JSONArray().put(text).put("\ud800")
+        val replacement = writer.writeJsonUtf8(lossy, 128 * 1024)
+        assertFalse(writer.matchesColumn(lossy, replacement, text) { fail("unpaired surrogate after span") })
+        var count = 0
+        assertTrue(writer.matchesColumn(row, bytes, text) { count++ })
+        assertEquals(1, count)
+    }
+
     @Test fun extremeReframedEvidenceOwnsBothEdgesAndScansNewSurrogates() {
         val writer = CheckpointJsonWriter()
         val storage = PackedSqlBytes.Encoder()

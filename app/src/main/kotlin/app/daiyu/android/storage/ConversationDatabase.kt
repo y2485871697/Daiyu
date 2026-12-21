@@ -1601,17 +1601,15 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val bytes = if (uncached.isEmpty()) emptyMap() else db.rawQuery(
                 "SELECT id,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE id IN (${uncached.joinToString(",") { "?" }})",
                 uncached.toTypedArray()).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
-            var remaining = ChatHistoryPayload.pageBudget
+            fun cost(key: String, revision: Long) = previous[key]?.takeIf { it.revision == revision }?.wireBytes
+                ?: bytes.getValue(key)
+            val page = if (!bounded) ids else ChatHistoryPayload.page(db, ids, { it.second }, { cost(it.second, it.third) })
+            check(page.isNotEmpty() || ids.isEmpty()) { "单条消息超出历史页面读取上限" }
             val result = buildList {
-                for ((seq, key, revision) in ids) {
+                for ((seq, key, revision) in page) {
                     if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
                     val cached = previous[key]?.takeIf { it.revision == revision }
-                    val wireBytes = if (bounded) cached?.wireBytes ?: bytes.getValue(key) else 0L
-                    remaining -= wireBytes
-                    if (remaining < 0) {
-                        check(isNotEmpty()) { "单条消息超出历史页面读取上限" }
-                        break
-                    }
+                    val wireBytes = if (bounded) cost(key, revision) else 0L
                     val entry = cached ?: run {
                         val stored = storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
                         val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored

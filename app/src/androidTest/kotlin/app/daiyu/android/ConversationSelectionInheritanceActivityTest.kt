@@ -8,6 +8,10 @@ import app.daiyu.android.storage.ConversationModelBinding
 class ConversationSelectionInheritanceActivityTest : WiredActivityTestCase() {
     private fun selected() = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }.get(activity) as Conversation?
     private fun generation() = MainActivity::class.java.getDeclaredField("editorGeneration").apply { isAccessible = true }.getLong(activity)
+    private fun createAndAwait(source: Conversation) {
+        mainThread { activity.createNewConversation() }
+        awaitControl("new conversation inherited and selected") { selected()?.let { it.id != source.id } == true }
+    }
     private fun pickAssistant(id: String, source: Conversation? = selected(), visit: Long = generation()) {
         val method = MainActivity::class.java.declaredMethods.single { it.name.startsWith("selectCurrentConversationAssistant") }
         method.isAccessible = true
@@ -35,8 +39,10 @@ class ConversationSelectionInheritanceActivityTest : WiredActivityTestCase() {
             assertEquals(secondAssistant.id, fixture.database.assistantId(first.id))
             assertEquals(secondAssistant.id, fixture.database.assistantId(second.id))
             assertEquals(global, store.selectedId.value)
-            val inherited = fixture.database.modelBinding(first.id)
-            activity.createNewConversation()
+        }
+        val inherited = fixture.database.modelBinding(first.id)
+        createAndAwait(first)
+        mainThread {
             val child = checkNotNull(selected())
             assertEquals(secondAssistant.id, child.assistantId)
             assertEquals(inherited, fixture.database.modelBinding(child.id))
@@ -53,7 +59,9 @@ class ConversationSelectionInheritanceActivityTest : WiredActivityTestCase() {
             source = fixture.database.create(fixture.database.selectedAssistantId())
             binding = checkNotNull(fixture.database.modelBinding(source.id))
             activity.select(source)
-            activity.createNewConversation()
+        }
+        createAndAwait(source)
+        mainThread {
             child = checkNotNull(selected())
             assertEquals(binding, fixture.database.modelBinding(child.id))
             val other = binding.copy(localModelIdentity = java.util.UUID.randomUUID().toString())
@@ -73,24 +81,26 @@ class ConversationSelectionInheritanceActivityTest : WiredActivityTestCase() {
     fun testNewChatCopiesActualChildConfigurationAndPersistsItWithoutLinkingSourceOrPreset() {
         lateinit var child: Conversation
         lateinit var expected: ConversationSubAgentConfig
-        mainThread {
-            val repository = childRepository()
-            val preset = repository.addPreset("继承测试组")
-            val presetOwner = SubAgentConfigKey.Preset(preset.id)
-            for (enabled in listOf(false, true)) {
-                val source = fixture.database.create(fixture.database.selectedAssistantId())
+        val repository = childRepository()
+        val preset = repository.addPreset("继承测试组")
+        val presetOwner = SubAgentConfigKey.Preset(preset.id)
+        for (enabled in listOf(false, true)) {
+            val source = fixture.database.create(fixture.database.selectedAssistantId())
+            val sourceOwner = SubAgentConfigKey.Conversation(source.id.value)
+            mainThread {
                 val binding = checkNotNull(fixture.database.modelBinding(source.id))
                 val original = SubAgentProfile("execution", "组内执行", providerId = binding.providerSlotId,
                     modelId = binding.localModelIdentity, tier = SubAgentTaskTier.COMPLEX, parallelLimit = 0)
                 repository.update(presetOwner) { it.copy(profiles = listOf(original)) }
-                val sourceOwner = SubAgentConfigKey.Conversation(source.id.value)
                 assertTrue(repository.applyPreset(sourceOwner, preset.id) is ConversationSubAgentPreferences.WriteResult.Saved)
                 repository.update(sourceOwner) { it.copy(enabled = enabled,
                     profiles = listOf(original.copy(name = "原会话局部修改"), original.copy(id = "review", name = "审查",
                         role = "review", tier = null, parallelLimit = 3))) }
-                val inherited = repository.snapshot(sourceOwner)
                 activity.select(source)
-                activity.createNewConversation()
+            }
+            val inherited = repository.snapshot(sourceOwner)
+            createAndAwait(source)
+            mainThread {
                 child = checkNotNull(selected())
                 val childOwner = SubAgentConfigKey.Conversation(child.id.value)
                 assertEquals(inherited, repository.snapshot(childOwner))

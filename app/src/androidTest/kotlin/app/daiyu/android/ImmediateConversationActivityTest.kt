@@ -17,7 +17,11 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
     private fun hostDraft() = MainActivity::class.java.getDeclaredMethod("getDraft")
         .apply { isAccessible = true }.invoke(activity) as String
 
+    private fun creating() = MainActivity::class.java.getDeclaredField("paneSelectionJob")
+        .apply { isAccessible = true }.get(activity) != null
+
     private fun assertEmptySelected(): Conversation {
+        awaitControl("new owner committed and selected") { !creating() && selectedConversation() != null }
         lateinit var saved: Conversation
         mainThread {
             saved = checkNotNull(selectedConversation())
@@ -124,17 +128,42 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
             activity.select(source)
             fixture.database.writableDatabase.execSQL(
                 "CREATE TEMP TRIGGER ignore_new_conversation BEFORE INSERT ON conversations BEGIN SELECT RAISE(IGNORE); END")
-            try {
-                try {
-                    activity.createNewConversation()
-                    fail("ignored insert must not publish a new owner")
-                } catch (_: IllegalStateException) { }
-            } finally { fixture.database.writableDatabase.execSQL("DROP TRIGGER ignore_new_conversation") }
+        }
+        try {
+            mainThread { activity.createNewConversation() }
+            awaitControl("rejected insert settled") { !creating() }
+        } finally {
+            fixture.database.writableDatabase.execSQL("DROP TRIGGER ignore_new_conversation")
+        }
+        mainThread {
             assertEquals(source.id, selectedConversation()?.id)
             assertEquals("保存的草稿", hostDraft())
         }
         assertEquals(source.id, fixture.database.conversations().single().id)
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testNewChatReturnsToMainWhileWriterHeldAndCoalescesRepeatTap() {
+        val writer = fixture.database.writableDatabase
+        val ping = java.util.concurrent.CountDownLatch(1)
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        writer.beginTransactionNonExclusive()
+        try {
+            main.post {
+                try {
+                    activity.createNewConversation()
+                    activity.createNewConversation()
+                    assertTrue(creating())
+                    assertNull(selectedConversation())
+                } catch (failure: Throwable) { error.set(failure) }
+                main.post { ping.countDown() }
+            }
+            assertTrue("main stalled behind SQLite writer", ping.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            error.get()?.let { throw it }
+        } finally { writer.endTransaction() }
+        val created = assertEmptySelected()
+        assertEquals(created.id, fixture.database.conversations().single().id)
     }
 
     fun testFallbackSelectionDoesNotCreateAConversation() {

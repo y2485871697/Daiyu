@@ -67,9 +67,9 @@ internal object MessageDisplayStore {
                 sized.subList(start, sized.size)
             }
         }
-        var remaining = ChatHistoryPayload.pageBudget
         val nearest = if (newer) inScope else inScope.asReversed()
-        val ids = nearest.takeWhile { remaining -= it.bytes; remaining >= 0 }.let { if (newer) it else it.asReversed() }
+        val ids = ChatHistoryPayload.page(db, nearest, { it.id }, { it.bytes })
+            .let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         timing?.finishMetadata()
         val rows = ids.map { row ->
@@ -144,6 +144,9 @@ internal object MessageDisplayStore {
                 repairHistory(db, row.id, segments, projections)
                 val value = envelope(row.id, conversation.value, row.run, blocks, segments, projections)
                 val projection = decodePayload(value)
+                // Avoid a second multi-MiB JSON encoding and cache write for
+                // an exceptional row. The projected archive headers can still be cached.
+                if (row.bytes > ChatHistoryPayload.pageBudget) return@run projection
                 compactBlocks(value, projection)
                 val payload = value.toString()
                 check(db.insertOrThrow("message_display", null, ContentValues().apply {

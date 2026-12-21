@@ -19,6 +19,51 @@ internal object ChatHistoryPayload {
         "coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
     const val RAW_BYTES_SQL = "$DISPLAY_BYTES_SQL + length(CAST(protocol AS BLOB))"
 
+    /** Nearest first, in either direction. An indivisible assistant row may carry
+     * its blocks twice plus a much larger stream of protocol items. Never let it
+     * strand the index behind a trailing supplement. No extra budget for ordinary
+     * pages, arbitrary protocols, or a second run; charge the real wire size. */
+    fun <T> page(db: SQLiteDatabase, nearest: List<T>, id: (T) -> String, size: (T) -> Long): List<T> {
+        val ordinary = pageBudget
+        var used = 0L
+        for ((index, row) in nearest.withIndex()) {
+            val bytes = size(row)
+            if (used + bytes <= ordinary) { used += bytes; continue }
+            val normal = nearest.take(index)
+            val siblingLimit = 256L * 1024
+            val ceiling = minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)
+            if (bytes <= ordinary || used > siblingLimit || used + bytes > ceiling) return normal
+            // The exceptional row must use the existing chunked history decoder.
+            // Its non-streamed columns must still fit the ordinary page by themselves.
+            val run = db.rawQuery("SELECT run_id,length(CAST(history_segments AS BLOB)) FROM messages " +
+                "WHERE id=? AND role=?", arrayOf(id(row), Message.ASSISTANT_ROLE)).use { c ->
+                if (!c.moveToFirst() || c.getLong(1) < SQLiteText.CHUNK_BYTES || bytes - c.getLong(1) > ordinary)
+                    return normal
+                c.getString(0)
+            }
+            // Only tiny same-run user rows can accompany it. Never cross a gap,
+            // reorder a supplement or pull a different run into this window.
+            db.compileStatement("SELECT count(*) FROM messages WHERE id=? AND role=? AND run_id=?").use { user ->
+                user.bindString(2, Message.USER_ROLE)
+                user.bindString(3, run)
+                fun sibling(candidate: T): Boolean {
+                    user.bindString(1, id(candidate))
+                    return user.simpleQueryForLong() == 1L
+                }
+                if (!normal.all(::sibling)) return normal
+                var end = index + 1
+                while (end < nearest.size) {
+                    val next = nearest[end]
+                    used += size(next)
+                    if (used > siblingLimit || used + bytes > ceiling || !sibling(next)) break
+                    end++
+                }
+                return nearest.take(end)
+            }
+        }
+        return nearest
+    }
+
     /** Full mutation paths still materialize originals, unlike the lightweight action projection. */
     fun requireMutationFits(db: SQLiteDatabase, id: ConversationId) {
         check(db.inTransaction())

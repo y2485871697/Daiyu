@@ -1915,7 +1915,7 @@ class MainActivity : ComponentActivity() {
             if (field != value) { revokeChatReferencePick(); revokePlatformActionVisit(); cancelBrowserDownloadVisit(); cancelStaticGenerationVisit(); revokeTerminalJobsVisit(); revokeContextManagementEntry(); cancelGenerationEditor(); invalidateMessageActionEditor(); pauseNonCallVoice(); dictationHost.invalidate(); offlineHost.invalidate() }
             field = value
         }
-    private var draftRevision = 0L
+    @Volatile private var draftRevision = 0L
         set(value) {
             if (field != value) {
                 revokeChatReferencePick(); revokePlatformActionVisit(); cancelGenerationEditor(); messageActionHost.invalidate()
@@ -8731,25 +8731,84 @@ class MainActivity : ComponentActivity() {
             draft = value; publishChat(rowsChanged = false)
         }
     }
+    // One explicit new-chat intent shares the pane selection slot. A later selection,
+    // pause or teardown revokes it, including while SQLite is waiting for the writer.
+    private class NewConversationRequest(val source: ConversationId?, val editor: Long,
+        val draftVersion: Long, val data: Long, val verifyDraft: Boolean)
+    private class NewConversationReceipt(val request: NewConversationRequest, val conversation: Conversation)
+
     internal fun createNewConversation() {
         requireActivityUsable()
         if (sidebarVisible && deferPaneForSend(null)) return
         check(pendingTextSend == null && controller.textSendState() == null) { "请等待本次发送结果" }
         check(controller.ready && !controller.dataBusy && controller.problem?.startsWith("会话恢复失败") != true)
+        if (paneSelectionRequest is NewConversationRequest) return
+        cancelPaneConversationSelection()
+        val controller = this.controller
         val source = selected?.id
         val reasoning = reasoningPreference.snapshot(source?.value)
-        val created = app.daiyu.android.context.DatabaseTransactions { controller.database.writableDatabase }.run {
-            val assistant = if (source == null) controller.database.selectedAssistantId()
-                else checkNotNull(controller.database.assistantId(source)) { "请先为当前会话绑定助手" }
-            val workspaces = controller.database.workspaceBinding(source)
-            controller.database.create(assistant, workspaceBinding = workspaces, modelSource = source).also {
-                reasoningPreference.retainAccepted(it.id.value, reasoning)
-                subAgentRepository.createConversation(app.daiyu.android.delegation.SubAgentConfigKey.Conversation(it.id.value),
-                    source?.let { id -> app.daiyu.android.delegation.SubAgentConfigKey.Conversation(id.value) })
+        val text = draft
+        val request = NewConversationRequest(source, editorGeneration, draftRevision, controller.dataRevision,
+            selectionReady && !imageHost.sending && shizukuEditor == null && !shizukuWritesBlocked && !videoSending)
+        paneSelectionRequest = request
+        paneSelectionJob = lifecycleScope.launch {
+            try {
+                val created = withContext(Dispatchers.IO) {
+                    val context = coroutineContext
+                    val database = controller.database
+                    // Drain prior edits BEFORE taking the writer. A failed draft write must
+                    // never cause an editor switch, nor should we replay stale text over it.
+                    if (request.verifyDraft) {
+                        val saved = if (source == null) database.draft() else database.visibleConversation(source)?.draft
+                        check(saved == text) { "原会话草稿尚未保存" }
+                    }
+                    context.ensureActive()
+                    app.daiyu.android.context.DatabaseTransactions { controller.database.writableDatabase }.run {
+                        context.ensureActive()
+                        if (editorGeneration != request.editor || draftRevision != request.draftVersion ||
+                            controller.dataRevision != request.data || !controller.ready || controller.dataBusy) return@run null
+                        val assistant = if (source == null) controller.database.selectedAssistantId()
+                            else checkNotNull(controller.database.assistantId(source)) { "请先为当前会话绑定助手" }
+                        val workspaces = controller.database.workspaceBinding(source)
+                        val conversation = controller.database.create(assistant, workspaceBinding = workspaces, modelSource = source).also {
+                            reasoningPreference.retainAccepted(it.id.value, reasoning)
+                            subAgentRepository.createConversation(app.daiyu.android.delegation.SubAgentConfigKey.Conversation(it.id.value),
+                                source?.let { id -> app.daiyu.android.delegation.SubAgentConfigKey.Conversation(id.value) })
+                        }
+                        NewConversationReceipt(request, conversation)
+                    }
+                } ?: return@launch
+                if (paneSelectionRequest === request && activityUsable()) {
+                    guard { select(created) }
+                    updatePane()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (paneSelectionRequest === request && activityUsable()) {
+                    RuntimeDiagnostics.uiOperationFailure(UiOperationStep.GUARD_ACTION, failure)
+                    toast("操作或保存失败")
+                }
+            } finally {
+                if (paneSelectionRequest === request) {
+                    paneSelectionRequest = null
+                    paneSelectionJob = null
+                }
             }
         }
-        select(created)
-        updatePane()
+    }
+
+    private fun select(created: NewConversationReceipt) {
+        val request = created.request
+        if (!paneRefreshAllowed() || !voiceForeground || retainedPage != "chat" ||
+            selected?.id != request.source || editorGeneration != request.editor || draftRevision != request.draftVersion ||
+            controller.dataRevision != request.data || pendingTextSend != null || controller.textSendState() != null) return
+        if (request.verifyDraft != (selectionReady && !imageHost.sending && shizukuEditor == null &&
+                !shizukuWritesBlocked && !videoSending)) return
+        // The committed owner is known empty. Never re-enter SQLite on Main for
+        // displayMessages, or re-write the already confirmed outgoing draft.
+        dataRevision = request.data
+        select(created.conversation, PaneConversationSnapshot(created.conversation, emptyList()),
+            sourceDraftVerified = request.verifyDraft)
     }
 
     internal fun select(conversation: Conversation?) {
@@ -8766,7 +8825,8 @@ class MainActivity : ComponentActivity() {
         select(prepared?.conversation, prepared)
     }
 
-    private fun select(conversation: Conversation?, prepared: PaneConversationSnapshot?) {
+    private fun select(conversation: Conversation?, prepared: PaneConversationSnapshot?,
+        sourceDraftVerified: Boolean = false) {
         requireActivityUsable()
         acceptedTextPreview = null
         pendingComposerMedia = null
@@ -8798,7 +8858,7 @@ class MainActivity : ComponentActivity() {
             val id = selected?.id
             // A submitted image revision is already persisted and frozen. Its DB acceptance
             // may precede the UI receipt; writing it again here could resurrect sent text.
-            if (!imageHost.sending && !shizukuOwned && !videoSending) {
+            if (!sourceDraftVerified && !imageHost.sending && !shizukuOwned && !videoSending) {
                 if (id == null) controller.database.draft(draft)
                 else if ((prepared?.conversation?.takeIf { it.id == id } ?: controller.database.visibleConversation(id))
                         ?.let { it.draft != draft } == true) controller.database.draft(id, draft)

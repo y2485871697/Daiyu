@@ -7,6 +7,7 @@ import app.daiyu.android.domain.runtime.*
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,6 +59,34 @@ class CheckpointTailTraceTest {
             check(pairs in 0L..1L && proof.all { it >= 0L } && proof.sum() <= rowWork.last())
             if (pairs == 0L) check(proof.sum() == 0L)
             else check(ticket.verify <= ticket.pairStart && ticket.historyEnd <= marks[6])
+        }
+    }
+
+    // Outside the twenty-writer measurement. Same uncached writer, same raw
+    // column; alternate original emission and exact range comparison. A
+    // microdiagnostic only: neither a SQLite proof nor a performance gate.
+    private fun compareColdProofs() {
+        val writer = CheckpointJsonWriter(maxEntries = 0)
+        val cases = listOf("plain" to ("12:" + "x".repeat(1_120_000) + "</增🙂"),
+            "mixed" to "标题：中英 text </换行\n🙂".repeat(32_000))
+        for ((name, text) in cases) {
+            val array = JSONArray().put(JSONObject().put("text", text))
+            val raw = writer.writeRunningColumnUtf8(array, 4 * 1024 * 1024)
+            val spelling = JSONObject.quote(text).toByteArray().size - 2
+            fun elapsed(direct: Boolean): Long {
+                val start = System.nanoTime()
+                if (direct) {
+                    var span: CheckpointJsonWriter.Spelling? = null
+                    check(writer.matchesColumn(array, raw, text) { span = it })
+                    check(checkNotNull(span).bytes == spelling)
+                } else check(writer.matchesColumn(array, raw))
+                return System.nanoTime() - start
+            }
+            repeat(48) { i ->
+                val first = elapsed(i % 2 == 0)
+                val second = elapsed(i % 2 != 0)
+                if (i >= 16) println("PROOF kind=$name index=$i direct_first=${i % 2 == 0} ns=$first,$second")
+            }
         }
     }
 
@@ -206,6 +235,7 @@ class CheckpointTailTraceTest {
                     "overlap_ns=$overlap max_hold_ns=${holds.maxOf { it.parts[3] }} " +
                     "wave_us=${increments.dropLast(1).joinToString(",")} collections=${increments.last()}")
             }
+            if (long) compareColdProofs()
             println("TAIL_DONE writers=$width steps=$steps saved=${width * steps} restored=$width")
         } finally {
             pool.shutdownNow()

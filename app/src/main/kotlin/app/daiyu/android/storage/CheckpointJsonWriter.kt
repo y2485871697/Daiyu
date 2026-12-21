@@ -350,7 +350,7 @@ internal class CheckpointJsonWriter(
     // Only this exact pass knows the position of a JSON string value. A full
     // comparison still works after all optional chunks have been evicted. The
     // range is local; no mutable output, scratch array or JSON tree escapes.
-    private class ColumnRange(val source: String) {
+    private class ColumnRange(val source: String, val checkPlain: () -> Int) {
         var position = 0
         var start = -1
         var end = -1
@@ -367,7 +367,11 @@ internal class CheckpointJsonWriter(
         // an unaligned last fragment. No temporary copy or new retained data.
         val compare = if (android.os.Build.VERSION.SDK_INT >= 35 && raw.size >= 65536) null
             else comparisonScratch
-        val range = if (text != null && text.length >= 65536 && capture != null) ColumnRange(text) else null
+        val range = if (text != null && text.length >= 65536 && capture != null) ColumnRange(text) {
+            val count = comparePlainPrefix(text, raw, offset)
+            offset += count
+            count
+        } else null
         return try {
             appendUtf8(array, exact = true, range = range) { bytes, start, count ->
                 cancelled()
@@ -555,6 +559,19 @@ internal class CheckpointJsonWriter(
                 ArrayList<ByteArray>()
             } else null
             if (source.length >= minCacheChars) utf8StringQuoteCalls++
+            // Only the first marked JSON value, after its opening quote. Never
+            // use the checkpoint output (or the other column) as evidence here.
+            if (exact && range != null && source === range.source && range.start == range.position) {
+                val checked = range.checkPlain()
+                if (checked != 0) {
+                    // The very next emit (at latest the closing quote) records
+                    // the updated byte position. Keep the original String index
+                    // for contextual </ escaping and surrogate validation.
+                    scanStringUtf8(source, exact = true, verifiedAscii = checked, emit = emit)
+                    token("\"")
+                    return
+                }
+            }
             var bytesTotal = 0
             var lossless = true
             scanStringUtf8(source, exact, onReplacement = { lossless = false }) { bytes, start, length ->
@@ -711,10 +728,36 @@ internal class CheckpointJsonWriter(
             (source[at + 6].code - base) or (source[at + 7].code - base)) in 0..31
     }
 
+    // Compare canonical one-byte characters directly to THIS column. Stop at
+    // the first potential escape. Never copy to a scratch slab just to copy
+    // the SQL bytes to another slab and compare the two. A short raw input
+    // falls back at its boundary and is rejected by the regular emitter.
+    private fun comparePlainPrefix(source: String, raw: ByteArray, start: Int): Int {
+        val limit = minOf(source.length, raw.size - start)
+        var i = 0
+        while (i < limit) {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            val end = i + minOf(UTF8_CHUNK_CHARS, limit - i)
+            while (i <= end - 8 && plainGroup(source, i)) {
+                for (lane in 0 until 8) {
+                    if (raw[start + i + lane].toInt() != source[i + lane].code) throw UnequalUtf8()
+                }
+                i += 8
+            }
+            while (i < end) {
+                val c = source[i]
+                if (!plainAscii(c)) return i
+                if (raw[start + i].toInt() != c.code) throw UnequalUtf8()
+                i++
+            }
+        }
+        return i
+    }
+
     /** Count and write share exactly the same escaping and malformed-surrogate policy. */
-    private fun scanStringUtf8(source: String, exact: Boolean = false,
+    private fun scanStringUtf8(source: String, exact: Boolean = false, verifiedAscii: Int = 0,
         onReplacement: (() -> Unit)? = null, emit: ((ByteArray, Int, Int) -> Unit)? = null): Long {
-        var count = 0L
+        var count = verifiedAscii.toLong()
         var used = 0
         fun byte(value: Int) {
             count++
@@ -725,7 +768,7 @@ internal class CheckpointJsonWriter(
                 used = 0
             }
         }
-        var offset = 0
+        var offset = verifiedAscii
         // Exact prefix comparison was on immutable UTF-16. A lossless spelling
         // cannot end inside a surrogate pair. Continue at the original index to
         // preserve contextual </ escaping, and fill the partial slab normally.

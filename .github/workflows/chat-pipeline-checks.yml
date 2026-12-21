@@ -116,6 +116,7 @@ jobs:
           plain = writers['CheckpointJsonWriterTest']
           android = writers['AndroidCheckpointJsonWriterTest']
           for name in ('columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab',
+                       'directColumnProofChecksEveryLaneAndResumesAtTheOriginalEscape',
                        'evictedSpanIsNotPublishedBeforeTheWholeColumnMatches',
                        'runningColumnsBorrowOnlyTheFinishedPayloadAndRecheckAllBytes'):
               assert plain[name] == 1 and android[name] == 2, (name, plain, android)
@@ -191,5 +192,12 @@ jobs:
               print(work[i-1])
               print(nested[i-1])
               print(r)
+          proofs = [r for r in out if r.startswith('PROOF ')]
+          assert len(proofs) == 64
+          for k, row in enumerate(proofs):
+              pair = re.fullmatch(r'PROOF kind=(plain|mixed) index=(\d+) direct_first=(true|false) ns=(\d+),(\d+)', row)
+              assert pair and pair[1] == ('plain' if k < 32 else 'mixed') and int(pair[2]) == 16 + k % 32
+              assert (pair[3] == 'true') == (k % 2 == 0) and min(map(int, pair.groups()[3:])) > 0
+              print(row)
           print(done[0])
           PY

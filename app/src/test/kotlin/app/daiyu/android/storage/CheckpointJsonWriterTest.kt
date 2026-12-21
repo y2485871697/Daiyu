@@ -103,6 +103,35 @@ open class CheckpointJsonWriterTest {
             writer.writeRunningColumnUtf8(body, limit))
     }
 
+    @Test fun directColumnProofChecksEveryLaneAndResumesAtTheOriginalEscape() {
+        val writer = CheckpointJsonWriter(maxEntries = 0)
+        for (edge in listOf(65_535, 65_536, 65_537)) {
+            val text = "x".repeat(edge - 1) + "</中🙂\n\\\"" + "z".repeat(5_000)
+            val spell = JSONObject.quote(text).toByteArray()
+            for (tree in listOf(JSONArray().put(text), JSONArray().put(JSONObject().put("body", text)))) {
+                val raw = tree.toString().toByteArray()
+                var span: CheckpointJsonWriter.Spelling? = null
+                assertTrue(writer.matchesColumn(tree, raw, text) { span = it })
+                val at = checkNotNull(span).start
+                assertEquals(spell.size - 2, checkNotNull(span).bytes)
+                assertArrayEquals(spell, raw.copyOfRange(at - 1, at - 1 + spell.size))
+                for (delta in (0..7).toList() + listOf(4095, 4096, edge - 1, edge, edge + 1, edge + 4, spell.size - 3)) {
+                    val pos = at + delta
+                    val saved = raw[pos]
+                    raw[pos] = (saved.toInt() xor 128).toByte()
+                    assertFalse(writer.matchesColumn(tree, raw, text) { fail("damaged lane $delta") })
+                    raw[pos] = saved
+                }
+                assertFalse(writer.matchesColumn(tree, raw.copyOf(at + 4096), text) { fail("short") })
+                assertTrue(writer.matchesColumn(tree, raw + byteArrayOf(32), text) { span = it })
+            }
+        }
+        val invalid = "x".repeat(65_536) + "\ud800"
+        val row = JSONArray().put(invalid)
+        val lossy = writer.writeRunningColumnUtf8(row, 100_000)
+        assertFalse(writer.matchesColumn(row, lossy, invalid) { fail("malformed suffix") })
+    }
+
     @Test fun evictedSpanIsNotPublishedBeforeTheWholeColumnMatches() {
         val text = "a".repeat(65_536)
         val writer = CheckpointJsonWriter(retainUtf8Fragments = false)

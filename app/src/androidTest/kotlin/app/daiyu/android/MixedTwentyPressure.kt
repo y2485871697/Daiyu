@@ -838,7 +838,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
         for (detail in slabWindows) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbslabs", detail.joinToString(","))
-        }
+        })
         replay(db, probe) { value(it, 256) }
         pageWrites(database)
         comparisonProbe(comparisons)

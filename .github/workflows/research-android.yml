@@ -68,6 +68,24 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
+          # Install the AGP default before project configuration. Only an interrupted
+          # NDK download may be retried here; never replay a Gradle task or a case for it.
+          ndk=28.2.13676358
+          ndk_log="$RUNNER_TEMP/research-ndk.log"
+          trap 'rm -f "$ndk_log"' EXIT
+          prepare_ndk() {
+            sdkmanager --install "ndk;$ndk" 2>&1 | tee "$ndk_log" || return 1
+            test "$(awk -F= '$1 ~ /^Pkg[.]Revision[[:space:]]*$/ {gsub(/[[:space:]]/, "", $2); print $2}' \
+              "$ANDROID_HOME/ndk/$ndk/source.properties")" = "$ndk" || return 1
+            test -x "$ANDROID_HOME/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          }
+          if ! prepare_ndk; then
+            grep -Fiq 'Premature EOF' "$ndk_log" || exit 1
+            sleep 5
+            prepare_ndk
+          fi
+          rm -f "$ndk_log"
+          echo 'research ndk: ready'
           cp scripts/media-research/CloudResearch.kt app/src/androidTest/kotlin/
           ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
           # Only the credential-free build can switch mirrors, never instrumentation or a live case.

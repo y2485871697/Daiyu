@@ -415,30 +415,38 @@ internal fun DaiyuChatScreen(
     val previousKey = reply?.listKey
     val submittedSuccessor = rememberUpdatedState(conversationKey to TurnSnapshotKey(displayedTurns))
     val replayScreenId = remember { ChatGeometryTrace.newId() }
+    // Project before creating the effects: even their setup lambdas can outlive this screen snapshot.
+    val bindingStatus = reply?.status?.name
+    val bindingHistoryReady = state.historyReady
+    val bindingRetentionId = presentationRetention?.diagnosticId
     if (ChatGeometryTrace.active) {
         // The same control can survive the candidate becoming the owning page. Mount-only
         // flags cannot tell when its already-mounted workflow was allowed to play.
+        val reopenSnapshotCaptured = reopenedRunningReply != null
         DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_state",
                 "screen" to replayScreenId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
                 "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
-                "scope" to presentation.workflowScope.diagnosticId, "status" to reply?.status?.name,
-                "active" to presentationActive, "history_ready" to state.historyReady,
+                "scope" to presentation.workflowScope.diagnosticId, "status" to bindingStatus,
+                "active" to presentationActive, "history_ready" to bindingHistoryReady,
                 "runtime_phase" to runtimePhase.name, "retained_route_return" to returning,
-                "reopen_snapshot_captured" to (reopenedRunningReply != null))
+                "reopen_snapshot_captured" to reopenSnapshotCaptured)
             onDispose { }
         }
     }
     DisposableEffect(presentation) {
+        val bindingReplyId = presentation.diagnosticId
+        val bindingScopeId = presentation.workflowScope.diagnosticId
+        val bindingRuntimePhase = runtimePhase.name
         fun traceBinding(phase: String) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_binding",
-                "phase" to phase, "screen" to replayScreenId, "retention" to presentationRetention?.diagnosticId,
+                "phase" to phase, "screen" to replayScreenId, "retention" to bindingRetentionId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
-                "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
-                "scope" to presentation.workflowScope.diagnosticId, "retention_hit" to reusedPresentation,
-                "status_at_mount" to reply?.status?.name, "runtime_phase_at_mount" to runtimePhase.name,
-                "active_at_mount" to presentationActive, "history_ready_at_mount" to state.historyReady)
+                "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to bindingReplyId,
+                "scope" to bindingScopeId, "retention_hit" to reusedPresentation,
+                "status_at_mount" to bindingStatus, "runtime_phase_at_mount" to bindingRuntimePhase,
+                "active_at_mount" to presentationActive, "history_ready_at_mount" to bindingHistoryReady)
         }
         traceBinding("mount")
         onDispose {

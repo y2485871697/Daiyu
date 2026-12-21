@@ -309,26 +309,27 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val currentPlayback by rememberUpdatedState(playback)
     val clearance = LocalStreamingTextClearance.current
     val latestFeedback by rememberUpdatedState(reveal.onDocumentAdvance)
-    if (bodyPaintFeedback) DisposableEffect(ink, paused, reveal.publication, id) {
+    val publication = reveal.publication
+    if (bodyPaintFeedback) DisposableEffect(ink, paused, publication, id) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val ticks = ReplyCharacterTicks(android.os.SystemClock::uptimeMillis,
             { task, time -> handler.postAtTime(task, time) }, { handler.removeCallbacks(it) }) {
             if (!paused && currentPlayback?.let { it.paused || it.control.stopped } != true) latestFeedback()
             else HapticTrace.mark(HC.INK_CALLBACK_BLOCKED)
         }
-        reveal.publication.bodyInkIds.add(id)
+        publication.bodyInkIds.add(id)
         ink.onGlyphDrawn = if (paused) null else ticks::offer
-        onDispose { ticks.close(); ink.onGlyphDrawn = null; reveal.publication.bodyInkIds.remove(id) }
+        onDispose { ticks.close(); ink.onGlyphDrawn = null; publication.bodyInkIds.remove(id) }
     }
     val following = busy && !paused
     SideEffect { clearance?.setTypingPending(ink, following) }
     DisposableEffect(ink, clearance) { onDispose { clearance?.setTypingPending(ink, false) } }
     SideEffect {
         if (!reveal.renderIsBehindInk(id, ink)) ink.targetLength(text.length)
-        reveal.publication.inkPending(ink, busy && control?.stopped != true)
+        publication.inkPending(ink, busy && control?.stopped != true)
         control?.reportPending(ink, busy)
     }
-    DisposableEffect(ink, control) { onDispose { reveal.publication.inkPending(ink, false); control?.reportPending(ink, false) } }
+    DisposableEffect(ink, control) { onDispose { publication.inkPending(ink, false); control?.reportPending(ink, false) } }
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {
             var before = withFrameNanos { it }

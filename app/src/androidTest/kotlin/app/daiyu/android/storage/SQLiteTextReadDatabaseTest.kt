@@ -99,4 +99,26 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         assertTrue(runCatching { SQLiteText.read(db, "messages", "id", "id", "m") }
             .exceptionOrNull() is IllegalArgumentException)
     }
+
+    fun testTransactionalRuntimeColumnPreservesUtf8AndRejectsDamagedTail() = withDatabase { db ->
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        val text = "a".repeat(SQLiteText.CHUNK_BYTES - 1) + "🙂数\u0000" + "数🙂".repeat(340_000) + " \n"
+        val bytes = text.toByteArray()
+        db.beginTransactionNonExclusive()
+        try {
+            db.execSQL("INSERT INTO runtime_checkpoints VALUES('m', CAST(? AS TEXT))", arrayOf(bytes))
+            put(db, text)
+            fun checkpoint() = SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", "m")
+            assertEquals(text, checkpoint())
+            assertEquals(text, read(db, bytes.size.toLong()))
+            assertTrue(runCatching { read(db, bytes.size - 1L) }.exceptionOrNull() is IllegalArgumentException)
+            db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT) WHERE message_id='m'",
+                arrayOf(bytes + byteArrayOf(-16, -97, -103)))
+            assertTrue(runCatching { checkpoint() }.exceptionOrNull() is java.nio.charset.CharacterCodingException)
+            // A failed statement must close without ending the caller's transaction.
+            assertTrue(db.inTransaction())
+            assertEquals(text, read(db))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 }

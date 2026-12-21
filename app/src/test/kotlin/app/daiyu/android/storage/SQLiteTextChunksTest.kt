@@ -89,4 +89,44 @@ class SQLiteTextChunksTest {
             }
         }
     }
+
+    @Test fun nativeColumnSlabsKeepExactBoundariesAndCannotReturnAPartialDecode() {
+        val firstSize = SQLiteText.CHUNK_BYTES
+        val slabSize = 64 * 1024
+        val text = "a".repeat(firstSize - 1) + "🙂" + "b".repeat(slabSize - 4) +
+            "数" + "\u0000e\u0301中🙂".repeat(12_345)
+        val bytes = text.toByteArray()
+        val offsets = mutableListOf<Int>()
+        var borrowed: ByteArray? = null
+        fun decodeColumn(raw: ByteArray, shortAt: Int = -1, cancelAt: Int = -1): String {
+            offsets.clear()
+            borrowed = null
+            return SQLiteText.decodeColumnSlabs(raw.size, raw.copyOf(firstSize), {
+                if (offsets.size == cancelAt) throw CancellationException()
+            }) { slab, offset, count ->
+                assertEquals(slabSize, slab.size)
+                if (borrowed != null) assertSame(borrowed, slab)
+                borrowed = slab
+                offsets.add(offset)
+                raw.copyInto(slab, 0, offset, offset + count)
+                if (offsets.size == shortAt) count - 1 else count
+            }
+        }
+        val pass = (firstSize until bytes.size step slabSize).toList()
+        assertEquals(text, decodeColumn(bytes))
+        assertEquals(pass + pass, offsets)
+        assertTrue(borrowed!!.all { it == 0.toByte() })
+        for (i in listOf(1, pass.size + 1, 2 * pass.size)) {
+            assertTrue(runCatching { decodeColumn(bytes, shortAt = i) }.exceptionOrNull() is IllegalStateException)
+            assertTrue(borrowed!!.all { it == 0.toByte() })
+            assertTrue(runCatching { decodeColumn(bytes, cancelAt = i) }.exceptionOrNull() is CancellationException)
+            assertTrue(borrowed!!.all { it == 0.toByte() })
+        }
+        for (bad in listOf(byteArrayOf(-128), byteArrayOf(-64, -81), byteArrayOf(-19, -96, -128),
+            byteArrayOf(-16, -97, -103))) {
+            val failure = runCatching { decodeColumn(bytes + bad) }.exceptionOrNull()
+            assertTrue("$failure", failure is java.nio.charset.CharacterCodingException)
+            assertTrue(borrowed!!.all { it == 0.toByte() })
+        }
+    }
 }

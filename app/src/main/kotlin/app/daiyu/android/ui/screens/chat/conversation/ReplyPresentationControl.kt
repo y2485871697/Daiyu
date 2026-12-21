@@ -46,7 +46,8 @@ internal class ReplyPresentationControl(
     fun terminalGates(turn: ChatTurnUi.Assistant): TerminalReplyGates? =
         terminalGateObservation?.takeIf { it.first == turn }?.second
 
-    private var backgroundControlReceipt by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)
+    // Presence only: null until released, then true until a real run takes ownership again.
+    private var backgroundControlReceipt by mutableStateOf<Boolean?>(null)
     var pauseRequested by mutableStateOf(false)
         private set
     var finished by mutableStateOf(false)
@@ -123,7 +124,7 @@ internal class ReplyPresentationControl(
     // forbids a foreground draw receipt. Relinquish only the composer, not the cursor or draw state.
     fun releaseDetachedControls(turn: ChatTurnUi.Assistant) {
         if (!canReleaseDetachedControls(turn)) return
-        backgroundControlReceipt = turn
+        backgroundControlReceipt = true
         terminalGateObservation = null
         terminalFeedbackArmed = false
     }
@@ -132,7 +133,7 @@ internal class ReplyPresentationControl(
         if (!matches(turn) || turn.status != RunStatus.COMPLETED || lane.inks.values.any { it.hasRemaining }) return
         clearLanePending(lane)
         settledTurn = turn
-        if (pendingLanes.isEmpty() && !hasUnspentInk()) backgroundControlReceipt = turn
+        if (pendingLanes.isEmpty() && !hasUnspentInk()) backgroundControlReceipt = true
         if (!terminalInkPending(turn)) terminalFeedbackArmed = false
     }
 

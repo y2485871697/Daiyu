@@ -94,9 +94,24 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertIn('toolReceipt = visibleDisplayReceipts', display_call)
         mapper = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatTurnMapper.kt').read_text()
         display = mapper.split('internal fun mapDisplay(', 1)[1].split('private data class RenderMessage', 1)[0]
-        self.assertIn('receipt(message, block)?.state', display)
-        self.assertIn('::receipt, { timestamp', display)
-        self.assertIn('awaitingDispatch = !(projection?.dispatched', mapper)
+        # One lookup per occurrence, not independent samples of a changing live owner.
+        self.assertEqual(1, display.count('toolReceipt('))
+        self.assertIn('fun receipt(message: RenderMessage, block: MessageBlock.Tool) = toolReceipt(\n'
+                      '            WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)', display)
+        self.assertIn('mapRows(history, owners, { _, _ -> null }, { _, _ -> null },', display)
+        self.assertNotIn('receipt(message, block)', display)
+        self.assertEqual(1, display.count('::receipt, { timestamp'))
+        assistant = mapper.split('private fun mapAssistant(', 1)[1]
+        self.assertEqual(1, assistant.count('activity(message, block)'))
+        self.assertIn('mappedSteps = steps', assistant)
+        self.assertIn('steps?.next() ?: workStep(message, block,', mapper)
+        step = mapper.split('private fun workStep(', 1)[1].split('private fun displayText(', 1)[0]
+        self.assertEqual(1, step.count('toolState(message, block)'))
+        self.assertIn('val receipt = projection?.state ?: toolState(message, block)', step)
+        self.assertIn('else receipt ?: when (confirmedError)', step)
+        self.assertIn('else projection?.activity ?: ToolActivityUi.from(receipt', step)
+        self.assertIn('awaitingDispatch = !(projection?.dispatched', step)
+        self.assertIn('renderKey = toolRenderKey(message, block, occurrence)', step)
         self.assertNotIn('Message(', display.replace('RenderMessage(', ''))
 
     def test_pane_prepares_matching_receipts_before_first_publish_and_retains_async_update_guards(self):

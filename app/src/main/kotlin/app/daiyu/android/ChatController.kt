@@ -5169,6 +5169,10 @@ class ChatController internal constructor(private val application:Application,
         val ordinaryRun = !voiceConversation && platformAction == null && mcpPreparation == null && browserBinding == null &&
             browserPreparation == null && terminalRun == null && terminalJobRun == null && generation == null &&
             shizukuPreparation == null && shizukuAuthorization == null && gui == null
+        // Only this sender can relinquish the bindings. Cancellation/close can race either
+        // bind, and even a durable send receipt does not guarantee a run will be installed.
+        var pendingBindingStore: SQLiteRuntimeStore? = null
+        try {
         val prepared = try {
             val ordinaryScreen = ordinaryRun && screenControl.enabled(conversation?.id?.value) &&
                 screenControl.enabled(conversationId.value)
@@ -5499,14 +5503,16 @@ class ChatController internal constructor(private val application:Application,
             generation?.catalog = tools
             // GUI evidence is already frozen in preparedContext.messages; do not append it again.
             val hasContextWindow = preparedContext.frozen.policy.contextTokens != null
-            checkNotNull(runtimeStore).bindContextUsage(assistant, app.daiyu.android.ui.model.ContextUsageModel(
+            val bindingStore = checkNotNull(runtimeStore)
+            pendingBindingStore = bindingStore
+            bindingStore.bindContextUsage(assistant, app.daiyu.android.ui.model.ContextUsageModel(
                 frozenProvider.editor.slotId, provider.model, frozenProvider.configurationRevision,
                 provider.contextWindowOverride?.toLong(), frozenProvider.editor.registryRevision,
                 frozenProvider.contextReceiptIdentity))
-            checkNotNull(runtimeStore).bindCompressionModel(assistant, preparedContext.frozen.summaryIdentity)
+            bindingStore.bindCompressionModel(assistant, preparedContext.frozen.summaryIdentity)
             val contextStart = if (!hasContextWindow) null else
                 app.daiyu.android.storage.CloudContextUsageStore.start(database.readableDatabase,
-                    conversationId, checkNotNull(runtimeStore).contextUsageModel(conversationId))
+                    conversationId, bindingStore.contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
                     freezeHistory = { app.daiyu.android.context.freezeContextMessages(it) },
@@ -5547,7 +5553,7 @@ class ChatController internal constructor(private val application:Application,
                     }
                     postReconnectNotice(notice?.let { "$it · 第${event.round + 1}轮 · ${event.elapsedMs / 1000}秒" })
                 },
-                    runtimeStore=checkNotNull(runtimeStore), receiptBatchExecutor=isolatedReceipts?.let { offline ->
+                    runtimeStore=bindingStore, receiptBatchExecutor=isolatedReceipts?.let { offline ->
                         check(application.packageName == "app.daiyu.android.synthetic" && application !is ChatApplication)
                         offline(tools)
                     } ?: tools,
@@ -5865,6 +5871,8 @@ class ChatController internal constructor(private val application:Application,
                     } else if (heapWindow == null) owned.startSlice(assistant, firstHistory.take())
                     else heapWindow.firstSlice { owned.startSlice(assistant, firstHistory.take()) }
                 }
+                // The first slice (including a posted start rejection) now owns cleanupRun.
+                pendingBindingStore = null
                 notifyChanged();true
             }
         }
@@ -5877,6 +5885,9 @@ class ChatController internal constructor(private val application:Application,
         }
         imageSendTimings?.reached(ImageSendMilestone.RUN_INSTALL_END)
         return saved
+        } finally {
+            pendingBindingStore?.releaseRunBindings(assistant)
+        }
     }
     // Fixed categories only: no chat content, credentials, or conversation identifiers.
     private fun logAcceptedRunInterruption(phase: String, cause: String, token: Preparation) {

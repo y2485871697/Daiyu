@@ -61,6 +61,21 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         self.assertIn('ChatGeometryTrace.replayWorkflow?.expandCards == true', paint)
         self.assertNotIn('replayWorkflowSampling', CARD)
 
+    def test_normal_thought_paint_is_observed_without_forcing_detail_or_crediting_the_first_source(self):
+        paint = (CHAT / 'ExpandedWorkflowPaint.kt').read_text().split('internal fun Modifier.replayContentPaint', 1)[1]
+        self.assertIn('val sampling = if (part == 0) replayWorkflowSampling else replayExpandedCards', paint)
+        self.assertIn('if (!sampling || !LocalChatPresentationActive.current) return this', paint)
+        self.assertLess(paint.index('drawContent()'), paint.index('replayWorkflow?.content('))
+        self.assertIn('bounds.width >= size.width * .5f', paint)
+        self.assertIn('bounds.height >= minOf(size.height * .9f, 48f * density)', paint)
+        content = PROBE.split('override fun content(', 1)[1].split('override fun preparingHeader(', 1)[0]
+        self.assertIn('(!expandCards && part != 0) || chars <= 0 || foreground?.invoke() != true', content)
+        self.assertIn('if (previous > 0 && chars > previous) visibleAdvances++', content)
+        self.assertIn('sourceOwner != null && sourceOwner == window.sourceOwner && length > window.lastSource', PROBE)
+        self.assertEqual(1, PROBE.count('prep.thoughtDraws++'))
+        for token in ('invalidate(', 'requestLayout(', 'postFrameCallback', 'prep.drawn =', 'activities ='):
+            self.assertNotIn(token, paint + content)
+
     def test_only_existing_qualified_draw_earns_paint(self):
         draw = CARD.split('private fun Modifier.replayStepPaint(', 1)[1].split('internal fun Modifier.toolCardPaintFeedback', 1)[0]
         for token in ('drawContent()', 'bounds.height >= size.height * .9f', 'bounds.width >= size.width * .5f'):

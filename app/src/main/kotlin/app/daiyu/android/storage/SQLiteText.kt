@@ -19,11 +19,29 @@ internal object SQLiteText {
     private fun readInternal(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         maxBytes: Long, cancellationSignal: CancellationSignal?): String? {
         val initial = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
-        fun decode() = decodeChunks(initial.first, initial.second, {
+        fun cancelled() {
             cancellationSignal?.throwIfCanceled()
             if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-        }) { consumed ->
-            nextChunk(db, table, column, key, id, cancellationSignal, consumed)
+        }
+        fun decode(): String {
+            // firstChunk already checked the identifier allowlist, SQL byte limit and null.
+            // Never change snapshots or replace a signal-aware SQL continuation with an
+            // uncancellable statement. Only large, transactional runtime fields qualify.
+            if (initial.first > CHUNK_BYTES && cancellationSignal == null &&
+                (table == "runtime_checkpoints" || table == "messages" && (column == "blocks" || column == "history_segments")) &&
+                android.os.Build.VERSION.SDK_INT >= 35 && db.inTransaction()) {
+                cancelled()
+                return db.createRawStatement("SELECT CAST($column AS BLOB) FROM $table WHERE $key=?").use { query ->
+                    query.bindText(1, id)
+                    check(query.step() && query.getColumnLength(0).toLong() == initial.first)
+                    decodeColumnSlabs(initial.first.toInt(), initial.second, ::cancelled) { slab, offset, count ->
+                        query.readColumnBlob(0, slab, 0, count, offset)
+                    }
+                }
+            }
+            return decodeChunks(initial.first, initial.second, ::cancelled) { consumed ->
+                nextChunk(db, table, column, key, id, cancellationSignal, consumed)
+            }
         }
         // Only large fields need a dedicated before/after heap sample. Fixed numeric source
         // categories and byte lengths only: no row identity, SQL content or decoded text.
@@ -96,6 +114,17 @@ internal object SQLiteText {
         read: (java.io.Reader) -> T): Streamed<T> {
         require(length in CHUNK_BYTES..4 * CHUNK_BYTES && slab.size == 64 * 1024)
         var packed: PackedSqlBytes? = null
+        val value = readSlabs(length, slab, checkCancelled, { offset, count ->
+            val n = load(offset, count)
+            check(n == count)
+            packed = fold.append(slab, offset.toLong(), count, offset + count == length)
+            n
+        }, read)
+        return Streamed(value, null, packed?.takeIf { it.size == length })
+    }
+
+    private fun <T> readSlabs(length: Int, slab: ByteArray, checkCancelled: () -> Unit,
+        load: (Int, Int) -> Int, read: (java.io.Reader) -> T): T {
         val input = object : java.io.InputStream() {
             private var consumed = 0
             private var position = 0
@@ -110,7 +139,6 @@ internal object SQLiteText {
                 if (position == end) {
                     end = minOf(slab.size, length - consumed)
                     check(load(consumed, end) == end)
-                    packed = fold.append(slab, consumed.toLong(), end, consumed + end == length)
                     position = 0
                 }
                 val n = minOf(len, end - position)
@@ -121,11 +149,51 @@ internal object SQLiteText {
             }
         }
         return try {
-            val value = java.io.InputStreamReader(input, strictDecoder()).use { source ->
+            java.io.InputStreamReader(input, strictDecoder()).use { source ->
                 read(source).also { check(source.read() == -1); checkCancelled() }
             }
-            Streamed(value, null, packed?.takeIf { it.size == length })
         } finally { slab.fill(0) }
+    }
+
+    // The native statement stays on a single row. A sizing pass over its bytes
+    // avoids a UTF-16 builder reserved for the entire UTF-8 byte length. The
+    // second pass is the only decoder; a predicted size never proves validity.
+    internal fun decodeColumnSlabs(length: Int, first: ByteArray, checkCancelled: () -> Unit,
+        load: (ByteArray, Int, Int) -> Int): String {
+        require(length in (CHUNK_BYTES + 1)..(64 * CHUNK_BYTES) && first.size == CHUNK_BYTES)
+        val slab = ByteArray(64 * 1024)
+        val chars = try {
+            var units = length - utf16Savings(first, first.size, checkCancelled)
+            var offset = first.size
+            while (offset < length) {
+                checkCancelled()
+                val n = minOf(slab.size, length - offset)
+                check(load(slab, offset, n) == n)
+                units -= utf16Savings(slab, n, checkCancelled)
+                offset += n
+            }
+            checkCancelled()
+            if (units < 0) throw java.nio.charset.MalformedInputException(1)
+            CharArray(units)
+        } finally { slab.fill(0) }
+        readSlabs(length, slab, checkCancelled, { offset, count ->
+            if (offset < first.size) {
+                first.copyInto(slab, 0, offset, offset + count)
+                count
+            } else load(slab, offset, count)
+        }) { reader ->
+            var at = 0
+            while (at < chars.size) {
+                checkCancelled()
+                val n = reader.read(chars, at, minOf(8192, chars.size - at))
+                if (n <= 0) throw java.nio.charset.MalformedInputException(1)
+                at += n
+            }
+            // Force the decoder through EOF even if the estimate ended on a
+            // complete glyph immediately before an invalid or incomplete suffix.
+            if (reader.read() != -1) throw java.nio.charset.MalformedInputException(1)
+        }
+        return String(chars).also { checkCancelled() }
     }
 
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
@@ -189,6 +257,38 @@ internal object SQLiteText {
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
     }
 
+    private fun utf16Savings(bytes: ByteArray, length: Int, checkCancelled: () -> Unit,
+        signalAscii: Boolean = false): Int {
+        val input = java.nio.ByteBuffer.wrap(bytes)
+        var savings = 0
+        var ascii = true
+        var at = 0
+        while (at < length) {
+            checkCancelled()
+            val end = at + minOf(8192, length - at)
+            // Absolute reads leave the strict decoder's position at zero. The
+            // high-bit mask is lane-local and independent of byte order. 11xxxxxx
+            // saves one unit; 111xxxxx saves one more. Neither proves validity.
+            val high = 0x0101010101010101L shl 7
+            while (at <= end - 8) {
+                val word = input.getLong(at)
+                at += 8
+                if ((word and high) == 0L) continue
+                ascii = false
+                val leads = word and (word shl 1) and high
+                savings += java.lang.Long.bitCount(leads) + java.lang.Long.bitCount(leads and (word shl 2))
+            }
+            while (at < end) {
+                val c = bytes[at++].toInt()
+                if (c < 0) {
+                    ascii = false
+                    if (c >= -32) savings += 2 else if (c >= -64) savings++
+                }
+            }
+        }
+        return if (signalAscii && ascii) -1 else savings
+    }
+
     private fun decodeSingleBlob(bytes: ByteArray, checkCancelled: () -> Unit): String {
         checkCancelled()
         // This SQL-proven array is private and never recycled. For valid UTF-8 each
@@ -198,33 +298,10 @@ internal object SQLiteText {
         val input = java.nio.ByteBuffer.wrap(bytes)
         var units = bytes.size
         if (bytes.size >= 64 * 1024) {
-            var ascii = true
-            var at = 0
-            while (at < bytes.size) {
-                checkCancelled()
-                val end = at + minOf(8192, bytes.size - at)
-                // Absolute reads leave the strict decoder's position at zero. The
-                // high-bit mask is lane-local and independent of byte order. 11xxxxxx
-                // saves one unit; 111xxxxx saves one more. Neither proves validity.
-                val high = 0x0101010101010101L shl 7
-                while (at <= end - 8) {
-                    val word = input.getLong(at)
-                    at += 8
-                    if ((word and high) == 0L) continue
-                    ascii = false
-                    val leads = word and (word shl 1) and high
-                    units -= java.lang.Long.bitCount(leads) + java.lang.Long.bitCount(leads and (word shl 2))
-                }
-                while (at < end) {
-                    val c = bytes[at++].toInt()
-                    if (c < 0) {
-                        ascii = false
-                        if (c >= -32) units -= 2 else if (c >= -64) units--
-                    }
-                }
-            }
+            val savings = utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true)
+            if (savings >= 0) units -= savings
             checkCancelled()
-            if (ascii) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
+            if (savings == -1) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
             // Corrupt input can predict too little space. Never accept it as a prefix.
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
         }

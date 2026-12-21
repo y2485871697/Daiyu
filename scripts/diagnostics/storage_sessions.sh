@@ -6,8 +6,14 @@ test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
 mkdir db-replay
 timeout 120 adb install performance-delivery/app-synthetic.apk
 timeout 120 adb install -t performance-delivery/tests/platform-test.apk
-report=$(mktemp)
-trap 'rm -f "$report"' EXIT
+capture=$(mktemp -d)
+report=$capture/instrument
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  rm -rf -- "$capture"
+}
+trap cleanup EXIT
 lanes=${DB_LANES:-5}
 [[ "$lanes" =~ ^(5|10|15|20)$ ]]
 [[ "$lanes" == 5 || "${DB_WORKFLOW:-false}" == true ]]
@@ -17,15 +23,46 @@ if [[ "${DB_RICH:-false}" == true ]]; then
   scale=$(adb shell settings get global animator_duration_scale | tr -d '\r')
   [[ "$scale" == null || "$scale" =~ ^1(\.0+)?$ ]] || { echo non_default_motion_environment; exit 1; }
 fi
+# A late logcat -d dump loses the beginning of long 20-lane runs. Subscribe
+# before instrumentation on this disposable emulator. Transport fences have a
+# separate tag, are never JSON and cannot contribute a draw or a heap sample.
+tags=(DaiyuDbReplay)
+if [[ "${DB_RICH:-false}" == true ]]; then tags+=(DaiyuMotion DaiyuChatSwitch); fi
+for tag in "${tags[@]}"; do
+  adb logcat -b main -v raw "$tag:I" DaiyuReplayFence:I '*:S' > "$capture/$tag" &
+  pids+=("$!")
+done
+fence() {
+  adb shell log -p i -t DaiyuReplayFence "replay_${1}_$$" || return 1
+  local tag pass
+  for tag in "${tags[@]}"; do
+    for pass in {1..100}; do
+      grep -Fxq "replay_${1}_$$" "$capture/$tag" && break
+      sleep .05
+    done
+    grep -Fxq "replay_${1}_$$" "$capture/$tag" || return 1
+  done
+}
+fence begin
 outcome=0
 timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" || outcome=$?
-adb logcat -d -v raw DaiyuDbReplay:I '*:S' | grep '^{' > db-replay/stages.jsonl || true
+fence end || outcome=1
+# Still export partial evidence on failure. Never append a second logcat dump:
+# repeated timings, lanes and counts must come from the app, not the reader.
+stream() {
+  awk -v begin="replay_begin_$$" -v end="replay_end_$$" '
+    $0 == begin { active=1; next }
+    $0 == end { exit }
+    active { print }
+  ' "$capture/$1"
+}
+stream DaiyuDbReplay | grep '^{' > db-replay/stages.jsonl || true
 if [[ "${DB_RICH:-false}" == true ]]; then
-  adb logcat -d -v raw DaiyuMotion:I '*:S' | grep '^{' > db-replay/motion.jsonl || true
+  stream DaiyuMotion | grep '^{' > db-replay/motion.jsonl || true
   # Retain the watchdog's own timings even on a failed switch. Only synthetic
   # replay, fixed phases, numeric counters and flags; never copy stacks or text.
-  adb logcat -d -v raw DaiyuChatSwitch:I '*:S' | python3 -c '
+  stream DaiyuChatSwitch | python3 -c '
 import json, re, sys
 phases = set("""click read recent_read_begin recent_read recent_cost old_history_begin old_history_ready
 thumbnails_begin thumbnails_ready tool_presentation_begin tool_presentation_ready timeline_begin
@@ -70,9 +107,18 @@ for line in sys.stdin:
     print(json.dumps(out, separators=(",", ":")))
 ' >> db-replay/motion.jsonl
 fi
-grep -E '^(OK \(|INSTRUMENTATION_CODE:|INSTRUMENTATION_STATUS_CODE:|[[:space:]]*at app\.daiyu\.android\.[A-Za-z]+\.|[a-zA-Z0-9.]+(Error|Exception):)' "$report" | cut -c1-180 || true
+# Instrumentation output may contain arbitrary exception messages. Emit only
+# fixed verdicts and known synthetic failure labels; never a stack or message.
+tr -d '\r' < "$report" | grep -E '^(OK \([0-9]+ tests?\)|INSTRUMENTATION_(STATUS_)?CODE: -?[0-9]+)$' || true
+tr -d '\r' < "$report" | sed -nE 's/^.*(workflow_(live_draw_missing_[0-9]+|rounds_missing|motion_missing|step_draw_missing|preparing_not_visible)|switch_draw_missing|lost_session|selection_missing|live_heap_over_budget|frame_collection_incomplete|motion_no_frames_[0-9]+|replay_animators_disabled|stop_drain)$/replay_failure=\1/p'
 if [[ "${DB_WORKFLOW:-false}" == true ]]; then
   grep '"stage":"workflow_paint"' db-replay/stages.jsonl || true
+fi
+if [[ "${DB_RICH:-false}" == true ]]; then
+  # The immutable frame header is written before the UI scorecard. Preserve it
+  # for failed runs too, but never substitute it for a missing trace or verdict.
+  adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/. db-replay/
+  python3 scripts/diagnostics/replay_coverage.py db-replay "$lanes" "${DB_WORKFLOW:-false}"
 fi
 test "$outcome" = 0
 grep -q '^OK (1 test)' "$report"
@@ -83,7 +129,9 @@ if [[ "${DB_STORAGE_ONLY:-false}" == true ]]; then
   exit 0
 fi
 grep -q '"stage":"switch"' db-replay/stages.jsonl
-adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/. db-replay/
+if [[ "${DB_RICH:-false}" != true ]]; then
+  adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/. db-replay/
+fi
 if [[ "${DB_RICH:-false}" == true ]]; then
   python3 - <<'PYTHON'
 import json, pathlib

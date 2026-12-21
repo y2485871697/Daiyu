@@ -124,9 +124,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
 
     private fun sample(stage: String, count: Int) {
         val rt = Runtime.getRuntime()
+        val committed = rt.totalMemory()
+        val used = committed - rt.freeMemory()
         val row = JSONObject().put("stage", stage).put("count", count).put("ns", System.nanoTime())
-            .put("used", rt.totalMemory() - rt.freeMemory()).put("cap", rt.maxMemory())
-        for (key in listOf("gc-count", "blocking-gc-count", "bytes-allocated", "gc-time", "blocking-gc-time")) {
+            .put("used", used).put("committed", committed).put("cap", rt.maxMemory())
+            .put("native_allocated", Debug.getNativeHeapAllocatedSize())
+        for (key in listOf("gc-count", "blocking-gc-count", "bytes-allocated", "bytes-freed", "gc-time", "blocking-gc-time")) {
             row.put(key, Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
         }
         RuntimeDiagnostics.checkpointPressure?.let { pressure ->
@@ -215,7 +218,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
             val resend = if (sendPressure) seed(f.database, lanes + 1, f.context.filesDir, resend = true) else null
             val sendEvidence = JSONObject()
-            val liveHeap = if (sendPressure) SendHistoryPressure.HeapInterval() else null
+            // The same sampler and whole-run peak as resend. Never start a second
+            // thread for visit lows; these are samples, not a post-GC live set.
+            val liveHeap = if (sendPressure || rich && motion) SendHistoryPressure.HeapInterval() else null
             var extra: Pair<Message, ControlledPerformanceModel.Session>? = null
             val boundaryRows = org.json.JSONArray()
             screen?.let(::finish); screen = null
@@ -244,7 +249,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 if (plan != null && workflow) ReplayFlowWindow.capture(flow, point, sessions)
             }
             val rates = linkedSetOf<Float>()
-            val lifetime = if (sendPressure && motion) ReplayHistoryLifetime() else null
+            val lifetime = if (liveHeap != null && motion) ReplayHistoryLifetime() else null
             if (lifetime != null) controller.replayHistoryObserver = lifetime::observe
             try {
                 liveHeap?.start()
@@ -280,7 +285,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 while (if (plan != null) switches < plan.order.size else System.nanoTime() < end || switches < lanes) {
                     val lane = plan?.order?.get(switches) ?: (switches % lanes)
                     val c = conversations[lane]
-                    if (plan != null) checkNotNull(liveHeap).beginVisit()
+                    liveHeap?.beginVisit()
                     if (motionRun != null && activity != null) {
                         rates.add(main { activity.window.decorView.display.refreshRate })
                         if (archive == null) motionRun.cycle(c, switches, lane) else {
@@ -298,9 +303,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         until("selection_missing") { main { controller.preferences.getString("selected", null) == c.id.value } }
                     }
                     check(controller.activeRunOwners() == expected && sessions.all { it.drained.count > 0 }) { "lost_session" }
-                    if (plan != null) {
-                        val stats = checkNotNull(liveHeap).endVisit(switches, lane)
-                        visitHeap.put(stats)
+                    if (liveHeap != null) {
+                        val stats = liveHeap.endVisit(switches, lane)
+                        if (plan != null) visitHeap.put(stats)
                         android.util.Log.i("DaiyuDbReplay", stats.toString())
                     }
                     sample(if (storageOnly) "read" else "switch", ++switches)
@@ -370,6 +375,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 if (liveHeap != null) android.util.Log.i("DaiyuDbReplay", JSONObject()
                     .put("stage", "live_heap").put("used", sendEvidence.getLong("live_peak"))
                     .put("count", sendEvidence.getInt("live_samples")).toString())
+                if (liveHeap != null) sample("before_report", lanes)
                 frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
@@ -380,11 +386,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         .put("visit_plan", plan?.evidence()?.put("heap", visitHeap))
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }
+            if (liveHeap != null) sample("after_report", lanes)
             markFlow("before_drain")
             val stop = extra?.let { owners.dropLast(1) + it.first } ?: owners
             stop.forEach { owner -> main { check(controller.stop(owner)) } }
             until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } &&
                 (extra?.second?.drained?.count ?: 0L) == 0L }
+            if (liveHeap != null) sample("owners_drained", lanes)
+            lifetime?.sample("drained")
             (owners + listOfNotNull(extra?.first)).forEach { owner ->
                 val saved = f.database.messages(owner.conversationId, limit = 1).last().second
                 check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
@@ -435,6 +444,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 screen?.let(::finish)
                 main { application.controller = original }
                 try { fixture?.close() } finally { RuntimeDiagnostics.enabled = previous }
+                if (rich && motion) sample("fixture_closed", lanes)
             }
         }
     }

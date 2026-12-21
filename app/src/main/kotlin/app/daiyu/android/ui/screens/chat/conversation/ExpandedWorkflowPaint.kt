@@ -25,7 +25,10 @@ private class Placement(var node: LayoutCoordinates? = null)
 /** Only credit the actual content after draw, not a mounted or clipped-out placeholder. */
 @Composable
 internal fun Modifier.replayContentPaint(key: String, part: Int, chars: () -> Int): Modifier {
-    if (!replayExpandedCards || !LocalChatPresentationActive.current) return this
+    // A normally opened thought can paint without a forced expansion. Keep
+    // the detail, terminal and detached-body probes exclusive to expanded runs.
+    val sampling = if (part == 0) replayWorkflowSampling else replayExpandedCards
+    if (!sampling || !LocalChatPresentationActive.current) return this
     val placement = remember(key, part) { Placement() }
     return onPlaced { placement.node = it }.drawWithContent {
         drawContent()

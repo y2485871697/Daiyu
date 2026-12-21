@@ -55,6 +55,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var samples = 0
         var runningSamples = 0
         var sourceIncreases = 0
+        // Only compare consecutive projections of the same reasoning item.
+        // A nonempty first observation is a baseline, not a growth event.
+        var sourceOwner: Long? = null
         var lastSource = 0
         var surfaceCalls = 0
         var gateOpen = 0
@@ -256,11 +259,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             if (work.running) window.runningSamples++
             val last = work.segments.lastOrNull() ?: return@withoutReadObservation
             val length = last.reasoning?.text?.length ?: 0
-            if (length > window.lastSource) {
+            val sourceOwner = last.reasoning?.let { ChatGeometryTrace.replayOwnerId(it.itemId) }
+            if (sourceOwner != null && sourceOwner == window.sourceOwner && length > window.lastSource) {
                 val ms = (System.nanoTime() - windowStart) / 1_000_000L + 1
                 if (window.sourceIncreases++ == 0) window.firstGrowthMs = ms
                 window.lastGrowthMs = ms
             }
+            window.sourceOwner = sourceOwner
             window.lastSource = length
             val steps = last.steps
             for (step in steps) {
@@ -401,7 +406,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             if (chars > firstInk) resendInk = maxOf(chars, resendInk)
             return
         }
-        if (!expandCards || chars <= 0 || foreground?.invoke() != true) return
+        if ((!expandCards && part != 0) || chars <= 0 || foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         for (round in maxOf(0, pass - 2)..pass) {
             if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {

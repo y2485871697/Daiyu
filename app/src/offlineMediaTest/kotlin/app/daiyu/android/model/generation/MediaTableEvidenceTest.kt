@@ -121,8 +121,8 @@ class MediaTableEvidenceTest {
                 }
             }
             var calls = 0
-            val result = MediaResearchAgent(f.t,web,{},{false},{}).run(if (seeded) leads else emptyList(),seeded) { prompt,input ->
-                assertTrue("两表只按明确的共同档位" in prompt)
+            val result = MediaResearchAgent(f.t,web,{},{false},{}).run(if (seeded) leads else emptyList(),seeded) { prompt,input,_ ->
+                assertEquals(calls > 0,"两表只按明确的共同档位" in prompt)
                 when (calls++) {
                     0 -> JSONObject().put("action","read_page").put("id",0)
                     1 -> JSONObject().put("action","list_links").put("id",0)

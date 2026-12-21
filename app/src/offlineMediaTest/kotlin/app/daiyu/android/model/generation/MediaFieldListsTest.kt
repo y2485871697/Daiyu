@@ -70,8 +70,8 @@ class MediaFieldListsTest {
                     reads++; assertTrue(visit(url)); assertEquals(f.url,url); return f.read()
                 }
             }
-            val result = MediaResearchAgent(f.target,web,{},{false},{}).run(if (native) leads else emptyList(),native) { prompt,input ->
-                assertTrue("不能照搬全部类型取值" in prompt)
+            val result = MediaResearchAgent(f.target,web,{},{false},{}).run(if (native) leads else emptyList(),native) { prompt,input,_ ->
+                assertEquals(calls > 0, "不能照搬全部类型取值" in prompt)
                 if (calls++ == 0) JSONObject().put("action","read_page").put("id",0) else {
                     val doc = JSONObject(input).getJSONArray("documents").getJSONObject(0)
                     assertFalse(doc.getString("text").contains("2048x2048"))
@@ -89,6 +89,44 @@ class MediaFieldListsTest {
             val body = JSONObject().put("model",f.id).put("input",JSONArray().put(JSONObject().put("role","user").put("content",content)))
             MediaWirePlan.resolve(f.target,choice,f.settings,result.publisher).newSend(f.settings).apply(f.settings,body)
             assertEquals(f.samples.last(),body.getJSONObject("crop${f.key}").get("frame")); assertEquals(3,body.length())
+        }
+    }
+
+    @Test fun onlyAnExplicitFinalReadCanUnlockTheLastSubmission() = runBlocking {
+        for (native in listOf(false,true)) for (qualified in listOf(false,true)) {
+            val f = Fixture(false)
+            val leads = (0..7).map { i -> Candidate(if (i == 7) f.url else
+                f.url.newBuilder().addPathSegment("section$i").build(),"Section $i") }
+            var calls = 0
+            var reads = 0
+            val web = object : MediaResearchWeb {
+                override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit) = leads.take(1)
+                override suspend fun read(t: MediaTarget, url: HttpUrl, visit: (HttpUrl) -> Boolean, progress: () -> Unit): MediaReading {
+                    assertEquals(leads[reads++].url,url); assertTrue(visit(url))
+                    if (reads == 8 && qualified) return f.read()
+                    return MediaReading(url,"Index",leads.drop(reads).take(1))
+                }
+            }
+            val result = runCatching {
+                MediaResearchAgent(f.target,web,{},{false},{}).run(if (native) leads.take(1) else emptyList(),native) { prompt,input,tools ->
+                    val n = calls++
+                    val data = JSONObject(input)
+                    assertEquals(16-n,data.getInt("actionsLeft"))
+                    assertEquals(n == 15,"submit_capability" in prompt)
+                    val names = when (n) {
+                        14 -> listOf("read_page")
+                        15 -> listOf("submit_capability")
+                        else -> listOf("search_web","read_page","list_links")
+                    }
+                    assertEquals(if (native) names else emptyList(), tools.map { it.name })
+                    if (n < 15) JSONObject().put("action",if (n % 2 == 0) "read_page" else "list_links").put("id",n/2)
+                    else f.submit(f.samples).apply { getJSONObject("evidence").put("model",7).put("size",7) }
+                }
+            }
+            assertEquals(8,reads); assertEquals(if (qualified) 16 else 15,calls)
+            if (qualified) assertTrue(result.getOrThrow().selectable)
+            else assertEquals(app.daiyu.android.diagnostics.RuntimeDiagnostics.Code.LOOKUP_LIMIT,
+                (result.exceptionOrNull() as MediaLookupFailure).code)
         }
     }
 

@@ -225,15 +225,15 @@ internal object MediaCapabilityLookup {
                     trace?.browser?.noteInput(video, hasImage)
                     phase = Code.LOOKUP_DOCUMENT
                     if (research != null) {
-                        val tools = if (snapshot.protocol == ProviderProtocol.RESPONSES) MediaResearchAgent.tools else emptyList()
+                        val offerTools = snapshot.protocol == ProviderProtocol.RESPONSES
                         val agent = MediaResearchAgent(direct, research, documentReady, { sensitive(it,settings) }, { phase = it })
                         return@withContext withContext(trace?.browser ?: kotlin.coroutines.EmptyCoroutineContext) {
-                            agent.run(seeds,toolsOffered = tools.isNotEmpty()) { prompt,payload ->
+                            agent.run(seeds,toolsOffered = offerTools) { prompt,payload,tools ->
                                 val receipt = readOnce(open(snapshot,prompt,payload,tools),trace,{ event ->
                                     if (event is ModelEvent.NativeSearch)
                                         throw MediaLookupFailure("文档查阅期间不允许原生搜索",Code.LOOKUP_RECEIPT)
                                     progress(event)
-                                }, allowResearchTool = tools.isNotEmpty())
+                                }, allowedTools = tools)
                                 ensureActive()
                                 phase = Code.LOOKUP_RECEIPT
                                 receipt.action(snapshot.protocol) { phase = it }
@@ -379,7 +379,7 @@ internal object MediaCapabilityLookup {
         return if (effort == ReasoningEffort.DEFAULT) isolated else ReasoningRequestPolicy.freeze(isolated, effort)
     }
 
-    private class Receipt(val trace: LookupSearchTrace?, private val allowResearchTool: Boolean) {
+    private class Receipt(val trace: LookupSearchTrace?, private val allowedTools: List<ToolDefinition>) {
         private var invocation: ToolInvocation? = null
         fun action(protocol: ProviderProtocol, stage: (Code) -> Unit): JSONObject {
             val call = invocation
@@ -427,8 +427,8 @@ internal object MediaCapabilityLookup {
             limit(++events <= 32_768)
             when (event) {
                 is ModelEvent.ToolReady -> {
-                    if (!allowResearchTool || invocation != null || event.invocation.arguments.length > MAX_JSON ||
-                        MediaResearchAgent.tools.none { it.name == event.invocation.name })
+                    if (invocation != null || event.invocation.arguments.length > MAX_JSON ||
+                        allowedTools.none { it.name == event.invocation.name })
                         throw MediaLookupFailure("查询不允许调用本地工具",Code.LOOKUP_RECEIPT)
                     invocation = event.invocation
                 }
@@ -461,7 +461,7 @@ internal object MediaCapabilityLookup {
 
     // next() blocks on IO. Register cancellation before entering it, not just after it returns.
     private suspend fun readOnce(session: ModelSession, trace: LookupSearchTrace?,
-        progress: (ModelEvent) -> Unit, allowResearchTool: Boolean = false): Receipt = suspendCancellableCoroutine { continuation ->
+        progress: (ModelEvent) -> Unit, allowedTools: List<ToolDefinition> = emptyList()): Receipt = suspendCancellableCoroutine { continuation ->
         val stopped = AtomicBoolean()
         fun stop() {
             if (!stopped.compareAndSet(false, true)) return
@@ -470,7 +470,7 @@ internal object MediaCapabilityLookup {
         continuation.invokeOnCancellation { stop() }
         try {
             if (!continuation.isActive) return@suspendCancellableCoroutine
-            val receipt = Receipt(trace,allowResearchTool)
+            val receipt = Receipt(trace,allowedTools)
             session.next(emptyList()) { event ->
                 continuation.context.ensureActive()
                 receipt.accept(event)

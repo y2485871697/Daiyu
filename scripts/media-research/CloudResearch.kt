@@ -551,11 +551,22 @@ class CloudResearch {
                             val transport = ModelFactory.create(snapshot,prompt)
                             object : ModelPort by transport {
                                 override fun open(history: List<Message>, definitions: List<ToolDefinition>): ModelSession {
-                                    if (native && !discovery) check(definitions == MediaResearchAgent.tools)
-                                    else check(definitions.isEmpty())
+                                    if (!native || discovery) check(definitions.isEmpty())
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
                                     val documents = if (discovery) null else JSONObject(text).let { data ->
+                                        val ready = data.getJSONArray("evidenceIds").length() > 0
+                                        val left = data.getInt("actionsLeft")
+                                        check(ready == (data.getJSONArray("documents").length() > 0))
+                                        val permitted = when {
+                                            left == 1 -> { check(ready); listOf("submit_capability") }
+                                            ready -> MediaResearchAgent.tools.map { it.name }
+                                            left == 2 -> listOf("read_page")
+                                            else -> listOf("search_web","read_page","list_links")
+                                        }
+                                        check(("submit_capability" in prompt) == ready)
+                                        if (native) check(definitions == MediaResearchAgent.tools.filter { it.name in permitted })
+                                        record("proof_ready=$ready;prompt_chars=${prompt.length};input_chars=${text.length};tools=${definitions.size};left=$left")
                                         record(navigationStats(t, data.getJSONArray("navigation"), data.optJSONArray("matchedUnread")))
                                         record(windowStats(data))
                                         val docs = data.getJSONArray("documents")
@@ -599,7 +610,7 @@ class CloudResearch {
                                                 }
                                             } catch (e: ModelRequestException) {
                                                 e.diagnostic?.transport?.let { record(streamReceipt(it)) }
-                                                record("output_limit=${e.diagnostic?.confirmedOutputLimit == true}")
+                                                record("summary_output_limit=${e.diagnostic?.confirmedOutputLimit == true}")
                                                 record("model=${e.failure.name};http=${e.diagnostic?.httpStatus}")
                                                 throw e
                                             }

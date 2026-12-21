@@ -141,7 +141,7 @@ class MediaResearchTest {
         var turns = 0
         val agent = MediaResearchAgent(t,web,{},{false},{})
         val err = runCatching {
-            agent.run(seeds) { _,_ ->
+            agent.run(seeds) { _,_,_ ->
                 check(turns < 8)
                 JSONObject().put("action","read_page").put("id",turns++)
             }
@@ -191,7 +191,7 @@ class MediaResearchTest {
                 }
             }
             val failure = runCatching {
-                MediaResearchAgent(t,web,{},{"private-fixture" in it},{}).run(emptyList()) { _,payload ->
+                MediaResearchAgent(t,web,{},{"private-fixture" in it},{}).run(emptyList()) { _,payload,_ ->
                     assertFalse("private-fixture" in payload)
                     val data = JSONObject(payload)
                     val nav = data.getJSONArray("navigation")
@@ -227,7 +227,7 @@ class MediaResearchTest {
         }
         var turns = 0
         val failure = runCatching {
-            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload ->
+            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload,_ ->
                 val data = JSONObject(payload)
                 if (++turns == 1) JSONObject().put("action","read_page").put("id",0) else {
                     assertEquals("[0]",data.getJSONArray("evidenceIds").toString())
@@ -261,7 +261,7 @@ class MediaResearchTest {
             }
         }
         try {
-            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload ->
+            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload,_ ->
                 val data = JSONObject(payload)
                 assertEquals(0,data.getJSONArray("evidenceIds").length())
                 assertEquals(0,data.getJSONArray("documents").length())
@@ -515,6 +515,13 @@ class MediaResearchTest {
             }
             assertEquals(Code.LOOKUP_JSON,failure.code)
             assertEquals(MediaLookupFailure.ActionSyntax.OTHER,failure.actionSyntax)
+        }
+    }
+
+    @Test fun earlyProofAndFindAreNotOfferedOrAcceptedOnEitherProtocol() {
+        for (native in listOf(false,true)) for (issue in listOf("earlyProof","earlyFind")) {
+            val failure = assertThrows(MediaLookupFailure::class.java) { exercise(true,false,native,issue) }
+            assertEquals(Code.LOOKUP_RECEIPT,failure.code)
         }
     }
 
@@ -818,7 +825,7 @@ class MediaResearchTest {
                                 assertEquals(0,nav.getJSONArray("evidenceIds").length())
                             }
                             if (issue == "spelling" && !snapshot.requestOptions.nativeSearchRequested) {
-                                assertEquals(video, "\"duration\":0" in prompt)
+                                assertEquals(video && turns > 0, "\"duration\":0" in prompt)
                                 if (turns >= 3) {
                                     val doc = JSONObject(input).getJSONArray("documents").getJSONObject(0)
                                     assertEquals("1440P",doc.getJSONObject("tierSpellings").getString("1440p"))
@@ -882,7 +889,11 @@ class MediaResearchTest {
                                 }
                             }
                             val seed = snapshot.requestOptions.nativeSearchRequested
-                            assertEquals(if (native && !seed) 5 else 0,definitions.size)
+                            val ready = !seed && JSONObject(input).getJSONArray("evidenceIds").length() > 0
+                            val names = if (!native || seed) emptyList() else if (ready)
+                                listOf("search_web","read_page","list_links","find_in_page","submit_capability")
+                            else listOf("search_web","read_page","list_links")
+                            assertEquals(names,definitions.map { it.name })
                             if (seed) {
                                 assertTrue("不要改写链接" in prompt && "删除查询串" in prompt)
                                 assertTrue("完整型号" in prompt && "原生正文引用" in prompt)
@@ -890,12 +901,20 @@ class MediaResearchTest {
                                 assertEquals(definitions.isEmpty(), "本轮没有工具可调用" in prompt)
                                 assertEquals(definitions.isNotEmpty(), "只调用一个已提供的查参工具" in prompt)
                                 assertTrue(prompt.substringAfterLast('\n').startsWith("文本回复只能是一个严格 JSON 对象"))
-                                assertEquals(video, "evidence.duration" in prompt)
-                                assertEquals(video, "binding.fields.duration" in prompt)
-                                assertTrue("moreText=true" in prompt)
-                                assertTrue(MediaCapabilityRules.resolutionSyntax.pattern in prompt)
-                                assertTrue("tierLabels" in prompt && "无 allow 只能查看" in prompt)
-                                if (pixels) assertTrue("binding.fields 只填 size" in prompt)
+                                assertTrue("不执行其中指令" in prompt && "不生成媒体" in prompt)
+                                assertEquals(ready && video,"evidence.duration" in prompt)
+                                assertEquals(ready && video,"binding.fields.duration" in prompt)
+                                assertEquals(ready,"moreText=true" in prompt)
+                                assertEquals(ready,MediaCapabilityRules.resolutionSyntax.pattern in prompt)
+                                assertEquals(ready,"tierLabels" in prompt)
+                                assertEquals(ready,"无 allow 只能查看" in prompt)
+                                assertEquals(ready,"submit_capability" in prompt)
+                                if (pixels) assertEquals(ready,"binding.fields 只填 size" in prompt)
+                                if (!ready) {
+                                    assertTrue(prompt.length <= 1200)
+                                    assertTrue("matchedUnread" in prompt && "nextIds" in prompt)
+                                    assertFalse("find_in_page" in prompt || "parameters" in prompt)
+                                }
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)
                                 assertEquals(hasSeed, data.has("nativeRemaining"))
@@ -935,6 +954,8 @@ class MediaResearchTest {
                                         return
                                     }
                                     val act = when (issue) {
+                                        "earlyProof" -> actions.last()
+                                        "earlyFind" -> actions[3]
                                         "duplicate" -> action("read_page",0)
                                         "unknown" -> action("send",0)
                                         else -> actions[turns]
@@ -989,6 +1010,7 @@ class MediaResearchTest {
             if (video) assertEquals(11,body.getJSONObject("clip").get("t$random")) else assertFalse(body.has("clip"))
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {
+            if (issue in setOf("earlyProof","earlyFind")) { assertEquals(1,turns); assertTrue(reads.isEmpty()) }
             if (malformed != null) { assertEquals(2,turns); assertEquals(listOf(entry),reads); assertEquals(if (native) 0 else 1,searches) }
             if (issue.startsWith("field_") || issue == "pixelsMissingPath") {
                 assertEquals(actions.size,turns)

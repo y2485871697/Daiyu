@@ -37,7 +37,7 @@ class MediaResearchLedgerTest {
     private suspend fun untilEmpty(web: Index, choose: (Int,JSONObject) -> JSONObject): Int {
         var turns = 0
         try {
-            MediaResearchAgent(t,web,{},{"private-marker" in it},{}).run(emptyList()) { _,payload ->
+            MediaResearchAgent(t,web,{},{"private-marker" in it},{}).run(emptyList()) { _,payload,_ ->
                 assertTrue(payload.length <= 56000)
                 assertFalse("private-marker" in payload)
                 val data = JSONObject(payload)
@@ -52,6 +52,20 @@ class MediaResearchLedgerTest {
             assertEquals(Code.LOOKUP_DOCUMENT,failure.code)
         }
         return turns
+    }
+
+    @Test fun lastUsefulReadCannotBeReplacedByAnotherSearch() = runBlocking {
+        val rows = (0..7).map { lead("part/$it") }
+        val web = Index(listOf(rows.take(1)),(0..6).associate { rows[it].url to listOf(rows[it+1]) })
+        var calls = 0
+        val failure = runCatching {
+            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,_,_ ->
+                val n = calls++
+                if (n == 14) search("limits") else select(if (n%2 == 0) "read_page" else "list_links",n/2)
+            }
+        }.exceptionOrNull()
+        assertEquals(Code.LOOKUP_RECEIPT,(failure as MediaLookupFailure).code)
+        assertEquals(15,calls); assertEquals(7,web.reads.size); assertEquals(1,web.queries.size)
     }
 
     @Test fun thirtyFiveLeadsAndSixtyFourLinksStillAdmitTheLastSearch() = runBlocking {

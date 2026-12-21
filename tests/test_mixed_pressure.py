@@ -177,6 +177,39 @@ class CloudMixedTest(unittest.TestCase):
                     [good.replace('5120','5121')], [good.replace('70','71')], [good.replace(',6,',',7,')]]:
             self.assertFalse(attempt(bad))
 
+    def test_mixed_tail_requires_actual_maximum_and_disjoint_subsets(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbtail='
+        def sample(w):
+            return [w,0,120999,50000,10000,20000,40000,999]+[5000]*5+[70000]+[10000]*5+[0]
+        data = [sample(w) for w in (1,8,240,247)]
+        def check(records, score='100,110,120', early=False):
+            lines = [l.replace('100,110,120', score) for l in self.sample()]
+            i = -3 if early else -2
+            saved=[]
+            extra=[prefix+','.join(map(str,r)) for r in records]
+            ok=parse(lines[:i]+extra+lines[i:],lambda *_:None,tail=saved)
+            self.assertNotIn('private', repr(saved))
+            if ok: self.assertEqual(saved, records)
+            return ok
+        self.assertTrue(check(data))
+        self.assertFalse(check(data,early=True))
+        self.assertFalse(check(data,'100,110,121'))
+        for bad in ([],data[:-1],data[::-1],data+data[:1],data+[['private']]):
+            self.assertFalse(check(bad))
+        for slot,index,value in ((0,0,2),(0,1,1),(0,2,120998),(1,19,3),(3,19,1),
+                                 (0,8,30000),(0,13,81000),(0,14,31000),(2,3,'private')):
+            changed=[r.copy() for r in data]
+            changed[slot][index]=value
+            self.assertFalse(check(changed))
+        large=[r.copy() for r in data]
+        large[1][1:4]=[1,1000000000,999929001]
+        self.assertTrue(check(large,'100,110,1000000'))
+        large[1][1]=52
+        self.assertFalse(check(large,'100,110,1000000'))
+        self.assertTrue(check(large,'100,1000000,1000000'))
+        large[1][1]=301
+        self.assertFalse(check(large,'1000000,1000000,1000000'))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

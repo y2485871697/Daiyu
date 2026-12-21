@@ -55,25 +55,37 @@ internal object SQLiteText {
             RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::work)
     }
 
-    internal data class Streamed<T>(val value: T, val witness: ByteArray?)
+    internal data class Streamed<T>(val value: T, val witness: ByteArray?,
+        val foldedHistory: PackedSqlBytes? = null)
     internal fun <T> readStream(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         witnessLimit: Long, cancellationSignal: CancellationSignal? = null,
-        maxBytes: Long = 64L * 1024 * 1024, read: (java.io.Reader) -> T): Streamed<T>? {
+        maxBytes: Long = 64L * 1024 * 1024,
+        beginHistory: (() -> PackedSqlBytes.Encoder.MatchedColumn)? = null,
+        read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
+        check(beginHistory == null || (table == "messages" && column == "history_segments" &&
+            key == "id" && witnessLimit == 0L && cancellationSignal == null))
         val (length, first) = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
         val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
         witness?.let { first.copyInto(it) }
+        // Keep the exact SQL spelling, not a re-encoding of the parsed row. Only
+        // the original strict reader can finish this read, including its EOF.
+        val fold = if (length in CHUNK_BYTES.toLong()..(4L * CHUNK_BYTES)) beginHistory?.invoke() else null
+        var packed = fold?.append(first, 0L, first.size, first.size.toLong() == length)
         fun decode(): T = run {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
                 if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
             }) { consumed -> nextChunk(db, table, column, key, id, cancellationSignal, consumed).also { part ->
                 witness?.let { part.copyInto(it, consumed.toInt()) }
-            } }.use { source -> read(source).also { if (witness != null) check(source.read() == -1) } }
+                if (fold != null) packed = fold.append(part, consumed, part.size, consumed + part.size == length)
+            } }.use { source -> read(source).also {
+                if (witness != null || fold != null) check(source.read() == -1)
+            } }
         }
         val result = if (length < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(
             RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::decode)
-        return Streamed(result, witness)
+        return Streamed(result, witness, packed?.takeIf { it.size.toLong() == length })
     }
 
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,

@@ -63,4 +63,63 @@ class MatchedReceiptColumnsTest {
             } finally { db.endTransaction() }
         }
     }
+
+    @Test fun coldHistoryKeepsOriginalSpellingOnlyAfterStrictEofAndHandlesSplitUtf8() {
+        val id = MessageId("row")
+        val marker = "中🙂"
+        fun segment(text: String) = MessageHistorySegment(id, "assistant", listOf(MessageBlock.Text("t", text)))
+        fun json(text: String) = " \n" + MessageHistoryCodec.encode(listOf(segment(text))).toString() + "\t"
+        val before = json(marker).substringBefore(marker).toByteArray().size
+        val text = "a".repeat(SQLiteText.CHUNK_BYTES - before - 1) + marker + "b".repeat(10000)
+        val raw = json(text).toByteArray()
+        assertEquals(marker.toByteArray()[0], raw[SQLiteText.CHUNK_BYTES - 1])
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY, history_segments TEXT)")
+            db.beginTransaction()
+            try {
+                val saved = checkNotNull(HistoryReceiptEvidence(db, null).capture(id))
+                fun read(bytes: ByteArray): List<MessageHistorySegment> {
+                    db.execSQL("INSERT OR REPLACE INTO messages VALUES('row', CAST(? AS TEXT))", arrayOf(bytes))
+                    return saved.readHistory(ScreenHistoryReceiptReuse(), HistoryStringReader.Scratch())
+                }
+                assertEquals(listOf(segment(text)), read(raw))
+                val packed = checkNotNull(saved.get(id, 2, raw.size))
+                assertNull(saved.get(id, 0, raw.size))
+                for (bad in listOf(raw + 'x'.code.toByte(), raw.copyOf().apply { this[lastIndex] = 0xc3.toByte() })) {
+                    assertTrue(runCatching { read(bad) }.isFailure)
+                    assertNull(saved.get(id, 2, raw.size))
+                    assertNull(saved.get(id, 2, bad.size))
+                }
+                val small = json("x").toByteArray()
+                assertEquals(listOf(segment("x")), read(small))
+                assertNull(saved.get(id, 2, small.size))
+                val restored = ByteArray(raw.size)
+                packed.restore(restored)
+                assertArrayEquals(raw, restored)
+            } finally { db.endTransaction() }
+        }
+    }
+
+    @Test fun pooledComparisonsAreExclusiveAndWipedOnAllExits() {
+        SQLiteDatabase.create(null).use { db ->
+            val sink = checkNotNull(HistoryReceiptEvidence(db, null).capture(MessageId("row")))
+            var returned: ByteArray? = null
+            val failure = runCatching {
+                sink.compareSlab { first ->
+                    returned = first
+                    first.fill(12)
+                    assertFalse(sink.compareSlab { second ->
+                        assertNotSame(first, second)
+                        second.fill(34)
+                        false
+                    })
+                    assertTrue(first.all { it == 12.toByte() })
+                    throw java.util.concurrent.CancellationException()
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is java.util.concurrent.CancellationException)
+            assertTrue(checkNotNull(returned).all { it == 0.toByte() })
+            assertTrue(sink.compareSlab { it.size == SQLiteText.CHUNK_BYTES && it.all { b -> b == 0.toByte() } })
+        }
+    }
 }

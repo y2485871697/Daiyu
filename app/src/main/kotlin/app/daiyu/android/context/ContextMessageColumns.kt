@@ -108,12 +108,11 @@ internal class ContextMessageColumns(
                 if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null) {
                     direct(column, array, local)?.let { return@measure it }
                 }
-                val slab = local.slab
                 val folding = capture?.let {
                     val tool = segments.singleOrNull()?.blocks?.singleOrNull() as? MessageBlock.Tool
                     if ((tool?.result?.length ?: 0) in 524288..2097152) it.begin() else null
                 }
-                local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
+                fun compare(slab: ByteArray) = local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
                     cancelled()
                     // No text collation, conversion to a C string, or hash. The
                     // tail of a reused buffer is not part of the last comparison.
@@ -136,6 +135,7 @@ internal class ContextMessageColumns(
                     }
                     equal
                 }
+                if (folding != null) checkNotNull(capture).compareSlab(::compare) else compare(local.slab)
             }
         }
         return SQLiteText.withUtf8Bytes(db, "messages", column, "id", id, ::cancelled, signal) { source ->

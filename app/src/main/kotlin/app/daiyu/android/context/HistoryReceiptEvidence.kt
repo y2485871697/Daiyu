@@ -175,6 +175,19 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
     internal inner class Capture(private val id: MessageId) {
         private val matched = arrayOfNulls<PackedSqlBytes>(3)
         fun begin() = codec.MatchedColumn()
+        // A synchronous loan only. The caller never owns the array after the
+        // comparison, even on cancellation or an early mismatch.
+        fun compareSlab(work: (ByteArray) -> Boolean) = buffer(SQLiteText.CHUNK_BYTES, work = work)
+
+        fun readHistory(receipts: ScreenHistoryReceiptReuse,
+            scratch: app.daiyu.android.storage.HistoryStringReader.Scratch): List<MessageHistorySegment> {
+            matched[2] = null
+            val result = requireNotNull(SQLiteText.readStream(db, "messages", "history_segments", "id",
+                id.value, witnessLimit = 0, beginHistory = ::begin) { MessageHistoryCodec.read(it, receipts, scratch) })
+            cancelled()
+            matched[2] = result.foldedHistory
+            return result.value
+        }
         fun completed(column: String, bytes: PackedSqlBytes) {
             matched[names.indexOf(column)] = bytes
         }

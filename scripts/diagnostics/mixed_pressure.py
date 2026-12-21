@@ -55,11 +55,32 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None, tail=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
         line = line.rstrip('\r\n')
+        # Four disjoint windows. Each row: wave of maximum, count >= 1 s,
+        # maximum ns, gate / preparation / monitor / held / remainder, five
+        # nested own intervals, overlapping peer holds + same five subsets,
+        # active readers at call entry. Overlap is not additive or causal.
+        if line.startswith('INSTRUMENTATION_STATUS: dbtail=') and tail is not None:
+            payload = line.split('=', 1)[1]
+            if (len(tail) >= 4 or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){19}', payload)):
+                failed = 1
+                continue
+            v = list(map(int, payload.split(',')))
+            lo, hi = ((1, 1), (2, 16), (17, 240), (241, 256))[len(tail)]
+            w, seconds, duration = v[:3]
+            readers = 20 if w == 1 else 0 if w > 246 else 2 if (w-2)%7 == 6 else 3
+            if (not lo <= w <= hi or seconds > (hi-lo+1)*20 or (seconds > 0) != (duration >= 10**9)
+                    or not 0 < duration//1000 <= rows[-2][3] or v[19] > readers
+                    or sum(v[3:8]) != duration or v[6] == 0 or sum(v[8:13]) > v[6]
+                    or v[13]+v[6] > duration or sum(v[14:19]) > v[13]):
+                failed = 1
+                continue
+            tail.append(v)
         if line.startswith('INSTRUMENTATION_STATUS: dbhistory=') and history is not None:
             payload = line.split('=', 1)[1]
             if (len(history) >= 16 or len(rows) != 23 or not validated(rows)
@@ -181,6 +202,14 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
         failed = 1
     if paired is not None and not paired:
         failed = 1
+    if tail is not None:
+        if len(tail) != 4 or not validated(rows) or max(v[2] for v in tail)//1000 != rows[-2][3]:
+            failed = 1
+        else:
+            slow = sum(v[1] for v in tail)
+            # Match the original sorted positions 4863 and 5068 exactly.
+            if ((slow >= 257) != (rows[-2][1] >= 10**6) or (slow >= 52) != (rows[-2][2] >= 10**6)):
+                failed = 1
     if history is not None and len(history) != 16:
         failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
@@ -202,6 +231,7 @@ if __name__ == '__main__':
     compare = []
     paired = []
     history = []
+    tail = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -218,11 +248,12 @@ if __name__ == '__main__':
             record['db_compare_v1'] = compare
             record['db_paired_ns_v1'] = paired
             record['db_history_v1'] = history
+            record['db_tail_ns_v1'] = tail
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history,tail):
         raise SystemExit(1)

@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.test.platform.app.InstrumentationRegistry
 import app.daiyu.android.context.ContextService
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.CheckpointPressure.EventClock
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.context.HistoryReceiptEvidence
@@ -549,6 +550,60 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         })
     }
 
+    // One writer publishes to one slot. Read only after joining ALL the futures.
+    // Never forward a timestamp, lane, message, database key or runner output.
+    private class Save(val begin: Long, val end: Long, val readers: Int, clock: EventClock) {
+        val duration = end - begin
+        val marks = clock.completedCall()
+        val ticket = checkNotNull(clock.ticket)
+        val acquired = marks[2]
+        val released = marks[3]
+        init {
+            check(begin <= marks[4] && released <= end && duration > 0L)
+            check(acquired <= ticket.enterSql && ticket.enterSql <= ticket.prior && ticket.prior <= ticket.payload &&
+                ticket.payload <= ticket.verify && ticket.verify <= marks[6] && marks[7] <= ticket.endBegin &&
+                ticket.endBegin <= ticket.endDone && ticket.endDone <= marks[8])
+        }
+
+        // Five disjoint subsets of a hold inside the slow call: transaction
+        // entry, old checkpoint + old row, through UPDATE, verification, and
+        // endTransaction (wall time, not fsync). Never add them to the hold.
+        fun include(slow: Save, row: LongArray, start: Int) {
+            fun overlap(a: Long, b: Long) = (minOf(slow.end, b) - maxOf(slow.begin, a)).coerceAtLeast(0L)
+            row[start] += overlap(ticket.enterSql, ticket.prior)
+            row[start + 1] += overlap(ticket.prior, ticket.payload)
+            row[start + 2] += overlap(ticket.payload, ticket.verify)
+            row[start + 3] += overlap(ticket.verify, marks[6])
+            row[start + 4] += overlap(ticket.endBegin, ticket.endDone)
+            if (this !== slow) row[13] += overlap(acquired, released)
+        }
+    }
+
+    private class MixedTail {
+        val wave = arrayOfNulls<Save>(20)
+        val windows = Array(4) { LongArray(20) }
+        fun joined(number: Int) {
+            val row = windows[when (number) { 1 -> 0; in 2..16 -> 1; in 17..240 -> 2; else -> 3 }]
+            val calls = wave.requireNoNulls().sortedBy { it.acquired }
+            wave.fill(null)
+            for (i in 1 until calls.size) check(calls[i-1].released <= calls[i].acquired)
+            row[1] += calls.count { it.duration >= 1_000_000_000L }.toLong()
+            val slow = calls.maxBy { it.duration }
+            if (row[2] >= slow.duration) return
+            row.fill(0L, 2)
+            row[0] = number.toLong()
+            row[2] = slow.duration
+            row[3] = slow.marks[5] - slow.marks[4] // queued until grant
+            row[4] = slow.marks[1] - slow.marks[0] // prepare
+            row[5] = slow.acquired - slow.marks[1] // monitor
+            row[6] = slow.released - slow.acquired
+            row[7] = row[2] - row[3] - row[4] - row[5] - row[6] // entry, wakeup, return
+            for (call in calls) call.include(slow, row, if (call === slow) 8 else 14)
+            row[19] = slow.readers.toLong()
+            check(row[7] >= 0 && row[6] + row[13] <= row[2])
+        }
+    }
+
     private fun runPressure(database: ConversationDatabase) {
         val db = database.writableDatabase
         fun primaryCache(): Long {
@@ -582,6 +637,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         val pool = Executors.newFixedThreadPool(40)
         val sampler = Executors.newSingleThreadScheduledExecutor()
         val previous = RuntimeDiagnostics.enabled
+        val tail = MixedTail()
         val times = LongArray(5120)
         val readTimes = LongArray(720)
         val streams = Array(20) { StringBuilder() }
@@ -646,14 +702,21 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         }
                         val cp = value(i,w+1,streams[i].toString())
                         if (w in startup.indices) built.incrementAndGet()
-                        val begin = System.nanoTime()
-                        val concurrent = active.get() > 0
-                        store.commitCheckpoint(cp)
-                        times[w*20+i] = (System.nanoTime()-begin)/1000L
-                        if (concurrent) overlap.incrementAndGet()
-                        writes.incrementAndGet()
+                        val clock = EventClock().apply { ticket = EventClock.TicketTimes() }
+                        pressure.replayEvent.set(clock)
+                        try {
+                            val begin = System.nanoTime()
+                            val concurrent = active.get()
+                            store.commitCheckpoint(cp)
+                            val end = System.nanoTime()
+                            times[w*20+i] = (end-begin)/1000L
+                            if (concurrent > 0) overlap.incrementAndGet()
+                            writes.incrementAndGet()
+                            tail.wave[i] = Save(begin, end, concurrent, clock)
+                        } finally { pressure.replayEvent.remove() }
                     } }
                     tasks.forEach { it.get(240,TimeUnit.SECONDS) }
+                    tail.joined(w + 1)
                     if (w in startup.indices) {
                         currentWave.set(-1)
                         val row = startup[w]
@@ -716,6 +779,10 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             check(database.messages(expected.conversationId).last().second==saved)
         }
         emit(4,20,used(),accepted.get(),invalid.get(),*intervals)
+        check(tail.windows.maxOf { it[2] } / 1000L == times.last())
+        for (sample in tail.windows) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbtail", sample.joinToString(","))
+        })
         for (early in startup) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbstartup", early.joinToString(","))
         })

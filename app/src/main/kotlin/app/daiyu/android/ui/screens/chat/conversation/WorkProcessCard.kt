@@ -237,6 +237,8 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                         trace.replayWorkflow?.surface(surfaceTrace.id, work.running, expanded,
                             fullyClosed && !contentMounted && finished, header, painted, visible.toInt(),
                             reasoning.lastOrNull()?.text?.length ?: 0)
+                        replay?.closeStage(surfaceTrace.id, finishing, reasoningReady, workflowTextSettled,
+                            expanded, !fullyClosed || contentMounted)
                     }
                 }
             },

@@ -333,6 +333,14 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     val allowed = currentPlayback?.let { it.paused || it.control.stopped } != true
                     val cursorBefore = ink.position
                     if (allowed) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    // Sample the existing frame only. A wait is neither a glyph nor permission to advance.
+                    if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
+                        val moved = cursorBefore != ink.position
+                        val limit = admission.value
+                        trace.replayWorkflow?.bodyTick(reveal.diagnosticOwner, now - before, moved, allowed,
+                            !moved && allowed && !ink.canStep(currentText, limit),
+                            (limit - ink.position.toInt()).coerceAtLeast(0))
+                    }
                     if (trace.active) {
                         val phase = when {
                             now - before >= 750_000_000L -> "frame_gap"

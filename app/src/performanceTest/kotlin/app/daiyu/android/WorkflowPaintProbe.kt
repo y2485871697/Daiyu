@@ -66,6 +66,21 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val frontiers = HashMap<Long, Int>()
         val blockedBy = IntArray(6)
         val textWait = IntArray(7)
+        val owners = HashMap<Long, Long>()
+        var blockedKey: Long? = null
+        var tickCount = 0
+        var progressed = 0
+        var waitingDraw = 0
+        var pausedTicks = 0
+        var maxGapUs = 0L
+        var peakRemaining = 0
+        var lastRemaining = 0
+        var activeSurface = 0
+        var closingReason = 0
+        var closingText = 0
+        var closingExpanded = 0
+        var closingMotion = 0
+        var closingDone = 0
         var admittedRunning = 0
         var runningNoTarget = 0
         var readyUndispatched = 0
@@ -273,6 +288,35 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         resendFocus = focused
     }
     // A clipped draw is diagnostic only. Never count it as ink or a terminal pair.
+    // Only frames on the prior section of the current synthetic gate. No retained ink,
+    // no new frame, and no credit in the motion, activity or acknowledgement counters.
+    override fun bodyOwner(key: Long, owner: Long) {
+        if (foreground?.invoke() == true && (prep.owners.size < 64 || key in prep.owners)) prep.owners[key] = owner
+    }
+    override fun bodyTick(owner: Long, elapsedNs: Long, progress: Boolean, allowed: Boolean,
+        needsDraw: Boolean, remaining: Int) {
+        val key = prep.blockedKey ?: return
+        if (prep.owners[key] != owner || foreground?.invoke() != true) return
+        prep.tickCount++
+        if (progress) prep.progressed++
+        if (needsDraw) prep.waitingDraw++
+        if (!allowed) prep.pausedTicks++
+        prep.maxGapUs = maxOf(prep.maxGapUs, elapsedNs / 1000L)
+        prep.peakRemaining = maxOf(prep.peakRemaining, remaining)
+        prep.lastRemaining = remaining
+    }
+    override fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
+        expanded: Boolean, closing: Boolean) {
+        if (id !in cards || foreground?.invoke() != true) return
+        when {
+            !finishing -> prep.activeSurface++
+            !reasoningReady -> prep.closingReason++
+            !textReady -> prep.closingText++
+            expanded -> prep.closingExpanded++
+            closing -> prep.closingMotion++
+            else -> prep.closingDone++
+        }
+    }
     override fun sectionFrontier(key: Long, mask: Int) {
         if (foreground?.invoke() == true) prep.frontiers[key] = mask
     }
@@ -280,6 +324,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
+        prep.blockedKey = priorKey.takeIf { waitingBody && !admitted }
         if (admitted) prep.gateOpen++ else prep.gateBlocked++
         if (waitingBody) {
             prep.priorBodyUnsettled++
@@ -421,6 +466,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_wait", "lane" to lane, "visit" to visit,
             "source_mismatch" to waits[0], "cursor_pending" to waits[1], "ink_incomplete" to waits[2],
             "not_published" to waits[3], "render_pending" to waits[4], "installing" to waits[5], "ink_busy" to waits[6],
+            "prior_ticks" to prep.tickCount, "prior_moved" to prep.progressed, "prior_needs_draw" to prep.waitingDraw,
+            "prior_paused" to prep.pausedTicks, "prior_gap_us" to prep.maxGapUs,
+            "prior_peak_left" to prep.peakRemaining, "prior_last_left" to prep.lastRemaining,
+            "active_surface" to prep.activeSurface, "closing_reason" to prep.closingReason,
+            "closing_text" to prep.closingText, "closing_expanded" to prep.closingExpanded,
+            "closing_motion" to prep.closingMotion, "closing_done" to prep.closingDone,
+            "observed_shrink" to cards.values.count { it.shrinking },
             "admitted_running" to prep.admittedRunning, "running_no_target" to prep.runningNoTarget,
             "ready_undispatched" to prep.readyUndispatched)).toString())
     }

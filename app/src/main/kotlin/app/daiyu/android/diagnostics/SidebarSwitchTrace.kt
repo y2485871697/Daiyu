@@ -57,6 +57,8 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     internal val captureGeometry: Boolean get() = geometrySamples < GEOMETRY_SAMPLES && ChatGeometryTrace.active
     private var stackSamples = 0 // worker only
     private var nextSampleAt = started
+    private val sampleCounts = IntArray(3) // initial placement, aligned, ready
+    private var workGroup = 0 // worker only; never retain sampled frames
     private val pulse = Runnable { pendingPulse = NO_PULSE }
     private val watchdog = worker.scheduleWithFixedDelay(::checkMain, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
 
@@ -140,6 +142,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             ChatPresentationPhase.PAGE -> {
                 if (flags == lastPageFlags) return
                 lastPageFlags = flags
+                landing?.pageReady = bit(32)
                 landing?.mark(if (bit(128)) "commit" else if (bit(32)) "ready" else if (bit(64)) "placed" else "page")
                 phase = "page_handoff"
                 log(phase, "laidOut=${bit(64)} ready=${bit(32)} committed=${bit(128)} inputOwned=${bit(16)} " +
@@ -256,6 +259,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     // Coarse samples, not wall time attribution. No stack, class name, row or
     // user-supplied text is copied into the replay or the watchdog log.
     private fun stallKind(stack: Array<StackTraceElement>, state: Thread.State): String {
+        if (landing?.detail != null) workGroup = sampledWork(stack)
         if (state == Thread.State.BLOCKED) return "monitor"
         if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) return "waiting"
         for (i in 0 until minOf(stack.size, 18)) {
@@ -274,18 +278,49 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         return "other"
     }
 
+    // Classify the nearest known app frame, independently of the top framework frame.
+    // 0 unknown (including stripped names); 1 indexed, 2 archive, 3 text, 4 workflow,
+    // 5 list, 6 page, 7 storage, 8 activity. Only the integer leaves this worker.
+    private fun sampledWork(stack: Array<StackTraceElement>): Int {
+        for (i in 0 until minOf(stack.size, 128)) {
+            val name = stack[i].className
+            if (!name.startsWith("app.daiyu.android.")) continue
+            when {
+                name.contains(".IndexedHistory") -> return 1
+                name.contains(".Archive") || name.contains(".ReplySegment") -> return 2
+                name.contains("Markdown") || name.contains(".WindowedTable") -> return 3
+                name.contains("Workflow") || name.contains(".WorkProcess") || name.contains("Reasoning") -> return 4
+                name.contains(".ChatMessageList") || name.contains(".StreamingTail") -> return 5
+                name.contains(".ChatPage") || name.contains(".ChatScreen") -> return 6
+                name.contains(".storage.") || name.contains(".context.") -> return 7
+                name.contains(".MainActivity") -> return 8
+            }
+        }
+        return 0
+    }
+
     private fun checkMain() {
         if (closed.get()) return
         val now = SystemClock.uptimeMillis()
         val sent = pendingPulse
         val waiting = if (sent == NO_PULSE) 0L else now - sent
-        if (waiting >= STALL_MS && stackSamples < 2 && now >= nextSampleAt) {
+        val work = landing
+        val slot = if (work?.detail != null) work.sampleStage() else -1
+        val coarse = waiting >= STALL_MS && stackSamples < 2
+        // The first two samples keep the ordinary cap. Only the isolated replay
+        // can spend another two slots per stage. Never take two stacks per tick.
+        val extra = waiting >= STALL_MS && stackSamples < 8 && slot >= 0 && sampleCounts[slot] < 2
+        if ((coarse || extra) && now >= nextSampleAt && now - started < LIMIT_MS) {
             val kind = stallKind(main.looper.thread.stackTrace, main.looper.thread.state)
             if (pendingPulse == sent && !closed.get()) {
                 stackSamples++
                 nextSampleAt = now + STALL_MS
+                if (slot >= 0) sampleCounts[slot]++
+                val group = if (slot >= 0 && work === landing && work?.sampleStage() == slot) {
+                    "workStage=$slot workGroup=$workGroup "
+                } else ""
                 Log.w(TAG, "mount=$mount switch=$token phase=main_stall stage=$phase ms=${now - started} " +
-                    "mainQueueWaitMs=$waiting stallKind=$kind " + landing?.placement().orEmpty())
+                    "mainQueueWaitMs=$waiting stallKind=$kind " + group + work?.placement().orEmpty())
             }
         }
         if (now - started >= LIMIT_MS) {

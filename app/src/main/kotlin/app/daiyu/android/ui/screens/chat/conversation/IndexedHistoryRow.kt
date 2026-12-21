@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
@@ -37,8 +38,16 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
-    replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null, onTargetPlaced: (Long) -> Unit) {
+    replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null,
+    landing: SidebarLandingWork.Detail? = null, onTargetPlaced: (Long) -> Unit) {
     val content = checkNotNull(history.content(index))
+    if (landing != null) {
+        landing.row(content.turns.size)
+        androidx.compose.runtime.DisposableEffect(landing, history, index) {
+            landing.mounted()
+            onDispose { }
+        }
+    }
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(imageLoader, history.media) {
         val source = imageLoader
@@ -101,8 +110,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                     is ChatTurnUi.User -> UserTurn(turn, archived, preparedLoader)
                     is ChatTurnUi.Assistant -> {
                         val scope = remember { WorkflowVisualScope(baseline = true) }
-                        CompositionLocalProvider(LocalScrollTextOrigin provides remember {
-                            ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime())
+                        CompositionLocalProvider(LocalScrollTextOrigin provides remember(landing) {
+                            ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime(), landing = landing)
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides markdown, LocalArchivePlan provides plan,
                             LocalUnplannedArchiveRow provides unplanned,

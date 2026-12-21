@@ -35,6 +35,7 @@ history_near_attached history_index_attached history_near_prepared page_handoff 
 visible_projection_ready list_draw_geometry landing_cost first_draw main_stall no_first_draw cancelled failed not_published""".split())
 keys = set("""switch ms attempt rows deferred total draft conversation lookup metadata scan rebuild
 mainQueueWaitMs stallSamples publishWallUs mainCpuUs posStarts posRetries posOverflows posEmpty posProjections posAborts
+indexCalls indexMounts indexTurns indexMax mdBody mdFirst mdChanged mdSame
 posFrameN posFrameUs posFrameMaxUs posSeekN posSeekUs posSeekMaxUs posCorrectN posCorrectUs posCorrectMaxUs
 laidOut ready committed active parentReady inputOwned routeVisible
 listN listUs listMaxUs placeN placeUs placeMaxUs tailN tailUs tailMaxUs priorN priorUs priorMaxUs
@@ -53,6 +54,10 @@ for line in sys.stdin:
         out["stallKind"] = fields["stallKind"]
     if fields.get("position") in ("IDLE", "START", "SEEK", "FRAME", "EMPTY", "RETRY", "OVERFLOW", "PROJECTION", "ALIGNED", "ABORT"):
         out["position"] = fields["position"]
+    if fields["phase"] == "main_stall":
+        for key, ceiling in (("workStage", 2), ("workGroup", 8)):
+            v = fields.get(key, "")
+            if re.fullmatch(r"[0-9]", v) and int(v) <= ceiling: out[key] = int(v)
     for key in keys & fields.keys():
         v = fields[key]
         if re.fullmatch(r"[0-9]{1,19}", v): out[key] = int(v)

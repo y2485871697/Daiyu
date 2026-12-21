@@ -19,6 +19,11 @@ internal object ChatGeometryTrace {
         fun clippedContent(id: Long, part: Int) {}
         fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int, priorKey: Long?) {}
         fun sectionFrontier(key: Long, mask: Int) {}
+        fun bodyOwner(key: Long, owner: Long) {}
+        fun bodyTick(owner: Long, elapsedNs: Long, progress: Boolean, allowed: Boolean,
+            needsDraw: Boolean, remaining: Int) {}
+        fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
+            expanded: Boolean, closing: Boolean) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
             painted: Int, visible: Int, thoughtChars: Int)
         // Eligibility is not paint. Only the existing step callback carries a draw receipt.

@@ -13,7 +13,8 @@ internal class ScrollTextTiming {
         val inputChange: InputChange? = null, val textLength: Int = -1, val maxWidthPx: Int = -1)
     // Identity groups measurements from one composition. Never retain UI references or message keys.
     enum class RowKind(val label: String) { TAIL("tail"), EARLIER("earlier"), INDEXED("indexed"), OTHER("other") }
-    class Origin(val kind: RowKind, val rowNs: Long?, val bodyNs: Long? = null)
+    class Origin(val kind: RowKind, val rowNs: Long?, val bodyNs: Long? = null,
+        val landing: SidebarLandingWork.Detail? = null)
     data class FirstGroup(val kind: RowKind, val rowOffsetNs: Long?, val bodyOffsetNs: Long?,
         val inkFirst: Int, val clearanceFirst: Int, val changed: Int, val same: Int)
     data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
@@ -220,8 +221,12 @@ internal class ScrollTextTiming {
         }
         inline fun <T> timedMeasure(path: MeasurePath, textLength: Int, maxWidthPx: Int, leafOffset: Int,
             origin: Origin?, describeInput: () -> InputChange, work: () -> T): T {
-            val capture = active ?: return work()
+            val capture = active
+            val detail = origin?.landing
+            if (capture == null && detail?.collecting() != true) return work()
             val change = describeInput()
+            detail?.measure(change)
+            if (capture == null) return work()
             val cpuStart = Debug.threadCpuTimeNanos()
             val start = System.nanoTime()
             return try { work() } finally {

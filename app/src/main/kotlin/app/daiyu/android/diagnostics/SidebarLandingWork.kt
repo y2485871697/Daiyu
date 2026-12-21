@@ -29,6 +29,38 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
         fun fields(name: String) = "${name}N=$calls ${name}Us=${ns / 1000} ${name}MaxUs=${maxNs / 1000}"
     }
 
+    // Independent primitive counters only. Never retain a row, UI object or trace via Origin.
+    // Main writes; the watchdog may sample between two updates, not an atomic snapshot.
+    class Detail(private val closed: AtomicBoolean) {
+        @Volatile private var rowCalls = 0
+        @Volatile private var rowMounts = 0
+        @Volatile private var rowTurns = 0
+        @Volatile private var rowMax = 0
+        @Volatile private var bodyCalls = 0
+        @Volatile private var first = 0
+        @Volatile private var changed = 0
+        @Volatile private var same = 0
+        fun row(turns: Int) {
+            if (closed.get()) return
+            rowCalls++
+            rowTurns += turns
+            if (turns > rowMax) rowMax = turns
+        }
+        fun mounted() { if (!closed.get()) rowMounts++ }
+        fun body() { if (!closed.get()) bodyCalls++ }
+        fun collecting() = !closed.get()
+        fun measure(input: ScrollTextTiming.InputChange) {
+            if (closed.get()) return
+            when (input) {
+                ScrollTextTiming.InputChange.FIRST_LAYOUT -> first++
+                ScrollTextTiming.InputChange.CHANGED_TEXT -> changed++
+                ScrollTextTiming.InputChange.SAME_TEXT -> same++
+            }
+        }
+        fun fields() = "indexCalls=$rowCalls indexMounts=$rowMounts indexTurns=$rowTurns indexMax=$rowMax " +
+            "mdBody=$bodyCalls mdFirst=$first mdChanged=$changed mdSame=$same"
+    }
+    val detail = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") Detail(closed) else null
     val listMeasure = Counter()
     val listPlace = Counter()
     val tailCompose = Counter()
@@ -71,8 +103,15 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
         since = current?.begin() ?: 0L
         position = next
     }
+    @Volatile var pageReady = false
+    fun sampleStage() = when {
+        position != Position.ALIGNED -> 0
+        !pageReady -> 1
+        else -> 2
+    }
     fun placement() = "position=$position posStarts=$starts posRetries=$retries posOverflows=$overflows " +
-        "posEmpty=$empty posProjections=$projections posAborts=$aborts"
+        "posEmpty=$empty posProjections=$projections posAborts=$aborts" +
+        (detail?.let { " " + it.fields() } ?: "")
     private fun mainTiming(): String {
         val now = Debug.threadCpuTimeNanos()
         val cpuUs = if (cpu > 0 && now >= cpu) (now - cpu) / 1000 else -1L

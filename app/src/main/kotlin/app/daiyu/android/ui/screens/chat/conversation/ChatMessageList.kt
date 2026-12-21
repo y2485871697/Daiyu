@@ -3613,7 +3613,7 @@ private fun ChatMessageListContent(
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
                         if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge,
-                        pages = archivePages) {
+                        pages = archivePages, landing = landingWork?.detail) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)
@@ -3695,9 +3695,9 @@ private fun ChatMessageListContent(
                                 indexedHistory?.expandedMarkdown(indexedPrefixSize, turn) else null),
                             LocalEarlierHistory provides (replySegments != null && earlierCompleted),
                             LocalTableHistory provides (tableViewport != null && earlierCompleted),
-                            LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow) {
+                            LocalScrollTextOrigin provides remember(rowStartedNs, isTailRow, landingWork?.detail) {
                                 ScrollTextTiming.Origin(if (isTailRow) ScrollTextTiming.RowKind.TAIL
-                                    else ScrollTextTiming.RowKind.EARLIER, rowStartedNs)
+                                    else ScrollTextTiming.RowKind.EARLIER, rowStartedNs, landing = landingWork?.detail)
                             },
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
@@ -4455,8 +4455,9 @@ private fun AssistantTurnSection(
         SideEffect {
             val waits = if (!textSettled && reveal is MarkdownReveal)
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { reveal.replayWaitFlags() } else 0
-            ChatGeometryTrace.replayWorkflow?.sectionFrontier(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)),
-                mask or (waits shl 5))
+            val sectionId = checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey))
+            ChatGeometryTrace.replayWorkflow?.sectionFrontier(sectionId, mask or (waits shl 5))
+            ChatGeometryTrace.replayWorkflow?.bodyOwner(sectionId, reveal.diagnosticOwner)
         }
     }
     SideEffect { onRevealSettled(revealSettled) }

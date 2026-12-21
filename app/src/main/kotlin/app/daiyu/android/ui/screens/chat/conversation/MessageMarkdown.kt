@@ -292,9 +292,10 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val clearance = LocalStreamingTextClearance.current
     val painted = if (clearance != null) remember(clearance) { mutableMapOf<Int, TextLayoutResult>() } else null
     val rowOrigin = LocalScrollTextOrigin.current
+    rowOrigin?.landing?.body()
     val bodyStartedNs = remember { System.nanoTime() }
     val bodyOrigin = remember(rowOrigin) {
-        ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs)
+        ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs, rowOrigin?.landing)
     }
     CompositionLocalProvider(LocalMarkdownPaintedText provides painted, LocalScrollTextOrigin provides bodyOrigin) {
       TracedMarkdownSelection(blocks) {

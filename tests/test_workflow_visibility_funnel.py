@@ -90,6 +90,18 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         self.assertIn('ToolCallId("wf-$lane-$round-$index")', (PERF / 'WorkflowReplay.kt').read_text())
         self.assertIn('Thread.sleep(15_000L)', (PERF / 'ComplexMotionReplay.kt').read_text())
 
+    def test_body_ticks_and_close_stages_cannot_grant_paint(self):
+        ink = (CHAT / 'MarkdownInk.kt').read_text()
+        sample = ink.split('if (bodyPaintFeedback && replayWorkflowSampling)', 1)[1].split('if (trace.active)', 1)[0]
+        self.assertIn('Snapshot.withoutReadObservation', sample)
+        self.assertIn('!moved && allowed && !ink.canStep(currentText, limit)', sample)
+        self.assertIn('prep.blockedKey = priorKey.takeIf { waitingBody && !admitted }', PROBE)
+        observer = PROBE.split('override fun bodyOwner(', 1)[1].split('override fun sectionFrontier(', 1)[0]
+        self.assertIn('prep.owners[key] != owner || foreground?.invoke() != true', observer)
+        self.assertIn('id !in cards || foreground?.invoke() != true', observer)
+        for token in ('advance(', 'acknowledgeDraw', 'withFrameNanos', 'prep.drawn', 'transitions', 'activities =', 'cards.getOrPut'):
+            self.assertNotIn(token, sample + observer)
+
     def test_bounded_numeric_additions_and_unchanged_scorecard(self):
         trace = (MAIN / 'diagnostics/ChatGeometryTrace.kt').read_text()
         callback = trace.split('fun preparing(', 1)[1].split(') {}', 1)[0]

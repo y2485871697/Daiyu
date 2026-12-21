@@ -60,18 +60,36 @@ class SidebarLandingWorkContract(unittest.TestCase):
             'mount=9 switch=6 phase=PRIVATE ms=2000',
             'mount=9 switch=6 phase=main_stall stage=list_readiness ms=PRIVATE',
             'mount=9 switch=6 phase=read stage=click ms=1',
+            'mount=9 switch=6 phase=main_stall stage=page_handoff ms=6001 workStage=2 workGroup=8 '
+            'indexCalls=3 indexMounts=2 indexTurns=12 indexMax=4 mdBody=7 mdFirst=19 mdChanged=9 mdSame=3 stack=PRIVATE',
+            'mount=9 switch=6 phase=main_stall ms=7100 workStage=3 workGroup=9 mdFirst=PRIVATE',
         ]
         out = subprocess.run([sys.executable, '-c', parser], input='\n'.join(cases), text=True,
                              check=True, capture_output=True).stdout
         self.assertNotIn('PRIVATE', out)
-        a, b, c = map(json.loads, out.splitlines())
+        a, b, c, d, e = map(json.loads, out.splitlines())
         self.assertEqual(a, dict(kind='switch_stage', switch=6, phase='main_stall', stage='list_readiness',
                                  ms=1251, mainQueueWaitMs=751, position='FRAME', posStarts=2, posAborts=1, stallKind='text'))
         self.assertEqual(b, dict(kind='switch_stage', switch=6, phase='main_stall', stage='page_handoff', ms=2001))
         self.assertEqual(c, dict(kind='switch_stage', switch=6, phase='landing_cost', ms=2900, posFrameMaxUs=137, posCorrectN=4))
+        self.assertEqual(d, dict(kind='switch_stage', phase='main_stall', switch=6, stage='page_handoff', ms=6001,
+                                 workStage=2, workGroup=8, indexCalls=3, indexMounts=2, indexTurns=12, indexMax=4,
+                                 mdBody=7, mdFirst=19, mdChanged=9, mdSame=3))
+        self.assertEqual(e, dict(kind='switch_stage', phase='main_stall', switch=6, ms=7100))
         self.assertIn('stallKind(main.looper.thread.stackTrace, main.looper.thread.state)', TRACE)
         self.assertNotIn('stack=$stack', TRACE)
         self.assertIn('LIMIT_MS = 12_000L', TRACE)
+
+    def test_additional_slots_belong_to_synthetic_work_only(self):
+        self.assertIn('if (work?.detail != null) work.sampleStage() else -1', TRACE)
+        self.assertIn('stackSamples < 8 && slot >= 0 && sampleCounts[slot] < 2', TRACE)
+        self.assertEqual(1, TRACE.count('main.looper.thread.stackTrace'))
+        self.assertIn('APPLICATION_ID == "app.daiyu.android.synthetic") Detail(closed) else null', WORK)
+        self.assertIn('landing = landingWork?.detail', LIST)
+        timing = (SRC / 'diagnostics/ScrollTextTiming.kt').read_text().split('fun <T> timedMeasure(', 1)[1].split('fun <T> timed(', 1)[0]
+        self.assertIn('if (capture == null && detail?.collecting() != true) return work()', timing)
+        self.assertEqual(1, timing.count('val change = describeInput()'))
+        self.assertIn('detail?.measure(change)', timing)
 
     def test_bounded_numeric_samples_emitted_only_after_real_draw(self):
         self.assertIn('marks.size >= 10 && stage != "draw"', WORK)

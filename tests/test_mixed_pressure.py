@@ -210,6 +210,30 @@ class CloudMixedTest(unittest.TestCase):
         large[1][1]=301
         self.assertFalse(check(large,'1000000,1000000,1000000'))
 
+    def test_hold_subsets_must_match_the_exact_same_tail(self):
+        lines = self.sample()
+        def emit(name, row): return 'INSTRUMENTATION_STATUS: '+name+'='+','.join(map(str,row))
+        waves = (1, 8, 240, 247)
+        tail = [emit('dbtail', [w,0,120999,50000,10000,20000,40000,999]+[5000]*5+[70000]+[10000]*5+[0]) for w in waves]
+        holds = [[w,120999,7,10000,45000,15000]+[1000,1000,1000,1000,2000,1000,2000,1000,2000]
+                 +[8000,2000,3000,1000,4000,4000,4000,2000,7000] for w in waves]
+        def valid(rows, before=False):
+            out=[]
+            data=[emit('dbhold', row) for row in rows]
+            ok=parse(lines[:-2]+(data+tail if before else tail+data)+lines[-2:],lambda *_:None,tail=[],holds=out)
+            self.assertNotIn('private',repr(out))
+            if ok: self.assertEqual(out, rows)
+            return ok
+        self.assertTrue(valid(holds))
+        self.assertFalse(valid(holds, True))
+        for bad in ([], holds[:-1], holds[::-1], holds+holds[:1], holds+[['private']]):
+            self.assertFalse(valid(bad))
+        for index, value in ((0,2),(1,121000),(2,20),(3,9999),(3,71000),(4,50001),(5,20001),
+                             (4,40000),(6,15000),(7,999),(12,4000),(15,15000),(18,0),(20,5000),(23,'private')):
+            changed=[r.copy() for r in holds]
+            changed[0][index]=value
+            self.assertFalse(valid(changed))
+
     def test_cap_and_rejected_samples_are_explicit(self):
         self.check([l.replace('603979776,67108864','536870912,0') for l in self.sample()],'passed')
         src = Path('app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt').read_text()

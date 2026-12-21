@@ -2410,6 +2410,9 @@ class MainActivity : ComponentActivity() {
         check(if (assistant) assistantPicker && assistantSelectionOwner?.conversationId == selected?.id?.value
               else chatModelPicker != null && chatModelConversation == selected?.id)
     }
+    // A boolean only, for attribution after a failed synthetic gesture. No path or editor state.
+    internal fun replayWorkspacePresented() = BuildConfig.APPLICATION_ID.endsWith(".synthetic") &&
+        workspaceVisit?.let { workspacePresented(it) } == true
     internal fun replayPickerAvailable() = activityUsable() && hasWindowFocus() && retainedPage == "chat" &&
         composerPageAvailable() && selected != null && !controller.dataBusy && replayPickersClosed()
     internal fun replayPickerContentReady(assistant: Boolean) = if (assistant) {

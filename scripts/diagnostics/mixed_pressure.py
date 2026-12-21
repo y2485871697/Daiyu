@@ -55,7 +55,7 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None, tail=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None, tail=None, holds=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
@@ -81,6 +81,29 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
                 failed = 1
                 continue
             tail.append(v)
+        # Same winning call as dbtail, not independently selected extrema.
+        # Peer count, longest clipped hold, clipped queue and monitor overlaps.
+        # Then own / peer: setup, four through-UPDATE slices, three nested
+        # verification slices, publication+cleanup after transaction return.
+        if line.startswith('INSTRUMENTATION_STATUS: dbhold=') and holds is not None:
+            payload = line.split('=', 1)[1]
+            if (tail is None or len(tail) != 4 or len(holds) >= 4 or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){23}', payload)):
+                failed = 1
+                continue
+            t = tail[len(holds)]
+            v = list(map(int, payload.split(',')))
+            def fits(offset, start, held):
+                return (sum(v[offset+1:offset+5]) == t[start+2]
+                        and sum(v[offset+5:offset+8]) <= t[start+3]
+                        and v[offset] + v[offset+8] + sum(t[start:start+5]) <= held)
+            if (v[:2] != [t[0], t[2]] or v[2] > 19 or not v[3] <= t[13] <= v[2]*v[3]
+                    or (v[2] > 0) != (t[13] > 0) or v[4] > t[3] or v[5] > t[5]
+                    or v[4]+v[5] > t[13] or t[13]-v[4]-v[5] > t[4]+t[7]
+                    or not fits(6, 8, t[6]) or not fits(15, 14, t[13])):
+                failed = 1
+                continue
+            holds.append(v)
         if line.startswith('INSTRUMENTATION_STATUS: dbhistory=') and history is not None:
             payload = line.split('=', 1)[1]
             if (len(history) >= 16 or len(rows) != 23 or not validated(rows)
@@ -210,6 +233,8 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
             # Match the original sorted positions 4863 and 5068 exactly.
             if ((slow >= 257) != (rows[-2][1] >= 10**6) or (slow >= 52) != (rows[-2][2] >= 10**6)):
                 failed = 1
+    if holds is not None and len(holds) != 4:
+        failed = 1
     if history is not None and len(history) != 16:
         failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
@@ -232,6 +257,7 @@ if __name__ == '__main__':
     paired = []
     history = []
     tail = []
+    holds = []
     phases = []
     allocations = []
     def save(rows,state):
@@ -249,11 +275,12 @@ if __name__ == '__main__':
             record['db_paired_ns_v1'] = paired
             record['db_history_v1'] = history
             record['db_tail_ns_v1'] = tail
+            record['db_hold_ns_v1'] = holds
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
                 record['db_phases_us'] = phases
         tmp = dst.with_suffix('.part')
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history,tail):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history,tail,holds):
         raise SystemExit(1)

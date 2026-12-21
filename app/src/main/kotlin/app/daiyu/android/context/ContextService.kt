@@ -14,6 +14,7 @@ import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.ConversationModelSelections
 import app.daiyu.android.storage.MessageHistoryCodec
+import app.daiyu.android.storage.ScreenHistoryReceiptReuse
 import app.daiyu.android.storage.SQLiteRuntimeStore
 import app.daiyu.android.domain.runtime.RunCheckpoint
 import app.daiyu.android.domain.*
@@ -922,11 +923,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
             return ContextHistoryRows(db, id, signal).all()
         }
         internal fun messageValues(m: Message): ContentValues {
-            MessageHistoryCodec.validate(m)
+            // These passes validate the same segment twice. Share only successful pure image
+            // proofs inside this call; the codec still checks structure, sizes and exact inputs.
+            val proof = if (m.historySegments.singleOrNull()?.protocolItems?.isNotEmpty() == true)
+                ScreenHistoryReceiptReuse(maxEntries = 1) else null
+            MessageHistoryCodec.validate(m, proof)
             return ContentValues().apply { put("id", m.id.value); put("conversation_id", m.conversationId.value)
                 put("run_id", m.runId.value); put("role", m.role); put("blocks", ArchiveCodec.blocks(m.blocks).toString()); put("status", m.status.name)
                 put("error", m.error); put("protocol", JSONArray(m.protocolItems).toString())
-                put("history_segments", MessageHistoryCodec.encode(m.historySegments).toString())
+                put("history_segments", MessageHistoryCodec.encode(m.historySegments, proof).toString())
                 put("created_at", m.createdAt) }
         }
     }

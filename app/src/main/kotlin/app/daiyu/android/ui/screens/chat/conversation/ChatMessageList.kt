@@ -3301,6 +3301,7 @@ private fun ChatMessageListContent(
                             "drawing" to !initialPositionPending, "retaining_rows" to currentRetainingRows,
                             "list_top_px" to coords?.positionInWindow()?.y, "list_height_px" to coords?.size?.height,
                             "list_visible_top_px" to coords?.boundsInWindow()?.top, "list_visible_bottom_px" to coords?.boundsInWindow()?.bottom,
+                            "header_inset_px" to currentHeaderInsetPx, "editor_inset_px" to currentOcclusionPx,
                             "viewport_start_px" to layout.viewportStartOffset, "top_padding_px" to layout.beforeContentPadding,
                             "first_index" to first?.index, "first_offset_px" to first?.offset, "first_size_px" to first?.size,
                             "last_visible_index" to layout.visibleItemsInfo.lastOrNull()?.index,

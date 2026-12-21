@@ -35,10 +35,20 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     val intervals = JSONArray()
     internal var privateProfile: PrivateVisitStats? = null
     val popupRows = JSONArray()
+    // Main-thread, last drawn chat bounds. Never log touch coordinates or inspect text.
+    private var historyTop = Float.NaN
+    private var historyBottom = Float.NaN
+    private var downZone = 0 // unknown, title, message lane, composer/below
+    private var lastDirection = 0 // no vertical stroke, older, newer
     private val observer = ChatGeometryTrace.observe { row ->
         when (row.optString("event")) {
             "sidebar_switch_first_draw" -> drawn.compareAndSet(0L, row.getLong("at_ns"))
             "chat_list_draw" -> if (row.optBoolean("drawing") && !row.isNull("first_offset_px")) {
+                if (row.optBoolean("page_active") && row.optBoolean("presentation_active")) {
+                    val origin = row.optDouble("list_top_px").toFloat()
+                    historyTop = origin + row.optDouble("header_inset_px").toFloat()
+                    historyBottom = origin + row.optDouble("list_height_px").toFloat() - row.optDouble("editor_inset_px").toFloat()
+                }
                 val position = row.optInt("first_index") to row.getInt("first_offset_px")
                 if (row.optBoolean("scroll_in_progress") && previous != null && position != previous) moves.incrementAndGet()
                 previous = position
@@ -139,6 +149,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                         .put("attached", host.window.decorView.isAttachedToWindow)
                         .put("focused", host.hasWindowFocus()).put("own_roots", roots.size)
                         .put("other_own_focus", other != null).put("other_type", params?.type ?: -1)
+                        .put("workspace", host.replayWorkspacePresented()).put("picker", !host.replayPickersClosed())
+                        .put("vertical", lastDirection).put("down_zone", downZone)
                         .put("other_width", other?.width ?: -1).put("other_height", other?.height ?: -1)
                         .put("other_dim", ((params?.flags ?: 0) and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
                         .put("other_decor", other != null && other.javaClass == host.window.decorView.javaClass)
@@ -329,6 +341,15 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                         rich -> .205f + .57f * fraction
                         reverse -> .71f - .42f * fraction
                         else -> .29f + .42f * fraction
+                    }
+                    if (action == MotionEvent.ACTION_DOWN && rich && !horizontal) {
+                        lastDirection = if (reverse) 2 else 1
+                        downZone = when {
+                            !(historyTop < historyBottom) -> 0
+                            view.height * y < historyTop -> 1
+                            view.height * y < historyBottom -> 2
+                            else -> 3
+                        }
                     }
                     val e = MotionEvent.obtain(start, whenMs, action, view.width * x, view.height * y, 0)
                     e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN

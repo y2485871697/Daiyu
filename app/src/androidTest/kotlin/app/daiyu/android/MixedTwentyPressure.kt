@@ -568,22 +568,50 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         // Five disjoint subsets of a hold inside the slow call: transaction
         // entry, old checkpoint + old row, through UPDATE, verification, and
         // endTransaction (wall time, not fsync). Never add them to the hold.
-        fun include(slow: Save, row: LongArray, start: Int) {
+        fun include(slow: Save, row: LongArray, start: Int, detail: LongArray) {
             fun overlap(a: Long, b: Long) = (minOf(slow.end, b) - maxOf(slow.begin, a)).coerceAtLeast(0L)
             row[start] += overlap(ticket.enterSql, ticket.prior)
             row[start + 1] += overlap(ticket.prior, ticket.payload)
             row[start + 2] += overlap(ticket.payload, ticket.verify)
             row[start + 3] += overlap(ticket.verify, marks[6])
             row[start + 4] += overlap(ticket.endBegin, ticket.endDone)
-            if (this !== slow) row[13] += overlap(acquired, released)
+            // Clip every subset independently, not by prorating a wave total.
+            val peer = this !== slow
+            val from = if (peer) 15 else 6
+            if (peer) {
+                val span = overlap(acquired, released)
+                row[13] += span
+                if (span > 0L) detail[2]++
+                detail[3] = maxOf(detail[3], span)
+                fun during(a: Long, b: Long) = (minOf(b, released) - maxOf(a, acquired)).coerceAtLeast(0L)
+                detail[4] += during(slow.marks[4], slow.marks[5])
+                detail[5] += during(slow.marks[1], slow.acquired)
+            }
+            check(ticket.payload <= ticket.second && ticket.second <= ticket.columns &&
+                ticket.columns <= ticket.update && ticket.update <= ticket.verify)
+            detail[from] += overlap(acquired, ticket.enterSql)
+            detail[from + 1] += overlap(ticket.payload, ticket.second)
+            detail[from + 2] += overlap(ticket.second, ticket.columns)
+            detail[from + 3] += overlap(ticket.columns, ticket.update)
+            detail[from + 4] += overlap(ticket.update, ticket.verify)
+            if (ticket.pairs != 0L) {
+                check(ticket.pairs == 1L && ticket.verify <= ticket.pairStart && ticket.pairStart <= ticket.sqlEnd &&
+                    ticket.sqlEnd <= ticket.bodyEnd && ticket.bodyEnd <= ticket.historyEnd && ticket.historyEnd <= marks[6])
+                detail[from + 5] += overlap(ticket.pairStart, ticket.sqlEnd)
+                detail[from + 6] += overlap(ticket.sqlEnd, ticket.bodyEnd)
+                detail[from + 7] += overlap(ticket.bodyEnd, ticket.historyEnd)
+            }
+            detail[from + 8] += overlap(marks[8], released)
         }
     }
 
     private class MixedTail {
         val wave = arrayOfNulls<Save>(20)
         val windows = Array(4) { LongArray(20) }
+        val details = Array(4) { LongArray(24) }
         fun joined(number: Int) {
-            val row = windows[when (number) { 1 -> 0; in 2..16 -> 1; in 17..240 -> 2; else -> 3 }]
+            val slot = when (number) { 1 -> 0; in 2..16 -> 1; in 17..240 -> 2; else -> 3 }
+            val row = windows[slot]
             val calls = wave.requireNoNulls().sortedBy { it.acquired }
             wave.fill(null)
             for (i in 1 until calls.size) check(calls[i-1].released <= calls[i].acquired)
@@ -598,7 +626,11 @@ class MixedTwentyPressure : InstrumentationTestCase() {
             row[5] = slow.acquired - slow.marks[1] // monitor
             row[6] = slow.released - slow.acquired
             row[7] = row[2] - row[3] - row[4] - row[5] - row[6] // entry, wakeup, return
-            for (call in calls) call.include(slow, row, if (call === slow) 8 else 14)
+            val detail = details[slot]
+            detail.fill(0L)
+            detail[0] = row[0]; detail[1] = row[2]
+            for (call in calls) call.include(slow, row, if (call === slow) 8 else 14, detail)
+            check(detail[4] <= row[3] && detail[5] <= row[5] && detail[4] + detail[5] <= row[13])
             row[19] = slow.readers.toLong()
             check(row[7] >= 0 && row[6] + row[13] <= row[2])
         }
@@ -782,6 +814,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         check(tail.windows.maxOf { it[2] } / 1000L == times.last())
         for (sample in tail.windows) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbtail", sample.joinToString(","))
+        })
+        for (detail in tail.details) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbhold", detail.joinToString(","))
         })
         for (early in startup) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbstartup", early.joinToString(","))

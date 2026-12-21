@@ -19,7 +19,7 @@ class ReplayCoverageTest(unittest.TestCase):
         self.motion = []
         for i in range(20):
             self.stages.extend([dict(stage='switch', count=i + 1),
-                                dict(stage='visit_heap', lane=i, visit=i, samples=24, min_bytes=80, max_bytes=190),
+                                dict(stage='visit_heap', lane=i, visit=i, samples=24, min_bytes=80, max_bytes=190, gc_windows=0),
                                 dict(stage='workflow_paint', lane=i, visit=i), dict(stage='workflow_source', lane=i)])
             self.motion.extend([dict(kind='switch_draw', start_ns=i * 10, draw_ns=i * 10 + 1, end_ns=i * 10 + 2),
                                 dict(kind='workflow_wait', lane=i, visit=i),
@@ -63,6 +63,27 @@ class ReplayCoverageTest(unittest.TestCase):
         del self.stages[2]
         with self.assertRaisesRegex(ValueError, 'missing_or_duplicate_before_report'):
             self.check()
+
+    def test_collection_samples_must_belong_to_a_real_window(self):
+        row = next(s for s in self.stages if s['stage'] == 'visit_heap')
+        row.update(gc_low_bytes=90, gc_last_bytes=100, gc_last_committed=150)
+        with self.assertRaisesRegex(ValueError, 'unobserved_collection_sample'):
+            self.check()
+        row['gc_windows'] = 2
+        self.check()
+        row['gc_last_committed'] = 99
+        with self.assertRaisesRegex(ValueError, 'invalid_collection_range'):
+            self.check()
+
+    def test_runner_verdict_uses_unfiltered_report_and_exact_target_before_exit(self):
+        script = (ROOT / 'scripts/diagnostics/storage_sessions.sh').read_text()
+        self.assertIn('target=app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions', script)
+        self.assertIn('-e class "$target"', script)
+        verdict = script.index('if ! python3 -B scripts/acceptance/instrumentation_result.py --output "$report"')
+        gate = script.index('test "$outcome" = 0', verdict)
+        self.assertIn('--expected-tests 1 --expected-target "$target"; then', script[verdict:gate])
+        self.assertIn('replay_failure=instrumentation_rejected\n  outcome=1\nfi', script[verdict:gate])
+        self.assertIn('adb pull ', script[verdict:gate])
 
     def test_late_first_draw_still_fails(self):
         self.motion[3]['ms'] = 12000

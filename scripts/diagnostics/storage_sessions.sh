@@ -45,8 +45,9 @@ fence() {
 }
 fence begin
 outcome=0
-timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions \
-    app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" || outcome=$?
+target=app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions
+timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class "$target" \
+    app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" 2>&1 || outcome=$?
 fence end || outcome=1
 # Still export partial evidence on failure. Never append a second logcat dump:
 # repeated timings, lanes and counts must come from the app, not the reader.
@@ -109,8 +110,15 @@ for line in sys.stdin:
 fi
 # Instrumentation output may contain arbitrary exception messages. Emit only
 # fixed verdicts and known synthetic failure labels; never a stack or message.
-tr -d '\r' < "$report" | grep -E '^(OK \([0-9]+ tests?\)|INSTRUMENTATION_(STATUS_)?CODE: -?[0-9]+)$' || true
-tr -d '\r' < "$report" | sed -nE 's/^.*(workflow_(live_draw_missing_[0-9]+|rounds_missing|motion_missing|step_draw_missing|preparing_not_visible)|switch_draw_missing|lost_session|selection_missing|live_heap_over_budget|frame_collection_incomplete|motion_no_frames_[0-9]+|replay_animators_disabled|stop_drain)$/replay_failure=\1/p'
+# Do not infer a pass from the absence of a recognized failure string. Check
+# both status frames, their exact target, count and the terminal result against
+# the unfiltered report. A failed verdict must not prevent the raw frame pull.
+if ! python3 -B scripts/acceptance/instrumentation_result.py --output "$report" \
+    --expected-tests 1 --expected-target "$target"; then
+  echo replay_failure=instrumentation_rejected
+  outcome=1
+fi
+tr -d '\r' < "$report" | sed -nE 's/^.*(workflow_(live_draw_missing_[0-9]+|rounds_missing|motion_missing|step_draw_missing|preparing_not_visible)|switch_draw_missing|lost_session|selection_missing|live_heap_over_budget|frame_collection_incomplete|motion_no_frames_[0-9]+|replay_animators_disabled|stop_drain|mixed_duration_short|resend_window_not_drawn|resend_history_not_proven|send_proof_missing|resend_ink_not_drawn|resend_heap_over_budget|thought_ink_missing_[0-9]+|expanded_terminal_missing_[0-9]+|expanded_detail_missing_[0-9]+)$/replay_failure=\1/p'
 if [[ "${DB_WORKFLOW:-false}" == true ]]; then
   grep '"stage":"workflow_paint"' db-replay/stages.jsonl || true
 fi
@@ -121,7 +129,7 @@ if [[ "${DB_RICH:-false}" == true ]]; then
   python3 scripts/diagnostics/replay_coverage.py db-replay "$lanes" "${DB_WORKFLOW:-false}"
 fi
 test "$outcome" = 0
-grep -q '^OK (1 test)' "$report"
+tr -d '\r' < "$report" | grep -Fx 'OK (1 test)'
 grep -q '"stage":"persisted","count":'"$lanes"',' db-replay/stages.jsonl
 if [[ "${DB_STORAGE_ONLY:-false}" == true ]]; then
   grep -q '"stage":"storage_setup"' db-replay/stages.jsonl

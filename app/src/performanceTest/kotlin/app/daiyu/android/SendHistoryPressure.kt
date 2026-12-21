@@ -137,7 +137,7 @@ internal object SendHistoryPressure {
     }
 
     /** Independent of the send window. Sample the entire existing foreground dwell. */
-    class HeapInterval {
+    class HeapInterval(private val trackCollections: Boolean = false) {
         private val active = AtomicBoolean(true)
         private val window = CheckpointPressure.SendWindow()
         // Same sampler, no new thread, no resetting the all-run peak at visit boundaries.
@@ -147,11 +147,31 @@ internal object SendHistoryPressure {
         private var low = Long.MAX_VALUE
         private var highAt = 0L
         private var firstOverAt = 0L
+        // Diagnostic only: the first sample after an observed ART counter
+        // increase still includes intervening allocations. Not a live-set size.
+        private var gcCount: Long? = null
+        private var gcWindows = 0
+        private var gcLow = Long.MAX_VALUE
+        private var gcLast = 0L
+        private var gcLastCommitted = 0L
         @Volatile var privateProfile: PrivateVisitStats? = null
         @Synchronized private fun recordVisit() {
             if (!visiting) return
             val rt = Runtime.getRuntime()
-            val used = rt.totalMemory() - rt.freeMemory()
+            val gc = if (trackCollections && samples % 5 == 0)
+                android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() else null
+            val committed = rt.totalMemory()
+            val used = committed - rt.freeMemory()
+            if (gc != null) {
+                val previous = gcCount
+                if (previous != null && gc > previous) {
+                    gcWindows++
+                    gcLow = minOf(gcLow, used)
+                    gcLast = used
+                    gcLastCommitted = committed
+                }
+                gcCount = gc
+            }
             // Same monotonic clock as ComplexMotionReplay. Only the sampler's
             // observation is timestamped, not a cause or an allocation owner.
             if (used > high) {
@@ -172,6 +192,7 @@ internal object SendHistoryPressure {
             check(!visiting)
             samples = 0; high = 0; low = Long.MAX_VALUE
             highAt = 0L; firstOverAt = 0L
+            gcCount = null; gcWindows = 0; gcLow = Long.MAX_VALUE; gcLast = 0L; gcLastCommitted = 0L
             visiting = true
             recordVisit()
         }
@@ -182,6 +203,11 @@ internal object SendHistoryPressure {
             return JSONObject().put("stage", "visit_heap").put("visit", index).put("lane", lane)
                 .put("samples", samples).put("min_bytes", low).put("max_bytes", high)
                 .put("max_ns", highAt).put("first_over_ns", firstOverAt)
+                .also { row ->
+                    if (trackCollections) row.put("gc_windows", gcWindows)
+                    if (gcWindows > 0) row.put("gc_low_bytes", gcLow).put("gc_last_bytes", gcLast)
+                        .put("gc_last_committed", gcLastCommitted)
+                }
         }
         private val thread = Thread({
             while (active.get()) {

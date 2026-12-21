@@ -220,7 +220,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val sendEvidence = JSONObject()
             // The same sampler and whole-run peak as resend. Never start a second
             // thread for visit lows; these are samples, not a post-GC live set.
-            val liveHeap = if (sendPressure || rich && motion) SendHistoryPressure.HeapInterval() else null
+            val liveHeap = if (sendPressure || rich && motion)
+                SendHistoryPressure.HeapInterval(trackCollections = rich && motion && !sendPressure) else null
             var extra: Pair<Message, ControlledPerformanceModel.Session>? = null
             val boundaryRows = org.json.JSONArray()
             screen?.let(::finish); screen = null

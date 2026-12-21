@@ -51,6 +51,17 @@ def check(stages, motion, meta, lanes, workflow):
     usage = group('visit_heap')
     require([(r['visit'], r['lane']) for r in usage] == visits, 'heap_visit_coverage')
     require(all(r['samples'] > 2 and 0 < r['min_bytes'] <= r['max_bytes'] for r in usage), 'heap_range_missing')
+    # Zero observed collection edges is valid. It must not create a fictitious
+    # post-collection minimum (or be confused with an uninstrumented visit).
+    gc_fields = ('gc_low_bytes', 'gc_last_bytes', 'gc_last_committed')
+    for row in usage:
+        windows = row['gc_windows']
+        require(type(windows) is int and 0 <= windows < row['samples'], 'invalid_collection_count')
+        if windows:
+            require(row['min_bytes'] <= row['gc_low_bytes'] <= row['gc_last_bytes'] <= row['max_bytes'] and
+                    row['gc_last_bytes'] <= row['gc_last_committed'], 'invalid_collection_range')
+        else:
+            require(not any(k in row for k in gc_fields), 'unobserved_collection_sample')
     live = once('live_heap')
     require(live['count'] > 2 and live['used'] > 0, 'live_heap_missing')
     require(env['resend']['live_peak'] == live['used'] and env['resend']['live_samples'] == live['count'], 'heap_header_mismatch')

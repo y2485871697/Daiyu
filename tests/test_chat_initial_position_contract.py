@@ -154,6 +154,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('if (restoreTerminal) ReplyPresentationControl(reply?.listKey, initiallyLive = false).apply { finish() }', mount)
         chat = ' '.join(CHAT.read_text().split())
         self.assertIn('settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop || '
+                      'turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && !turn.isStreaming && !turn.stopRequested || '
                       '(turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming)', chat)
         self.assertIn('val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()', chat)
 
@@ -167,6 +168,28 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val showSettledHistory = settledHistory && ordered.work?.running != true && ordered.pending.isEmpty()', chat)
         self.assertIn('val bodyVisible = showSettledHistory || answerReleased', chat)
         self.assertIn('if (bodyVisible) emptySet() else ordered.body', chat)
+
+    def test_only_measured_offscreen_sidebar_prefix_waits_for_first_placement(self):
+        source = CHAT.read_text()
+        placement = source.split('val archiveMotion = if (', 1)[1].split('val indexedPrefixSize = publishedPrefix - hidden', 1)[0]
+        for gate in ('bottomAlignRecentWindow == true', 'messageId == null', 'listKey == null',
+                     'publishedPrefix > 0', 'publishedHistory?.preview == false',
+                     'initialPositionPending && followBottom && !retainingRows', 'allowPendingProjection == true',
+                     'scrollRequest.followBottom && !scrollRequest.snapToTarget && scrollRequest.viewportOffsetPx == null',
+                     'archiveMotion.shown == 0', 'archiveMotion.coversRecent(turns.size, turns.last().listKey)',
+                     'placingRecent -> publishedPrefix', 'archiveMotion.hiddenPrefix(publishedHistory, publishedPrefix)'):
+            self.assertIn(gate, placement)
+        measured = source.split('fun coversRecent(', 1)[1].split('\n    }', 1)[0]
+        for gate in ('Snapshot.withoutReadObservation', 'layout.viewportSize.height > 0', 'layout.totalItemsCount == count',
+                     'last.index == count - 1 && last.key == tail', 'first.index > 0 || first.offset <= 1'):
+            self.assertIn(gate, measured)
+        for value in ('delay(', 'LaunchedEffect(', 'withFrameNanos', 'drawContent('):
+            self.assertNotIn(value, measured + placement)
+        device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
+        sample = device.split('fun testFullIndexDuringSidebarPlacementKeepsOneBottomSeekAndShowsLiveTail()', 1)[1].split('\n    fun test', 1)[0]
+        for gate in ('snapshot.height > 0', 'snapshot.flags and 4L != 0L', 'posStarts=1 ', 'posAborts=0',
+                     'tailOverflow=0 ', 'tail=111:', 'assertIsDisplayed()', 'captureToImage()'):
+            self.assertIn(gate, sample)
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()

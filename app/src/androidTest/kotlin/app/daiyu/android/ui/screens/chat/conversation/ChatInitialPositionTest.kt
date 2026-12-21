@@ -954,6 +954,62 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         assertEquals(heights.getValue(0), heights.getValue(2))
     }
 
+    fun testFullIndexDuringSidebarPlacementKeepsOneBottomSeekAndShowsLiveTail() {
+        val id = app.daiyu.android.domain.ConversationId("measured-running-tail")
+        val archive = archiveFor(id, 110)
+        val recent = listOf(ChatTurnUi.User("question", "检查当前进度"),
+            ChatTurnUi.Assistant("live", status = RunStatus.RUNNING))
+        val work = app.daiyu.android.diagnostics.SidebarLandingWork(null, java.util.concurrent.atomic.AtomicBoolean())
+        val draws = CopyOnWriteArrayList<String>()
+        var attached by mutableStateOf(false)
+        val observed = AtomicReference<String>()
+        val progress = app.daiyu.android.diagnostics.SidebarLandingWork.Progress(work) { phase, snapshot ->
+            if (phase == app.daiyu.android.diagnostics.ChatPresentationPhase.LIST && snapshot.rows == recent.size &&
+                snapshot.height > 0 && snapshot.flags and 4L != 0L && observed.compareAndSet(null, work.placement())) {
+                // Publish in the first pending, measured window, never from a draw callback.
+                attached = true
+            }
+        }
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(320.dp, 380.dp).background(Color.White)) {
+                        ChatPageHost(id, onPresentationProgress = progress,
+                            onSidebarSwitchListDraw = { draws += it() }) { _, ready ->
+                            ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(1L,
+                                allowPendingProjection = true, bottomAlignRecentWindow = true), composerBottomInset = 48.dp,
+                                indexedHistory = archive.takeIf { attached }, indexedPrefixSize = if (attached) 110 else 0,
+                                turnExtras = { row ->
+                                    if (row.listKey == "live") repeat(12) { line ->
+                                        Box(Modifier.fillMaxWidth().height(39.dp)) {
+                                            androidx.compose.foundation.text.BasicText("正在核对第 ${line + 1} 项进度")
+                                        }
+                                    }
+                                }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(8_000) { draws.any { "total=112 " in it && "tail=111:" in it } }
+        ui.waitForIdle()
+        val result = work.placement()
+        assertNotNull(observed.get())
+        assertTrue("first=${observed.get()} final=$result", "position=ALIGNED " in result &&
+            "posStarts=1 " in result && "posAborts=0" in result)
+        draws.forEach { draw ->
+            assertTrue(draw, ("total=2 " in draw && "tail=1:" in draw ||
+                "total=112 " in draw && "tail=111:" in draw) && "tailOverflow=0 " in draw)
+        }
+        ui.onNodeWithText("正在核对第 12 项进度", useUnmergedTree = true).assertIsDisplayed()
+        val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/sidebar-landing")
+        check(dir.isDirectory || dir.mkdirs())
+        java.io.File(dir, "placed.png").outputStream().use { output ->
+            check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+        }
+    }
+
     fun testSidebarDirectPrependKeepsRunningTailAndItsVisibleEndStill() {
         val id = app.daiyu.android.domain.ConversationId("direct-running-tail")
         val archive = archiveFor(id, 174)

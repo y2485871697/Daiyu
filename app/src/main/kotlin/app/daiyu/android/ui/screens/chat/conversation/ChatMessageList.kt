@@ -730,6 +730,16 @@ private class ArchiveMotionWindow {
     var shown = 0
     var preview: IndexedChatHistory? = null
 
+    // No subscription to scroll offsets. Only inspect the already applied layout
+    // while a new prefix is being installed. Never defer filling a measured gap.
+    fun coversRecent(count: Int, tail: String): Boolean = Snapshot.withoutReadObservation {
+        val layout = list?.layoutInfo ?: return@withoutReadObservation false
+        val first = layout.visibleItemsInfo.firstOrNull() ?: return@withoutReadObservation false
+        val last = layout.visibleItemsInfo.last()
+        layout.viewportSize.height > 0 && layout.totalItemsCount == count &&
+            last.index == count - 1 && last.key == tail && (first.index > 0 || first.offset <= 1)
+    }
+
     // A distant prepend can remount the same prepared item. If its first measure is
     // shorter, LazyColumn clamps the scroll offset. Restoring its height during
     // Compose draw then moves the whole suffix *after* the Android pre-draw check.
@@ -901,9 +911,30 @@ private fun ChatMessageListContent(
     val fallbackAfter = remember(turnSnapshot, timeline, placedReconnectIds) {
         if (timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(turns, timeline, placedReconnectIds)
     }
+    val followIntentState = rememberSaveable { mutableStateOf(true) }
+    var followBottom by followIntentState
+    var wasDragged by remember { mutableStateOf(false) }
+    var touchEpoch by remember { mutableStateOf(0L) }
+    var consumedScrollSerial by rememberSaveable { mutableStateOf<Long?>(null) }
+    // No request yet is also a first visit, not live output. Keep this pending
+    // through an empty snapshot; otherwise cold Markdown growth is animated.
+    var initialPositionPending by remember {
+        mutableStateOf(initialChatPositionPending(scrollRequest, consumedScrollSerial, followBottom))
+    }
     val archiveMotion = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.messageId == null &&
         scrollRequest.listKey == null) remember(scrollRequest.serial) { ArchiveMotionWindow() } else null
-    val hidden = if (archiveMotion != null) archiveMotion.hiddenPrefix(publishedHistory, publishedPrefix) else 0
+    // Keep the just-measured destination stable across a concurrent, *offscreen*
+    // prepend. The host already has the full index; only the lazy prefix waits for
+    // this bottom seek. Release on placement, not on draw, a timeout or the drawer.
+    val placingRecent = archiveMotion != null && publishedPrefix > 0 && publishedHistory?.preview == false &&
+        initialPositionPending && followBottom && !retainingRows && scrollRequest?.allowPendingProjection == true &&
+        scrollRequest.followBottom && !scrollRequest.snapToTarget && scrollRequest.viewportOffsetPx == null &&
+        archiveMotion.shown == 0 && turns.isNotEmpty() && archiveMotion.coversRecent(turns.size, turns.last().listKey)
+    val hidden = when {
+        placingRecent -> publishedPrefix
+        archiveMotion != null -> archiveMotion.hiddenPrefix(publishedHistory, publishedPrefix)
+        else -> 0
+    }
     val indexedPrefixSize = publishedPrefix - hidden
     val indexedHistory = if (hidden == 0) publishedHistory else remember(publishedHistory, hidden) {
         publishedHistory?.visibleSuffix(hidden)
@@ -971,16 +1002,6 @@ private fun ChatMessageListContent(
         archiveMotion.pointer = handoffPointer
         archiveMotion.shown = indexedPrefixSize
         archiveMotion.preview = indexedHistory?.takeIf { it.preview }
-    }
-    val followIntentState = rememberSaveable { mutableStateOf(true) }
-    var followBottom by followIntentState
-    var wasDragged by remember { mutableStateOf(false) }
-    var touchEpoch by remember { mutableStateOf(0L) }
-    var consumedScrollSerial by rememberSaveable { mutableStateOf<Long?>(null) }
-    // No request yet is also a first visit, not live output. Keep this pending
-    // through an empty snapshot; otherwise cold Markdown growth is animated.
-    var initialPositionPending by remember {
-        mutableStateOf(initialChatPositionPending(scrollRequest, consumedScrollSerial, followBottom))
     }
     val listPageActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val pageActive by rememberUpdatedState(listPageActive)

@@ -45,6 +45,8 @@ assert len(frames) == meta['frame_count'] and meta['environment']['rich'] is Tru
 rows = meta['environment']['motion']
 idx = meta['metric_names'].index('intended_vsync_timestamp_ns')
 for row in rows:
+    if row['kind'] in ('long_older', 'long_newer'):
+        assert row['lane_downs'] == row['strokes'] and 0 <= row['shifted_downs'] <= row['strokes']
     assert any(row['start_ns'] <= frame[idx] < row['end_ns'] for frame in frames)
 print('numeric_motion_samples', len(rows), len(frames), meta['framework_dropped_reports'])
 PYTHON

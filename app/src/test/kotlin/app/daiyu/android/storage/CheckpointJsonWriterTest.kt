@@ -11,6 +11,27 @@ import java.math.BigDecimal
 import java.math.BigInteger
 
 open class CheckpointJsonWriterTest {
+    @Test fun independentMessageColumnsMatchPlatformIncludingDirtyTailAndLoneSurrogates() {
+        val writer = CheckpointJsonWriter.MessageColumnText()
+        val text = "A".repeat(262143) + "</\"\\\r\n\t\u0000\u2028中文🙂"
+        val first = JSONArray().put(JSONObject().put("result", text).put("extra", JSONObject.NULL))
+        val output = writer.write(first)
+        val expected = first.toString()
+        assertEquals(expected, output)
+        for (column in listOf(
+            JSONArray().put("B".repeat(262150)),
+            JSONArray().put(JSONArray().put(text).put(true).put(-0.0).put(12345678901L)),
+            JSONArray().put(text + "\udfff").put("\ud800"),
+            JSONArray().put(JSONObject().put("\ud800", text)),
+            JSONArray().put("x".repeat(4 * 1024 * 1024 - 4)),
+            JSONArray().put("z".repeat(4 * 1024 * 1024 - 3)),
+            JSONArray().put("end/"), JSONArray()
+        )) assertEquals(column.toString(), writer.write(column))
+        first.put("mutation")
+        assertEquals(first.toString(), writer.write(first))
+        assertEquals(expected, output)
+    }
+
     @Test fun columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab() {
         val text = "x".repeat(65_535) + "中\n\"🙂</尾<"
         val equal = fresh(text)

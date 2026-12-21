@@ -453,6 +453,35 @@ internal class CheckpointJsonWriter(
 
     private class UnequalUtf8 : RuntimeException()
 
+    /** Only for the private, normalized arrays built by messageValues. Each column gets
+     * its own complete sizing and emission pass. The only shared storage is one scratch
+     * array for this row, never a checkpoint buffer, SQL proof or saved fragment. */
+    internal class MessageColumnText {
+        private val encoder = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        private var scratch = ByteArray(0)
+
+        fun write(column: JSONArray): String {
+            // This is an optimization bound, not a new storage or submission limit.
+            val size = try { encoder.measureUtf8(column, 4 * 1024 * 1024) }
+                catch (_: ByteLimitExceeded) { return column.toString() }
+            if (size > scratch.size) scratch = ByteArray((size + 4095) and -4096)
+            var offset = 0
+            try {
+                encoder.appendUtf8(column, exact = true) { bytes, at, count ->
+                    check(count <= size - offset)
+                    bytes.copyInto(scratch, offset, at, at + count)
+                    offset += count
+                }
+            } catch (_: UnequalUtf8) {
+                // Preserve even unpaired UTF-16 code units exactly like the platform
+                // String path. Do not substitute the checkpoint writer's '?' byte.
+                return column.toString()
+            }
+            check(offset == size)
+            return String(scratch, 0, size, Charsets.UTF_8)
+        }
+    }
+
     internal class ByteLimitExceeded : IllegalArgumentException("检查点超过字节上限")
 
     fun measureUtf8(root: Any, maxBytes: Int): Int = measureUtf8(root, maxBytes, null)

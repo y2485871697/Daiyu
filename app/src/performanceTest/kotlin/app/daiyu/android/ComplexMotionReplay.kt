@@ -59,6 +59,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val inertia = AtomicLong()
     private var target = 0f
     private var strokes = 0
+    private var laneDowns = 0
+    private var shiftedDowns = 0
     private var elapsed = 0L
     private val times = mutableListOf<Long>()
     private val mainQueue = android.os.Handler(android.os.Looper.getMainLooper())
@@ -167,6 +169,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val hz = main { host.window.decorView.display.refreshRate }
         val height = main { host.window.decorView.height }.also { check(it > 0) }
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
+        laneDowns = 0; shiftedDowns = 0
         val owned = timing != null && ScrollTextTiming.replay === timing
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
@@ -222,6 +225,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             .put("max_queue_ms", JSONArray(queueDelays)).put("producer_ms", JSONArray(times))
         if (kind.startsWith("long_")) row.put("screens", distance.get() / (1000.0 * height))
             .put("inertia_screens", inertia.get() / (1000.0 * height)).put("strokes", strokes).put("touch_ms", elapsed).put("stroke_ms", JSONArray(times))
+            .put("lane_downs", laneDowns).put("shifted_downs", shiftedDowns)
             .put("fast_count", times.count { it <= 180L })
             .put("fast_dispatch_count", times.indices.count { times[it] <= 180L && dispatchTimes[it] <= 180L })
         if (kind == "release") {
@@ -322,6 +326,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         var upReceived = 0L
         var delayMax = 0L
         var active = false
+        // UI-thread only. Anchor once on DOWN: moving editor bounds must never change
+        // the velocity or distance of an in-flight stroke. Leave horizontal input alone.
+        var anchor = Float.NaN
         var failure: Throwable? = null
         fun send(action: Int, fraction: Float): Long {
             val whenMs = SystemClock.uptimeMillis()
@@ -335,21 +342,32 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                     if (action == MotionEvent.ACTION_DOWN) downReceived = received
                     if (action == MotionEvent.ACTION_UP) upReceived = received
                     val x = if (horizontal) .055f + travel * fraction else .47f
-                    val y = when {
-                        horizontal -> .57f
-                        rich && reverse -> .775f - .57f * fraction
-                        rich -> .205f + .57f * fraction
-                        reverse -> .71f - .42f * fraction
-                        else -> .29f + .42f * fraction
-                    }
                     if (action == MotionEvent.ACTION_DOWN && rich && !horizontal) {
                         lastDirection = if (reverse) 2 else 1
+                        val height = view.height.toFloat()
+                        val margin = android.view.ViewConfiguration.get(view.context).scaledTouchSlop.coerceAtLeast(1)
+                        val top = maxOf(0f, historyTop) + margin
+                        val bottom = minOf(height, historyBottom) - margin
+                        check(top.isFinite() && bottom.isFinite() && top < bottom) { "motion_history_bounds_missing" }
+                        val requested = if (reverse) .775f else .205f
+                        anchor = requested.coerceIn(top / height, bottom / height)
+                        val end = anchor + if (reverse) -.57f else .57f
+                        check(end >= 0f && end < 1f) { "motion_history_travel_outside_window" }
                         downZone = when {
-                            !(historyTop < historyBottom) -> 0
-                            view.height * y < historyTop -> 1
-                            view.height * y < historyBottom -> 2
+                            height * anchor < historyTop -> 1
+                            height * anchor < historyBottom -> 2
                             else -> 3
                         }
+                        check(downZone == 2) { "motion_down_outside_history" }
+                        laneDowns++
+                        if (anchor != requested) shiftedDowns++
+                    }
+                    val y = when {
+                        horizontal -> .57f
+                        rich && reverse -> anchor - .57f * fraction
+                        rich -> anchor + .57f * fraction
+                        reverse -> .71f - .42f * fraction
+                        else -> .29f + .42f * fraction
                     }
                     val e = MotionEvent.obtain(start, whenMs, action, view.width * x, view.height * y, 0)
                     e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
@@ -407,6 +425,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             val afterClose = java.util.concurrent.atomic.AtomicBoolean()
             val trace = main {
                 drawn.set(0L)
+                historyTop = Float.NaN; historyBottom = Float.NaN
                 val previousTrace = traceField.get(host)
                 choose.invoke(host, c.id.value)
                 (traceField.get(host) as? app.daiyu.android.diagnostics.SidebarSwitchTrace)
@@ -569,6 +588,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 val legs = rows.filter { it.getString("kind") == key }
                 val sign = if (key == "long_older") 1 else -1
                 check(legs.isNotEmpty() && legs.all { sign * it.getDouble("screens") >= 3.0 }) { "distance_missing_$key" }
+                check(legs.all { it.getInt("lane_downs") == it.getInt("strokes") &&
+                    it.getInt("shifted_downs") in 0..it.getInt("strokes") }) { "history_origin_missing_$key" }
                 check(legs.all { it.getInt("fast_count") >= 2 }) { "fast_flick_missing_$key" }
             }
         }

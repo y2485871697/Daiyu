@@ -127,7 +127,8 @@ jobs:
           assert not expected, expected
           plain = writers['CheckpointJsonWriterTest']
           android = writers['AndroidCheckpointJsonWriterTest']
-          for name in ('columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab',
+          for name in ('independentMessageColumnsMatchPlatformIncludingDirtyTailAndLoneSurrogates',
+                       'columnSpanBelongsToTheValueNotAnEqualSiblingKeyOrCachedSlab',
                        'directColumnProofChecksEveryLaneAndResumesAtTheOriginalEscape',
                        'evictedSpanIsNotPublishedBeforeTheWholeColumnMatches',
                        'runningColumnsBorrowOnlyTheFinishedPayloadAndRecheckAllBytes'):

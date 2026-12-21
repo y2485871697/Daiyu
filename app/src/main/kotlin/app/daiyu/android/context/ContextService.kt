@@ -10,6 +10,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Step as SendStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.SummaryTrace
+import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.SendHistoryBudget
 import app.daiyu.android.storage.ConversationModelSelections
@@ -928,10 +929,16 @@ class ContextService internal constructor(private val store: ConversationDatabas
             val proof = if (m.historySegments.singleOrNull()?.protocolItems?.isNotEmpty() == true)
                 ScreenHistoryReceiptReuse(maxEntries = 1) else null
             MessageHistoryCodec.validate(m, proof)
+            val blocks = ArchiveCodec.blocks(m.blocks)
+            val protocol = JSONArray(m.protocolItems)
+            // Inspect the array we already need, not the possibly lazy domain list again.
+            val encoder = if ((0 until protocol.length()).any { ((protocol.opt(it) as? String)?.length ?: 0) >= 256 * 1024 })
+                CheckpointJsonWriter.MessageColumnText() else null
+            fun column(array: JSONArray) = encoder?.write(array) ?: array.toString()
             return ContentValues().apply { put("id", m.id.value); put("conversation_id", m.conversationId.value)
-                put("run_id", m.runId.value); put("role", m.role); put("blocks", ArchiveCodec.blocks(m.blocks).toString()); put("status", m.status.name)
-                put("error", m.error); put("protocol", JSONArray(m.protocolItems).toString())
-                put("history_segments", MessageHistoryCodec.encode(m.historySegments, proof).toString())
+                put("run_id", m.runId.value); put("role", m.role); put("blocks", column(blocks)); put("status", m.status.name)
+                put("error", m.error); put("protocol", column(protocol))
+                put("history_segments", column(MessageHistoryCodec.encode(m.historySegments, proof)))
                 put("created_at", m.createdAt) }
         }
     }

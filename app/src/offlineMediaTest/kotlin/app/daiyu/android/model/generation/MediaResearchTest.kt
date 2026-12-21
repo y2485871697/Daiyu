@@ -113,6 +113,76 @@ class MediaResearchTest {
     @Test fun weakIndexAfterPendingUsesIndependentLabelThenAssemblesOnlyFromReadPages() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image,issue="weakIndex")
     }
+    @Test fun fullStrongCardSurvivesReaderCutoffWithoutBecomingEvidenceInAllModes() = runBlocking {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            val id = "line-${UUID.randomUUID()}"
+            val t = MediaTarget(id,"relay.example.org","chat",video,image,"slot")
+            val url = "https://doc.example.org/reference".toHttpUrl()
+            val label = "${url.host}${url.encodedPath} | API reference | " + "long ".repeat(37) +
+                "$id ${mediaInputMode(video,image)} 990x990"
+            assertFalse(MediaPublicGuide.relevant(t,label.take(210)))
+            assertTrue(MediaPublicGuide.relevant(t,label))
+            var turns = 0
+            val web = object : MediaResearchWeb {
+                override suspend fun search(t: MediaTarget,query: String,progress: () -> Unit) = listOf(
+                    Candidate(url,"$label private-fixture"),Candidate(url,label),Candidate(url,"older label"))
+                override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
+                    assertTrue(visit(url))
+                    return MediaReading(url,"No model information.",emptyList())
+                }
+            }
+            val failure = runCatching {
+                MediaResearchAgent(t,web,{},{"private-fixture" in it},{}).run(emptyList()) { _,payload ->
+                    assertFalse("private-fixture" in payload)
+                    val data = JSONObject(payload)
+                    val nav = data.getJSONArray("navigation")
+                    assertEquals(1,nav.length())
+                    assertEquals(0,data.getJSONArray("evidenceIds").length())
+                    assertEquals(0,data.getJSONArray("documents").length())
+                    if (++turns == 1) {
+                        assertEquals(label,nav.getJSONObject(0).getString("candidate"))
+                        JSONObject().put("action","read_page").put("id",0)
+                    } else {
+                        assertFalse(nav.getJSONObject(0).has("candidate"))
+                        assertFalse(nav.getJSONObject(0).getBoolean("eligible"))
+                        JSONObject()
+                    }
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is MediaLookupFailure && failure.code == Code.LOOKUP_DOCUMENT)
+            assertEquals(2,turns)
+        }
+    }
+
+    @Test fun partialPageCannotLeakHiddenPixelValuesThroughHints() = runBlocking {
+        val id = "canvas-${UUID.randomUUID()}"
+        val t = MediaTarget(id,"relay.example.org","chat",false,false,"slot")
+        val url = "https://doc.example.org/draw".toHttpUrl()
+        val web = object : MediaResearchWeb {
+            override suspend fun search(t: MediaTarget,query: String,progress: () -> Unit) = listOf(Candidate(url,"Guide"))
+            override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
+                assertTrue(visit(url))
+                val body = "$id text to image request parameters\n" + "a".repeat(21100) + "\nframe string: enum 990x990"
+                return MediaReading(url,body,emptyList())
+            }
+        }
+        var turns = 0
+        val failure = runCatching {
+            MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload ->
+                val data = JSONObject(payload)
+                if (++turns == 1) JSONObject().put("action","read_page").put("id",0) else {
+                    assertEquals("[0]",data.getJSONArray("evidenceIds").toString())
+                    assertFalse(data.getJSONArray("navigation").getJSONObject(0).getBoolean("completeText"))
+                    assertFalse(data.getJSONArray("documents").getJSONObject(0).has("pixelFields"))
+                    assertFalse("990x990" in payload)
+                    JSONObject()
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is MediaLookupFailure && failure.code == Code.LOOKUP_DOCUMENT)
+        assertEquals(2,turns)
+    }
+
     @Test fun matchingLabelDoesNotQualifyAnUnnamedDeadEndOrReplayAnEmptyAnswer() = runBlocking {
         val id = "lens-${UUID.randomUUID()}"
         val t = MediaTarget(id,"relay.example.org","chat",false,false,"slot")
@@ -256,6 +326,20 @@ class MediaResearchTest {
             for (issue in listOf("pixelsBounds", "pixelsOther", "pixelsCrossModel", "pixelsWrongRatio")) {
                 val failed = runCatching { exercise(false,image,native,issue) }.exceptionOrNull()
                 assertTrue(issue, failed is MediaLookupFailure && failed.code == Code.LOOKUP_OPTIONS)
+            }
+        }
+    }
+
+    @Test fun fixedSizeGapsNeverConvertOtherFieldsDefaultsOrSamplesToOptions() {
+        for (native in listOf(false,true)) for (image in listOf(false,true)) {
+            for ((issue,gap) in mapOf(
+                "pixelsDefault" to MediaLookupFailure.SizeGap.NO_FIELD_VALUES,
+                "pixelsMismatch" to MediaLookupFailure.SizeGap.VALUE_MISMATCH,
+                "pixelsOther" to MediaLookupFailure.SizeGap.PARTIAL,
+                "pixelsCrossModel" to MediaLookupFailure.SizeGap.PARTIAL,
+            )) {
+                val failed = runCatching { exercise(false,image,native,issue) }.exceptionOrNull()
+                assertTrue(issue,failed is MediaLookupFailure && failed.code == Code.LOOKUP_OPTIONS && failed.sizeGap == gap)
             }
         }
     }
@@ -417,6 +501,8 @@ class MediaResearchTest {
                         assertEquals(detail,url)
                         val body = when (issue) {
                             "pixelsListed", "pixelsWrongRatio" -> header + "Request parameters\n$frame string: allowed sizes: `1232x768`, `960x960`"
+                            "pixelsDefault" -> header + "Request parameters\n$frame string: default 960x960, recommended 1232x768"
+                            "pixelsMismatch" -> header + "Request parameters\n$frame string: enum 384x384\n$level string: enum 960x960, 1232x768"
                             "pixelsBounds" -> header + "Request parameters\n$frame string: min 960x960 max 1232x768"
                             "pixelsOther" -> header + "Request parameters\n$frame string: enum 960x960\n$level string: enum 1232x768"
                             "pixelsSample", "pixelsCrossModel" -> {
@@ -582,6 +668,22 @@ class MediaResearchTest {
                                 val hasSeed = native && issue !in setOf("uncited","queryCitation")
                                 val data = JSONObject(input)
                                 assertEquals(hasSeed, data.has("nativeRemaining"))
+                                if (pixels && turns >= 3) {
+                                    val docs = data.getJSONArray("documents")
+                                    val detail = docs.getJSONObject(0)
+                                    assertEquals(1,detail.getInt("id"))
+                                    val hints = detail.getJSONObject("pixelFields")
+                                    assertEquals(0,docs.getJSONObject(1).getJSONObject("pixelFields").length())
+                                    when (issue) {
+                                        "pixelsListed", "pixelsSample" -> {
+                                            val values = hints.getJSONArray(frame)
+                                            assertEquals(setOf("1232x768","960x960"),(0 until values.length()).map { values.getString(it) }.toSet())
+                                        }
+                                        "pixelsBounds", "pixelsDefault" -> assertEquals(0,hints.length())
+                                        "pixelsOther", "pixelsCrossModel" -> assertEquals("[\"960x960\"]",hints.getJSONArray(frame).toString())
+                                        "pixelsMismatch" -> assertEquals("[\"384x384\"]",hints.getJSONArray(frame).toString())
+                                    }
+                                }
                                 if (hasSeed) {
                                     assertTrue("首先 read_page" in prompt)
                                     assertEquals(if (turns == 0) "[0]" else "[]",data.getJSONArray("nativeRemaining").toString())

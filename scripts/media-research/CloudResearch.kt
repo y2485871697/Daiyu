@@ -219,6 +219,16 @@ class CloudResearch {
         check(navigationStats(t, leads) == "unread_candidates=2;visible_named=2;visible_relevant=1")
         record("navigation_fixture=true")
         val ref = "https://docs.example.org/reference"
+        val still = MediaTarget(model,"relay.example.org","chat",false,false,"test")
+        val page = MediaPublicGuide.rendered(still,ref,"$model text to image API reference. Request parameters\n" +
+            "view.frame string: enum 1280x896, 896x1280\nother string: default 960x960") { false }
+        val pixels = page.pixelFieldHints(still)
+        check(pixels.length() == 1 && pixels.getJSONArray("view.frame").length() == 2)
+        val field = PublisherField("view.frame","string")
+        page.checkFixedSizes(still,field,listOf("1280x896"))
+        val denied = runCatching { page.checkFixedSizes(still,field,listOf("1280x896","960x960")) }.exceptionOrNull()
+        check(denied is MediaLookupFailure && denied.sizeGap == MediaLookupFailure.SizeGap.PARTIAL)
+        record("pixel_fixture=true")
         val call = JSONObject().put("type","web_search_call").put("status","completed")
             .put("action",JSONObject().put("type","search").put("sources",JSONArray()
                 .put(JSONObject().put("type","url").put("url",ref))))
@@ -404,6 +414,11 @@ class CloudResearch {
                                         val data = JSONObject(text)
                                         record(navigationStats(t, data.getJSONArray("navigation")))
                                         record(windowStats(data))
+                                        if (!t.video) {
+                                            val docs = data.getJSONArray("documents")
+                                            val shown = (0 until docs.length()).mapNotNull { docs.getJSONObject(it).optJSONObject("pixelFields") }
+                                            record("pixel_pages=${shown.size};pixel_nonempty=${shown.count { it.length() > 0 }}")
+                                        }
                                     }
                                     if (native && !discovery && posts.get() == 1) {
                                         val tr = requireNotNull(nativeTrace)
@@ -486,6 +501,7 @@ class CloudResearch {
             }
         } catch (e: Throwable) {
             (e as? MediaLookupFailure)?.durationGap?.let { record("duration_gap=${it.name}") }
+            (e as? MediaLookupFailure)?.sizeGap?.let { record("size_gap=${it.name}") }
             val frames = e.stackTrace.filter { it.className.startsWith("app.daiyu.android.model.") }.take(5)
                 .joinToString(",") { "${it.className.substringAfterLast('.').substringBefore('$')}:${it.lineNumber}" }
             record("failure=${(e as? MediaLookupFailure)?.code?.name};type=${e.javaClass.simpleName};at=$frames")

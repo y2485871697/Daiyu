@@ -33,7 +33,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal class MediaLookupFailure(message: String, val code: Code? = null,
-    val durationGap: DurationGap? = null) : Exception(message) {
+    val durationGap: DurationGap? = null, val sizeGap: SizeGap? = null) : Exception(message) {
+    enum class SizeGap { NO_FIELD_VALUES, VALUE_MISMATCH, PARTIAL }
     // Local classification only. Do not retain the field, actual seconds, or a document excerpt.
     enum class DurationGap { OUTSIDE_FIELD, RANGE_MISS, VALUE_ABSENT }
 }

@@ -12,11 +12,15 @@ import java.net.URI
 import java.net.URLEncoder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Request-local retrieval. Neither search snippets nor model-supplied URLs are document evidence. */
 internal class MediaPublicGuide private constructor(val source: String, val excerpt: String) {
     companion object {
+        private val pixel = Regex("""[1-9][0-9]{1,4}x[1-9][0-9]{1,4}""")
+        private val pixelWord = Regex("""(?<![a-zA-Z0-9_.-])${pixel.pattern}(?![a-zA-Z0-9_.-])""")
+        private val typedPath = Regex("""(?im)^[ \t|:`*()-]*([a-z][a-z0-9_.-]{0,95})[ \t|:`*()-]+(?:(?:optional|required)[ \t]+)?(?:string\b|字符串)""")
         private val items = Regex("""(?is)<item\b[^>]*>(.*?)</item>""")
         private val links = Regex("""(?i)<link>\s*(https://[^<\s]{1,1024})\s*</link>""")
         private val blocks = Regex("""(?is)<(script|style|nav|footer|noscript|svg)\b[^>]*>.*?</\1\s*>""")
@@ -385,11 +389,9 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         }
     }
 
-    internal fun provesFixedSizes(t: MediaTarget, field: PublisherField, values: List<String>): Boolean {
-        val samples = exampleValues(field,t,strictModel=true).filterIsInstance<String>().toSet()
+    private fun listedSizes(field: PublisherField): Set<String> {
         val label = Regex("""(?i)^(?:allowed(?: values| sizes)?|valid (?:values|sizes)|one of|enum|supported sizes|standard sizes|可选值|枚举|支持的尺寸|标准尺寸)\s*[:：=]?\s*""")
         val header = Regex("""(?i)^\s*[|:` ()*-]*(?:(?:optional|required)\s+)?(?:string\b|字符串)[|:` ()*-]*\s*""")
-        val literal = Regex("""[1-9][0-9]{1,4}x[1-9][0-9]{1,4}""")
         val listed = mutableSetOf<String>()
         for (hit in exact(field.path).findAll(excerpt).take(32)) {
             val start = hit.range.last + 1
@@ -402,9 +404,60 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
             val list = next.drop(marker.value.length).trim().trimEnd('.','。','|').trim()
             // Only a literal list. No free prose, min/max bounds, exceptions or foreign fields.
             val words = list.trim('[',']').split(Regex("""\s*[,，、|]\s*""")).map { it.trim(' ','`','"','\'') }
-            if (words.size in 1..120 && words.all(literal::matches)) listed.addAll(words)
+            if (words.size in 1..120 && words.all(pixel::matches)) listed.addAll(words)
         }
-        return values.isNotEmpty() && values.all { it in listed || it in samples }
+        return listed
+    }
+
+    // Only surface literal values on this page. A hint does not choose the role,
+    // prove publisher identity or authorize a submission. No field-name dictionary.
+    internal fun pixelFieldHints(t: MediaTarget): JSONObject {
+        val hints = JSONObject()
+        if (t.video) return hints
+        val visible = pixelWord.findAll(excerpt).map { it.value }.toSet()
+        if (visible.isEmpty()) return hints
+        fun add(path: String, values: Collection<String>) {
+            if (path.length > 96 || hints.length() >= 4 && !hints.has(path)) return
+            val field = runCatching { PublisherField(path,"string") }.getOrNull() ?: return
+            for (v in values) {
+                if (v !in visible) continue
+                val sizes = hints.optJSONArray(field.path) ?: JSONArray().also { hints.put(field.path,it) }
+                if (sizes.length() < 12 && (0 until sizes.length()).none { sizes.getString(it) == v }) sizes.put(v)
+                if (sizes.length() == 12) break
+            }
+        }
+        fun visit(obj: JSONObject, prefix: String, depth: Int) {
+            if (depth > 6) return
+            for (key in obj.keys()) {
+                if ('.' in key || key.length !in 1..63 || hints.length() >= 4) continue
+                val path = prefix + key
+                when (val v = obj.opt(key)) {
+                    is JSONObject -> visit(v,"$path.",depth+1)
+                    is String -> if (pixel.matches(v)) add(path,listOf(v))
+                }
+            }
+        }
+        for (obj in requestExamples()) if (obj.opt("model") == t.model) visit(obj,"",1)
+        val paths = typedPath.findAll(excerpt).map { it.groupValues[1] }.distinct().take(16)
+        for (path in paths) {
+            val field = runCatching { PublisherField(path,"string") }.getOrNull() ?: continue
+            add(path,listedSizes(field))
+        }
+        return hints
+    }
+
+    // Re-evaluate the exact submitted path on the cited page, independently of
+    // any displayed hints and without accepting a subset of the submitted values.
+    internal fun checkFixedSizes(t: MediaTarget, field: PublisherField, values: List<String>) {
+        val samples = exampleValues(field,t,strictModel=true).filterIsInstance<String>().toSet()
+        val listed = listedSizes(field)
+        if (values.isNotEmpty() && values.all { it in listed || it in samples }) return
+        val gap = when {
+            listed.isEmpty() && samples.isEmpty() -> MediaLookupFailure.SizeGap.NO_FIELD_VALUES
+            values.any { it in listed || it in samples } -> MediaLookupFailure.SizeGap.PARTIAL
+            else -> MediaLookupFailure.SizeGap.VALUE_MISMATCH
+        }
+        throw MediaLookupFailure("返回的参数范围或组合不符合格式要求", Code.LOOKUP_OPTIONS, sizeGap=gap)
     }
 
     // A range is a property of a field on one page, not of the concatenated references.

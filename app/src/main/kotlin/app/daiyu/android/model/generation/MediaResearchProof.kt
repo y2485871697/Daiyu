@@ -68,7 +68,7 @@ internal object MediaResearchProof {
                 // field-scoped evidence, not a guessed second axis or arbitrary page digits.
                 val sizePage = guides.getValue(pages.getValue(ids.getValue(role)).url)
                 require(!t.video && shape.fields.size == 1 && field.type == "string")
-                require(sizePage.provesFixedSizes(t,field,values))
+                sizePage.checkFixedSizes(t,field,values)
             }
         }
         if (rules.allowed.isNotEmpty()) {

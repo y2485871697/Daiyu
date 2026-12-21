@@ -36,7 +36,7 @@ class MediaResearchLedgerTest {
 
     private suspend fun untilEmpty(web: Index, choose: (Int,JSONObject) -> JSONObject): Int {
         var turns = 0
-        val failure = runCatching {
+        try {
             MediaResearchAgent(t,web,{},{"private-marker" in it},{}).run(emptyList()) { _,payload ->
                 assertTrue(payload.length <= 56000)
                 assertFalse("private-marker" in payload)
@@ -47,8 +47,10 @@ class MediaResearchLedgerTest {
                 for (id in 0 until nav.length()) assertEquals(id,nav.getJSONObject(id).getInt("id"))
                 choose(++turns,data)
             }
-        }.exceptionOrNull()
-        assertTrue(failure is MediaLookupFailure && failure.code == Code.LOOKUP_DOCUMENT)
+            fail("A directory cannot satisfy a lookup")
+        } catch (failure: MediaLookupFailure) {
+            assertEquals(Code.LOOKUP_DOCUMENT,failure.code)
+        }
         return turns
     }
 
@@ -120,6 +122,57 @@ class MediaResearchLedgerTest {
         assertEquals(10,turns)
         assertEquals(4,web.queries.size)
         assertEquals(roots,web.reads)
+    }
+
+    @Test fun shortPagesOnlySuggestLinksWhenTheyCanBeListed() = runBlocking {
+        val initial = (0..15).map { lead("root/$it") }
+        val menus = initial.take(3).associate { root ->
+            root.url to (0..15).map { lead("menu/${root.url.pathSegments.last()}/$it") }
+        } + (initial[3].url to emptyList<Candidate>()) + (initial[4].url to initial)
+        val web = Index(listOf(initial,listOf(initial.first(),lead("new"))),menus)
+        val turns = untilEmpty(web) { turn,data ->
+            val nav = data.getJSONArray("navigation")
+            val note = data.getString("last")
+            when (turn) {
+                1,3,5 -> select("read_page",(turn-1)/2)
+                2,4 -> {
+                    assertTrue("查同站链接" in note)
+                    assertEquals(16,nav.getJSONObject(turn/2-1).getInt("links"))
+                    select("list_links",turn/2-1)
+                }
+                6 -> {
+                    // All 48 remaining slots are reserved; the third menu is not lost.
+                    assertEquals(48,nav.length())
+                    assertEquals(0,nav.getJSONObject(2).getInt("links"))
+                    assertTrue("当前无可新增链接" in note)
+                    search("overview")
+                }
+                7 -> {
+                    assertEquals(49,nav.length())
+                    assertEquals(15,nav.getJSONObject(2).getInt("links"))
+                    assertFalse(nav.getJSONObject(2).getBoolean("listed"))
+                    select("list_links",2)
+                }
+                8 -> {
+                    assertEquals(64,nav.length())
+                    assertTrue(nav.getJSONObject(2).getBoolean("listed"))
+                    select("read_page",3)
+                }
+                9 -> {
+                    assertEquals(0,nav.getJSONObject(3).getInt("links"))
+                    assertTrue("正文过短" in note && "无可用链接" in note)
+                    select("read_page",4)
+                }
+                else -> {
+                    assertEquals(0,nav.getJSONObject(4).getInt("links"))
+                    assertTrue("正文过短" in note && "当前无可新增链接" in note)
+                    JSONObject()
+                }
+            }
+        }
+        assertEquals(10,turns)
+        assertEquals(2,web.queries.size)
+        assertEquals(initial.take(5).map { it.url },web.reads)
     }
 
     @Test fun hintsNeverExposeHiddenTruncatedOrUnrelatedLabels() = runBlocking {

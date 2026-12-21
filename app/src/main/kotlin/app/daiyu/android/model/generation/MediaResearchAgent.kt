@@ -80,6 +80,18 @@ internal class MediaResearchAgent(
         }.take(slots).toList()
     }
 
+    // A short page can be a dead end too. Never suggest listing a menu with links=0.
+    private fun pageNote(id: Int): String {
+        if (id in qualified) return "已读 $id"
+        val page = pages.getValue(id)
+        val reason = if (page.text.length < 100) "正文过短" else "未通过正文核对"
+        if (pending(id).isNotEmpty()) return "页 $id $reason，仅可查同站链接或换页"
+        val links = if (page.links.none { safe(it.description) }) "无可用链接" else "当前无可新增链接"
+        val next = if (candidates.size < MAX_CANDIDATES && searched.size < searches.size)
+            "换未读原厂页或补查" else "仅可使用已有候选或正文"
+        return "页 $id $reason，$links，$next"
+    }
+
     private suspend fun search(focus: String) {
         val query = searches.getValue(focus)
         require(safe(query))
@@ -233,12 +245,7 @@ internal class MediaResearchAgent(
                                 val focus = MediaPublicGuide.printedName(t)?.find(body)?.range?.first ?: 0
                                 window.add(id,body,focus)
                             } catch (_: MediaLookupFailure) { /* Still useful for navigation. */ }
-                            note = when {
-                                id in qualified -> "已读 $id"
-                                body.length < 100 -> "正文过短，仅可查目录或其他页面"
-                                pending(id).isEmpty() -> "页 $id 未通过正文核对且无可新增链接，换未读原厂页或补查"
-                                else -> "页 $id 未通过正文核对，仅可查同站链接或换页"
-                            }
+                            note = pageNote(id)
                         }
                     }
                 }

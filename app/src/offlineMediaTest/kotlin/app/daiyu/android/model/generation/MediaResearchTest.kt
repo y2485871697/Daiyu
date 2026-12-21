@@ -248,7 +248,7 @@ class MediaResearchTest {
                     "The frame field is a string with the following allowed sizes: 990x990.", emptyList())
             }
         }
-        val failure = runCatching {
+        try {
             MediaResearchAgent(t,web,{},{false},{}).run(emptyList()) { _,payload ->
                 val data = JSONObject(payload)
                 assertEquals(0,data.getJSONArray("evidenceIds").length())
@@ -258,14 +258,23 @@ class MediaResearchTest {
                     2 -> {
                         assertEquals(7,data.getInt("readsLeft"))
                         assertTrue("无可用链接" in data.getString("last"))
-                        assertFalse(data.getJSONArray("navigation").getJSONObject(0).getBoolean("eligible"))
+                        val row = data.getJSONArray("navigation").getJSONObject(0)
+                        assertEquals(0,row.getInt("links"))
+                        assertFalse(row.getBoolean("eligible"))
+                        assertFalse(row.getBoolean("listed"))
+                        assertFalse(row.has("candidate"))
+                        assertFalse(data.has("matchedUnread"))
                         JSONObject()
                     }
                     else -> error("unexpected extra turn")
                 }
             }
-        }.exceptionOrNull()
-        assertTrue(failure is MediaLookupFailure && failure.code == Code.LOOKUP_DOCUMENT)
+            fail("An unnamed page is not evidence")
+        } catch (failure: MediaLookupFailure) {
+            assertEquals(Code.LOOKUP_DOCUMENT,failure.code)
+        }
+        assertEquals(1,searches)
+        assertEquals(1,reads)
         assertEquals(2,turns)
     }
 

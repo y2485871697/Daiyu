@@ -53,7 +53,18 @@ class StreamingFreezeContract(unittest.TestCase):
         store = (APP / 'storage/SQLiteRuntimeStore.kt').read_text()
         self.assertIn('checkEncodedSize(bytes: Long, running: Boolean)', codec)
         self.assertIn('checkEncodedSize(Utf8Payload.byteCount(it, Long.MAX_VALUE)', codec)
-        self.assertIn('require(Utf8Payload.byteCount(text, Long.MAX_VALUE) <= MAX_BYTES)', codec)
+        text_decode = codec.split('fun decodeWithRecovery(text: String,', 1)[1].split('internal fun parseText', 1)[0]
+        count = 'val bytes = Utf8Payload.byteCount(text, Long.MAX_VALUE)'
+        self.assertEqual(1, text_decode.count('Utf8Payload.byteCount('))
+        self.assertLess(text_decode.index(count), text_decode.index('require(bytes <= MAX_BYTES)'))
+        self.assertLess(text_decode.index('require(bytes <= MAX_BYTES)'),
+                        text_decode.index('return decodeWithRecovery(parseText(text), bytes.toInt(), resolveHistory)'))
+        self.assertNotIn('toByteArray(', text_decode)
+        shared = codec.split('fun decodeWithRecovery(parsed: JSONObject, bytes: Int,', 1)[1]
+        self.assertLess(shared.index('require(bytes in 1..MAX_BYTES)'),
+                        shared.index('CheckpointStringPool.unpack(parsed, MAX_BYTES)'))
+        self.assertIn('requireNotNull(resolveHistory)(link, version == 12L, MAX_BYTES - RECOVERY_RESERVE - bytes)', shared)
+        self.assertIn('MAX_BYTES - RECOVERY_RESERVE - (frame.canonicalBytes - 2)', shared)
         self.assertIn('Utf8Payload.byteCount(value, Long.MAX_VALUE) <= MAX_FIELD_BYTES', archive)
         self.assertIn('RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)', store)
         self.assertIn('val limit = MAX_BYTES - if (value.message.status == RunStatus.RUNNING) RECOVERY_RESERVE else 0', codec)

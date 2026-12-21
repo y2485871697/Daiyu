@@ -32,6 +32,7 @@ internal object ChatGeometryTrace {
         // Eligibility, composition and background cursor reuse never earn paint.
         fun preparingHeader(id: Long, clipped: Boolean) {}
         fun backgroundResume(skipped: Int, bodies: Int, firstInput: Boolean, viewport: Boolean) {}
+        fun interlude(restored: Int, projected: Int, detached: Boolean) {}
         fun backgroundBody(retainedChars: Int, restoredChars: Int) {}
         fun step(id: Long, activity: Int, screenshot: Boolean)
     }

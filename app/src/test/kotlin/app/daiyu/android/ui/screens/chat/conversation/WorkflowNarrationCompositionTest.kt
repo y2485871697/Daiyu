@@ -316,7 +316,8 @@ class WorkflowNarrationCompositionTest {
             composition.setContent {
                 CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
                     BackgroundReplyBody(turn.listKey, ReplyPlayback(control, false), scope, 0L, { true }, { turn },
-                        { _, _ -> advances++ }, requestComplete, viewportDetached = { true }, livePart = { part })
+                        { _, _ -> advances++ }, requestComplete, viewportDetached = { true },
+                        interlude = ReopenedInterlude.capture(row, snapshot), livePart = { part })
                 }
             }
             withTimeout(10_000) { while (lane.inks.values.none { it.detached }) yield() }
@@ -324,6 +325,84 @@ class WorkflowNarrationCompositionTest {
             assertFalse(control.hasTerminalDrawReceipt(turn))
             assertTrue(lane.inks.values.none { it.hasPaintedGlyph || it.diagnosticDrawCursor >= 0 })
             lane
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
+    @Test fun onlyAnUnchangedSuccessorBoundaryCanReusePendingProse() {
+        val lead = MessageContentUi.Text("intro", "lead")
+        val tool = MessageContentUi.Tool(WorkStepUi("done", "Tool", "", WorkStepState.OK))
+        val old = MessageContentUi.Text("middle", "**old**")
+        val before = ChatTurnUi.Assistant("r", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(lead, tool, old))
+        val snapshot = before.workflowContent()
+        val saved = checkNotNull(ReopenedInterlude.capture("r", snapshot))
+        val appended = old.copy(text = old.text + " new")
+        val thought = MessageContentUi.Reasoning(ReportedReasoning("new", "next", activeSinceNanos = 1L))
+        val live = before.copy(content = listOf(lead, tool, appended, MessageContentUi.Text("extra", "extra"), thought))
+        val closed = live.workflowContent().presentationSections().first()
+        val expected = listOf(MarkdownTypingSource("intro", "lead"), MarkdownTypingSource("middle", "**old**"))
+        assertEquals(expected, saved.prefix("r", closed, true))
+        assertNull(saved.prefix("r", closed, false))
+        assertNull(saved.prefix("other", closed, true))
+        assertNull(saved.prefix("r", snapshot.admitAnswerTail(true), true))
+        assertNull(saved.prefix("r", before.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED).workflowContent(), false))
+        assertNull(saved.prefix("r", closed.copy(leading = emptyList()), true))
+        assertNull(saved.prefix("r", closed.copy(steps = listOf(tool.copy(step = tool.step.copy(detail = "changed")))), true))
+        assertNull(saved.prefix("r", closed.copy(body = listOf(old.copy(text = "rewrite"))), true))
+        assertNull(saved.prefix("r", closed.copy(body = listOf(old.copy(itemId = "x"))), true))
+        assertNull(saved.prefix("r", closed.copy(body = listOf(old, lead)), true))
+        assertNull(saved.prefix("r", closed.copy(body = listOf(old, old)), true))
+        val window = app.daiyu.android.MarkdownSourceWindow("abcabc", 0, 3)
+        val piece = old.copy(text = "abc", markdownWindow = window)
+        val slice = checkNotNull(ReopenedInterlude.capture("r", snapshot.copy(pending = listOf(piece))))
+        assertNull(slice.prefix("r", closed.copy(body = listOf(piece.copy(markdownWindow = window.copy(start = 3, end = 6)))), true))
+        assertNull(ReopenedInterlude.capture("r", snapshot.copy(steps = listOf(thought))))
+        assertNull(ReopenedInterlude.capture("r", snapshot.copy(pending = listOf(tool))))
+        assertNull(ReopenedInterlude.capture("r", snapshot.copy(pending = listOf(old.copy(text = " ")))))
+        for (step in listOf(tool.step.copy(state = WorkStepState.PENDING), tool.step.copy(state = WorkStepState.AWAITING_EXIT),
+            tool.step.copy(activity = ToolActivityUi.RUNNING), tool.step.copy(awaitingDispatch = true))) {
+            assertNull(ReopenedInterlude.capture("r", snapshot.copy(steps = listOf(tool.copy(step = step)))))
+        }
+    }
+
+    @Test fun backgroundInterludeWaitsForClosureAndDoesNotAcknowledgePaint() = runBlocking {
+        val tool = MessageContentUi.Tool(WorkStepUi("first", "Tool", "", WorkStepState.OK))
+        val old = MessageContentUi.Text("middle", "**old**")
+        val before = ChatTurnUi.Assistant("r", status = app.daiyu.android.domain.RunStatus.RUNNING,
+            content = listOf(tool, old))
+        val snapshot = before.workflowContent()
+        val turn = before.copy(content = listOf(tool, old.copy(text = old.text + " new suffix"),
+            MessageContentUi.Reasoning(ReportedReasoning("later", "still active", activeSinceNanos = 1L))))
+        val control = ReplyPresentationControl(turn.listKey, true)
+        val scope = control.workflowScope
+        scope.restoreWorkflowSnapshot("r", snapshot)
+        val lane = control.lane("body:r", MarkdownParserIdentity(defaultMarkdownParser), 0L) { emptyList() }
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val interlude = checkNotNull(ReopenedInterlude.capture("r", snapshot))
+        var advances = 0
+        try {
+            composition.setContent {
+                CompositionLocalProvider(LocalContext provides RuntimeEnvironment.getApplication()) {
+                    BackgroundReplyBody("r", ReplyPlayback(control, false), scope, 0L, { true }, { turn },
+                        { _, _ -> advances++ }, requestComplete = false, viewportDetached = { true }, interlude = interlude)
+                }
+            }
+            withTimeout(10_000) { while (lane.inks["middle"]?.detached != true || !clock.hasAwaiters) yield() }
+            val ink = lane.inks.getValue("middle")
+            assertEquals(0.0, ink.position, 0.0)
+            assertFalse(scope.backgroundClosed("r", snapshot.steps))
+            clock.sendFrame(1_000_000_000L)
+            withTimeout(10_000) { while (!scope.backgroundClosed("r", snapshot.steps)) yield() }
+            assertEquals(3.0, ink.position, 0.0)
+            assertEquals(3, ink.feedbackFrontier)
+            assertTrue(ink.hasRemaining)
+            assertFalse(ink.hasPaintedGlyph)
+            assertEquals(0, advances)
+            assertFalse(control.hasTerminalDrawReceipt(turn))
+            assertEquals(1, scope.backgroundSectionCount("r", turn.workflowContent().presentationSections()))
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 

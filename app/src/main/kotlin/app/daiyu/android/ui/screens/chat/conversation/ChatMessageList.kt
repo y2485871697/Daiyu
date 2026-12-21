@@ -1180,6 +1180,7 @@ private fun ChatMessageListContent(
     val reopenedControl = replyPlayback?.control
     val restoreOnEntry = reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot) &&
         !reopenedControl.pauseRequested && !reopenedControl.stopped && !reopenedControl.finished
+    var interlude by remember(reopenedControl, reopenedSnapshot) { mutableStateOf<ReopenedInterlude?>(null) }
     var reopenBaselineApplied by remember(reopenedControl, reopenedSnapshot) { mutableStateOf(false) }
     if (restoreOnEntry && !reopenBaselineApplied && reopenedSnapshot != null && reopenedControl != null) {
         val control = reopenedControl
@@ -1191,6 +1192,7 @@ private fun ChatMessageListContent(
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
                 val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
                 control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
+                interlude = ReopenedInterlude.capture(row, snapshot)
                 reopenBaselineApplied = true
                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
                 if (trace.active) {
@@ -1198,7 +1200,8 @@ private fun ChatMessageListContent(
                     trace.sample("workflow_reopen_snapshot",
                         "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
                         "scope" to control.workflowScope.diagnosticId, "sections" to sections.size,
-                        "steps" to snapshot.steps.size, "current_tail_content_count" to tailAssistant?.content?.size)
+                        "steps" to snapshot.steps.size, "interlude_candidate" to (interlude != null),
+                        "current_tail_content_count" to tailAssistant?.content?.size)
                     sections.forEachIndexed { index, section ->
                         val steps = section.withResolvedTerminalCards().steps
                         val key = workflowSectionKey(row, index)
@@ -1416,6 +1419,7 @@ private fun ChatMessageListContent(
             },
             viewportDetached = { detachedBody.value },
             requestComplete = tailAssistant.listKey in actions.replyAdmissionKeys,
+            interlude = interlude,
             livePart = { current ->
                 if (reconnects.isEmpty()) null
                 else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
@@ -3714,6 +3718,7 @@ private fun ChatMessageListContent(
                             LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
+                            LocalReopenedInterlude provides interlude.takeIf { playback != null && playback.control === reopenedControl },
                             LocalToolCardPaintFeedback provides { callId, header ->
                                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                                 if (!waitingForBaseline && list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&
@@ -4371,6 +4376,11 @@ private fun AssistantTurnSection(
         visualScope?.historicalBaseline == true && initialBaseline == bodySources &&
         visualScope.reopenedBody(turn.listKey).isEmpty() && LocalReplyPlayback.current == null &&
         !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) archiveProse else null
+    val interlude = LocalReopenedInterlude.current
+    val interludePrefix = if (sectionComplete && bodyVisible && reasoningReady && !turn.reasoningStopped &&
+        !turn.workflowPrefixSealed && interlude != null) remember(interlude, turn.listKey, WorkflowSnapshotKey(sourceWorkflow)) {
+        interlude.prefix(turn.listKey, sourceWorkflow, hasSuccessor = sectionComplete)
+    } else null
     val reveal: MarkdownPresentation = key(turn.workflowPrefixSealed) {
         if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
             fixedProse.bind(ChatGeometryTrace.newId())
@@ -4379,7 +4389,7 @@ private fun AssistantTurnSection(
             onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
             live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
             initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
-            streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())
+            streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())
     }
     if (ChatGeometryTrace.active && fixedProse != null) {
         val row = LocalArchivePlan.current?.diagnosticRow ?: unplannedRow?.row

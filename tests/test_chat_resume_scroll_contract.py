@@ -186,7 +186,7 @@ class ChatResumeScrollContract(unittest.TestCase):
             'onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources, '
             'live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true, '
             'initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, '
-            'streamSnapshot = true, reopenedSources = visualScope?.reopenedBody(turn.listKey).orEmpty())',
+            'streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())',
             ' '.join(self.chat.split()),
         )
         self.assertIn(
@@ -194,6 +194,9 @@ class ChatResumeScrollContract(unittest.TestCase):
             'visualScope?.bodyBaseline(turn.listKey, bodySources) }',
             ' '.join(self.chat.split()),
         )
+        self.assertIn('sectionComplete && bodyVisible && reasoningReady && !turn.reasoningStopped', self.chat)
+        self.assertIn('interlude.prefix(turn.listKey, sourceWorkflow, hasSuccessor = sectionComplete)', self.chat)
+        self.assertIn('interlude = ReopenedInterlude.capture(row, snapshot)', self.chat)
         self.assertNotIn('val bodyRevealEpoch = remember(turn.listKey)', self.chat)
         narration = (BASE / 'WorkflowNarration.kt').read_text()
         self.assertIn('private val presentedBodies = mutableMapOf<String, List<MarkdownTypingSource>>()', narration)

@@ -25,7 +25,9 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     onAdvance: (String, Boolean) -> Unit,
     requestComplete: Boolean,
     viewportDetached: () -> Boolean = { false },
+    interlude: ReopenedInterlude? = null,
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
+    val currentInterlude by rememberUpdatedState(interlude)
     val parser = LocalMarkdownParser.current
     val traceHost = WindowFramePerformance.forContext(LocalContext.current)
     val activityBackground by rememberUpdatedState(background)
@@ -81,7 +83,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 // Activity background playback must still start without a composition frame.
                 if ((if (away) viewportOwner else activityBackground()) && !currentPlayback.paused &&
                     !playback.control.finished && !playback.control.stopped) currentRead(key)?.let {
-                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away)
+                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away, currentInterlude)
                 } else null
             }.collectLatest { input ->
                 // Count ownership changes instead of logging every stream chunk or frame. A new
@@ -183,13 +185,15 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                     val leadingCount = content.leading.count { it is MessageContentUi.Text }
                     val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
-                    val reopened = visualScope.reopenedBody(displayKey)
+                    val interludePrefix = if (turn.reasoningStopped) null else
+                        input.interlude?.prefix(displayKey, section, hasSuccessor = index < sections.lastIndex)
+                    val reopened = interludePrefix ?: visualScope.reopenedBody(displayKey)
                     val restored = if (reopened.isEmpty() || bodySources.isEmpty()) emptyMap() else {
                         // Leading prose precedes the card. A request boundary alone proves neither
                         // that the card closed nor that the newly admitted pending tail was seen.
                         val closed = content.work == null || visualScope.bodyWasReleased(displayKey) &&
                             visualScope.backgroundClosed(displayKey, content.steps)
-                        val answerCount = if (released && closed) section.body.count { it is MessageContentUi.Text } else 0
+                        val answerCount = if (released && (closed || interludePrefix != null)) section.body.count { it is MessageContentUi.Text } else 0
                         val parts = sources.mapIndexedNotNull { i, item ->
                             if (item.kind != DetachedLane.BODY) null
                             else MarkdownTypingPart(item.source, display[i].length, display[i])
@@ -210,7 +214,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             else playback.control.lane(reasoningPresentationLane(displayKey, source.source.id), identity, epoch) { emptyList() }
                         val shown = source.source
                         backgroundInkPart(lane, shown, display[index], source.kind,
-                            if (source.kind == DetachedLane.BODY) restored[shown.id] ?: 0 else 0)
+                            if (source.kind == DetachedLane.BODY && (interludePrefix == null || index < leadingCount))
+                                restored[shown.id] ?: 0 else 0)
                     }
                     val reasoningInk = reasoning.mapIndexed { index, step -> step.reported.itemId to next[leadingCount + index] }.toMap()
                     val handoff = visualScope.handoff(displayKey, reasoning.map { it.reported })
@@ -240,6 +245,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     var admittedThrough = 0
                     val leadingInk = next.take(leadingCount)
                     val answerInk = next.drop(leadingCount + reasoning.size)
+                    var restoreAfterClose = interludePrefix != null
                     var releaseReason: String? = null
                     fun traceHandoff(phase: String) {
                         val fallback = traceHost?.backgroundReplyTraceSink()
@@ -314,6 +320,19 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                 }
                                 if (workflowIndex == content.steps.size && released && (content.work?.running != true || sectionComplete)) {
                                     visualScope.closeInBackground(displayKey, content.steps)
+                                    if (restoreAfterClose) {
+                                        answerInk.forEachIndexed { i, part ->
+                                            val end = restored[bodySources[leadingCount + i].id] ?: 0
+                                            if (end > 0) {
+                                                if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
+                                                    val added = end - part.ink.position.toInt()
+                                                    if (added > 0) ChatGeometryTrace.replayWorkflow?.interlude(added, part.text.length, true)
+                                                }
+                                                part.ink.restorePrefix(end)
+                                            }
+                                        }
+                                        restoreAfterClose = false
+                                    }
                                 }
                             }
                             val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size
@@ -412,7 +431,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
 }
 
 private data class BackgroundReplyInput(val turn: ChatTurnUi.Assistant, val part: ReconnectPart?,
-    val requestComplete: Boolean, val viewportDetached: Boolean)
+    val requestComplete: Boolean, val viewportDetached: Boolean, val interlude: ReopenedInterlude?)
 
 private class BackgroundInkSource(val source: MarkdownTypingSource, val kind: DetachedLane)
 

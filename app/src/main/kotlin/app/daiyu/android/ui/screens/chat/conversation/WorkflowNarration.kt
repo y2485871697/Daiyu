@@ -230,6 +230,57 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
 
 internal val LocalWorkflowVisualScope = staticCompositionLocalOf<WorkflowVisualScope?> { null }
 
+// Page-owned, not retained by the LRU or the playback control. A tail at entry
+// is ambiguous: even a completed request cannot prove it was inter-step prose.
+// Only an actual successor in the same section partition can disambiguate it.
+internal class ReopenedInterlude private constructor(
+    private val key: String,
+    private val prior: AssistantWorkflowContent,
+    private val received: List<MarkdownTypingSource>,
+) {
+    companion object {
+        fun capture(row: String, snapshot: AssistantWorkflowContent): ReopenedInterlude? {
+            val sections = snapshot.presentationSections()
+            val section = sections.last()
+            if (section.work?.running != true || section.steps.isEmpty() || section.body.isNotEmpty() ||
+                section.pending.isEmpty() || section.pending.any { it !is MessageContentUi.Text } ||
+                section.steps.any { item -> when (item) {
+                    is MessageContentUi.Reasoning -> item.reported.activeSinceNanos != null
+                    is MessageContentUi.Tool -> item.step.state == WorkStepState.PENDING ||
+                        item.step.state == WorkStepState.AWAITING_EXIT || item.step.activity.inFlight ||
+                        item.step.awaitingDispatch || item.step.awaitingExecutionTarget
+                    else -> false
+                } }) return null
+            val received = section.pending.map {
+                it as MessageContentUi.Text
+                MarkdownTypingSource(it.itemId, it.text, it.markdownWindow)
+            }
+            if (received.none { it.text.isNotBlank() }) return null
+            return ReopenedInterlude(workflowSectionKey(row, sections.lastIndex), section, received)
+        }
+    }
+
+    fun prefix(row: String, current: AssistantWorkflowContent, hasSuccessor: Boolean): List<MarkdownTypingSource>? {
+        if (!hasSuccessor || row != key || current.work?.running != false || current.pending.isNotEmpty() ||
+            current.steps != prior.steps || current.leading != prior.leading || current.body.size < received.size ||
+            current.body.any { it !is MessageContentUi.Text }) return null
+        val ids = mutableSetOf<String>()
+        for (item in current.leading + current.body) if (item is MessageContentUi.Text && !ids.add(item.itemId)) return null
+        val parts = received.indices.map { index ->
+            val before = prior.pending[index] as MessageContentUi.Text
+            val after = current.body[index] as MessageContentUi.Text
+            if (before.replyImageOwner != after.replyImageOwner) return null
+            MarkdownTypingSource(after.itemId, after.text, after.markdownWindow)
+        }
+        if (!markdownTypingAppends(received, parts)) return null
+        // Map the captured markdown, never the newly appended suffix. The normal
+        // closure and ink/draw gates still control when this text is displayed.
+        return prior.bodyTypingSources() + received
+    }
+}
+
+internal val LocalReopenedInterlude = staticCompositionLocalOf<ReopenedInterlude?> { null }
+
 internal class WorkflowVisualAdmission(initial: List<String>, private var animateFirstNarration: Boolean) {
     private val admitted = mutableStateMapOf<String, Unit>().apply { initial.forEach { put(it, Unit) } }
     fun contains(key: String) = admitted.containsKey(key)

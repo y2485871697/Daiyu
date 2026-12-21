@@ -140,12 +140,27 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (retainedChars > 0) { keptParts++; keptChars += retainedChars }
         if (restoredChars > 0) { restoredParts++; restoredCharsTotal += restoredChars }
     }
+    // Cumulative across the replay. A foreground binding includes ordinary reopen
+    // baselines; the detached delta is only new credit after interlude closure.
+    // Neither is a frame, a count of unique characters or a visible paint.
+    private var bindingCount = 0L
+    private var boundPrefix = 0L
+    private var boundDisplay = 0L
+    private var detachedMiddle = 0L
+    override fun interlude(restored: Int, projected: Int, detached: Boolean) {
+        if (detached) detachedMiddle += restored else {
+            bindingCount++
+            boundPrefix += restored
+            boundDisplay += projected
+        }
+    }
     private fun reportReuse() {
         android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_reuse_total",
             "bg_resumes" to resumes, "bg_hits" to hits, "bg_sections" to skipped,
             "bg_body_sections" to bodySections, "bg_first_hits" to firstHits, "bg_viewport_hits" to viewportHits,
             "bg_parts" to bodyParts, "bg_kept_parts" to keptParts, "bg_kept_chars" to keptChars,
-            "bg_restored_parts" to restoredParts, "bg_restored_chars" to restoredCharsTotal)).toString())
+            "fg_bindings" to bindingCount, "fg_prefix" to boundPrefix, "fg_display" to boundDisplay,
+            "bg_interlude" to detachedMiddle, "bg_restored_parts" to restoredParts, "bg_restored_chars" to restoredCharsTotal)).toString())
     }
     private var prep = Preparing(0)
     private var publicationTap: ObserverHandle? = null

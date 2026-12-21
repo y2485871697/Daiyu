@@ -126,6 +126,67 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         } finally { db.endTransaction() }
     }
 
+    // Same synthetic 32 MiB column for both readers. This isolates SQL through JSON parsing,
+    // not the domain object graph, process-death recovery or a full application memory peak.
+    fun testCheckpointColumn32MiBReadComparison() = withDatabase { db ->
+        val bytes = 32 * 1024 * 1024
+        val count = 256
+        val item = "a".repeat(bytes / count - 4)
+        val padding = " ".repeat(count - 11) // envelope plus (item, quotes, comma) minus last comma
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        db.execSQL("""WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 256)
+            INSERT INTO runtime_checkpoints SELECT 'm', '{"items":[' || group_concat('"' || ? || '"') || ']}' || ? FROM seq""",
+            arrayOf(item, padding))
+        val rt = Runtime.getRuntime()
+        fun used() = rt.totalMemory() - rt.freeMemory()
+        fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        fun measure(pass: Int, stream: Boolean) {
+            val started = java.util.concurrent.CountDownLatch(1)
+            val done = java.util.concurrent.CountDownLatch(1)
+            var samples = 0
+            var high = 0L
+            val before = used()
+            val gc = stat("gc-count")
+            val allocated = stat("bytes-allocated")
+            val sampler = kotlin.concurrent.thread(name = "checkpoint-comparison") {
+                do {
+                    high = maxOf(high, used())
+                    samples++
+                    started.countDown()
+                } while (!done.await(5, java.util.concurrent.TimeUnit.MILLISECONDS))
+            }
+            val start = System.nanoTime()
+            val parsed = try {
+                check(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                if (stream) SQLiteText.withCheckpointReader(db, "m", bytes, RunCheckpointCodec::parseStorage)
+                else RunCheckpointCodec.parseText(checkNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", "m")))
+            } finally {
+                done.countDown()
+                sampler.join(5_000)
+                check(!sampler.isAlive)
+            }
+            val elapsed = System.nanoTime() - start
+            val after = used()
+            val delta = stat("bytes-allocated") - allocated
+            val cycles = stat("gc-count") - gc
+            val items = parsed.getJSONArray("items")
+            assertEquals(count, items.length())
+            for (i in 0 until count) assertTrue(items.getString(i) == item)
+            android.util.Log.i("DyColumnCompare", "pass=$pass stream=$stream bytes=$bytes nanos=$elapsed " +
+                "before=$before after=$after high=${maxOf(after, high)} samples=$samples allocated=$delta gc=$cycles")
+        }
+        db.beginTransactionNonExclusive()
+        try {
+            db.rawQuery("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints WHERE message_id='m'", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(bytes, it.getInt(0))
+            }
+            // No forced GC. Alternate order and report all passes, including the first.
+            listOf(true, false, false, true).forEachIndexed { pass, stream -> measure(pass, stream) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun testTransactionalRuntimeColumnPreservesUtf8AndRejectsDamagedTail() = withDatabase { db ->
         db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
         val text = "a".repeat(SQLiteText.CHUNK_BYTES - 1) + "🙂数\u0000" + "数🙂".repeat(340_000) + " \n"

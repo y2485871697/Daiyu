@@ -328,6 +328,13 @@ internal fun rememberMarkdownReveal(
         }
         count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
+    if (replayWorkflowSampling && restoreSources.isNotEmpty() && reopenedPrefix > 0) {
+        val projected = remember(parts) { parts.orEmpty().sumOf { it.length } }
+        androidx.compose.runtime.DisposableEffect(motion, reopenedPrefix, projected) {
+            app.daiyu.android.diagnostics.ChatGeometryTrace.replayWorkflow?.interlude(reopenedPrefix, projected, false)
+            onDispose { }
+        }
+    }
     val target = remember(motion, parts, baselineLength, streaming, targetTerminal, live, paceTerminal, cursorDetached, reopenedPrefix) {
         if (cursorDetached && !streamSnapshot) motion.target
         else receivedMotion.update(parts, baselineLength, streaming, targetTerminal, live, paceTerminal, reopenedPrefix = reopenedPrefix)

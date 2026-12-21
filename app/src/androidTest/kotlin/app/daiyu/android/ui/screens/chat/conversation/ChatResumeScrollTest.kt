@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.draw.drawWithContent
@@ -380,6 +381,92 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             assertTrue(events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
                 it.optInt("header_total") == 3 && it.optInt("admitted_entries") == 3 })
             assertEquals(1, events("workflow_reopen_snapshot").size)
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
+    fun testReopenInterludeWaitsForNextThoughtAndOnlyRestoresReceivedPrefix() {
+        val key = "interlude-reply"
+        val old = "返回前收到的步骤说明，后面还有一段新文字。"
+        val suffix = "这是刚刚追加的内容。"
+        val thought = "正在核对下一项。"
+        val tool = MessageContentUi.Tool(WorkStepUi("first", "核对资料", "", WorkStepState.OK))
+        val prose = MessageContentUi.Text("middle", old)
+        var source by mutableStateOf(ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true))
+        var covered by mutableStateOf(false)
+        val retention = ChatReplyPresentationRetention()
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in setOf("workflow_reopen_snapshot", "reply_text_draw", "reasoning_disclosure_state"))
+                rows += row
+        }
+        fun frame() {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun until(label: String, condition: () -> Boolean) {
+            repeat(180) { frame(); if (condition()) return }
+            throw ComposeTimeoutException("$label: ${rows.toList().takeLast(10)}")
+        }
+        fun bodyDraws() = rows.filter { it.optString("event") == "reply_text_draw" && it.optString("lane") == "body" }
+        fun capture(label: String) {
+            val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/interlude")
+            check(folder.isDirectory || folder.mkdirs())
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            java.io.File(folder, "$label.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        app.daiyu.android.ui.navigation.PageRetainedContent(!covered, !covered) { active ->
+                            CompositionLocalProvider(LocalChatPresentationActive provides active) {
+                                DaiyuChatScreen(ChatScreenState("核对进度", conversationKey = "interlude",
+                                    scrollRequest = ChatScrollRequest(1), turns = listOf(source),
+                                    composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)),
+                                    ChatScreenActions(), presentationRetention = retention)
+                            }
+                        }
+                    }
+                }
+            }
+            repeat(4) { frame() }
+            mainThread { source = source.copy(content = listOf(tool)) }
+            until("first step") { ui.onNodeWithTag("tool-step:first").isDisplayed() }
+            mainThread { covered = true }
+            repeat(4) { frame() }
+            mainThread { source = source.copy(content = listOf(tool, prose)) }
+            repeat(6) { frame() }
+            rows.clear()
+            mainThread { covered = false }
+            until("returned to live step") { rows.any { it.optString("event") == "workflow_reopen_snapshot" } &&
+                ui.onNodeWithTag("tool-step:first").isDisplayed() }
+            repeat(4) { frame() }
+            capture("pending")
+            assertTrue("unconfirmed answer must stay protected", bodyDraws().isEmpty())
+            mainThread {
+                source = source.copy(content = listOf(tool, prose.copy(text = old + suffix),
+                    MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("later", thought,
+                        activeSinceNanos = System.nanoTime()))))
+            }
+            until("first interlude paint") { bodyDraws().isNotEmpty() }
+            val first = bodyDraws().first()
+            capture("prefix")
+            assertEquals(first.toString(), old.length + suffix.length, first.getInt("source_chars"))
+            assertTrue(first.toString(), first.getInt("visible_chars") >= old.length)
+            assertTrue(first.toString(), first.getDouble("ink_cursor_chars").toInt() in old.length until old.length + suffix.length)
+            until("suffix painted, live thought admitted") {
+                bodyDraws().any { it.optDouble("ink_cursor_chars") >= old.length + suffix.length } &&
+                    rows.any { it.optString("event") == "reasoning_disclosure_state" && it.optBoolean("active") && it.optBoolean("thinking") }
+            }
+            repeat(36) { frame() }
+            capture("next")
+            assertEquals(1, rows.count { it.optString("event") == "workflow_reopen_snapshot" })
         } finally {
             ui.mainClock.autoAdvance = true
             lease.close()

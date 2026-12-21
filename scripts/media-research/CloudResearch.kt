@@ -255,7 +255,24 @@ class CloudResearch {
         return "window_pages=${ids.size};window_chars=$visible;qualified_chars=$qualified;partial_pages=$partial;unseen_pages=$unseen"
     }
 
+    // Do not log stop strings, response content, IDs or provider detail, even on failures.
+    private fun streamReceipt(t: ModelTransportDiagnostic): String =
+        "stream_signal=${t.incompleteSignal?.name ?: "NONE"};phase=${t.phase.name};headers=${t.responseHeadersSeen};" +
+            "frames=${t.sseFrames};terminal=${t.completionReceived};eof=${t.eofSeen};partial=${t.partialFrame};" +
+            "local_disconnect=${t.localDisconnectRequested}"
+
     private fun receiptFixtures() {
+        val trace = ProviderRequestTrace()
+        trace.headersReceived(200)
+        trace.frameReceived()
+        trace.incompleteSignal = ModelIncompleteSignal.OUTPUT_LIMIT
+        val diagnostic = trace.diagnostic(ModelRequestException(ModelFailure.INCOMPLETE), ModelFailure.INCOMPLETE)
+        check(streamReceipt(diagnostic) == "stream_signal=OUTPUT_LIMIT;phase=DECODING;headers=true;frames=1;" +
+            "terminal=false;eof=false;partial=false;local_disconnect=false")
+        trace.endOfStream(true)
+        val interrupted = trace.diagnostic(java.io.EOFException(), ModelFailure.NETWORK)
+        check(streamReceipt(interrupted).startsWith("stream_signal=NONE;") && interrupted.partialFrame && interrupted.eofSeen)
+        record("stream_fixture=true")
         val model = java.util.UUID.randomUUID().toString()
         val t = MediaTarget(model,"relay.example.org","responses",true,false,"test")
         val leads = JSONArray().put(JSONObject().put("candidate","$model text to video API reference"))
@@ -511,6 +528,7 @@ class CloudResearch {
                                                     }
                                                 }
                                             } catch (e: ModelRequestException) {
+                                                e.diagnostic?.transport?.let { record(streamReceipt(it)) }
                                                 record("output_limit=${e.diagnostic?.confirmedOutputLimit == true}")
                                                 record("model=${e.failure.name};http=${e.diagnostic?.httpStatus}")
                                                 throw e

@@ -16,7 +16,7 @@ def verified(status, junit_ok, live, native):
         raise SystemExit('Unverified configuration; batch stopped')
     # Model access, quota and interrupted streams can lack an HTTP status. A final
     # Android counter means instrumentation returned, not that the model replied.
-    if any(s.startswith(('model=', 'output_limit=', 'native_stop=NO_COMPLETION')) for s in status):
+    if any(s.startswith(('model=', 'output_limit=', 'stream_signal=', 'native_stop=NO_COMPLETION')) for s in status):
         raise SystemExit('Query refusal or incomplete model result; batch stopped')
     failures = [s.split(';', 1)[0] for s in status if s.startswith('failure=')]
     if complete != junit_ok or (complete and failures):
@@ -90,6 +90,8 @@ if __name__ == '__main__':
                             (start + search[1:] + proof + assembly,True),
                             (miss,True), (ok + ['requests=1;complete=true'],True),
                             (start + ['failure=LOOKUP_RECEIPT'] + end,False),
+                            (ok[:-1] + ['stream_signal=OTHER'] + ok[-1:],True),
+                            (start + ['stream_signal=OUTPUT_LIMIT'] + miss[1:],False),
                             (start + ['native_stop=NO_COMPLETION'] + miss[1:],False)] + [
                                 (start + ['model=' + code] + miss[1:],False) for code in (
                                     'RATE_LIMIT;http=null', 'AUTHENTICATION;http=401', 'REQUEST;http=402',

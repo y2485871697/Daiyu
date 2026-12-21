@@ -45,6 +45,7 @@ internal class ProviderRequestTrace(
         }
     var lookupTrace: LookupSearchTrace? = null
     var postBodyBytes: Int? = null
+    var incompleteSignal: ModelIncompleteSignal? = null
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
     var itemIdentity: ModelItemIdentityDiagnostic? = null
@@ -98,6 +99,7 @@ internal class ProviderRequestTrace(
         return ModelTransportDiagnostic(phase, cause, kind, elapsed(started), streamStarted?.let(::elapsed),
             frames, lastFrame?.let(::elapsed), headersSeen, completed, eofSeen = eof, partialFrame = partialFrame,
             localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure), tls = tls,
+            incompleteSignal = incompleteSignal.takeIf { reason == ModelFailure.INCOMPLETE && !eof && !completed },
             streamStage = streamStage.takeIf { reason == ModelFailure.PROTOCOL },
             streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL },
             itemIdentity = itemIdentity.takeIf { reason == ModelFailure.PROTOCOL && streamIssue == ModelStreamIssue.ITEM_IDENTITY },

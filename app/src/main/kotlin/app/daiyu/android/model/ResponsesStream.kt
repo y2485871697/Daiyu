@@ -767,6 +767,12 @@ internal object ResponsesStream {
                 }
                 "response.incomplete" -> {
                     val reason = event.optJSONObject("response")?.optJSONObject("incomplete_details")?.optString("reason")
+                    trace?.incompleteSignal = when (reason) {
+                        "max_output_tokens" -> ModelIncompleteSignal.OUTPUT_LIMIT
+                        "content_filter" -> ModelIncompleteSignal.CONTENT_FILTER
+                        null, "" -> ModelIncompleteSignal.UNSPECIFIED
+                        else -> ModelIncompleteSignal.OTHER
+                    }
                     trace?.lookupTrace?.streamExit = when (reason) {
                         "max_output_tokens" -> LookupSearchTrace.StreamExit.OUTPUT_LIMIT
                         "content_filter" -> LookupSearchTrace.StreamExit.CONTENT_FILTER

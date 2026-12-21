@@ -59,6 +59,7 @@ internal object NativeCompletionStream {
         val annotations = linkedMapOf<String, JSONObject>()
         val searchSources = NativeSearchSources()
         val serverSearchIndices = mutableSetOf<Int>()
+        val trace = (reader as? ProviderRequestTrace.Reader)?.trace
         var serverSearchSeen = false
         var rawSearchInfo: Any? = null
         val eventId = "chat-${java.util.UUID.randomUUID()}"
@@ -140,7 +141,10 @@ internal object NativeCompletionStream {
                 serverSearchSeen = true
                 return@frame true
             }
-            if (!delta.isNull("refusal") && delta.opt("refusal") != "") throw ModelRequestException(ModelFailure.INCOMPLETE)
+            if (!delta.isNull("refusal") && delta.opt("refusal") != "") {
+                trace?.incompleteSignal = ModelIncompleteSignal.REFUSAL_FIELD
+                throw ModelRequestException(ModelFailure.INCOMPLETE)
+            }
             protocol(delta.hasNoLegacyCall() && delta.isNull("audio"))
             val nativeReasoning = when {
                 !delta.isNull("reasoning_content") -> delta.string("reasoning_content")
@@ -231,9 +235,17 @@ internal object NativeCompletionStream {
             } }
             if (finish != null) {
                 reason = finish
-                if (summaryRequest && reason == "length" && calls.isEmpty() && !serverSearchSeen)
-                    throw ModelRequestException(ModelFailure.INCOMPLETE, ModelRequestDiagnostic(confirmedOutputLimit = true))
-                if (reason !in setOf("stop", "tool_calls")) throw ModelRequestException(ModelFailure.INCOMPLETE)
+                if (reason !in setOf("stop", "tool_calls")) {
+                    trace?.incompleteSignal = when (reason) {
+                        "length" -> ModelIncompleteSignal.OUTPUT_LIMIT
+                        "content_filter" -> ModelIncompleteSignal.CONTENT_FILTER
+                        else -> ModelIncompleteSignal.OTHER
+                    }
+                    // Keep the existing summary-only continuation policy separate from diagnostics.
+                    if (summaryRequest && reason == "length" && calls.isEmpty() && !serverSearchSeen)
+                        throw ModelRequestException(ModelFailure.INCOMPLETE, ModelRequestDiagnostic(confirmedOutputLimit = true))
+                    throw ModelRequestException(ModelFailure.INCOMPLETE)
+                }
                 protocol((reason == "tool_calls") == calls.isNotEmpty())
             }
             true

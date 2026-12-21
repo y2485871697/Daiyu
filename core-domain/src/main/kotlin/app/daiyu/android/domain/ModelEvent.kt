@@ -190,6 +190,9 @@ enum class ModelTransportPhase { PREPARING, SENDING, WAITING_HEADERS, READING_ST
 enum class ModelTransportCause { DNS, CONNECT, TIMEOUT, TLS, SOCKET, IO, PREMATURE_EOF,
     PARTIAL_SSE_FRAME, PROTOCOL, HTTP, PROVIDER_REJECTION, CONFIGURATION }
 enum class ModelRequestKind { POST, RESUME }
+
+/** Closed observations for incomplete streams. Not authorization to continue or retry. */
+enum class ModelIncompleteSignal { OUTPUT_LIMIT, CONTENT_FILTER, REFUSAL_FIELD, OTHER, UNSPECIFIED }
 enum class ModelSocketDetail { UNKNOWN, RESET, CLOSED, ABORTED, BROKEN_PIPE, END_OF_STREAM, NETWORK_UNREACHABLE }
 
 enum class ModelStreamStage { JSON_ENVELOPE, ERROR, MESSAGE_START, BLOCK_START, TEXT_DELTA,
@@ -254,6 +257,7 @@ data class ModelTransportDiagnostic(
     val announcedSlotMax: Int? = null,
     val tls: ModelTlsDiagnostic? = null,
     val itemIdentity: ModelItemIdentityDiagnostic? = null,
+    val incompleteSignal: ModelIncompleteSignal? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

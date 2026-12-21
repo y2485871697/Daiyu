@@ -192,10 +192,37 @@ internal class PackedSqlBytes private constructor(
             require(size in 0..raw.size)
             require(limit in PAGE..(512 * 1024))
             if (size < 4 * PAGE) return null
-            val count = (size - 1) / PAGE + 1
-            var cost = 64 + count * 16
-            val parts = ArrayList<ByteArray>(count)
-            var last: ByteArray? = null
+            val parts = ArrayList<ByteArray>((size - 1) / PAGE + 1)
+            val cost = fold(raw, size, parts, 64, limit)
+            if (cost != null) return PackedSqlBytes(size, cost, parts, null)
+            return packColdPrefix(raw, size, limit)
+        }
+
+        // Only consecutive, page-aligned, SQL-matched chunks. An unfinished
+        // column has no readable representation. A miss leaves the usual
+        // full-column read (including its deflate fallback) authoritative.
+        internal inner class MatchedColumn {
+            private var parts: ArrayList<ByteArray>? = ArrayList()
+            private var cost = 64
+            private var length = 0
+
+            fun append(raw: ByteArray, offset: Long, count: Int, last: Boolean): PackedSqlBytes? {
+                val pages = parts ?: return null
+                parts = null
+                if (offset != length.toLong() || count !in 1..raw.size || count > 4194304 - length ||
+                    (!last && count % PAGE != 0)) return null
+                cost = fold(raw, count, pages, cost, 128 * 1024) ?: return null
+                length += count
+                if (last) return if (length >= 4 * PAGE) PackedSqlBytes(length, cost, pages, null) else null
+                parts = pages
+                return null
+            }
+        }
+
+        private fun fold(raw: ByteArray, size: Int, parts: ArrayList<ByteArray>, initial: Int, limit: Int): Int? {
+            var cost = initial + ((size - 1) / PAGE + 1) * 16
+            if (cost > limit) return null
+            var last = parts.lastOrNull()
             var offset = 0
             while (offset < size) {
                 val len = minOf(PAGE, size - offset)
@@ -204,15 +231,14 @@ internal class PackedSqlBytes private constructor(
                 if (len == PAGE && previous != null && previous.contentEquals(page)) parts.add(previous)
                 else {
                     cost += len + 24
-                    if (cost > limit || (parts.size == 3 && cost >= 4 * PAGE)) break
+                    if (cost > limit || (parts.size == 3 && cost >= 4 * PAGE)) return null
                     val copy = page.copyOf(len)
                     parts.add(copy)
                     last = copy
                 }
                 offset += len
             }
-            if (offset == size) return PackedSqlBytes(size, cost, parts, null)
-            return packColdPrefix(raw, size, limit)
+            return cost
         }
     }
     private companion object { const val PAGE = 8192 }

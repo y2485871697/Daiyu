@@ -83,6 +83,10 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatRowPrefetchStrategyTest \
             --tests app.daiyu.android.storage.ChatIsolationTest \
             --tests app.daiyu.android.storage.RuntimeCheckpointReuseTest \
+            --tests app.daiyu.android.storage.MatchedReceiptColumnsTest \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.extremeReceiptCacheProvesAllColumnsAndDecodesChangedRows \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.adjacentHistoryRequiresCompleteCanonicalBytesAndIndependentValidation \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.contextChunkProofRequiresExactBytesLengthAndCancellation \
             --tests app.daiyu.android.storage.PackedReceiptSpellingTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ArchiveWindowTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryTest \
@@ -95,7 +99,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           from collections import Counter
           writers = {}
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
@@ -108,7 +112,15 @@ jobs:
                   if name in ('CheckpointJsonWriterTest', 'AndroidCheckpointJsonWriterTest'):
                       writers[name] = methods
                   if name == 'ConversationMessageDecodeReuseSQLiteTest':
-                      assert len(methods) >= 5, methods
+                      assert len(methods) >= 8, methods
+                      for method in ('extremeReceiptCacheProvesAllColumnsAndDecodesChangedRows',
+                                     'adjacentHistoryRequiresCompleteCanonicalBytesAndIndependentValidation',
+                                     'contextChunkProofRequiresExactBytesLengthAndCancellation'):
+                          assert methods[method] == 1, methods
+                  if name == 'MatchedReceiptColumnsTest':
+                      assert methods['onlyMatchedColumnsOfThisRowCanBeRestoredAfterScratchIsReused'] == 1
+                  if name == 'PackedReceiptSpellingTest':
+                      assert methods['matchedPagesRequireContinuousOffsetsExactEndsAndBoundedStorage'] == 1
                   if name == 'CheckpointAppendTest':
                       assert len(methods) >= 2, methods
                   expected.remove(name)

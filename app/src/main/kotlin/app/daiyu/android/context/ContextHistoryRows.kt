@@ -39,18 +39,19 @@ internal class ContextHistoryRows(
     private val proof = ContextMessageColumns.Proof()
 
     private fun read(key: Key, adjacent: List<MessageHistorySegment> = emptyList(),
-        receipt: ScreenHistoryReceiptReuse = ScreenHistoryReceiptReuse(maxEntries = 1)): Message {
+        receipt: ScreenHistoryReceiptReuse = ScreenHistoryReceiptReuse(maxEntries = 1),
+        capture: HistoryReceiptEvidence.Capture? = null): Message {
         signal?.throwIfCanceled()
         sendBudget?.checkSpace()
         send?.sample()
         val id = key.id.value
         val proposed = if (key.role == Message.ASSISTANT_ROLE && adjacent.size == 1)
-            ContextMessageColumns(db, id, signal, adjacent, proof).adjacentHistory(receipt) else null
+            ContextMessageColumns(db, id, signal, adjacent, proof, capture).adjacentHistory(receipt) else null
         val segments = proposed ?: requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", id,
             cancellationSignal = signal) { MessageHistoryCodec.read(it, receipt, scratch) })
         send?.sample()
         sendBudget?.checkSpace()
-        val columns = ContextMessageColumns(db, id, signal, segments, proof)
+        val columns = ContextMessageColumns(db, id, signal, segments, proof, capture)
         val protocol = columns.protocol()
         send?.sample()
         sendBudget?.checkSpace()
@@ -88,7 +89,9 @@ internal class ContextHistoryRows(
                 return@mapIndexed it
             }
             val receipt = ScreenHistoryReceiptReuse(maxEntries = 1)
-            val decoded = read(key, adjacent, receipt)
+            val capture = if (key.role == Message.ASSISTANT_ROLE && key.status == RunStatus.COMPLETED)
+                evidence?.capture(key.id) else null
+            val decoded = read(key, adjacent, receipt, capture)
             // A manual compression already owns an immutable snapshot. Never trust its id or
             // digest alone: share only after decoding and comparing every field, timestamps too.
             val message = frozen?.getOrNull(index)?.takeIf { it == decoded } ?: decoded
@@ -106,7 +109,7 @@ internal class ContextHistoryRows(
                 if (sendBudget != null) sendBudget.retain(message)
                 else {
                     val compact = SharedReceiptProtocol.compact(message)
-                    evidence?.retain(compact, receipt) ?: compact
+                    evidence?.retain(compact, receipt, capture) ?: compact
                 }
             } else message
         }.also {

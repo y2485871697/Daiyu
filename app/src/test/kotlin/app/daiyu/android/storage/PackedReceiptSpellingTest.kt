@@ -93,4 +93,41 @@ class PackedReceiptSpellingTest {
             assertFalse(repeated.sharesPackedBody(other) || repeated.sharesPackedOutput(other))
         }
     }
+
+    @Test fun matchedPagesRequireContinuousOffsetsExactEndsAndBoundedStorage() {
+        val encoder = PackedSqlBytes.Encoder()
+        val block = 1024 * 1024
+        val slab = ByteArray(block)
+        for (size in listOf(32768, block - 1, block, block + 1, 2 * block, 4 * block)) {
+            val bytes = ByteArray(size) { 36 }.apply { this[0] = 13; this[lastIndex] = 99 }
+            val stream = encoder.MatchedColumn()
+            var at = 0
+            while (at < size) {
+                val n = minOf(size - at, block)
+                bytes.copyInto(slab, 0, at, at + n)
+                val packed = stream.append(slab, at.toLong(), n, at + n == size)
+                slab.fill(17)
+                if (at + n < size) assertNull(packed) else {
+                    val raw = ByteArray(size)
+                    checkNotNull(packed).restore(raw)
+                    assertArrayEquals(bytes, raw)
+                    assertEquals(checkNotNull(encoder.pack(bytes, 128 * 1024)).charge, packed.charge)
+                    assertNull(stream.append(slab, size.toLong(), block, true))
+                }
+                at += n
+            }
+        }
+        for (bad in listOf(-1L, 0L, block.toLong() + 1)) {
+            val stream = encoder.MatchedColumn()
+            assertNull(stream.append(slab, 0, block, false))
+            assertNull(stream.append(slab, bad, block, true))
+            assertNull(stream.append(slab, block.toLong(), block, true))
+        }
+        assertNull(encoder.MatchedColumn().append(slab, 0, 32767, true))
+        val oversized = encoder.MatchedColumn()
+        repeat(4) { assertNull(oversized.append(slab, it.toLong() * block, block, false)) }
+        assertNull(oversized.append(slab, 4L * block, 1, true))
+        java.util.Random(37L).nextBytes(slab)
+        assertNull(encoder.MatchedColumn().append(slab, 0, slab.size, true))
+    }
 }

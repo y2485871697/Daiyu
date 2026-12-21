@@ -170,7 +170,22 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         return row
     }
 
-    fun retain(row: Message, proof: ScreenHistoryReceiptReuse): Message {
+    // Private to one ordered read of one row. Never publish on its own:
+    // retain still requires the decoded row, receipt and all three lengths.
+    internal inner class Capture(private val id: MessageId) {
+        private val matched = arrayOfNulls<PackedSqlBytes>(3)
+        fun begin() = codec.MatchedColumn()
+        fun completed(column: String, bytes: PackedSqlBytes) {
+            matched[names.indexOf(column)] = bytes
+        }
+        fun get(key: MessageId, index: Int, length: Int): PackedSqlBytes? =
+            if (key == id) matched[index]?.takeIf { it.size == length } else null
+    }
+
+    fun capture(id: MessageId): Capture? = if (android.os.Build.VERSION.SDK_INT < 35 && signal == null &&
+        pendingCost < 4 * 1024 * 1024 && pending.size < 48) Capture(id) else null
+
+    fun retain(row: Message, proof: ScreenHistoryReceiptReuse, capture: Capture? = null): Message {
         RuntimeDiagnostics.checkpointPressure?.historyWindow?.cold?.incrementAndGet()
         if (row.status != RunStatus.COMPLETED || row.error != null || !db.inTransaction()) return row
         if (pendingCost >= 4 * 1024 * 1024 || pending.size >= 48) return row
@@ -209,6 +224,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         } else names.mapIndexed { i, name ->
             cancelled()
             val size = lengths[i].toInt()
+            capture?.get(row.id, i, size)?.let { return@mapIndexed it }
             buffer(size, allowLarger = true) { raw ->
                 SQLiteText.withUtf8Bytes(db, "messages", name, "id", id, ::cancelled, signal) { source ->
                     var off = 0

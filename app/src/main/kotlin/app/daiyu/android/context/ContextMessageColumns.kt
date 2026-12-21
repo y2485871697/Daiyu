@@ -19,6 +19,7 @@ internal class ContextMessageColumns(
     private val signal: CancellationSignal?,
     private val segments: List<MessageHistorySegment>,
     private val proof: Proof? = null,
+    private val capture: HistoryReceiptEvidence.Capture? = null,
 ) {
     private fun cancelled() {
         signal?.throwIfCanceled()
@@ -108,6 +109,10 @@ internal class ContextMessageColumns(
                     direct(column, array, local)?.let { return@measure it }
                 }
                 val slab = local.slab
+                val folding = capture?.let {
+                    val tool = segments.singleOrNull()?.blocks?.singleOrNull() as? MessageBlock.Tool
+                    if ((tool?.result?.length ?: 0) in 524288..2097152) it.begin() else null
+                }
                 local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
                     cancelled()
                     // No text collation, conversion to a C string, or hash. The
@@ -126,6 +131,9 @@ internal class ContextMessageColumns(
                         android.database.sqlite.SQLiteCursor(driver, table, query)
                     }, sql, null, "messages", signal).use { it.moveToFirst() && it.getInt(0) == 1 }
                     cancelled()
+                    if (equal && folding != null) {
+                        folding.append(slab, offset, count, last)?.let { checkNotNull(capture).completed(column, it) }
+                    }
                     equal
                 }
             }

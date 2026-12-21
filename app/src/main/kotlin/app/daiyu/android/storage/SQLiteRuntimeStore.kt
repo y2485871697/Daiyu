@@ -280,6 +280,7 @@ internal class SQLiteRuntimeStore private constructor(
                 }
             }
             val copied = checkpointJsonWriter.copiedSpan()
+            val columnPrefix = checkpointJsonWriter.columnPrefix()
             pressure?.replayEvent?.get()?.ticket?.checkpointPrefixBytes = copied?.bytes ?: 0
             checkpointJsonWriter.endAppend()
             messageDecodeReuse.historyReceipts.forgetPrefix()
@@ -357,7 +358,9 @@ internal class SQLiteRuntimeStore private constructor(
                 // Initial admission, supplemental admission and terminal writes retain their
                 // full message UPDATE and trigger semantics. A revision is always committed.
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
-                    database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
+                    checkpointJsonWriter.withColumnPrefix(columnPrefix, encoded) {
+                        database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
+                    }
                 } else {
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
                 }

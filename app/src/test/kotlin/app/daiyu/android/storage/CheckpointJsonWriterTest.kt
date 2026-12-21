@@ -61,6 +61,48 @@ open class CheckpointJsonWriterTest {
         assertEquals(0L, paused.optionalTextBytes)
     }
 
+    @Test fun runningColumnsBorrowOnlyTheFinishedPayloadAndRecheckAllBytes() {
+        val limit = 2 * 1024 * 1024
+        val old = "x".repeat(530_017) + "中\n🙂<"
+        val next = old + "/\u0000新🙂\""
+        val writer = CheckpointJsonWriter(maxEntries = 0)
+        val row = JSONArray().put(old)
+        val oldBytes = writer.writeRunningColumnUtf8(row, limit)
+        var previous: CheckpointJsonWriter.Spelling? = null
+        assertTrue(writer.matchesColumn(row, oldBytes, old) { previous = it })
+        val span = checkNotNull(previous)
+        writer.beginAppend(next, span, oldBytes)
+        val output = writer.writeRunningUtf8(JSONObject().put("message", next), limit)
+        val loan = checkNotNull(writer.columnPrefix())
+        writer.endAppend()
+        assertNull(writer.columnPrefix())
+        oldBytes.fill(0)
+        val body = JSONArray().put(next)
+        val history = JSONArray().put(JSONObject().put("text", next))
+        val before = writer.appendedPrefixBytes
+        writer.withColumnPrefix(loan, output.copyOf()) { writer.writeRunningColumnUtf8(body, limit) }
+        assertEquals(before, writer.appendedPrefixBytes)
+        writer.withColumnPrefix(loan, output) {
+            for (tree in listOf(body, history)) {
+                val raw = writer.writeRunningColumnUtf8(tree, limit)
+                assertArrayEquals(CheckpointJsonWriter().writeRunningColumnUtf8(tree, limit), raw)
+                assertTrue(writer.matchesColumn(tree, raw))
+                raw[raw.size / 2] = 0
+                assertFalse(writer.matchesColumn(tree, raw))
+            }
+            writer.writeRunningColumnUtf8(JSONArray().put(fresh(next)), limit)
+            assertEquals(before + span.bytes * 2L, writer.appendedPrefixBytes)
+            output[loan.old.start + 32768] = 0
+            val damaged = writer.writeRunningColumnUtf8(body, limit)
+            assertFalse(writer.matchesColumn(body, damaged))
+        }
+        assertTrue(runCatching { writer.withColumnPrefix(loan, output) {
+            writer.writeRunningColumnUtf8(body, 100)
+        } }.isFailure)
+        assertArrayEquals(CheckpointJsonWriter().writeRunningColumnUtf8(body, limit),
+            writer.writeRunningColumnUtf8(body, limit))
+    }
+
     @Test fun evictedSpanIsNotPublishedBeforeTheWholeColumnMatches() {
         val text = "a".repeat(65_536)
         val writer = CheckpointJsonWriter(retainUtf8Fragments = false)

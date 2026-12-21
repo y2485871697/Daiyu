@@ -71,6 +71,20 @@ internal class CheckpointJsonWriter(
     private var prefixStart = false
     private var copiedSpan: Spelling? = null
     internal fun copiedSpan(): Spelling? = copiedSpan
+    // This is the new checkpoint output, never the old SQL witness. Publish a
+    // loan only after all bytes and padding have been written successfully.
+    private var completedPrefix: ColumnPrefix? = null
+    internal class ColumnPrefix internal constructor(
+        internal val next: String, internal val old: Spelling, internal val output: ByteArray,
+    )
+    internal fun columnPrefix(): ColumnPrefix? = completedPrefix
+    private var columnPrefix: ColumnPrefix? = null
+
+    internal fun withColumnPrefix(prefix: ColumnPrefix?, encoded: ByteArray, write: () -> Unit) {
+        check(append == null && columnPrefix == null)
+        columnPrefix = prefix?.takeIf { it.output === encoded }
+        try { write() } finally { columnPrefix = null }
+    }
     internal var appendedPrefixBytes = 0L
         private set
     // Only these immutable operands can consume the result of the full scan.
@@ -99,7 +113,7 @@ internal class CheckpointJsonWriter(
             fun from(writer: CheckpointJsonWriter): Accepted? = writer.append?.let { Accepted(it.next, it.old) }
         }
     }
-    internal fun endAppend() { append = null; prefixStart = false; copiedSpan = null }
+    internal fun endAppend() { append = null; prefixStart = false; copiedSpan = null; completedPrefix = null }
 
     private var firstColumn: ByteArray? = null
     private var secondColumn: ByteArray? = null
@@ -192,8 +206,15 @@ internal class CheckpointJsonWriter(
 
     // Running assistant columns are JSON arrays, never checkpoint envelopes. Do not reorder
     // their elements or keys. Bound each column independently so later fields stay in place.
-    fun writeRunningColumnUtf8(root: JSONArray, maxBytes: Int): ByteArray =
-        encodeUtf8(root, maxBytes, running = false, runningColumn = true)
+    fun writeRunningColumnUtf8(root: JSONArray, maxBytes: Int): ByteArray {
+        val loan = columnPrefix ?: return encodeUtf8(root, maxBytes, running = false, runningColumn = true)
+        // Only this encoding call can borrow. Readback has no active append,
+        // even on the fallback path, and checks the entire canonical spelling.
+        check(append == null && loan.output !== firstColumn && loan.output !== secondColumn)
+        append = Append(loan.next, loan.old, loan.output)
+        return try { encodeUtf8(root, maxBytes, running = false, runningColumn = true) }
+        finally { endAppend() }
+    }
 
     // Own the normalized tree through both passes; never cache sizes for mutable JSON.
     private inline fun <T> measuredCheckpoint(root: JSONObject, maxBytes: Int, encode: (JSONObject, Int) -> T): T {
@@ -251,7 +272,7 @@ internal class CheckpointJsonWriter(
 
     private fun resetOutput() {
         trimBeforeCheckpoint()
-        copiedSpan = null; prefixStart = false
+        copiedSpan = null; prefixStart = false; completedPrefix = null
         reusedPayload = false
         paddingBytes = 0
         utf8FragmentBytes = 0
@@ -317,6 +338,12 @@ internal class CheckpointJsonWriter(
         if (padding != 0) result.fill(0x20.toByte(), size)
         paddingBytes = padding
         utf8PayloadBytes = result.size
+        copiedSpan?.let { span ->
+            val active = checkNotNull(append)
+            // span.source is the NEW string but span.bytes covers the OLD
+            // spelling only. Start the suffix at the old UTF-16 boundary.
+            completedPrefix = ColumnPrefix(active.next, Spelling(active.old.source, span.start, span.bytes), result)
+        }
         return result
     }
 
@@ -502,7 +529,8 @@ internal class CheckpointJsonWriter(
                 token("\"")
                 return
             }
-            val cacheBytes = if (!exact && retainUtf8Fragments && key != null && maxEntries > 0 &&
+            // Don't turn a column loan into its own readback evidence.
+            val cacheBytes = if (!exact && columnPrefix == null && retainUtf8Fragments && key != null && maxEntries > 0 &&
                 source.length <= maxRetainedChars) stringByteCount(source) - 2 else -1
             // Only borrow full slabs released by this insertion. Never keep a free list
             // across strings, or expose cached bytes as a payload or a SQL witness.

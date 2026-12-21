@@ -20,7 +20,8 @@ class MediaResearchLedgerTest {
     private fun select(name: String, id: Int) = JSONObject().put("action",name).put("id",id)
     private fun search(focus: String) = JSONObject().put("action","search_web").put("focus",focus)
 
-    private class Index(val batches: List<List<Candidate>>,val menus: Map<HttpUrl,List<Candidate>>) : MediaResearchWeb {
+    private class Index(val batches: List<List<Candidate>>,val menus: Map<HttpUrl,List<Candidate>>,
+        val contents: Map<HttpUrl,String> = emptyMap()) : MediaResearchWeb {
         val queries = linkedSetOf<String>()
         val reads = mutableListOf<HttpUrl>()
         override suspend fun search(t: MediaTarget, query: String, progress: () -> Unit): List<Candidate> {
@@ -30,7 +31,7 @@ class MediaResearchLedgerTest {
         override suspend fun read(t: MediaTarget, url: HttpUrl, visit: (HttpUrl) -> Boolean, progress: () -> Unit): MediaReading {
             check(visit(url) && url !in reads)
             reads.add(url)
-            return MediaReading(url,"This is a directory. No specification here.",menus.getValue(url))
+            return MediaReading(url,contents[url] ?: "This is a directory. No specification here.",menus.getValue(url))
         }
     }
 
@@ -52,6 +53,65 @@ class MediaResearchLedgerTest {
             assertEquals(Code.LOOKUP_DOCUMENT,failure.code)
         }
         return turns
+    }
+
+    @Test fun largeMenusRankTheWholeBoundedScanBeforeCuttingAtSixtyFour() {
+        val root = lead("guide").url
+        val detail = lead("reference").url
+        val rows = (1..255).map { "section/$it" to "Section $it" } +
+            listOf("reference" to strong,"too-late" to strong)
+        for (html in listOf(false,true)) {
+            val refs = MediaReferences(t)
+            if (html) refs.html(root,org.jsoup.Jsoup.parse(rows.joinToString("\n") { (path,text) ->
+                """<a href="/$path">$text</a>"""
+            })) else refs.markdown(root,rows.joinToString("\n") { (path,text) -> "[$text](/$path)" }.toByteArray())
+            val chosen = refs.results().map { it.url }
+            assertEquals(64,chosen.distinct().size)
+            assertEquals(detail,chosen.first())
+            assertFalse(lead("too-late").url in chosen)
+        }
+    }
+
+    @Test fun qualifiedOverviewStillPointsToExistingAndNewReferencesButNeverReadsThem() = runBlocking {
+        val root = lead("guide")
+        val existing = lead("api",strong)
+        val extra = lead("more","Request parameters")
+        val unlinked = lead("other",strong)
+        val hidden = lead("omit")
+        val outside = Candidate("https://outside.example.org/api".toHttpUrl(),strong)
+        val entries = listOf(root,existing,unlinked,hidden,outside)
+        val links = listOf(existing,extra,root,hidden.copy(description="private-marker"),outside)
+        val body = "$strong. Overview of this operation. Consult the request documentation for the allowed options."
+        for (native in listOf(false,true)) {
+            val web = Index(listOf(entries),mapOf(root.url to links,existing.url to emptyList()),mapOf(root.url to body))
+            var turns = 0
+            val failure = runCatching {
+                MediaResearchAgent(t,web,{},{"private-marker" in it},{}).run(if (native) entries else emptyList(),native) { prompt,payload,_ ->
+                    val data = JSONObject(payload)
+                    assertFalse("private-marker" in payload)
+                    if (++turns == 1) {
+                        assertFalse(data.has("linkedUnread"))
+                        select("read_page",0)
+                    } else {
+                        assertTrue("linkedUnread" in prompt)
+                        assertEquals("[0]",data.getJSONArray("evidenceIds").toString())
+                        assertEquals(1,data.getJSONArray("documents").length())
+                        assertEquals(if (turns < 4) "[1,2,4]" else "[2,4]",data.getJSONArray("matchedUnread").toString())
+                        assertEquals(when(turns) { 2 -> "[1]"; 3 -> "[1,5]"; else -> "[5]" },
+                            data.getJSONArray("linkedUnread").toString())
+                        when (turns) {
+                            2 -> select("list_links",0)
+                            3 -> select("read_page",1)
+                            else -> JSONObject()
+                        }
+                    }
+                }
+            }.exceptionOrNull()
+            assertEquals(Code.LOOKUP_DOCUMENT,(failure as MediaLookupFailure).code)
+            assertEquals(4,turns)
+            assertEquals(if (native) 0 else 1,web.queries.size)
+            assertEquals(listOf(root.url,existing.url),web.reads)
+        }
     }
 
     @Test fun lastUsefulReadCannotBeReplacedByAnotherSearch() = runBlocking {

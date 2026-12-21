@@ -135,7 +135,7 @@ internal class MediaResearchAgent(
         }
         // Only point to labels actually shown to the reader, not the hidden part of a
         // clipped lead. This is navigation, not a new action or a source of evidence.
-        if (qualified.isEmpty() && readAttempts < 8 && round < 15) {
+        if (readAttempts < 8 && round < 15) {
             val ids = matches.asSequence().filter { id ->
                 val shown = navigation.getJSONObject(id).opt("candidate") as? String ?: return@filter false
                 id !in clippedLeads || clippedLeads[id] == shown
@@ -148,9 +148,24 @@ internal class MediaResearchAgent(
                     room -= delta
                 }
             }
-            // Each turn is stateless. Separate still-readable IDs from menus after a dead end.
-            // Only project visible rows; no automatic read, rerank or new authority.
-            if (readAttempts > 0) {
+            // A readable overview need not contain a single field. Keep visible
+            // matches and point to direct references even when the destination was
+            // already discovered (and thus won't be added again by list_links).
+            if (qualified.isNotEmpty()) {
+                val linked = qualified.flatMap { pages.getValue(it).links }
+                    .filter { safe(it.description) }.mapTo(hashSetOf()) { it.url }
+                val unread = candidates.indices.filter { id ->
+                    navigation.getJSONObject(id).has("candidate") && candidates[id].url in linked
+                }
+                if (unread.isNotEmpty()) {
+                    val hint = JSONArray(unread)
+                    val delta = JSONObject().put("linkedUnread",hint).toString().length
+                    if (delta <= room) {
+                        data.put("linkedUnread",hint)
+                        room -= delta
+                    }
+                }
+            } else if (readAttempts > 0) {
                 val read = JSONArray()
                 val menus = JSONArray()
                 for (id in 0 until navigation.length()) {
@@ -386,6 +401,7 @@ internal class MediaResearchAgent(
         有 nextIds 时，read_page 和 list_links 只能分别选其同名数组中的编号，空数组表示该动作不可用。编号不是证据，不代表已确认原厂；先核对候选归属。
         候选标题、摘要可能截断，不要求同时列出型号和操作。能确认原厂归属时，优先读对应操作的请求定义或同站型号页，仍须用正文核对两者。
         matchedUnread 若有，仅提示可见标签同时匹配型号、操作和文档的未读编号，绝非原厂认证或证据。缺合格正文时先辨明归属，优先 read_page 查可核实的原厂候选，避免只翻目录。保留一轮提交，无法核实仍返回 {}。
+        eligible=true 只表示正文通过初筛，概览页不等于请求定义。linkedUnread 是这些页直接链接、已在候选中的同站未读编号，不是证据。缺字段或组合时，先核对其中的请求定义、示例及 matchedUnread，不要只列目录。
         已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不列链接；有 moreText 仍可本地翻页。
         {"action":"list_links","id":0} links 只计当前可加入的新候选，限 links>0 且 listed=false 时列一次同站链接。候选达 $MAX_CANDIDATES 个不再补搜。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
         {"action":"find_in_page","id":0,"text":"请求正文关键词"} 在合格页 completeText=false 时定位未展示的命中，也可调回已离开当前窗口的段落。offset 为原页位置，不能拼接不连续片段。

@@ -63,13 +63,35 @@ jobs:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: 无密钥编译一次性 Android 查参测试
+        shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
           cp scripts/media-research/CloudResearch.kt app/src/androidTest/kotlin/
           ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          # Only the credential-free build can switch mirrors, never instrumentation or a live case.
+          assemble_probe() {
+            ./gradlew --no-daemon --console=plain "$@" :app:assembleDebug :app:assembleDebugAndroidTest
+          }
+          log="$RUNNER_TEMP/research-build.log"
+          trap 'rm -f "$log"' EXIT
+          if ! assemble_probe 2>&1 | tee "$log"; then
+            grep -Fq 'https://repo.maven.apache.org/maven2/' "$log" || exit 1
+            grep -Fq 'Received status code 429' "$log" || exit 1
+            cat > "$RUNNER_TEMP/central.init.gradle" <<'MIRROR'
+          gradle.settingsEvaluated { settings ->
+              settings.dependencyResolutionManagement.repositories.withType(
+                  org.gradle.api.artifacts.repositories.MavenArtifactRepository
+              ).configureEach { repo ->
+                  if (repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2')
+                  }
+              }
+          }
+          MIRROR
+            assemble_probe -I "$RUNNER_TEMP/central.init.gradle"
+          fi
       - name: 启动一次性云端 Android 模拟器
         run: |
           set -euo pipefail

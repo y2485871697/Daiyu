@@ -35,10 +35,17 @@ internal data class MediaReading(val url: HttpUrl, val text: String, val links: 
  * Never resolve against <base>, never expand user or model input and never follow automatically. */
 internal class MediaReferences(private val target: MediaTarget) {
     private val links = linkedMapOf<HttpUrl, String>()
-    fun results() = links.map { MediaSearchResults.Candidate(it.key, it.value) }
+
+    fun results(): List<MediaSearchResults.Candidate> {
+        val checked = links.map { MediaSearchResults.Candidate(it.key, it.value) }
+        if (checked.size <= 64) return checked
+        // A global menu may precede the actual reference. Rank inside the existing
+        // bounded scan, not just its first 64 links. Keep the same outbound cap.
+        return MediaPageChoice.order(target,checked,links=true).take(64)
+    }
 
     private fun add(base: HttpUrl, ref: String, title: String) {
-        if (links.size >= 64 || ref.length !in 1..1024 || ref.startsWith("//") || ref.startsWith('#') ||
+        if (links.size >= 256 || ref.length !in 1..1024 || ref.startsWith("//") || ref.startsWith('#') ||
             ref.any { it.isWhitespace() || it.isISOControl() || it in "?@%\\" } ||
             ref.split('/').any { it == ".." || it == "." }) return
         val url = base.resolve(ref.substringBefore('#')) ?: return

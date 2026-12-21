@@ -1,6 +1,8 @@
 package app.daiyu.android
 
 import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
@@ -10,6 +12,8 @@ import java.io.File
 /** Synthetic replay only. A large multi-tool reply, a later physical supplement
  * embedded in its history, and an older turn that must remain reachable. */
 class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw = true
+
     private fun state() = (MainActivity::class.java.getDeclaredField("chatState\$delegate")
         .apply { isAccessible = true }.get(activity) as State<*>).value as ChatScreenState
 
@@ -20,17 +24,40 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
             listOf(MessageBlock.Text("u", "整理这次的检查结果")), RunStatus.COMPLETED)
         val assistant = user.copy(id = MessageId("reply"), role = Message.ASSISTANT_ROLE,
             blocks = emptyList(), status = RunStatus.RUNNING)
-        val old = assistant.copy(id = MessageId("old-answer"), runId = RunId("old"))
-        db.send(user.copy(id = MessageId("old-question"), runId = old.runId,
-            blocks = listOf(MessageBlock.Text("old-u", "先保留上一轮记录"))), old)
-        db.save(old.copy(blocks = listOf(MessageBlock.Text("old-a", "上一轮记录已保留。")), status = RunStatus.COMPLETED))
+        // 24 question/answer pairs and 13 physical supplements. Each supplement
+        // also occurs in its owner's history, but must appear only once on screen.
+        for (n in 0 until 23) {
+            val run = RunId("prior-$n")
+            val question = user.copy(id = MessageId("q-$n"), runId = run,
+                blocks = listOf(MessageBlock.Text("u-$n", if (n == 0) "先保留第一轮记录" else "核对第${n + 1}轮记录")))
+            val answer = assistant.copy(id = MessageId("r-$n"), runId = run)
+            db.send(question, answer)
+            val text = MessageBlock.Text("a-$n", if (n == 0) "第一轮记录已保留。" else "第${n + 1}轮记录已核对。")
+            if (n < 11) {
+                db.save(answer.copy(blocks = listOf(text), status = RunStatus.COMPLETED))
+            } else {
+                val more = question.copy(id = MessageId("s-$n"), blocks = listOf(MessageBlock.Text("s-$n", "追加第${n + 1}轮检查")))
+                val blocks = if (n == 22) tools("prior", 650_000) + text else listOf(text)
+                stopWithSupplement(answer, more, blocks, if (n == 22) 650_000 else 0)
+            }
+        }
         db.send(user, assistant)
         val more = user.copy(id = MessageId("supplement"), blocks = listOf(MessageBlock.Text("s", "继续检查剩下的项目")))
-        val result = "a".repeat(920_000)
-        val protocolItem = "p".repeat(960_000)
-        val blocks = List<MessageBlock>(8) { MessageBlock.Tool(ToolInvocation(ToolCallId("task-$it"), "inspect", "{}"), result) } +
-            MessageBlock.Text("answer", "这一轮检查结果已整理。")
-        val segments = listOf(MessageHistorySegment(assistant.id, assistant.role, blocks, List(10) { protocolItem }),
+        stopWithSupplement(assistant, more, tools("task", 920_000) +
+            MessageBlock.Text("answer", "这一轮检查结果已整理。"), 960_000)
+        return id
+    }
+
+    private fun tools(prefix: String, size: Int): List<MessageBlock> {
+        val result = "a".repeat(size)
+        return List(8) { MessageBlock.Tool(ToolInvocation(ToolCallId("$prefix-$it"), "inspect", "{}"), result) }
+    }
+
+    private fun stopWithSupplement(assistant: Message, more: Message, blocks: List<MessageBlock>, itemSize: Int) {
+        val db = fixture.database
+        val item = "p".repeat(itemSize)
+        val protocol = if (itemSize == 0) emptyList() else List(10) { item }
+        val segments = listOf(MessageHistorySegment(assistant.id, assistant.role, blocks, protocol),
             MessageHistorySegment(more.id, more.role, more.blocks))
         val sql = db.writableDatabase
         sql.beginTransaction()
@@ -40,45 +67,85 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
                 arrayOf(db.encodeStoredBlocks(blocks).toString(), MessageHistoryCodec.encode(segments).toString(), assistant.id.value))
             sql.setTransactionSuccessful()
         } finally { sql.endTransaction() }
-        return id
+    }
+
+    private fun captureList(label: String, expectedId: String) {
+        val tag = "chat-turn:$expectedId"
+        ui.waitUntil(15_000) { ui.onNodeWithTag(tag).isDisplayed() }
+        node("first-guide").assertDoesNotExist()
+        val screen = captureScreenNode(node("chat-messages")).asAndroidBitmap()
+        try {
+            node(tag).assertIsDisplayed()
+            val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/segmented-history")
+            check(dir.isDirectory || dir.mkdirs())
+            File(dir, "$label.png").outputStream().use { check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { screen.recycle() }
     }
 
     fun testLargeStoppedReplyDoesNotStrandIndexOrDuplicateTrailingSupplement() {
+        // This fixture has its own onboarding preferences. A chat state behind
+        // the guide is not proof that the user can see or scroll that chat.
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
         val id = seed()
         val db = fixture.database
         val expected = listOf("question", "reply", "supplement")
         val bytes = db.readableDatabase.rawQuery("SELECT length(CAST(blocks AS BLOB))+length(CAST(history_segments AS BLOB)) FROM messages WHERE id='reply'", null)
             .use { check(it.moveToFirst()); it.getLong(0) }
         assertTrue("synthetic wire bytes=$bytes", bytes > 23L * 1024 * 1024)
-        val display = db.displayMessages(id)
+        val display = db.displayMessages(id, limit = 200)
         assertEquals(expected, display.rows.map { it.second.id.value })
-        assertEquals(2, display.deferredRows)
+        assertEquals(58, display.deferredRows)
         val first = display.rows.first().first
         val earlier = db.chatMessages(id, before = first)
-        assertEquals(listOf("old-question", "old-answer"), earlier.map { it.second.id.value })
+        assertEquals(listOf("q-22", "r-22", "s-22"), earlier.map { it.second.id.value })
+        val oldest = db.chatMessages(id, before = earlier.first().first, limit = 200)
+        assertEquals(55, oldest.size)
+        assertEquals(listOf("q-0", "r-0"), oldest.take(2).map { it.second.id.value })
+        assertEquals(earlier.map { it.first }, db.chatMessagesAfter(id, oldest.last().first, 50).map { it.first })
         assertEquals(expected, db.chatMessagesAfter(id, earlier.last().first, 50).map { it.second.id.value })
         val latest = db.chatMessages(id)
         assertEquals(expected, latest.map { it.second.id.value })
         assertEquals(9_600_000, latest[1].second.historySegments.first().protocolItems.sumOf { it.length })
         assertEquals(920_000, (latest[1].second.blocks.first() as MessageBlock.Tool).result?.length)
         val index = db.chatHistoryIndex(id)
-        assertEquals(2, index.prefixSize(first))
+        assertEquals(48, index.rows.size)
+        assertEquals(46, index.prefixSize(first))
         assertEquals("reply", db.indexedHistoryDisplay(index, index.rows.single { it.id == "reply" })?.rows?.single()?.second?.id?.value)
         db.trimChatCaches()
         check(fixture.controller.preferences.edit().putString("selected", id.value).commit())
         activity = recreateActivity(activity)
         awaitControl("restored same owner with history before the large segmented reply") {
             val screen = state()
-            screen.conversationKey == id.value && screen.historyReady && screen.indexedPrefixSize == 2 &&
+            screen.conversationKey == id.value && screen.historyReady && screen.indexedPrefixSize == 46 &&
                 screen.turns.filterIsInstance<ChatTurnUi.User>().map { it.text } == listOf("整理这次的检查结果", "继续检查剩下的项目") &&
                 screen.turns.filterIsInstance<ChatTurnUi.Assistant>().any { it.finalText.contains("这一轮检查结果已整理") }
         }
         awaitVisualIdle()
-        val directory = File(activity.getExternalFilesDir(null), "visual-diagnostics/segmented-history").apply { mkdirs() }
-        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-        try {
-            File(directory, "restored.png").outputStream().use { check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
-        } finally { screen.recycle() }
+        val list = node("chat-messages").assertIsDisplayed()
+        awaitNodeWindowFocus(list)
+        captureList("restored", "supplement")
+        // A real drag releases the initial bottom-follow intent before jumps.
+        list.performTouchInput { swipeDown() }
+        awaitVisualIdle()
+        list.performScrollToIndex(0)
+        captureList("oldest", "q-0")
+        node("chat-turn:r-0").assertIsDisplayed()
+        list.performScrollToIndex(45)
+        captureList("prior", "r-22")
+        list.performScrollToIndex(46)
+        captureList("reply", "reply")
+        list.performScrollToIndex(48)
+        captureList("returned", "supplement")
+        mainThread {
+            assertEquals(id.value, state().conversationKey)
+            assertEquals(listOf("question", "reply", "supplement"), state().turns.map { it.id })
+        }
         assertEquals(0, fixture.opens.get())
     }
 }

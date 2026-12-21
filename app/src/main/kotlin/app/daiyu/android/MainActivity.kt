@@ -8032,6 +8032,20 @@ class MainActivity : ComponentActivity() {
         else selectPaneConversation(next.id, next.target, page)
     }
 
+    // Main.immediate can run through finally before launch returns (even a dispatched
+    // read can finish before its caller suspends). Publish first, never after cleanup.
+    internal fun launchPaneSelection(block: suspend CoroutineScope.() -> Unit) {
+        val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            try { block() }
+            finally {
+                // A cancelled read can finish after a new selection has taken the slot.
+                if (paneSelectionJob === coroutineContext[Job]) paneSelectionJob = null
+            }
+        }
+        paneSelectionJob = task
+        task.start()
+    }
+
     private fun cancelPaneConversationSelection() {
         sidebarSwitchTrace?.finish("cancelled")
         sidebarSwitchTrace = null
@@ -8089,7 +8103,7 @@ class MainActivity : ComponentActivity() {
         paneSelectionRequest = request
         pendingPaneConversationId = id
         paneState = paneState.copy(selectedConversationId = id)
-        paneSelectionJob = lifecycleScope.launch {
+        launchPaneSelection {
             val started = android.os.SystemClock.elapsedRealtime()
             var published = false
             var revisionRetries = 0
@@ -8168,7 +8182,7 @@ class MainActivity : ComponentActivity() {
                         (!initial && (pendingTextSend != null || controller.textSendState() != null)) ||
                         !controller.ready || controller.dataBusy || controller.problem?.startsWith("会话恢复失败") == true) {
                         trace(HC.HISTORY_HIT_OWNER_LOST)
-                        return@launch
+                        return@launchPaneSelection
                     }
                     if (revision != currentPaneRevision()) {
                         switchTrace?.stage("revision_retry", attempt, "reason=pane")
@@ -8341,7 +8355,6 @@ class MainActivity : ComponentActivity() {
                 if (paneSelectionRequest === request) {
                     paneSelectionRequest = null
                     pendingPaneConversationId = null
-                    paneSelectionJob = null
                     if (activityUsable()) {
                         paneState = paneState.copy(selectedConversationId = selected?.id?.value)
                         if (published) refresh()
@@ -8751,7 +8764,7 @@ class MainActivity : ComponentActivity() {
         val request = NewConversationRequest(source, editorGeneration, draftRevision, controller.dataRevision,
             selectionReady && !imageHost.sending && shizukuEditor == null && !shizukuWritesBlocked && !videoSending)
         paneSelectionRequest = request
-        paneSelectionJob = lifecycleScope.launch {
+        launchPaneSelection {
             try {
                 val created = withContext(Dispatchers.IO) {
                     val context = coroutineContext
@@ -8777,7 +8790,7 @@ class MainActivity : ComponentActivity() {
                         }
                         NewConversationReceipt(request, conversation)
                     }
-                } ?: return@launch
+                } ?: return@launchPaneSelection
                 if (paneSelectionRequest === request && activityUsable()) {
                     guard { select(created) }
                     updatePane()
@@ -8791,7 +8804,6 @@ class MainActivity : ComponentActivity() {
             } finally {
                 if (paneSelectionRequest === request) {
                     paneSelectionRequest = null
-                    paneSelectionJob = null
                 }
             }
         }

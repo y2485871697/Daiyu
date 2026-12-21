@@ -8,6 +8,7 @@ import app.daiyu.android.ui.model.ConversationReasoningPreference
 import app.daiyu.android.workspace.ConversationWorkspaceBinding
 import app.daiyu.android.workspace.ConversationWorkspaceCodec
 import app.daiyu.android.workspace.ConversationWorkspaces
+import kotlinx.coroutines.Job
 
 /** Explicit New chat persists an empty owner without opening a model session. */
 class ImmediateConversationActivityTest : WiredActivityTestCase() {
@@ -17,8 +18,10 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
     private fun hostDraft() = MainActivity::class.java.getDeclaredMethod("getDraft")
         .apply { isAccessible = true }.invoke(activity) as String
 
-    private fun creating() = MainActivity::class.java.getDeclaredField("paneSelectionJob")
-        .apply { isAccessible = true }.get(activity) != null
+    private fun selectionJob() = MainActivity::class.java.getDeclaredField("paneSelectionJob")
+        .apply { isAccessible = true }.get(activity) as Job?
+
+    private fun creating() = selectionJob() != null
 
     private fun assertEmptySelected(): Conversation {
         awaitControl("new owner committed and selected") { !creating() && selectedConversation() != null }
@@ -120,6 +123,23 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
         assertEquals(created.id, assertEmptySelected().id)
     }
 
+    fun testInlinePaneCompletionCannotRepublishFinishedJob() {
+        mainThread {
+            var running: Job? = null
+            var registered: Job? = null
+            // No suspension: force completion within the same main-thread call instead
+            // of relying on the emulator to win a race between IO and Main.
+            activity.launchPaneSelection {
+                running = coroutineContext[Job]
+                registered = selectionJob()
+            }
+            assertNotNull(running)
+            assertSame(running, registered)
+            assertTrue(checkNotNull(running).isCompleted)
+            assertNull(selectionJob())
+        }
+    }
+
     fun testIgnoredCreateDoesNotPublishOwnerOrLoseOriginalDraft() {
         lateinit var source: Conversation
         mainThread {
@@ -141,6 +161,14 @@ class ImmediateConversationActivityTest : WiredActivityTestCase() {
         }
         assertEquals(source.id, fixture.database.conversations().single().id)
         assertEquals(0, fixture.opens.get())
+
+        // After the rejection the very next explicit tap must work with that draft.
+        mainThread { activity.createNewConversation() }
+        val retry = assertEmptySelected()
+        assertTrue(retry.id != source.id)
+        val saved = fixture.database.conversations()
+        assertEquals(2, saved.size)
+        assertEquals("保存的草稿", saved.single { it.id == source.id }.draft)
     }
 
     fun testNewChatReturnsToMainWhileWriterHeldAndCoalescesRepeatTap() {

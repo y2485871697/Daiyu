@@ -3033,7 +3033,7 @@ class MainActivity : ComponentActivity() {
                                                 else chatState.composer.supplementAvailable))
                             val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
                                 automaticCompression, automaticCompressionPending)
-                            val mediaParameters = rememberMediaParameters(controller, confirmedGptSpeed,
+                            val mediaParameters = rememberMediaParameters(confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty(),
                                 active = routeActive && selectionReady && pageState.conversationKey == chatState.conversationKey)
                             val actionWork = work?.begin(NavigationStage.ACTIONS)

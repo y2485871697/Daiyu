@@ -2,13 +2,6 @@ package app.daiyu.android.model.generation
 
 import java.net.URI
 
-internal fun mediaInputMode(video: Boolean, hasImage: Boolean) = when {
-    video && hasImage -> "图生视频"
-    video -> "文生视频"
-    hasImage -> "图生图"
-    else -> "文生图"
-}
-
 /** The URL came from a completed search or direct document read. That fact alone does not identify the publisher.
  * Keep rows private until the exact result is accepted. No domain-wide approval or model-supplied flag. */
 internal class MediaLookupEvidence(

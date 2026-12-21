@@ -25,11 +25,16 @@ class MediaBarContract(unittest.TestCase):
         self.assertNotIn('onSend', panel)
         self.assertNotIn('来源', panel)
         self.assertIn('if (busy) s.cancel() else s.lookup()', panel)
-        self.assertIn('s.picker::openThinking', panel)
+        self.assertNotIn('s.picker', panel)
+        self.assertIn('同步生成参数', panel)
+        self.assertIn('media-target-name', panel)
 
     def test_requery_does_not_destroy_selection_before_validation(self):
         state = (CHAT / 'MediaParameterFloat.kt').read_text()
-        lookup = state.split('fun lookup()', 1)[1].split('private fun acceptDocument', 1)[0]
+        lookup = state.split('fun lookup()', 1)[1].split('private fun unavailable', 1)[0]
+        self.assertIn('MediaRegistryStore.load(app, force = true)', lookup)
+        self.assertNotIn('MediaCapabilityLookup', state)
+        self.assertNotIn('readSavedChildProviderModel', state)
         for assignment in ('confirmed =', 'caps =', 'expanded =', 'clear()'):
             self.assertNotIn(assignment, lookup)
         self.assertIn('!checking && !querying && confirmed?.wire != null', state)

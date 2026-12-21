@@ -5801,6 +5801,7 @@ class ChatController internal constructor(private val application:Application,
             if (reuseStoredUser) emptyList() else videoPrepared?.inputs ?: revisionVideos)
         synchronized(this) { gui?.accepted = true }
         generation?.session?.recordPersistence(generation.identity, GenerationPersistenceReceipt.Accepted(saved))
+        mediaOutput?.let { MediaResultRegistry.chat.accepted(assistant, it) }
         mainSessionContext.videoChatTrace?.run(VideoStep.ACCEPTED)
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,

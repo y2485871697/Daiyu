@@ -15,9 +15,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.dp
-import app.daiyu.android.ui.components.subagent.SubAgentModelPickerDialog
-import app.daiyu.android.ui.components.subagent.SubAgentThinkingEffortPickerDialog
-import app.daiyu.android.delegation.ReasoningEffort
 import kotlin.math.roundToInt
 
 internal enum class MediaPanelPhase { ENTER, REST, FOLD, DROP, SHRINK }
@@ -148,14 +145,6 @@ internal fun mediaParameterLayer(owner: String?, target: MediaParameterState?, i
     val interactive = enabled && !pickerVisible && target === panel && motion.phase == MediaPanelPhase.REST &&
         app.daiyu.android.ui.navigation.LocalPageInputOwned.current &&
         !app.daiyu.android.ui.components.LocalConversationDrawerBlocksIme.current
-    if (interactive && panel.picker.showModels) panel.picker.catalog?.let { models ->
-        SubAgentModelPickerDialog(models, true, panel.picker::dismiss, panel::select, "选择查询模型")
-    }
-    if (interactive && panel.picker.thinking) panel.agent?.let { model ->
-        SubAgentThinkingEffortPickerDialog(show = true, mainChat = true, effort = panel.effort,
-            options = ReasoningEffort.textChoices(model.apiModelId), onDismiss = panel.picker::dismiss,
-            onEffortChange = { panel.changeEffort(model, it) })
-    }
     return remember(panel, interactive, motion) { MediaParameterLayer(panel, interactive, motion) }
 }
 

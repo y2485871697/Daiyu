@@ -210,7 +210,7 @@ private fun Landscape(ratio: String, active: Boolean) {
 private fun ResolutionGroup(s: MediaParameterState, caps: MediaCapabilities, enabled: Boolean) {
     val colors = usagePalette()
     val values = caps.parameters.resolutions
-    val label = if (caps.fixedSizeOnly) s.choice?.let { "图片尺寸 · ${it.ratio}" } ?: "图片尺寸" else "分辨率"
+    val label = if (caps.namedSizes) "图片尺寸" else if (caps.fixedSizeOnly) s.choice?.let { "图片尺寸 · ${it.ratio}" } ?: "图片尺寸" else "分辨率"
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val font = LocalDensity.current.fontScale
         val minCell = maxOf(56f, (values.maxOf { it.length } * 8.5f + 14f) * font)

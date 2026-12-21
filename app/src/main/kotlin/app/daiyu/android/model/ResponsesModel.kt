@@ -441,6 +441,9 @@ class ResponsesModel internal constructor(
                 ResponsesImageOutput.configure(request)
                 sessionContext?.outputImageSize?.let { size -> request.getJSONArray("tools").getJSONObject(0).put("size", size) }
                 ResponsesImageOutput(sessionContext?.publishReplyImage)
+            } else if (directImage && sessionContext?.mediaSend?.video == false) {
+                // Receive an existing terminal image only. Do not configure a hosted tool or change the wire plan.
+                sessionContext.publishReplyImage?.let { ResponsesImageOutput(hosted = false, publish = it) }
             } else null
             request.remove("daiyu_image_config")
             request.remove("daiyu_media_reasoning")

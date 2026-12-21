@@ -25,9 +25,6 @@ import app.daiyu.android.media.ImageAttachmentOwner
 import app.daiyu.android.model.generation.*
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.components.subagent.SubAgentModelGroupUi
-import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
-import app.daiyu.android.ui.components.subagent.SubAgentModelPickerUiState
 import app.daiyu.android.ui.screens.chat.attachments.*
 import app.daiyu.android.ui.screens.chat.conversation.*
 import java.io.File
@@ -64,12 +61,11 @@ class MediaParameterRenderTest {
         val out = File(checkNotNull(context.getExternalFilesDir("media-scenes")), if (motionOnly) "$run-shadows" else run)
         check(out.mkdir())
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val lookup = SubAgentModelOptionUi("reader", "local", "Northwind Reader Extended 2026 Pro", false, false)
         var previews = 0
         fun scene(video: Boolean, follow: Boolean = false): MediaParameterState {
             val model = if (video) "Vela Motion Studio" else "Vela Still Studio"
             val target = MediaTarget(model, "example.org", "responses", video, follow, "$run-$video-$follow")
-            val state = MediaParameterState(target, context.controller, scope, context,
+            val state = MediaParameterState(target, scope, context,
                 ModelSettings("https://example.org", model, "", false))
             val options = JSONArray()
             val aspects = if (follow) listOf(MediaOption.FOLLOW_IMAGE) else ratios
@@ -84,8 +80,6 @@ class MediaParameterRenderTest {
             state.seed("ratio", aspects.first())
             state.seed("resolution", "720p")
             if (video) state.seed("duration", 8)
-            val group = SubAgentModelGroupUi(lookup.providerId, "Local", listOf(lookup))
-            runBlocking { state.picker.refresh(open = false) { SubAgentModelPickerUiState(listOf(group), lookup) } }
             if (follow) {
                 val owner = ImageAttachmentOwner(run, "draft")
                 val key = ImageAttachmentItemKey(ImageAttachmentDraft(owner, 1L), run, "fixture")
@@ -172,7 +166,7 @@ class MediaParameterRenderTest {
             node(bar).performClick()
             node(panel).assertIsDisplayed()
             node("media-time-slider").assertIsDisplayed()
-            node("media-query-name").assertIsDisplayed()
+            node("media-target-name").assertIsDisplayed()
             save("02-video")
             node("media-ratios-all").performClick()
             node("media-ratio:13:8").assertIsDisplayed()

@@ -36,9 +36,12 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
 }
 
 internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null, val size: String? = null) {
-    val instruction get() = "本次生成要求：" + (if (ratio.isEmpty()) "" else "画幅 ${ratio}，") + "分辨率 ${resolution}" +
-            (duration?.let { "，时长 $it 秒" } ?: "") + (size?.takeUnless { it == resolution }?.let { "，尺寸 $it" } ?: "") + "。"
-    val summary get() = listOfNotNull(ratio.takeIf { it.isNotEmpty() }, resolution, duration?.let { "${it} 秒" }).joinToString(" · ")
+    val instruction get() = listOfNotNull(
+        ratio.takeIf { it.isNotEmpty() }?.let { "画幅 $it" },
+        resolution.takeIf { it.isNotEmpty() }?.let { if (it.endsWith('K') || it.endsWith('p')) "分辨率 $it" else "尺寸 $it" },
+        duration?.let { "时长 $it 秒" }, size?.takeUnless { it == resolution }?.let { "尺寸 $it" },
+    ).joinToString("，", prefix = "本次生成要求：", postfix = "。")
+    val summary get() = listOfNotNull(ratio.takeIf { it.isNotEmpty() }, resolution.takeIf { it.isNotEmpty() }, duration?.let { "${it} 秒" }).joinToString(" · ")
     fun encode(): JSONObject = JSONObject().put("ratio", ratio).put("resolution", resolution).apply {
         duration?.let { put("duration", it) }; size?.let { put("size", it) }
     }
@@ -92,14 +95,16 @@ internal data class MediaOption(val ratio: String, val resolution: String, val d
 internal data class MediaCapabilities private constructor(
     val source: String, val options: List<MediaOption>, private val rules: MediaCapabilityRules? = null,
     private val fixedSizes: Map<String, MediaOption> = emptyMap(),
+    private val registry: RegistryFields? = null,
 ) {
-    val parameters = rules?.parameters ?: MediaAxes(options.map { it.ratio }.distinct(),
+    val parameters = registry?.axes ?: rules?.parameters ?: MediaAxes(options.map { it.ratio }.distinct(),
         options.map { it.resolution }.distinct(), options.mapNotNull { it.duration }.distinct())
     val defaultHint get() = rules?.defaultHint
     val groupCount get() = rules?.allowed?.size ?: options.size
+    val namedSizes get() = registry?.sizeCodes?.isNotEmpty() == true
     val fixedSizeOnly get() = fixedSizes.isNotEmpty()
-    val viewOnly get() = groupCount == 0 && !fixedSizeOnly
-    fun available(ratio: String?, resolution: String?, duration: Int?) = if (fixedSizeOnly) {
+    val viewOnly get() = registry == null && groupCount == 0 && !fixedSizeOnly
+    fun available(ratio: String?, resolution: String?, duration: Int?) = if (registry != null) registry.axes.matches(ratio,resolution,duration) else if (fixedSizeOnly) {
         duration == null && fixedSizes.values.any { (ratio == null || ratio == it.ratio) &&
             (resolution == null || resolution == it.resolution) }
     } else rules?.allowed?.any {
@@ -110,6 +115,7 @@ internal data class MediaCapabilities private constructor(
     }
 
     fun choice(ratio: String?, resolution: String?, duration: Int?): MediaOption? {
+        if (registry != null) return registry.choice(ratio, resolution, duration)
         if (resolution == null) return null
         if (fixedSizeOnly) return fixedSizes[resolution]?.takeIf {
             duration == null && (ratio == null || ratio == it.ratio)
@@ -130,6 +136,7 @@ internal data class MediaCapabilities private constructor(
         options.forEach { a.put(it.encode()) }
     }).toString()
     companion object {
+        fun fromRegistry(fields: RegistryFields) = MediaCapabilities("registry", emptyList(), registry = fields)
         fun parse(raw: String, target: MediaTarget) = parse(raw, target.video, target)
         fun parse(raw: String, video: Boolean) = parse(raw, video, null)
         private fun parse(raw: String, video: Boolean, target: MediaTarget?): MediaCapabilities {
@@ -137,7 +144,7 @@ internal data class MediaCapabilities private constructor(
             val obj = MessagesRequest.jsonObject(raw, 4, rejectDuplicateKeys = true)
             val source = obj.get("source") as String
             require(source.length <= 1024 && URI(source).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null })
-            if (target != null) require(MediaCapabilityLookup.safeSource(source))
+            if (target != null) require(MediaSourceSyntax.safeSource(source))
             if (obj.has("parameters")) {
                 val rules = MediaCapabilityRules.read(obj, video, target?.hasImage == true)
                 // Preserve the reviewed document and cache exactly. Do not synthesize allow groups

@@ -115,6 +115,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides markdown, LocalArchivePlan provides plan,
                             LocalUnplannedArchiveRow provides unplanned,
+                            LocalGeneratedReplyKey provides turn.listKey,
                             LocalReplySegments provides replySegments,
                             LocalArchiveTurnCount provides (if (replySegments != null && markdown != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {

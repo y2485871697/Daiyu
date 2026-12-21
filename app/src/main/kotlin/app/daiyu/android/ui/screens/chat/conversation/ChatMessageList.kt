@@ -3702,6 +3702,7 @@ private fun ChatMessageListContent(
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalSealedBodies provides (if (turn.workflowPrefixSealed) sealedBodies?.ready.orEmpty() else emptyList()),
                             LocalCompressionBoundary provides boundary,
+                            LocalGeneratedReplyKey provides turn.listKey,
                             LocalReplySegments provides replySegments,
                             LocalMarkdownTableViewport provides tableViewport,
                             LocalPreparedHistoryMarkdown provides (if (!isTailRow && playback == null &&

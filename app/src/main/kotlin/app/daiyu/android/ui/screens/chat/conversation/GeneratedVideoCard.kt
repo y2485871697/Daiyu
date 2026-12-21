@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import app.daiyu.android.GeneratedReplyVideo
 import app.daiyu.android.GeneratedVideoSource
 import app.daiyu.android.ReplyVideoLoad
+import app.daiyu.android.model.generation.resultWarning
 import app.daiyu.android.ui.media.ChatMediaPreviewDialog
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 import app.daiyu.android.ui.media.ChatMediaPreviewVideo
@@ -34,6 +35,8 @@ import top.yukonga.miuix.kmp.basic.Text
 internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
     val context = LocalContext.current
     val active = LocalPageContentActive.current && LocalPageInputOwned.current && LocalChatPresentationActive.current
+    val option = generatedReplyOption(video = true)
+    var warning by remember(option) { mutableStateOf<String?>(null) }
     var requested by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var inlinePlayback by remember { mutableStateOf(true) }
@@ -44,8 +47,9 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
         if (!active) { requested = false; loaded = null; fullScreen = false; return@LaunchedEffect }
         if (!requested) return@LaunchedEffect
         try {
-            GeneratedReplyVideo.stage(context.cacheDir, source) { item, ratio ->
-                aspect = ratio.coerceIn(0.54f, 2.4f)
+            GeneratedReplyVideo.stage(context.cacheDir, source) { item, info, rotation ->
+                aspect = (info.width.toFloat() / info.height).coerceIn(0.54f, 2.4f)
+                warning = option?.resultWarning(info.width, info.height, rotation, info.durationMs)
                 loaded = item
                 awaitCancellation()
             }
@@ -61,6 +65,7 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
         .testTag("generated-video-card"), contentAlignment = Alignment.Center) {
         if (item == null || !inlinePlayback) {
             Column(Modifier.fillMaxSize().conversationClickable(enabled = active && (!requested || item != null), onClickLabel = "播放生成的视频") {
+                if (item == null) warning = null
                 failure = null; inlinePlayback = true; requested = true
             }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!requested || item != null) Icon(Icons.Rounded.PlayArrow, "播放视频", tint = Color.White,
@@ -83,4 +88,5 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
             ChatMediaPreviewDialog(selection) { fullScreen = false; inlinePlayback = false }
         }
     }
+    warning?.let { GeneratedResultWarning(it) }
 }

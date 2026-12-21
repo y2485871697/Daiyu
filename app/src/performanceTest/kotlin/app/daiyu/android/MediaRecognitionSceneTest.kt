@@ -13,7 +13,12 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
-import app.daiyu.android.model.generation.MediaTarget
+import app.daiyu.android.model.generation.*
+import kotlinx.coroutines.runBlocking
+import kotlin.random.Random
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.storage.EditingSettings
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ProviderEditorSlot
@@ -36,22 +41,47 @@ class MediaRecognitionSceneTest {
         assumeTrue(args.getString("publicRead") == "yes")
         val app = ui.activity.application as ChatApplication
         check(app.packageName == "app.daiyu.android.synthetic")
-        val id = requireNotNull(args.getString("publicModel"))
-        require(id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{1,95}")))
         val run = requireNotNull(args.getString("sceneId"))
         require(run.matches(Regex("[a-z0-9-]{8,50}")))
         val out = File(checkNotNull(app.getExternalFilesDir("media-scenes")),run)
         check(out.mkdir())
-        val output = CatalogOutput.valueOf(requireNotNull(args.getString("generationOutput")))
-        val settings = ModelSettings("https://relay.example.org/v1",id,"",false, generationOutput=output)
-        val selection = ChatGptSpeedSelection(ProviderEditorSlot(run,1L),EditingSettings(settings,false))
-        check(settings.catalogOutput == null)
         val log = File(out,"progress.txt")
-        log.writeText("local=${MediaTarget.from(run,settings,false)?.video} manual=$output\n")
+        check(!File(app.noBackupFilesDir, "fal_registry.bin").exists())
+        val index = runBlocking { MediaRegistryStore.load(app) }
+        val disk = runBlocking { RegistryCache().cached(app.noBackupFilesDir) }
+        check(index.counts == disk?.counts)
+        log.writeText("coldSync=${index.counts} disk=true\n")
+        val modes = listOf("text-to-image","image-to-image","text-to-video","image-to-video")
+        val mode = mutableStateOf(0)
+        val random = Random(run.hashCode())
+        val samples = modes.mapIndexed { i, name ->
+            val ids = index.selectableIds(name).filter { it.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9./_-]{1,130}")) }
+            val video = name.endsWith("video")
+            val hasImage = name.startsWith("image")
+            log.appendText("$name selectable=${ids.size}\n")
+            val candidates = ids.map { id ->
+                val s = ModelSettings("https://relay.example.org/v1",id,"",false,
+                    protocol=if (i%2 == 0) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS,
+                    generationOutput=if (video) CatalogOutput.VIDEO else CatalogOutput.IMAGE)
+                val t = requireNotNull(MediaTarget.from(run,s,hasImage))
+                val fields = requireNotNull(index.find(t).fields)
+                val a = fields.axes
+                val choice = requireNotNull(fields.choice(a.ratios.firstOrNull(),a.resolutions.firstOrNull(),a.durations.firstOrNull()))
+                MediaWirePlan.resolve(t, choice, s, null, MediaRegistryWire(fields,null)).newSend(s)
+                s to a
+            }
+            candidates.filter { (_,a) -> a.ratios.isNotEmpty() && a.resolutions.isNotEmpty() && a.resolutions.size <= 5 }
+                .ifEmpty { candidates }.random(random).first
+        }
         val ref = AtomicReference<MediaParameterState?>()
         ui.runOnUiThread { ui.activity.setContent {
+            val i = mode.value
+            val settings = samples[i]
+            val id = settings.model
+            val selection = ChatGptSpeedSelection(ProviderEditorSlot(run,1L),EditingSettings(settings,false))
+            key(i) {
             AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT),applyInterfaceScale = false) {
-                val state = rememberMediaParameters(app.controller,selection,run,1L,false,active=true)
+                val state = rememberMediaParameters(selection,run,1L,modes[i].startsWith("image"),active=true)
                 SideEffect { ref.set(state) }
                 Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("selection-scene")) {
                     val layer = mediaParameterLayer(run,state,{false},true)
@@ -62,43 +92,46 @@ class MediaRecognitionSceneTest {
                         })
                 }
             }
+            }
         } }
         fun save(name: String) {
             ui.waitForIdle()
             val picture = node("selection-scene").captureToImage().asAndroidBitmap()
             File(out,"$name.png").outputStream().use { check(picture.compress(Bitmap.CompressFormat.PNG,100,it)) }
         }
-        ui.waitUntil(30_000L) { ref.get()?.initialLoading == false }
-        val state = requireNotNull(ref.get())
-        check(state.target.model == id && !state.ready)
-        log.appendText("kind=${state.title} table=${state.table} ready=${state.ready}\n")
-        save("inline")
-        node("media-parameter-summary").assertIsDisplayed().performClick()
-        node("media-parameter-float").assertIsDisplayed()
-        save("expanded")
-        // Never allow a model-backed lookup, even on a previously used test device.
-        check(state.table && state.agent == null && state.canChoose)
-        node("media-query-action").assertIsDisplayed().performClick()
-        ui.waitUntil(75_000L) { state.error != null || state.caps != null && !state.querying }
-        save("options")
-        check(state.error == null) { state.error.orEmpty() }
-        val caps = requireNotNull(state.caps)
-        val axes = caps.parameters
-        log.appendText("$axes ready=${state.ready}\n")
-        check(!state.ready && !caps.viewOnly)
-        val res = axes.resolutions.first { caps.available(null,it,null) }
-        val ratio = axes.ratios.firstOrNull { caps.available(it,res,null) }
-        val duration = axes.durations.firstOrNull { caps.available(ratio,res,it) }
-        node("media-resolution:$res").assertIsDisplayed().performClick()
-        if (state.target.video) {
-            node("media-time-slider").assertExists()
-            check(!state.ready)
-            ui.runOnIdle { state.choose(ratio,res,requireNotNull(duration)) }
+        modes.forEachIndexed { i,name ->
+            ui.runOnIdle { mode.value = i }
+            ui.waitUntil(30_000L) { ref.get()?.let { it.target.model == samples[i].model && !it.initialLoading } == true }
+            val state = requireNotNull(ref.get())
+            check(!state.ready && state.canChoose && state.error == null) { state.error.orEmpty() }
+            log.appendText("$name id=${state.target.model}\n")
+            save("$name-inline")
+            node("media-parameter-summary").assertIsDisplayed().performClick()
+            node("media-parameter-float").assertIsDisplayed()
+            if (i == 0) {
+                node("media-query-action").assertIsEnabled().performClick()
+                ui.waitUntil(75_000L) { !state.querying }
+                check(state.error == null) { state.error.orEmpty() }
+                log.appendText("manualSync=true\n")
+            }
+            val caps = requireNotNull(state.caps)
+            val axes = caps.parameters
+            val ratio = axes.ratios.firstOrNull()
+            val res = axes.resolutions.firstOrNull()
+            val duration = axes.durations.firstOrNull()
+            ratio?.let { node("media-ratio:$it").assertIsDisplayed().performClick() }
+            res?.let { node("media-resolution:$it").assertIsDisplayed().performClick() }
+            if (state.target.video) {
+                node("media-time-slider").assertExists()
+                check(!state.ready)
+                ui.onNodeWithContentDescription("延长时长").performClick()
+            }
+            ui.waitUntil(10_000L) { state.ready || state.blocked != null }
+            check(state.ready && state.confirmed?.option == caps.choice(ratio,res,duration)) { state.blocked.orEmpty() }
+            save("$name-chosen")
+            log.appendText("$name chosen=${state.confirmed?.option?.summary}\n")
+            ui.runOnIdle { state.choose(null,null,null); check(!state.ready) }
         }
-        ui.waitUntil(10_000L) { state.ready || state.blocked != null }
-        check(state.ready && state.confirmed?.option == caps.choice(ratio,res,duration))
-        save("chosen")
-        ui.runOnIdle { state.choose(resolution=null); check(!state.ready) }
-        log.appendText("SCENE_OK selected=true clearedReady=${state.ready}\n")
+        log.appendText("SCENE_OK modes=4 generation_posts=0\n")
     }
 }

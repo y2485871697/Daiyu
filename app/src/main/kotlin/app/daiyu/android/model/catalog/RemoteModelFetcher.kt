@@ -262,6 +262,11 @@ class RemoteModelFetcher(
             checkCancelled(isCancelled)
             val models = parse(body)
             checkCancelled(isCancelled)
+            if (request.oauth == null && modelsPath.isEmpty() && baseUrl.startsWith("https://") &&
+                protocol in setOf(RemoteModelProtocol.OPENAI, RemoteModelProtocol.OPENAI_COMPATIBLE)) {
+                app.daiyu.android.model.generation.MediaServiceFields.observed(baseUrl,apiKey,body)
+            }
+            checkCancelled(isCancelled)
             return models
         } catch (_: CancellationException) {
             throw CancellationException()

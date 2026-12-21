@@ -5,6 +5,7 @@ import app.daiyu.android.ReplyVideoLoad.Reason
 import app.daiyu.android.ReplyVideoLoad.Failure
 import app.daiyu.android.media.video.AndroidVideoInspector
 import app.daiyu.android.media.video.VideoAttachmentLimits
+import app.daiyu.android.media.video.VideoMetadata
 import app.daiyu.android.model.generation.GenerationRequestPlan
 import app.daiyu.android.model.generation.GenerationVideoCodec
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
@@ -88,7 +89,7 @@ internal object GeneratedReplyVideo {
         }
     }
 
-    suspend fun stage(directory: File, source: GeneratedVideoSource, show: suspend (ChatMediaPreviewItem, Float) -> Unit) =
+    suspend fun stage(directory: File, source: GeneratedVideoSource, show: suspend (ChatMediaPreviewItem, VideoMetadata, Int?) -> Unit) =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
             val load = ReplyVideoLoad()
@@ -111,7 +112,7 @@ internal object GeneratedReplyVideo {
                     })
                 job.ensureActive()
                 load.record(null, info, inspector.rotationDegrees)
-                withContext(Dispatchers.Main) { show(item, info.width.toFloat() / info.height) }
+                withContext(Dispatchers.Main) { show(item, info, inspector.rotationDegrees) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

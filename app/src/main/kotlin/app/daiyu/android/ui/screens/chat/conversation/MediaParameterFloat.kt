@@ -5,43 +5,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
-import app.daiyu.android.ChatController
 import app.daiyu.android.ChatGptSpeedSelection
-import app.daiyu.android.delegation.ReasoningEffort
 import app.daiyu.android.model.generation.*
-import app.daiyu.android.ui.components.subagent.SubAgentModelOptionUi
-import app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjector
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** Never cache a send permit. A fresh visit revalidates the last choice with its current connection. */
-private object RecentMediaDocuments {
-    data class Entry(val caps: MediaCapabilities, val shape: PublisherShape, val provenance: Map<String,String>, val saved: Long = System.nanoTime())
-    private val entries = android.util.LruCache<String, Entry>(12)
-    fun get(key: String) = entries.get(key)?.takeIf { System.nanoTime() - it.saved in 0L..86_400_000_000_000L }
-    fun store(key: String, data: MediaCapabilities, shape: PublisherShape, provenance: Map<String,String>) {
-        if (!data.viewOnly) entries.put(key, Entry(data, shape, provenance))
-    }
-}
-
 @Stable
-internal class MediaParameterState(val target: MediaTarget, private val controller: ChatController,
+internal class MediaParameterState(val target: MediaTarget,
     private val scope: CoroutineScope, context: Context,
     private val connection: app.daiyu.android.storage.ModelSettings) {
-    private var publisher: PublisherShape? = null
+    private var registry: RegistryFields? = null
     var checking by mutableStateOf(false)
         private set
     var blocked by mutableStateOf<String?>(null)
         private set
-    private val browser = MediaDocumentBrowser(context)
+    private val app = context.applicationContext
     private val prefs by lazy { context.getSharedPreferences("chat-media-options-v1", Context.MODE_PRIVATE) }
-    // Old caches could contain relay documentation without a source decision.
-    private val key = "research-v4:${target.cacheKey}"
-    val picker = MediaLookupPicker()
-    val table get() = picker.catalog?.providerGroups?.isEmpty() == true
-    val agent get() = picker.catalog?.selectedModel
-    var effort by mutableStateOf(ReasoningEffort.DEFAULT)
-        private set
+    private val key = "registry-v1:${target.cacheKey}"
     var caps by mutableStateOf<MediaCapabilities?>(null)
         private set
     var initialLoading by mutableStateOf(true)
@@ -82,122 +62,75 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
     val choice get() = caps?.choice(ratio, resolution, duration)
     val title get() = if (target.video) "视频" else "图片"
 
+    val canChoose get() = !checking && !initialLoading && !querying
+
     suspend fun load() {
         try {
-            prior = withContext(Dispatchers.IO) {
-                runCatching { prefs.getString("last:$key", null)?.let {
-                    val row = JSONObject(it)
-                    MediaOption.read(row, target.video, target.hasImage && row.opt("ratio") == MediaOption.FOLLOW_IMAGE)
-                } }.getOrNull()
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { prefs.getString("last:$key", null)?.let { JSONObject(it) } }.getOrNull()
             }
-            RecentMediaDocuments.get(key)?.let {
-                publisher = it.shape
-                caps = it.caps
-                restore(it.caps, prior)
+            val local = MediaRegistryStore.cached(app)
+            if (local != null) {
+                runCatching { acceptIndex(local, saved) }
+                initialLoading = false
             }
-            refreshPicker()
+            val current = MediaRegistryStore.load(app)
+            currentCoroutineContext().ensureActive()
+            if (current !== local || registry == null) acceptIndex(current, saved)
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { error = "读取模型失败，请重新选择" }
+        catch (failure: MediaLookupFailure) { error = failure.message }
+        catch (_: Exception) { error = "读取生成参数失败，请重新同步" }
         finally { initialLoading = false }
     }
 
-    private fun savedEffort(model: SubAgentModelOptionUi?): ReasoningEffort =
-        model?.let { ReasoningEffort.fromWireValue(prefs.getString(it.lookupEffortKey, null)) } ?: ReasoningEffort.DEFAULT
-
-    private suspend fun refreshPicker(open: Boolean = false) {
-        picker.refresh(open) {
-            withContext(Dispatchers.IO) {
-                val providers = controller.savedSubAgentProviders().map { p -> p.copy(models = p.models.filter {
-                    !it.supportsImageGeneration && !it.supportsVideoGeneration && !it.supportsSpeechSynthesis
-                }) }
-                SubAgentModelPickerProjector.project(providers, prefs.getString("provider", null), prefs.getString("model", null))
-            }
-        }
-        effort = savedEffort(agent)
-    }
-    val canChoose get() = !checking && !initialLoading && !querying && picker.idle
-    fun pick() {
-        if (!canChoose) return
-        scope.launch {
-            try { refreshPicker(open = true) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { error = "读取查询模型失败" }
-        }
-    }
-    fun select(provider: String, id: String) {
-        val selected = picker.select(provider, id) ?: return
-        effort = savedEffort(selected)
-        prefs.edit().putString("provider", provider).putString("model", id).apply()
-    }
-    fun changeEffort(model: SubAgentModelOptionUi, next: ReasoningEffort) {
-        if (!picker.thinking || model != agent || next !in ReasoningEffort.textChoices(model.apiModelId)) return
-        effort = next
-        prefs.edit().putString(model.lookupEffortKey, next.wireValue).apply()
-    }
     fun lookup() {
         if (!canChoose) return
         feedback?.cancel()
         refreshed = false
-        if (table) {
-            error = null; querying = true
-            job = scope.launch {
-                try {
-                    val result = MediaCapabilityLookup.tableOnly(target, connection)
-                    ensureActive()
-                    acceptDocument(result)
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (failure: MediaLookupFailure) { error = lookupError(failure) }
-                catch (_: Exception) { error = "未能读取生成参数表" }
-                finally { querying = false }
-            }
-            return
-        }
-        val lookup = agent ?: return pick()
-        val depth = effort
-        val providerName = picker.catalog?.providerGroups?.singleOrNull { it.providerId == lookup.providerId }?.providerName ?: return pick()
-        error = null; querying = true
+        error = null
+        querying = true
         job = scope.launch {
             try {
-                val evidence = withContext(Dispatchers.IO) {
-                    val settings = controller.readSavedChildProviderModel(lookup.providerId, lookup.id)
-                    check(settings.model == lookup.apiModelId)
-                    MediaCapabilityLookup.query(settings.copy(usageIdentity = app.daiyu.android.model.UsageModelIdentity(
-                        lookup.providerId, providerName)), target.model, target.host, target.video, target.hasImage, target.protocol, depth, target.cacheKey,
-                        research = browser)
-                }
+                val index = MediaRegistryStore.load(app, force = true)
                 ensureActive()
-                acceptDocument(evidence)
+                acceptIndex(index, null)
+                refreshed = true
+                feedback = scope.launch { delay(950); refreshed = false }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (failure: MediaLookupFailure) { error = lookupError(failure) }
-            catch (_: Exception) { error = "未能核对参数，请检查查询模型后重试" }
+            catch (failure: MediaLookupFailure) { error = failure.message }
+            catch (_: Exception) { error = "同步失败，请稍后重试" }
             finally { querying = false }
         }
     }
-    private fun lookupError(failure: MediaLookupFailure): String {
-        val message = failure.message ?: return "未查到可用参数"
-        return if ("来源" in message || "http" in message || "链接" in message) "参数未通过核对，请重搜" else message
+
+    private fun unavailable(failure: MediaLookupFailure) {
+        error = failure.message
+        choose(null, null, null)
+        registry = null
+        caps = null
     }
-    private fun acceptDocument(evidence: MediaLookupEvidence) {
-        require(scope.isActive && (evidence.byCitation != evidence.document) && evidence.publisher != null)
-        val data = requireNotNull(evidence.resolve(target, true))
-        if (data.viewOnly && caps?.viewOnly == false) throw MediaLookupFailure("未核实新组合，已保留上次可用参数")
-        publisher = evidence.publisher
-        RecentMediaDocuments.store(key, data, evidence.publisher, evidence.provenance)
-        // Retain a selection only if the new table still describes that exact combination.
-        val last = (if (caps == null) prior else choice)?.takeIf { it in data }
-        prefs.edit().putString("last:$key", last?.encode()?.toString()).apply()
+
+    private fun acceptIndex(index: MediaRegistryIndex, saved: JSONObject?) {
+        val fields = try {
+            index.find(target).fields ?: throw MediaLookupFailure("该模式没有可确认的画幅、尺寸或时长选项")
+        } catch (failure: MediaLookupFailure) {
+            unavailable(failure)
+            throw failure
+        }
+        val data = MediaCapabilities.fromRegistry(fields)
+        // Restore values only by selecting them again from the newly validated inventory.
+        val previous = if (registry != null) choice else saved?.let {
+            fields.choice(it.opt("ratio") as? String, it.opt("resolution") as? String, it.opt("duration") as? Int)
+        }
+        val keepPartial = registry != null && data.available(ratio, resolution, duration)
+        registry = fields
         caps = data
-        restore(data, last)
-        refreshed = true
-        feedback = scope.launch { delay(950); refreshed = false }
+        error = null
+        val option = previous?.takeIf { it in data }
+        if (option == null && keepPartial) choose() else choose(option?.ratio?.ifEmpty { null },
+            option?.resolution?.ifEmpty { null }, option?.duration)
     }
     fun cancel() { if (querying) job?.cancel() }
-
-    private fun restore(data: MediaCapabilities, previous: MediaOption?) {
-        val option = previous?.takeIf { it in data }
-        prior = option
-        choose(option?.ratio.takeUnless { data.fixedSizeOnly }, option?.resolution, option?.duration)
-    }
 
     /** Local wire preflight only. Invalidate the old permit synchronously, including during a slider drag. */
     fun choose(ratio: String? = this.ratio, resolution: String? = this.resolution, duration: Int? = this.duration) {
@@ -209,11 +142,14 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
         this.resolution = resolution
         this.duration = duration
         val option = choice ?: return
-        val shape = publisher
+        val fields = registry ?: return
         checking = true
         validation = scope.launch {
             try {
-                val plan = withContext(Dispatchers.Default) { MediaWirePlan.resolve(target, option, connection, shape) }
+                val plan = withContext(Dispatchers.Default) {
+                    MediaWirePlan.resolve(target, option, connection, null,
+                        MediaRegistryWire(fields, MediaServiceFields.lookup(connection)))
+                }
                 ensureActive()
                 confirmed = MediaSelection(target, option, plan)
                 if (prior != option) {
@@ -229,7 +165,7 @@ internal class MediaParameterState(val target: MediaTarget, private val controll
 }
 
 @Composable
-internal fun rememberMediaParameters(controller: ChatController, model: ChatGptSpeedSelection?,
+internal fun rememberMediaParameters(model: ChatGptSpeedSelection?,
     owner: String?, visit: Long, hasImage: Boolean, active: Boolean): MediaParameterState? {
     val selected = model ?: return null
     val settings = selected.editing.settings
@@ -238,8 +174,8 @@ internal fun rememberMediaParameters(controller: ChatController, model: ChatGptS
     return key(target, settings, owner, visit) {
         val app = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()
-        val state = remember { MediaParameterState(target, controller, scope, app, settings) }
-        LaunchedEffect(state) { state.load() }
+        val state = remember { MediaParameterState(target, scope, app, settings) }
+        LaunchedEffect(state, active) { if (active) state.load() }
         state
     }
 }

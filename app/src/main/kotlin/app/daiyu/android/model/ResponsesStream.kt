@@ -369,7 +369,7 @@ internal object ResponsesStream {
             val known = reasoningAliases[rawId]
             // Some Responses relays reuse the exact wire ID after a completed reasoning item.
             // Only a later, fresh indexed start can split it. A search/tool done is not evidence.
-            if (added && !summaryRequest && imageOutput == null &&
+            if (added && !summaryRequest && imageOutput?.hosted != true &&
                 outputIndex != null && known == rawId && rawId.isNotBlank() && rawId !in pendingReasoning &&
                 outputIndex !in otherStarts && outputIndex !in reasoningIds && outputIndex !in searchIds && outputIndex !in textIds &&
                 outputIndex !in callSlots.values && doneItems.values.none { it.first == outputIndex }) {
@@ -452,6 +452,8 @@ internal object ResponsesStream {
                     "response.image_generation_call.partial_image" -> true
                     else -> false
                 }, ModelStreamIssue.CONTENT_LIMIT)
+            }
+            if (imageOutput?.hosted == true) {
                 checkProtocol(!type.startsWith("response.function_call_arguments."))
                 if (type == "response.output_item.added" || type == "response.output_item.done")
                     checkProtocol(event.getJSONObject("item").optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
@@ -624,7 +626,7 @@ internal object ResponsesStream {
                         val messageIds = mutableMapOf<String, Int>()
                         for (i in 0 until out.length()) {
                             val item = out.getJSONObject(i)
-                            if (imageOutput != null) checkProtocol(item.optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
+                            if (imageOutput?.hosted == true) checkProtocol(item.optString("type") in setOf("message", "reasoning", ResponsesImageOutput.TYPE))
                             if (item.optString("type") == "message") {
                                 checkTerminalId(ModelTerminalItemKind.MESSAGE, messageIds, item.optString("id"), i)
                             }

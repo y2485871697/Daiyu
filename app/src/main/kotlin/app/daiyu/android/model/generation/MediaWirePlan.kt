@@ -7,9 +7,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class MediaPlacement(private val values: Map<String, Any>) {
-    val label = "按原厂格式发送，未实测中转兼容性"
+internal class MediaPlacement(private val values: Map<String, Any>,
+    val label: String = "按原厂格式发送，未实测中转兼容性", private val registry: Boolean = false) {
     fun write(body: JSONObject) {
+        if (registry) {
+            for (prefix in listOf("", "parameters.", "video_config.", "image_config.", "generationConfig.imageConfig.")) {
+                var node: JSONObject? = body
+                if (prefix.isNotEmpty()) for (name in prefix.dropLast(1).split('.')) node = node?.optJSONObject(name)
+                for (name in listOf("aspect_ratio","ratio","aspectRatio","resolution","imageSize","duration","seconds",
+                    "duration_seconds","durationSeconds","image_size","size","width","height")) {
+                    require(node?.has(name) != true || prefix + name in values)
+                }
+            }
+        }
         for ((path, value) in values) {
             var node = body
             val parts = path.split('.')
@@ -26,16 +36,18 @@ internal class MediaPlacement(private val values: Map<String, Any>) {
 
 /** Memory only. No key, URL, schema or field paths are restored from the user's last selection. */
 internal class MediaWirePlan private constructor(private val target: MediaTarget, private val option: MediaOption,
-    private val endpoint: String, private val placement: MediaPlacement) {
+    private val endpoint: String, private val placement: MediaPlacement,
+    private val registry: MediaRegistryWire?) {
     val label get() = placement.label
     fun matches(t: MediaTarget, o: MediaOption) = t == target && o == option
     fun newSend(settings: ModelSettings): MediaWireSend {
         require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
+        if (registry != null) require(settings.model == target.model && registry.current(settings))
         checkCustom(settings.requestOptions.customBody, placement)
         return MediaWireSend(target, option, endpoint, placement)
     }
     companion object {
-        const val UNAVAILABLE = "未识别该型号的参数格式，请核对型号和原厂参数。"
+        const val UNAVAILABLE = "当前接口无法确认这组参数的写法，未发送。"
         const val CONFLICT = "自定义请求与本次参数冲突，未发送。请检查模型设置。"
         private fun checkCustom(raw: String, placement: MediaPlacement) {
             if (raw.isEmpty()) return
@@ -45,17 +57,18 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
             require(!body.has("n") || body.opt("n") == 1)
             placement.write(body)
         }
-        fun resolve(t: MediaTarget, option: MediaOption, settings: ModelSettings, publisher: PublisherShape?): MediaWirePlan {
+        fun resolve(t: MediaTarget, option: MediaOption, settings: ModelSettings, publisher: PublisherShape?,
+            registry: MediaRegistryWire? = null): MediaWirePlan {
             require(!settings.requestOptions.codex && settings.oauth == null && !settings.requestOptions.voiceTextOnly)
             require(t.protocol == settings.protocol.wireName && t.video == (option.duration != null))
             require(option.ratio != MediaOption.FOLLOW_IMAGE || t.hasImage)
             val endpoint = settings.requestEndpoint()
-            val placement = PublisherParameters.resolve(t, option, requireNotNull(publisher))
+            val placement = registry?.placement(t,option,settings) ?: PublisherParameters.resolve(t, option, requireNotNull(publisher))
             try {
                 checkCustom(settings.requestOptions.customBody, placement)
             }
             catch (_: Exception) { throw MediaConfigurationConflict() }
-            return MediaWirePlan(t, option, endpoint, placement)
+            return MediaWirePlan(t, option, endpoint, placement, registry)
         }
     }
 }

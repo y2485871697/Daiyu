@@ -8,7 +8,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Hosted image calls are terminal media, never local tools, text deltas or replayable history. */
-internal class ResponsesImageOutput(private val publish: ((ByteArray) -> String)?) {
+internal class ResponsesImageOutput(val hosted: Boolean, private val publish: ((ByteArray) -> String)?) {
+    constructor(publish: ((ByteArray) -> String)?) : this(true, publish)
+
     companion object {
         const val TYPE = "image_generation_call"
         const val FRAME_LIMIT = 16 * 1024 * 1024 + 65536
@@ -26,19 +28,39 @@ internal class ResponsesImageOutput(private val publish: ((ByteArray) -> String)
     }
 
     private var done: JSONObject? = null
+    private var conflicting = false
     private fun invalid(): Nothing = throw ModelRequestException(ModelFailure.PROTOCOL)
 
     fun remember(item: JSONObject) {
-        if (done != null && (done?.opt("id") != item.opt("id") || done?.opt("result") != item.opt("result"))) invalid()
+        if (done != null && (done?.opt("id") != item.opt("id") || done?.opt("result") != item.opt("result"))) {
+            if (hosted) invalid()
+            conflicting = true
+            return
+        }
         done = item
     }
 
     // Some relays return the completed item only in output_item.done. Never publish before
     // response.completed, and never persist the same result twice when both frames contain it.
     fun finish(output: JSONArray, cancelled: () -> Boolean, emit: (ModelEvent) -> Unit) {
+        val id = try {
+            store(output, cancelled)
+        } catch (failure: Exception) {
+            // A bad optional image must not discard a valid text response. Keep cancellation,
+            // delivery failures and the existing hosted-image contract strict.
+            if (hosted || cancelled() || failure is InterruptedException ||
+                failure is java.util.concurrent.CancellationException ||
+                (0 until output.length()).none { output.optJSONObject(it)?.opt("type") == "message" }) throw failure
+            null
+        }
+        if (id != null) emit(ModelEvent.TextFinal(id, LABEL))
+    }
+
+    private fun store(output: JSONArray, cancelled: () -> Boolean): String? {
+        if (conflicting) invalid()
         val final = (0 until output.length()).map { output.getJSONObject(it) }.filter { it.opt("type") == TYPE }
         if (final.size > 1) invalid()
-        val item = final.singleOrNull() ?: done?.takeIf { output.length() == 0 } ?: return
+        val item = final.singleOrNull() ?: done?.takeIf { output.length() == 0 } ?: return null
         if (done != null && (done?.opt("id") != item.opt("id") || done?.opt("result") != item.opt("result"))) invalid()
         done = null
         if (item.opt("status") != "completed") invalid()
@@ -49,6 +71,6 @@ internal class ResponsesImageOutput(private val publish: ((ByteArray) -> String)
         if (bytes.isEmpty() || bytes.size > MAX_BYTES) invalid()
         val id = publish?.invoke(bytes) ?: invalid()
         if (cancelled()) throw InterruptedException()
-        emit(ModelEvent.TextFinal(id, LABEL))
+        return id
     }
 }

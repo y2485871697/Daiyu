@@ -16,6 +16,8 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
     enum class Page { DUCK, BING, BING_RSS, REFERENCE, BROAD, DOCUMENT }
     enum class Stage { START, NETWORK, DNS_OR_POLICY, CONNECT, TLS, TIMEOUT, IO, HTTP, REDIRECT,
         MIME, READ, XML, HTML, WEBVIEW, PROFILE, SETTINGS, LOAD, RENDERER_GONE, SNAPSHOT, MARKDOWN, JSON, FILTER, DONE }
+    // Last observed event for a search-index request, not a cause or a permission to retry.
+    enum class SearchPhase { START, DNS, CONNECT, TLS, SEND_HEADERS, WAIT_HEADERS, HEADERS, BODY, BODY_END }
     enum class Body { TYPED, STATIC, MARKDOWN, ALTERNATE, RENDER }
     enum class StaticRead { NO_SINGLE_ROOT, NESTED, SHORT, TOO_LARGE, NO_REQUEST, REJECTED, ACCEPTED }
     enum class AlternateRead { NO_UNIQUE_LINK, READING, UNREADABLE, REJECTED, ACCEPTED }
@@ -83,6 +85,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         @Volatile var status = 0
         @Volatile var bytes = 0
         @Volatile var timedOut = false
+        @Volatile var searchPhase: SearchPhase? = null
         var challengeHint = false
         var resultHint = false
         var staticChars: Int? = null
@@ -132,6 +135,7 @@ internal class LookupBrowserTrace : AbstractCoroutineContextElement(Key) {
         fun json() = JSONObject().put("page", page.name).put("stage", stage.name)
             .put("elapsed_ms", elapsed).put("page_timeout", timedOut).put("http", status).put("bytes", bytes)
             .put("challenge_hint", challengeHint).put("result_hint", resultHint).also { out ->
+                searchPhase?.let { out.put("search_phase", it.name) }
                 body?.let { out.put("body_method", it.name) }
                 staticRead?.let { out.put("static_read", it.name) }
                 alternateRead?.let { out.put("alternate_read", it.name) }

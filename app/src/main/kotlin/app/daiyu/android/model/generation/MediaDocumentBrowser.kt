@@ -139,7 +139,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
         var completed = false
         val result = withTimeoutOrNull(if (searching) 14_000L else 25_000L) {
             withContext(Dispatchers.IO) {
-                val network = PublicReads(start.host, attempt)
+                val network = PublicReads(start.host, attempt, searching)
                 try {
                     var url = start
                     var reply = network.main(url, rss, !searching) ?: return@withContext null
@@ -210,7 +210,7 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
 
     /** One host, one pinned DNS snapshot and a private pool. No browser/model headers,
      * referrer, proxy, cookie jar, auth, cache or automatic redirect handling. */
-    private class PublicReads(private val host: String, private val attempt: Attempt?) {
+    private class PublicReads(private val host: String, private val attempt: Attempt?, searching: Boolean) {
         private val closed = AtomicBoolean()
         private val remaining = AtomicInteger(16 * 1024 * 1024)
         private val count = AtomicInteger()
@@ -219,6 +219,10 @@ internal class MediaDocumentBrowser(context: Context) : MediaResearchWeb {
             .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES).cache(null)
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(6, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS)
+            .apply {
+                // A search client makes one call. Do not observe subsequent document or asset clients.
+                if (searching && attempt != null) eventListener(MediaSearchEvents(attempt))
+            }
             .addInterceptor { chain ->
                 if (closed.get()) throw IOException()
                 chain.proceed(chain.request())

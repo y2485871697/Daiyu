@@ -12,8 +12,12 @@ def verified(status, junit_ok, live, native):
     complete = marker[2] == 'true'
     if not live:
         return junit_ok and complete
-    if status.count('authorized_base=true') != 1 or int(marker[1]) == 0:
+    if [s for s in status if s.startswith('authorized_base=')] != ['authorized_base=true']:
         raise SystemExit('Unverified configuration; batch stopped')
+    # A public index can time out before the reader is called. Configuration
+    # validation is independent; never accept zero calls or continue a batch.
+    if int(marker[1]) == 0:
+        raise SystemExit('No query model call recorded; batch stopped')
     # Model access, quota and interrupted streams can lack an HTTP status. A final
     # Android counter means instrumentation returned, not that the model replied.
     if any(s.startswith(('model=', 'output_limit=', 'summary_output_limit=', 'stream_signal=', 'native_stop=NO_COMPLETION')) for s in status):
@@ -78,6 +82,18 @@ if __name__ == '__main__':
     fingerprint = 'choices_sha256=' + 'a' * 64
     assembly = ['assembly_match=true;assembly_fields=2', fingerprint, 'assembled=true;generation_posts=0', 'requests=3;complete=true']
     miss = start + ['failure=LOOKUP_OPTIONS;type=MediaLookupFailure'] + end
+    zero = direct + ['failure=LOOKUP_TIMEOUT;type=MediaLookupFailure', 'requests=0;complete=false']
+    for rows, message in [(start + zero, 'No query model call recorded'),
+                          (start + direct + proof + assembly[:-1] + ['requests=0;complete=true'], 'No query model call recorded'),
+                          (zero, 'Unverified configuration'),
+                          (start + ['authorized_base=false'] + zero, 'Unverified configuration'),
+                          (start + ['authorized_base=false'] + direct + proof + assembly, 'Unverified configuration')]:
+        try:
+            verified(rows, rows[-1].endswith('=true'), True, False)
+        except SystemExit as e:
+            assert str(e) == message + '; batch stopped'
+        else:
+            raise AssertionError('Missing configuration or counter stop')
     for native in (False, True):
         route = search if native else direct
         ok = start + route + proof + assembly

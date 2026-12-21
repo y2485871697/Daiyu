@@ -32,6 +32,10 @@ internal object MediaResearchProof {
         }
         val root = action.getJSONObject("capability")
         require(!root.has("source") && root.has("parameters"))
+        val all = selected.joinToString("\n") { it.text }
+        require(all.length <= 24000)
+        val resolutionPage = ids["resolution"]?.let { guides.getValue(pages.getValue(it).url) }
+        MediaLiteralTiers.prepare(t,root,resolutionPage,all)
         val raw = root.remove("binding")
         root.put("source",guide.source)
         val caps = MediaCapabilities.parse(root.toString(), t)
@@ -39,8 +43,6 @@ internal object MediaResearchProof {
         val rules = MediaCapabilityRules.read(root,t.video,t.hasImage)
         val required = shape.fields.keys + "model" + if (rules.allowed.isEmpty()) emptySet() else setOf("allow")
         require(ids.keys == required)
-        val all = selected.joinToString("\n") { it.text }
-        require(all.length <= 24000)
         val durationPage = if (t.video) guides.getValue(pages.getValue(ids.getValue("duration")).url) else null
         val tables = ids["allow"]?.let { id ->
             // Keep the declaration and the values attributable to the actual cited pages.

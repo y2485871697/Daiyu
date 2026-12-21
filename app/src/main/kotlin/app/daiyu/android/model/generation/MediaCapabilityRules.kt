@@ -32,7 +32,7 @@ internal data class MediaCapabilityRules(
         // nothing about bounds, availability or the original wire spelling.
         val resolutionSyntax = Regex("(?:${tier.pattern}|${pixels.pattern})")
 
-        // Casing guidance only. Never normalize submitted values or silently infer a publisher code.
+        // Recognize spelling, not field membership. This helper never authorizes a code.
         private val spelling = Regex("""(?<![a-zA-Z0-9_.+-])([1-9][0-9]{0,4}(?:\.[0-9])?)([pPKk])(?![a-zA-Z0-9_+-]|\.[a-zA-Z0-9])""")
         fun tierSpellings(text: String, cutLeft: Boolean = false, cutRight: Boolean = false,
             includeCanonical: Boolean = false): Map<String,String> {

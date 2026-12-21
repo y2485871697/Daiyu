@@ -77,6 +77,8 @@ class CloudResearch {
                 .singleOrNull { it.getInt("id") == id }?.getString("text") }
             record(resolutionStats(list,cited))
         }
+        val tiers = cap?.optJSONObject("binding")?.optJSONObject("tiers")
+        record("tier_map=${tiers != null};tier_codes=${tiers?.length() ?: 0}")
         val roles = arrayOf("model","ratio","resolution","duration","size","allow")
         record("strict=true;outer=${structure(obj)};inner=${structure(cap)};roles=${mask(proof,*roles)};" +
             "fields=${mask(cap?.optJSONObject("binding")?.optJSONObject("fields"),*roles)};groups=${cap?.optJSONArray("allow")?.length()}")

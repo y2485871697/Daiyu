@@ -378,6 +378,34 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
                 "$first $desc" else first
         }.toList()
 
+    // Only a complete exact-model request or a standalone typed string enum can
+    // prove literal wire spelling. A nearby number, example for another model,
+    // label in a table, default or recommendation is not a field enum.
+    internal fun checkLiteralTiers(t: MediaTarget, field: PublisherField, raw: Set<String>) {
+        val samples = exampleValues(field,t,true).filterIsInstance<String>().toSet()
+        val declaration = Regex("""(?i)^\s*[|`*-]*\s*`?${Regex.escape(field.path)}`?\s*[|:]?\s*(?:string\b|字符串)""")
+        val lines = excerpt.lineSequence().filter(declaration::containsMatchIn).take(2).toList()
+        if (lines.isEmpty()) {
+            require(samples.containsAll(raw))
+            return
+        }
+        val line = lines.single()
+        require(exact(field.path).containsMatchIn(line))
+        val suffix = line.substring(declaration.find(line)!!.range.last + 1).trim().trimEnd('|').trim()
+        val prefix = Regex("""(?i)^[|:：\s]*(?:enum\b|allowed values\b|可选值|枚举值)[|:：\s]+""")
+        if (suffix.isEmpty()) {
+            require(samples.containsAll(raw))
+            return
+        }
+        val list = suffix.substring(requireNotNull(prefix.find(suffix)).range.last + 1)
+        val tokens = list.split(',', '，', '、').map { item ->
+            val word = item.trim().removeSurrounding("`").removeSurrounding("\"")
+            require(word in raw)
+            word
+        }
+        require(tokens.size == raw.size && tokens.toSet() == raw)
+    }
+
     private fun exampleValues(field: PublisherField, t: MediaTarget, strictModel: Boolean): List<Any> {
         val parts = field.path.split('.')
         return requestExamples().mapNotNull { obj ->

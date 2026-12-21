@@ -121,6 +121,7 @@ jobs:
                       assert methods['onlyMatchedColumnsOfThisRowCanBeRestoredAfterScratchIsReused'] == 1
                   if name == 'PackedReceiptSpellingTest':
                       assert methods['matchedPagesRequireContinuousOffsetsExactEndsAndBoundedStorage'] == 1
+                      assert methods['slabReadRequiresStrictEofContinuousLoadsAndIndependentEvidence'] == 1
                   if name == 'CheckpointAppendTest':
                       assert len(methods) >= 2, methods
                   expected.remove(name)

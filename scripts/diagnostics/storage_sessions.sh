@@ -34,17 +34,25 @@ recent_prepared revision_retry timeline_refresh_begin timeline_refresh_ready pub
 history_near_attached history_index_attached history_near_prepared page_handoff list_readiness
 visible_projection_ready list_draw_geometry landing_cost first_draw main_stall no_first_draw cancelled failed not_published""".split())
 keys = set("""switch ms attempt rows deferred total draft conversation lookup metadata scan rebuild
-mainQueueWaitMs stallSamples laidOut ready committed active parentReady inputOwned routeVisible
+mainQueueWaitMs stallSamples publishWallUs mainCpuUs posStarts posRetries posOverflows posEmpty posProjections posAborts
+posFrameN posFrameUs posFrameMaxUs posSeekN posSeekUs posSeekMaxUs posCorrectN posCorrectUs posCorrectMaxUs
+laidOut ready committed active parentReady inputOwned routeVisible
 listN listUs listMaxUs placeN placeUs placeMaxUs tailN tailUs tailMaxUs priorN priorUs priorMaxUs
 tailComposeN tailComposeUs tailComposeMaxUs priorComposeN priorComposeUs priorComposeMaxUs
 resumed historyReady retaining positionPending scrollSettled visible projectionMissing historyGap""".split())
 for line in sys.stdin:
-    if not re.match(r"^mount=\d+ switch=\d+ phase=\w+ ms=\d+(?: |$)", line): continue
+    # Main-stall includes the sampled stage before ms; never parse a legacy stack.
+    line = line.partition(" stack=")[0]
+    if not re.match(r"^mount=[0-9]+ switch=[0-9]+ phase=(?:main_stall stage=[a-z_]+|[a-z_]+) ms=[0-9]+(?: |$)", line): continue
     fields = dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
     if fields["phase"] not in phases: continue
     out = {"kind": "switch_stage", "phase": fields["phase"]}
     for key in ("lastStage", "stage"):
         if fields.get(key) in phases: out[key] = fields[key]
+    if fields.get("stallKind") in ("monitor", "waiting", "storage", "text", "lazy", "history", "layout", "compose", "draw", "other"):
+        out["stallKind"] = fields["stallKind"]
+    if fields.get("position") in ("IDLE", "START", "SEEK", "FRAME", "EMPTY", "RETRY", "OVERFLOW", "PROJECTION", "ALIGNED", "ABORT"):
+        out["position"] = fields["position"]
     for key in keys & fields.keys():
         v = fields[key]
         if re.fullmatch(r"[0-9]{1,19}", v): out[key] = int(v)

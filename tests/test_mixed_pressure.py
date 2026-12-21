@@ -151,6 +151,21 @@ class CloudMixedTest(unittest.TestCase):
                     '1,1,0,120,20,20,10,10,11','1,1,0,121,20,19,350,10,5']:
             self.assertFalse(check([prefix+bad]+data[1:]))
 
+    def test_slab_counters_are_numeric_monotone_and_not_scores(self):
+        prefix = 'INSTRUMENTATION_STATUS: dbslabs='
+        lines = self.sample()
+        seq = [prefix+str(w)+',1,2,3,4,5,6,7,8' for w in range(1,17)]
+        def check(data):
+            slabs = []
+            ok = parse(lines[:-2]+data+lines[-2:], lambda *_: None, slabs=slabs)
+            self.assertNotIn('private', repr(slabs))
+            return ok
+        self.assertTrue(check(seq))
+        for invalid in ([], seq[:-1], seq[::-1], seq+[seq[-1]], seq+[prefix+'private'],
+                        [seq[0]+',9']+seq[1:], seq[:-1]+[seq[-1][:-1]+'0'],
+                        [seq[0].replace(',5,', ',13000,')]+seq[1:]):
+            self.assertFalse(check(invalid))
+
     def test_paired_prefix_control_has_six_complete_passes(self):
         lines = self.sample()
         prefix = 'INSTRUMENTATION_STATUS: dbpaired='

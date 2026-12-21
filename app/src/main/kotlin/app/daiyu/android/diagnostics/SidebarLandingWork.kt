@@ -35,6 +35,49 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
     val earlierCompose = Counter()
     val tailMeasure = Counter()
     val earlierMeasure = Counter()
+    // Only the main thread advances placement. The watchdog reads independent
+    // volatile counters, never Compose state or the main-thread timing accumulators.
+    enum class Position { IDLE, START, SEEK, FRAME, EMPTY, RETRY, OVERFLOW, PROJECTION, ALIGNED, ABORT }
+    @Volatile private var position = Position.IDLE
+    @Volatile private var starts = 0
+    @Volatile private var retries = 0
+    @Volatile private var overflows = 0
+    @Volatile private var empty = 0
+    @Volatile private var projections = 0
+    @Volatile private var aborts = 0
+    private val frames = Counter()
+    private val seeks = Counter()
+    private val corrections = Counter()
+    private var current: Counter? = null
+    private var since = 0L
+    fun position(next: Position) {
+        if (closed.get()) return
+        current?.end(since)
+        when (next) {
+            Position.START -> starts++
+            Position.EMPTY -> empty++
+            Position.RETRY -> retries++
+            Position.OVERFLOW -> overflows++
+            Position.PROJECTION -> projections++
+            Position.ABORT -> aborts++
+            else -> Unit
+        }
+        current = when (next) {
+            Position.START, Position.FRAME -> frames
+            Position.SEEK, Position.RETRY -> seeks
+            Position.OVERFLOW -> corrections
+            else -> null
+        }
+        since = current?.begin() ?: 0L
+        position = next
+    }
+    fun placement() = "position=$position posStarts=$starts posRetries=$retries posOverflows=$overflows " +
+        "posEmpty=$empty posProjections=$projections posAborts=$aborts"
+    private fun mainTiming(): String {
+        val now = Debug.threadCpuTimeNanos()
+        val cpuUs = if (cpu > 0 && now >= cpu) (now - cpu) / 1000 else -1L
+        return "mainCpuUs=$cpuUs publishWallUs=${(System.nanoTime() - start) / 1000}"
+    }
     private val start = System.nanoTime()
     private val cpu = Debug.threadCpuTimeNanos()
     private val baseline = replay?.completedWork()
@@ -44,7 +87,9 @@ internal class SidebarLandingWork(private val replay: ScrollTextTiming?, private
     // layouts, without enabling per-glyph timing or retaining measured objects.
     fun costs() = listMeasure.fields("list") + " " + listPlace.fields("place") + " " +
         tailMeasure.fields("tail") + " " + earlierMeasure.fields("prior") + " " +
-        tailCompose.fields("tailCompose") + " " + earlierCompose.fields("priorCompose")
+        tailCompose.fields("tailCompose") + " " + earlierCompose.fields("priorCompose") + " " +
+        frames.fields("posFrame") + " " + seeks.fields("posSeek") + " " + corrections.fields("posCorrect") +
+        " " + placement() + " " + mainTiming()
     private val marks = mutableListOf<String>()
 
     fun mark(stage: String, missing: Int = -1) {

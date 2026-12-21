@@ -97,9 +97,22 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
         for ((i, bytes) in entry.columns.withIndex()) {
             cancelled()
-            val same = buffer(bytes.size) { raw ->
+            val sql = "SELECT error IS NULL AND CAST(${names[i]} AS BLOB)=? FROM messages WHERE id=? AND conversation_id=?"
+            val same = if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null) {
+                // Contention on the combined loan must not block a reader. Keep one
+                // column in flight, with the exact byte length even on a larger loan.
+                RuntimeDiagnostics.checkpointPressure?.historyWindow?.single?.incrementAndGet()
+                buffer(bytes.size, allowLarger = true) { raw ->
+                    bytes.restorePrefix(raw)
+                    cancelled()
+                    db.createRawStatement(sql).use { query ->
+                        query.bindBlob(1, raw, 0, bytes.size)
+                        query.bindText(2, id.value); query.bindText(3, owner.value)
+                        query.step() && query.getColumnInt(0) == 1
+                    }
+                }
+            } else buffer(bytes.size) { raw ->
                 bytes.restore(raw)
-                val sql = "SELECT error IS NULL AND CAST(${names[i]} AS BLOB)=? FROM messages WHERE id=? AND conversation_id=?"
                 db.rawQueryWithFactory({ _, driver, table, q ->
                     q.bindBlob(1, raw); q.bindString(2, id.value); q.bindString(3, owner.value)
                     SQLiteCursor(driver, table, q)
@@ -180,8 +193,35 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         fun compareSlab(work: (ByteArray) -> Boolean) = buffer(SQLiteText.CHUNK_BYTES, work = work)
 
         fun readHistory(receipts: ScreenHistoryReceiptReuse,
-            scratch: app.daiyu.android.storage.HistoryStringReader.Scratch): List<MessageHistorySegment> {
+            scratch: app.daiyu.android.storage.HistoryStringReader.Scratch,
+            proof: ContextMessageColumns.Proof = ContextMessageColumns.Proof()): List<MessageHistorySegment> {
             matched[2] = null
+            check(signal == null && db.inTransaction())
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                cancelled()
+                val length = db.compileStatement("SELECT coalesce(length(CAST(history_segments AS BLOB)),0) " +
+                    "FROM messages WHERE id=?").use { it.bindString(1, id.value); it.simpleQueryForLong() }
+                if (length in SQLiteText.CHUNK_BYTES.toLong()..4L * SQLiteText.CHUNK_BYTES) {
+                    val field = SQLiteText.diagnosticField("messages", "history_segments")
+                    RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), length)
+                    val result = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                        revision = field, size = length) {
+                        db.createRawStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use { query ->
+                            query.bindText(1, id.value)
+                            check(query.step() && query.getColumnLength(0).toLong() == length)
+                            val slab = proof.stored
+                            SQLiteText.readHistorySlab(length.toInt(), slab, begin(), ::cancelled,
+                                { offset, count -> query.readColumnBlob(0, slab, 0, count, offset) }) {
+                                MessageHistoryCodec.read(it, receipts, scratch)
+                            }
+                        }
+                    }
+                    cancelled()
+                    RuntimeDiagnostics.checkpointPressure?.historyWindow?.streamed?.addAndGet(length)
+                    matched[2] = result.foldedHistory
+                    return result.value
+                }
+            }
             val result = requireNotNull(SQLiteText.readStream(db, "messages", "history_segments", "id",
                 id.value, witnessLimit = 0, beginHistory = ::begin) { MessageHistoryCodec.read(it, receipts, scratch) })
             cancelled()
@@ -195,7 +235,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             if (key == id) matched[index]?.takeIf { it.size == length } else null
     }
 
-    fun capture(id: MessageId): Capture? = if (android.os.Build.VERSION.SDK_INT < 35 && signal == null &&
+    fun capture(id: MessageId): Capture? = if (signal == null &&
         pendingCost < 4 * 1024 * 1024 && pending.size < 48) Capture(id) else null
 
     fun retain(row: Message, proof: ScreenHistoryReceiptReuse, capture: Capture? = null): Message {
@@ -214,7 +254,11 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             List(3) { c.getLong(it) }
         }
         if (lengths.any { it !in 32768L..4194304L }) return value
-        val columns = if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
+        val saved = lengths.mapIndexed { i, length -> capture?.get(row.id, i, length.toInt()) }
+        val columns = if (saved.all { it != null }) {
+            cancelled()
+            saved.map { checkNotNull(it) }
+        } else if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null &&
             lengths.sum() <= 6L * 1024 * 1024) {
             // Already decoded in this snapshot. Stream the independent evidence
             // directly into the bounded buffers, avoiding CursorWindow chunks.
@@ -224,11 +268,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                 check(query.step())
                 // Three independently verified columns, one loan. The actual length,
                 // not slab capacity, is authoritative for both encodings.
-                buffer(lengths.max().toInt(), allowLarger = true) { raw ->
+                val missing = lengths.indices.filter { saved[it] == null }
+                buffer(missing.maxOf { lengths[it] }.toInt(), allowLarger = true) { raw ->
                     lengths.mapIndexed { i, length ->
                         cancelled()
                         val size = length.toInt()
                         check(query.getColumnLength(i) == size)
+                        saved[i]?.let { return@mapIndexed it }
                         check(query.readColumnBlob(i, raw, 0, size, 0) == size)
                         codec.packPrefix(raw, size, 128 * 1024) ?: return value
                     }
@@ -237,7 +283,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         } else names.mapIndexed { i, name ->
             cancelled()
             val size = lengths[i].toInt()
-            capture?.get(row.id, i, size)?.let { return@mapIndexed it }
+            saved[i]?.let { return@mapIndexed it }
             buffer(size, allowLarger = true) { raw ->
                 SQLiteText.withUtf8Bytes(db, "messages", name, "id", id, ::cancelled, signal) { source ->
                     var off = 0
@@ -250,6 +296,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                 }
             } ?: return value
         }
+        RuntimeDiagnostics.checkpointPressure?.historyWindow?.captured?.addAndGet(saved.sumOf { it?.size?.toLong() ?: 0L })
         val cost = columns.sumOf { it.charge } + (value.protocolItems as SharedReceiptProtocol).charge + 16384
         if (pendingCost + cost <= 4 * 1024 * 1024 && pending.size < 48) {
             pending.add(Entry(value, receipts, columns, cost))
@@ -399,15 +446,22 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                 var i = scratch.indexOfLast { it.size == size }
                 if (i < 0 && allowLarger) {
                     // Only length-bounded consumers may see a larger wiped slab.
-                    for (k in scratch.indices) if (scratch[k].size in size..(size + 65536) &&
+                    // Accept a nearby larger receipt for a live row, not an entire
+                    // multi-column history. Keep small-loan slack and the pool cap.
+                    val slack = (size / 4).coerceIn(65536, 256 * 1024)
+                    for (k in scratch.indices) if (scratch[k].size in size..(size + slack) &&
                         (i < 0 || scratch[k].size < scratch[i].size)) i = k
                 }
                 if (i < 0) null else scratch.removeAt(i)
             } ?: ByteArray(size).also { observation?.allocated?.addAndGet(size.toLong()) }
+            if (raw.size > size) observation?.larger?.addAndGet(size.toLong())
             try { return work(raw) } finally {
                 raw.fill(0)
-                synchronized(lock) {
-                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) scratch.removeAt(0)
+                if (raw.size <= BUFFER_LIMIT) synchronized(lock) {
+                    while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) {
+                        val evicted = scratch.removeAt(0)
+                        observation?.evicted?.addAndGet(evicted.size.toLong())
+                    }
                     if (scratch.size < 24) scratch.add(raw)
                 }
             }

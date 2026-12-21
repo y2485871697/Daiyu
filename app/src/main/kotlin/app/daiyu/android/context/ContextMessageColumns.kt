@@ -81,14 +81,26 @@ internal class ContextMessageColumns(
             if (!query.step() || query.getColumnLength(0).toLong() != bytes) return@use false
             val expected = local.comparison
             val actual = local.stored
-            local.writer.matchesChunks(array, expected, ::cancelled) { offset, count, last ->
+            val folding = receiptFold()
+            var packed: app.daiyu.android.storage.PackedSqlBytes? = null
+            val same = local.writer.matchesChunks(array, expected, ::cancelled) { offset, count, last ->
                 cancelled()
                 if (offset + count > bytes || last != (offset + count == bytes)) return@matchesChunks false
                 check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
-                if (count == expected.size) actual.contentEquals(expected)
-                else (0 until count).all { i -> actual[i] == expected[i] }
-            }.also { cancelled() }
+                val equal = if (count == expected.size) actual.contentEquals(expected)
+                    else (0 until count).all { i -> actual[i] == expected[i] }
+                if (equal && folding != null) packed = folding.append(actual, offset, count, last)
+                equal
+            }
+            cancelled()
+            if (same) packed?.let { checkNotNull(capture).completed(column, it) }
+            same
         }
+    }
+
+    private fun receiptFold() = capture?.let {
+        val tool = segments.singleOrNull()?.blocks?.singleOrNull() as? MessageBlock.Tool
+        if ((tool?.result?.length ?: 0) in 524288..2097152) it.begin() else null
     }
 
     // No shared proof across columns or transactions. Only the scratch slab is reused.
@@ -108,10 +120,7 @@ internal class ContextMessageColumns(
                 if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null) {
                     direct(column, array, local)?.let { return@measure it }
                 }
-                val folding = capture?.let {
-                    val tool = segments.singleOrNull()?.blocks?.singleOrNull() as? MessageBlock.Tool
-                    if ((tool?.result?.length ?: 0) in 524288..2097152) it.begin() else null
-                }
+                val folding = receiptFold()
                 fun compare(slab: ByteArray) = local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->
                     cancelled()
                     // No text collation, conversion to a C string, or hash. The

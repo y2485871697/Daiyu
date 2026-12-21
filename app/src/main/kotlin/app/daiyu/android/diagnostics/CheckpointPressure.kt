@@ -33,6 +33,11 @@ internal class CheckpointPressure {
         val requested = AtomicLong()
         val allocated = AtomicLong()
         val restored = AtomicLong()
+        val streamed = AtomicLong()
+        val captured = AtomicLong()
+        val evicted = AtomicLong()
+        val larger = AtomicLong()
+        val single = AtomicLong()
         fun snapshot() = longArrayOf(receiptHits.get(), runningHits.get(), cold.get(), requested.get(),
             allocated.get(), restored.get())
     }

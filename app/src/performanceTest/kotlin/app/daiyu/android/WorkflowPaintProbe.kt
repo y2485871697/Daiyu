@@ -65,6 +65,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var priorDrawn = 0
         val frontiers = HashMap<Long, Int>()
         val blockedBy = IntArray(6)
+        val textWait = IntArray(7)
+        var admittedRunning = 0
+        var runningNoTarget = 0
+        var readyUndispatched = 0
         var thoughtClipped = 0
         var terminalClipped = 0
         var thoughtDraws = 0
@@ -207,6 +211,12 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             for (step in steps) {
                 val bit = targets[step.toolCallId] ?: continue
                 window.published = window.published or bit
+                if (step.isVisibleInWorkflow && step.displayActivity == ToolActivityUi.RUNNING)
+                    window.admittedRunning = window.admittedRunning or bit
+                if (step.activity == ToolActivityUi.RUNNING && step.awaitingExecutionTarget && !step.awaitingDispatch)
+                    window.runningNoTarget = window.runningNoTarget or bit
+                if (step.activity == ToolActivityUi.PREPARING && step.awaitingDispatch)
+                    window.readyUndispatched = window.readyUndispatched or bit
                 step.replayPreparing(this, atCard = false)
             }
         }
@@ -278,6 +288,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             val mask = priorKey?.let { prep.frontiers[it] }
             if (mask == null) prep.blockedBy[5]++
             else for (bit in 0..4) if (mask and (1 shl bit) != 0) prep.blockedBy[bit]++
+            if (mask != null && mask and 1 != 0) {
+                for (i in prep.textWait.indices) if (mask and (1 shl (5 + i)) != 0) prep.textWait[i]++
+            }
             if (priorMask and 1 != 0) prep.priorReady++
             if (priorMask and 2 != 0) prep.priorDisplayed++
             if (priorMask and 4 != 0) prep.priorDrawn++
@@ -403,6 +416,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("p_wait", prep.awaitingDispatch).put("p_raw", prep.raw)
         rows.put(row)
         android.util.Log.i("DaiyuDbReplay", row.toString())
+        // Independent diagnostics, not workflow_paint fields or scorecard input.
+        val waits = prep.textWait
+        android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_wait", "lane" to lane, "visit" to visit,
+            "source_mismatch" to waits[0], "cursor_pending" to waits[1], "ink_incomplete" to waits[2],
+            "not_published" to waits[3], "render_pending" to waits[4], "installing" to waits[5], "ink_busy" to waits[6],
+            "admitted_running" to prep.admittedRunning, "running_no_target" to prep.runningNoTarget,
+            "ready_undispatched" to prep.readyUndispatched)).toString())
     }
     override fun close() {
         publicationTap?.dispose(); publicationTap = null

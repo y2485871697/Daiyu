@@ -7,6 +7,41 @@ import org.junit.Test
 
 // Independent correctness fixtures; changing these must not change the pressure corpus.
 class PackedReceiptSpellingTest {
+    @Test fun slabReadRequiresStrictEofContinuousLoadsAndIndependentEvidence() {
+        val slab = ByteArray(65536)
+        val text = "z".repeat(slab.size - 1) + "🙂中" + "q".repeat(SQLiteText.CHUNK_BYTES) + "尾"
+        val raw = text.toByteArray()
+        fun read(bytes: ByteArray, short: Boolean = false, early: Boolean = false, cancel: Boolean = false): SQLiteText.Streamed<String> {
+            slab.fill(77)
+            var next = 0
+            val encoder = PackedSqlBytes.Encoder()
+            return SQLiteText.readHistorySlab(bytes.size, slab, encoder.MatchedColumn(), {
+                if (cancel && next >= 65536) throw java.util.concurrent.CancellationException()
+            }, { offset, count ->
+                assertEquals(next, offset)
+                next += count
+                bytes.copyInto(slab, 0, offset, next)
+                if (short && next == bytes.size) count - 1 else count
+            }) { if (early) it.read().toString() else it.readText() }
+        }
+        val result = read(raw)
+        assertEquals(text, result.value)
+        assertNull(result.witness)
+        assertTrue(slab.all { it == 0.toByte() })
+        assertTrue(runCatching { read(raw, short = true) }.isFailure)
+        assertTrue(runCatching { read(raw, early = true) }.isFailure)
+        assertTrue(runCatching { read(raw, cancel = true) }.exceptionOrNull() is java.util.concurrent.CancellationException)
+        assertTrue(runCatching { read(raw + 0xc3.toByte()) }.isFailure)
+        assertTrue(slab.all { it == 0.toByte() })
+        val dense = ByteArray(SQLiteText.CHUNK_BYTES) { (33 + it % 80).toByte() }
+        val miss = read(dense)
+        assertNull(miss.foldedHistory)
+        assertEquals(String(dense, Charsets.UTF_8), miss.value)
+        val out = ByteArray(raw.size)
+        checkNotNull(result.foldedHistory).restore(out)
+        assertArrayEquals(raw, out)
+    }
+
     @Test fun packedProtocolRestoresExactEnvelopeAndEscapesWithoutAliasingTheLoan() {
         fun rebuild(text: String, extra: String): Pair<String, String> {
             val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("tool"), "screen", "{}"), text)

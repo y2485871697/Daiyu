@@ -83,6 +83,12 @@ internal class MarkdownReveal(
     }
     private val completion = derivedStateOf { exact && target != null && visible() >= target.total }
     override val settled: Boolean get() = completion.value && publication.settled(target)
+    // Only sampled by the synthetic section observer, never a paint or a wake-up.
+    internal fun replayWaitFlags(): Int = publication.replayWaitFlags() or
+        (if (!exact || target == null) 1 else 0) or
+        (if (target != null && visible() < target.total) 2 else 0) or
+        (if (!bodyInkComplete()) 4 else 0) or
+        (if (publication.settledAtVisibleFrontier() && !publication.settled(target)) 8 else 0)
     override fun settledAtVisibleFrontier() = exact && target != null && publication.settledAtVisibleFrontier()
     override fun bodyInkComplete() = !inkEnabled || target?.parts?.all { part -> part.length == 0 ||
         publication.inks[part.source.id]?.covers(part.source, part.length) == true } == true
@@ -192,6 +198,8 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
         }
     }
     fun presented(id: String, source: MarkdownTypingSource) { published[id] = source }
+    internal fun replayWaitFlags(): Int = (if (pending.isNotEmpty()) 16 else 0) or
+        (if (installing.isNotEmpty()) 32 else 0) or (if (activeInk.isNotEmpty()) 64 else 0)
     fun settledAtVisibleFrontier(): Boolean = !active || activeInk.isEmpty() && ready
     fun settled(target: MarkdownTypingTarget?): Boolean = settledAtVisibleFrontier() &&
         (!active || target != null && target.parts.all { it.length == 0 || published[it.source.id] == it.source })

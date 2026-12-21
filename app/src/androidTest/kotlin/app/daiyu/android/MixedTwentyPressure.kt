@@ -67,6 +67,7 @@ class MixedTwentyPressure : InstrumentationTestCase() {
     // after termination. Counts near a sample describe overlap, not attribution.
     private val startup = Array(16) { LongArray(9) }
     private val historyWindows = Array(16) { LongArray(9) }
+    private val slabWindows = Array(16) { LongArray(9) }
     private val currentWave = AtomicInteger(-1)
     private val built = AtomicInteger()
     private val active = AtomicInteger()
@@ -657,7 +658,13 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         val prefix = "x".repeat(1_120_000)
         fun value(i: Int, revision: Int, tail: String = "增🙂".repeat(revision * 4)): RunCheckpoint {
             val (q,reply) = inputs[i]
-            val blocks = listOf(MessageBlock.Text("body", "$i:$prefix" + tail))
+            // One independent full string per lane and revision. Do not build a
+            // second megabyte-sized string as an intermediate input to the writer.
+            val number = i.toString()
+            val body = buildString(number.length + 1 + prefix.length + tail.length) {
+                append(number); append(':'); append(prefix); append(tail)
+            }
+            val blocks = listOf(MessageBlock.Text("body", body))
             val history = MessageHistorySegment(reply.id,"assistant",blocks,createdAt=reply.createdAt)
             return RunCheckpoint(reply.copy(blocks=blocks,historySegments=listOf(history)),listOf(q),
                 ExecutionPhase.BOUNDARY,owner="mixed-$i",revision=revision.toLong())
@@ -763,6 +770,11 @@ class MixedTwentyPressure : InstrumentationTestCase() {
                         detail[1] = art("art.gc.bytes-allocated") - initialAlloc
                         detail[2] = art("art.gc.bytes-freed") - initialFreed
                         history.snapshot().copyInto(detail, 3)
+                        // Cumulative byte traffic, not live heap. single counts fallback
+                        // column proofs. These nested counters are never added to scores.
+                        slabWindows[w] = longArrayOf(row[0], history.streamed.get(), history.captured.get(),
+                            history.evicted.get(), history.larger.get(), history.single.get(),
+                            pressure.freshPayloadBytes.get(), pressure.freshColumnBytes.get(), pressure.freshScratchBytes.get())
                         if (w == historyWindows.lastIndex) pressure.historyWindow = null
                     }
                     if (w < 3 || (w+1)%16 == 0) window(w+1)
@@ -824,6 +836,9 @@ class MixedTwentyPressure : InstrumentationTestCase() {
         for (detail in historyWindows) instrumentation.sendStatus(2, Bundle().apply {
             putString("dbhistory", detail.joinToString(","))
         })
+        for (detail in slabWindows) instrumentation.sendStatus(2, Bundle().apply {
+            putString("dbslabs", detail.joinToString(","))
+        }
         replay(db, probe) { value(it, 256) }
         pageWrites(database)
         comparisonProbe(comparisons)

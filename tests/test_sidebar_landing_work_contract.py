@@ -48,6 +48,31 @@ class SidebarLandingWorkContract(unittest.TestCase):
             for suffix in ('N', 'Us', 'MaxUs'):
                 self.assertIn(name + suffix, script)
 
+    def test_actual_watchdog_filter_handles_both_orders_without_stack_or_text(self):
+        import json, subprocess, sys
+        script = (Path(__file__).resolve().parents[1] / 'scripts/diagnostics/storage_sessions.sh').read_text()
+        parser = script.split("| python3 -c '\n", 1)[1].split("\n' >> db-replay/motion.jsonl", 1)[0]
+        cases = [
+            'mount=9 switch=6 phase=main_stall stage=list_readiness ms=1251 mainQueueWaitMs=751 '
+            'position=FRAME posStarts=2 posAborts=1 stallKind=text stack=PRIVATE ms=99999',
+            'mount=9 switch=6 phase=main_stall ms=2001 stage=page_handoff stallKind=PRIVATE position=PRIVATE',
+            'mount=9 switch=6 phase=landing_cost ms=2900 posFrameMaxUs=137 posCorrectN=4 text=PRIVATE',
+            'mount=9 switch=6 phase=PRIVATE ms=2000',
+            'mount=9 switch=6 phase=main_stall stage=list_readiness ms=PRIVATE',
+            'mount=9 switch=6 phase=read stage=click ms=1',
+        ]
+        out = subprocess.run([sys.executable, '-c', parser], input='\n'.join(cases), text=True,
+                             check=True, capture_output=True).stdout
+        self.assertNotIn('PRIVATE', out)
+        a, b, c = map(json.loads, out.splitlines())
+        self.assertEqual(a, dict(kind='switch_stage', switch=6, phase='main_stall', stage='list_readiness',
+                                 ms=1251, mainQueueWaitMs=751, position='FRAME', posStarts=2, posAborts=1, stallKind='text'))
+        self.assertEqual(b, dict(kind='switch_stage', switch=6, phase='main_stall', stage='page_handoff', ms=2001))
+        self.assertEqual(c, dict(kind='switch_stage', switch=6, phase='landing_cost', ms=2900, posFrameMaxUs=137, posCorrectN=4))
+        self.assertIn('stallKind(main.looper.thread.stackTrace, main.looper.thread.state)', TRACE)
+        self.assertNotIn('stack=$stack', TRACE)
+        self.assertIn('LIMIT_MS = 12_000L', TRACE)
+
     def test_bounded_numeric_samples_emitted_only_after_real_draw(self):
         self.assertIn('marks.size >= 10 && stage != "draw"', WORK)
         self.assertIn('landing?.mark(if (bit(4)) "pending" else "position", snapshot.missing)', TRACE)

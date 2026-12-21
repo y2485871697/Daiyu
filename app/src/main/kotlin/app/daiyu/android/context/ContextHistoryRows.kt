@@ -47,7 +47,7 @@ internal class ContextHistoryRows(
         val id = key.id.value
         val proposed = if (key.role == Message.ASSISTANT_ROLE && adjacent.size == 1)
             ContextMessageColumns(db, id, signal, adjacent, proof, capture).adjacentHistory(receipt) else null
-        val segments = proposed ?: capture?.readHistory(receipt, scratch) ?: requireNotNull(
+        val segments = proposed ?: capture?.readHistory(receipt, scratch, proof) ?: requireNotNull(
             SQLiteText.withReader(db, "messages", "history_segments", "id", id, cancellationSignal = signal) {
                 MessageHistoryCodec.read(it, receipt, scratch)
             })

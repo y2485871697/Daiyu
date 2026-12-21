@@ -88,6 +88,46 @@ internal object SQLiteText {
         return Streamed(result, witness, packed?.takeIf { it.size.toLong() == length })
     }
 
+    // A transaction-local native BLOB is consumed through one reusable, page-aligned
+    // slab. Read-ahead is not evidence of a complete decode: the strict reader must
+    // also reach EOF. Neither the unused suffix nor a partial fold can escape.
+    internal fun <T> readHistorySlab(length: Int, slab: ByteArray, fold: PackedSqlBytes.Encoder.MatchedColumn,
+        checkCancelled: () -> Unit, load: (offset: Int, count: Int) -> Int,
+        read: (java.io.Reader) -> T): Streamed<T> {
+        require(length in CHUNK_BYTES..4 * CHUNK_BYTES && slab.size == 64 * 1024)
+        var packed: PackedSqlBytes? = null
+        val input = object : java.io.InputStream() {
+            private var consumed = 0
+            private var position = 0
+            private var end = 0
+            private val single = ByteArray(1)
+            override fun read(): Int = if (read(single, 0, 1) < 0) -1 else single[0].toInt() and 255
+            override fun read(target: ByteArray, off: Int, len: Int): Int {
+                if (off < 0 || len < 0 || off > target.size - len) throw IndexOutOfBoundsException()
+                if (len == 0) return 0
+                checkCancelled()
+                if (consumed == length) return -1
+                if (position == end) {
+                    end = minOf(slab.size, length - consumed)
+                    check(load(consumed, end) == end)
+                    packed = fold.append(slab, consumed.toLong(), end, consumed + end == length)
+                    position = 0
+                }
+                val n = minOf(len, end - position)
+                slab.copyInto(target, off, position, position + n)
+                position += n
+                consumed += n
+                return n
+            }
+        }
+        return try {
+            val value = java.io.InputStreamReader(input, strictDecoder()).use { source ->
+                read(source).also { check(source.read() == -1); checkCancelled() }
+            }
+            Streamed(value, null, packed?.takeIf { it.size == length })
+        } finally { slab.fill(0) }
+    }
+
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         maxBytes: Long, cancellationSignal: CancellationSignal?): Pair<Long, ByteArray>? {
         cancellationSignal?.throwIfCanceled()
@@ -250,11 +290,13 @@ internal object SQLiteText {
 
     private fun chunkReader(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): java.io.Reader {
-        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val source = chunkInput(length, first, checkCancelled, load)
-        return java.io.InputStreamReader(source, decoder)
+        return java.io.InputStreamReader(source, strictDecoder())
     }
+
+    private fun strictDecoder() = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
 
     private fun chunkInput(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): java.io.InputStream {

@@ -13,6 +13,7 @@ import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork
+import app.daiyu.android.diagnostics.SidebarLandingWork.Position as LandingPosition
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
@@ -2125,6 +2126,8 @@ private fun ChatMessageListContent(
             listState.requestScrollToItem(currentTailIndex, Int.MAX_VALUE / 4)
         }
     }
+    val presentationProgress = LocalChatPresentationProgress.current
+    val landingWork = (presentationProgress as? SidebarLandingWork.Progress)?.work
     LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
         viewportRestore == null || historyReady) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
@@ -2160,77 +2163,96 @@ private fun ChatMessageListContent(
             }
             initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)
             wasDragged = false
-            // Subcomposition may start this effect during measurement.
-            withFrameNanos { }
-            if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
-            if (request != null && (request.messageId != null || request.listKey != null)) {
-                if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(when {
-                    liveTarget >= 0 -> HC.HISTORY_HIT_TARGET_LIVE
-                    archiveTarget >= 0 -> HC.HISTORY_HIT_TARGET_INDEXED
-                    else -> HC.HISTORY_HIT_TARGET_MISSING
-                }, request.serial, requestedIndex.toLong())
-                if (liveTarget < 0 && archiveTarget >= 0) {
-                    // Mount the exact owner's slot rather than animate through unrelated rows.
-                    listState.scrollToItem(archiveTarget)
-                    return@LaunchedEffect
-                }
-                if (liveTarget >= 0) {
-                    val targetTurn = turns[liveTarget - indexedPrefixSize]
-                    nestedStates[targetTurn.listKey]?.let { nestedTail ->
-                        nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
-                        // Only the explicit destination relinquishes its inner
-                        // position. Other retained viewports keep their live anchor.
-                        nestedTail.bounded = false
+            val probe = landingWork?.takeIf { followBottom && tailIndex >= 0 &&
+                request?.messageId == null && request?.listKey == null }
+            probe?.position(LandingPosition.START)
+            var aligned = false
+            try {
+                // Subcomposition may start this effect during measurement.
+                withFrameNanos { }
+                if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                if (request != null && (request.messageId != null || request.listKey != null)) {
+                    if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(when {
+                        liveTarget >= 0 -> HC.HISTORY_HIT_TARGET_LIVE
+                        archiveTarget >= 0 -> HC.HISTORY_HIT_TARGET_INDEXED
+                        else -> HC.HISTORY_HIT_TARGET_MISSING
+                    }, request.serial, requestedIndex.toLong())
+                    if (liveTarget < 0 && archiveTarget >= 0) {
+                        // Mount the exact owner's slot rather than animate through unrelated rows.
+                        listState.scrollToItem(archiveTarget)
+                        return@LaunchedEffect
+                    }
+                    if (liveTarget >= 0) {
+                        val targetTurn = turns[liveTarget - indexedPrefixSize]
+                        nestedStates[targetTurn.listKey]?.let { nestedTail ->
+                            nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
+                            // Only the explicit destination relinquishes its inner
+                            // position. Other retained viewports keep their live anchor.
+                            nestedTail.bounded = false
+                            nestedTail.boundaryDelta = 0f
+                            nestedTail.viewportOffset = 0
+                            nestedTail.scrollOffset = 0f
+                        }
+                        if (request.snapToTarget) listState.scrollToItem(liveTarget)
+                        else listState.animateScrollToItem(liveTarget)
+                        consumedScrollSerial = request.serial
+                        if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, request.serial)
+                    }
+                } else if (followBottom && tailIndex >= 0) {
+                    if (tailAssistant?.status == RunStatus.RUNNING) {
                         nestedTail.boundaryDelta = 0f
-                        nestedTail.viewportOffset = 0
-                        nestedTail.scrollOffset = 0f
+                        nestedTail.bounded = true
                     }
-                    if (request.snapToTarget) listState.scrollToItem(liveTarget)
-                    else listState.animateScrollToItem(liveTarget)
-                    consumedScrollSerial = request.serial
-                    if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, request.serial)
-                }
-            } else if (followBottom && tailIndex >= 0) {
-                if (tailAssistant?.status == RunStatus.RUNNING) {
-                    nestedTail.boundaryDelta = 0f
-                    nestedTail.bounded = true
-                }
-                traceSendScroll("request_bottom")
-                listState.scrollToItem(tailIndex)
-                if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {
-                    // Restore and place a new send before revealing it; live output keeps its follower.
-                    while (true) {
-                        withFrameNanos { }
-                        if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
-                        val index = currentTailIndex
-                        val layout = listState.layoutInfo
-                        if (index < 0 || layout.viewportSize.height <= 0) continue
-                        val last = layout.visibleItemsInfo.lastOrNull { it.index == index && it.key == currentTailKey }
-                        if (last == null) {
-                            traceSendScroll("request_retry")
-                            listState.scrollToItem(index)
-                            continue
+                    traceSendScroll("request_bottom")
+                    probe?.position(LandingPosition.SEEK)
+                    listState.scrollToItem(tailIndex)
+                    if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {
+                        // Restore and place a new send before revealing it; live output keeps its follower.
+                        while (true) {
+                            probe?.position(LandingPosition.FRAME)
+                            withFrameNanos { }
+                            if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                            val index = currentTailIndex
+                            val layout = listState.layoutInfo
+                            if (index < 0 || layout.viewportSize.height <= 0) {
+                                probe?.position(LandingPosition.EMPTY)
+                                continue
+                            }
+                            val last = layout.visibleItemsInfo.lastOrNull { it.index == index && it.key == currentTailKey }
+                            if (last == null) {
+                                traceSendScroll("request_retry")
+                                probe?.position(LandingPosition.RETRY)
+                                listState.scrollToItem(index)
+                                continue
+                            }
+                            val overflow = last.offset + last.size + layout.afterContentPadding - layout.viewportEndOffset
+                            if (overflow > 0 && listState.canScrollForward) {
+                                traceSendScroll("request_overflow")
+                                probe?.position(LandingPosition.OVERFLOW)
+                                listState.scrollBy(overflow.toFloat())
+                                continue
+                            }
+                            // Finish placement independently of the sidebar's bounded presentation
+                            // check so the follower can realign late content before handoff.
+                            if (!allowPendingProjection) {
+                                val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
+                                if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
+                                    it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
+                                }) {
+                                    probe?.position(LandingPosition.PROJECTION)
+                                    continue
+                                }
+                            }
+                            initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)
+                            break
                         }
-                        val overflow = last.offset + last.size + layout.afterContentPadding - layout.viewportEndOffset
-                        if (overflow > 0 && listState.canScrollForward) {
-                            traceSendScroll("request_overflow")
-                            listState.scrollBy(overflow.toFloat())
-                            continue
-                        }
-                        // Finish placement independently of the sidebar's bounded presentation
-                        // check so the follower can realign late content before handoff.
-                        if (!allowPendingProjection) {
-                            val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
-                            if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
-                                it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
-                            }) continue
-                        }
-                        initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)
-                        break
                     }
+                    if (request != null) consumedScrollSerial = request.serial
+                    traceSendScroll("request_complete")
+                    aligned = true
                 }
-                if (request != null) consumedScrollSerial = request.serial
-                traceSendScroll("request_complete")
+            } finally {
+                probe?.position(if (aligned) LandingPosition.ALIGNED else LandingPosition.ABORT)
             }
         }
     }
@@ -2822,8 +2844,6 @@ private fun ChatMessageListContent(
         return first.index == 0 && first.offset > 1
     }
     val presentationTrace = remember(listState) { ChatPresentationTrace(System.identityHashCode(listState)) }
-    val presentationProgress = LocalChatPresentationProgress.current
-    val landingWork = (presentationProgress as? SidebarLandingWork.Progress)?.work
     LaunchedEffect(listState, presentationProgress) {
         snapshotFlow {
             val layout = listState.layoutInfo
@@ -4409,7 +4429,10 @@ private fun AssistantTurnSection(
             (if (!bodyVisible && ordered.body.isNotEmpty()) 4 else 0) or (if (!workflowSettled.value) 8 else 0) or
             (if (!generationComplete) 16 else 0)
         SideEffect {
-            ChatGeometryTrace.replayWorkflow?.sectionFrontier(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)), mask)
+            val waits = if (!textSettled && reveal is MarkdownReveal)
+                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { reveal.replayWaitFlags() } else 0
+            ChatGeometryTrace.replayWorkflow?.sectionFrontier(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)),
+                mask or (waits shl 5))
         }
     }
     SideEffect { onRevealSettled(revealSettled) }

@@ -55,7 +55,7 @@ def goals(rows):
 # cold/second history, receipt restore, recovered checkpoint read.
 # Columns: slot, attempts, rejected, us, allocated/freed bytes, GC count/ms,
 # blocking GC count/ms. Rejected deltas contribute to neither time nor bytes.
-def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None, tail=None, holds=None):
+def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, pages=None, writes=None, compare=None, paired=None, history=None, tail=None, holds=None, slabs=None):
     rows = []
     ok = tests = finished = oom = failed = 0
     for line in lines:
@@ -104,6 +104,20 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
                 failed = 1
                 continue
             holds.append(v)
+        if line.startswith('INSTRUMENTATION_STATUS: dbslabs=') and slabs is not None:
+            # wave, strict streaming B, reused column B, evicted B, larger-loan B,
+            # single-column fallbacks, fresh payload/column/scratch B. Not additive.
+            payload = line.split('=', 1)[1]
+            if (len(slabs) >= 16 or len(rows) != 23 or not validated(rows)
+                    or not re.fullmatch(r'[0-9]{1,16}(,[0-9]{1,16}){8}', payload)):
+                failed = 1
+                continue
+            v = list(map(int, payload.split(',')))
+            if (v[0] != len(slabs)+1 or (slabs and any(x<y for x,y in zip(v, slabs[-1])))
+                    or v[5] > 3*6*rows[-3][3]):
+                failed = 1
+                continue
+            slabs.append(v)
         if line.startswith('INSTRUMENTATION_STATUS: dbhistory=') and history is not None:
             payload = line.split('=', 1)[1]
             if (len(history) >= 16 or len(rows) != 23 or not validated(rows)
@@ -235,6 +249,9 @@ def parse(lines, save, phases=None, allocations=None, startup=None, proof=None, 
                 failed = 1
     if holds is not None and len(holds) != 4:
         failed = 1
+    if slabs is not None and (len(slabs) != 16 or (history is not None and
+            any(s[4] + h[7] > h[6] for s, h in zip(slabs, history)))):
+        failed = 1
     if history is not None and len(history) != 16:
         failed = 1
     passed = ok == tests == finished == 1 and not (failed or oom) and validated(rows)
@@ -256,6 +273,7 @@ if __name__ == '__main__':
     compare = []
     paired = []
     history = []
+    slabs = []
     tail = []
     holds = []
     phases = []
@@ -274,6 +292,7 @@ if __name__ == '__main__':
             record['db_compare_v1'] = compare
             record['db_paired_ns_v1'] = paired
             record['db_history_v1'] = history
+            record['db_slabs_v1'] = slabs
             record['db_tail_ns_v1'] = tail
             record['db_hold_ns_v1'] = holds
             if len(phases) == 4 and phases[-1][1:3] == rows[-2][5:7]:
@@ -282,5 +301,5 @@ if __name__ == '__main__':
         tmp.write_text(json.dumps(record)+'\n')
         tmp.replace(dst)
         print(state, rows[-1] if rows else [])
-    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history,tail,holds):
+    if not parse(sys.stdin,save,phases,allocations,startup,proof,pages,writes,compare,paired,history,tail,holds,slabs):
         raise SystemExit(1)

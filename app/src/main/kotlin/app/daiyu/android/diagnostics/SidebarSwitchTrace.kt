@@ -68,7 +68,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (attempt < 2) log(name, "attempt=$attempt $detail")
     }
 
-    private var landing: SidebarLandingWork? = null
+    @Volatile private var landing: SidebarLandingWork? = null
 
     fun bindWork(drawnOwner: String?, generation: Long, report: ChatPresentationObserver): ChatPresentationObserver {
         val work = landing ?: return report
@@ -253,23 +253,43 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         return true
     }
 
+    // Coarse samples, not wall time attribution. No stack, class name, row or
+    // user-supplied text is copied into the replay or the watchdog log.
+    private fun stallKind(stack: Array<StackTraceElement>, state: Thread.State): String {
+        if (state == Thread.State.BLOCKED) return "monitor"
+        if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) return "waiting"
+        for (i in 0 until minOf(stack.size, 18)) {
+            val frame = stack[i]
+            val name = frame.className
+            when {
+                name.startsWith("android.database.") || name.contains(".storage.") -> return "storage"
+                name.startsWith("android.text.") || name.contains(".text.") || name.contains("Markdown") -> return "text"
+                name.contains(".LazyList") || name.contains(".LazyLayout") -> return "lazy"
+                name.contains(".history.") || name.contains("History") -> return "history"
+                frame.methodName.startsWith("measure") || frame.methodName.startsWith("place") -> return "layout"
+                name.startsWith("androidx.compose.runtime.") -> return "compose"
+                name.startsWith("android.graphics.") || frame.methodName.startsWith("draw") -> return "draw"
+            }
+        }
+        return "other"
+    }
+
     private fun checkMain() {
         if (closed.get()) return
         val now = SystemClock.uptimeMillis()
         val sent = pendingPulse
         val waiting = if (sent == NO_PULSE) 0L else now - sent
         if (waiting >= STALL_MS && stackSamples < 2 && now >= nextSampleAt) {
-            val stack = main.looper.thread.stackTrace.asSequence().take(18)
-                .joinToString(" <- ") { "${it.className}#${it.methodName}:${it.lineNumber}" }
+            val kind = stallKind(main.looper.thread.stackTrace, main.looper.thread.state)
             if (pendingPulse == sent && !closed.get()) {
                 stackSamples++
                 nextSampleAt = now + STALL_MS
                 Log.w(TAG, "mount=$mount switch=$token phase=main_stall stage=$phase ms=${now - started} " +
-                    "mainQueueWaitMs=$waiting stack=$stack")
+                    "mainQueueWaitMs=$waiting stallKind=$kind " + landing?.placement().orEmpty())
             }
         }
         if (now - started >= LIMIT_MS) {
-            finish("no_first_draw", "mainQueueWaitMs=$waiting stallSamples=$stackSamples")
+            finish("no_first_draw", "mainQueueWaitMs=$waiting stallSamples=$stackSamples " + landing?.placement().orEmpty())
         } else if (sent == NO_PULSE && !closed.get()) {
             pendingPulse = now
             main.post(pulse)

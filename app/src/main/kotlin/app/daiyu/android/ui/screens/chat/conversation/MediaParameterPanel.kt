@@ -51,6 +51,7 @@ import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -339,8 +340,12 @@ private fun MediaPanel(s: MediaParameterState, enabled: Boolean, modifier: Modif
             val body = if (tiny) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll)
             Column(body.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 6.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(s.target.model, Modifier.modelNameOpticalAlignment().testTag("media-target-name"),
-                    color = colors.toolbar, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    ModelBrandIcon(s.target.model, Modifier.size(16.dp), tint = colors.toolbar)
+                    Text(s.target.model, Modifier.weight(1f).modelNameOpticalAlignment().testTag("media-target-name"),
+                        color = colors.toolbar, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                }
                 val note = s.blocked ?: listOfNotNull(s.error, s.confirmed?.wire?.label).joinToString("\n").takeIf { it.isNotEmpty() }
                 if (note != null) Text(note, color = colors.onSecondaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
                 if (caps != null) MediaParameterControls(s, caps, enabled)

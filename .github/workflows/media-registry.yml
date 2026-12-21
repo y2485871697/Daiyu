@@ -117,6 +117,7 @@ jobs:
           adb shell wm density 420
           adb shell input keyevent 82
       - name: 仅在模拟器测试自绘界面和公开目录 GET
+        id: scene
         run: |
           set -euo pipefail
           mkdir -p scenes
@@ -129,7 +130,7 @@ jobs:
           run_scene motion no 'MediaParameterRenderTest#shadowFrames'
           run_scene registry yes 'MediaRecognitionSceneTest#selectedPublicModel'
       - name: 收集隔离 Compose 子树和断言
-        if: always()
+        if: always() && steps.scene.outcome != 'skipped' && steps.scene.outcome != ''
         run: |
           mkdir -p scenes
           timeout 25 adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/media-scenes/. scenes/
@@ -138,7 +139,7 @@ jobs:
           test "$(find scenes/scene-registry -name '*-chosen.png' | wc -l)" = 4
           echo "$GITHUB_SHA" > scenes/sha.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && steps.scene.outcome != 'skipped' && steps.scene.outcome != ''
         with:
           name: media-registry-scenes
           path: scenes/

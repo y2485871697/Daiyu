@@ -22,7 +22,7 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class CheckpointTailTraceTest {
     private class Sample(val start: Long, val end: Long, val marks: LongArray,
-        ticket: CheckpointPressure.EventClock.TicketTimes) {
+        ticket: CheckpointPressure.EventClock.TicketTimes, val cpu: Long) {
         val total = end - start
         // Outside includes preparation admission and bookkeeping, not just queue time.
         val parts = longArrayOf(marks[0] - start, marks[1] - marks[0], marks[2] - marks[1],
@@ -38,6 +38,8 @@ class CheckpointTailTraceTest {
         private val cuts = longArrayOf(marks[2], ticket.enterSql, ticket.prior, ticket.row, ticket.payload,
             ticket.second, ticket.columns, ticket.update, ticket.verify, marks[6])
         val rowWork = LongArray(cuts.lastIndex) { cuts[it + 1] - cuts[it] }
+        // Wall time around SQLiteDatabase.endTransaction, NOT fsync time.
+        val close = longArrayOf(ticket.endBegin - marks[7], ticket.endDone - ticket.endBegin, marks[8] - ticket.endDone)
         val pairs = ticket.pairs
         val checkpointPrefix = ticket.checkpointPrefixBytes
         val measures = ticket.columnMeasures
@@ -51,6 +53,7 @@ class CheckpointTailTraceTest {
             check(total > 0L && parts.all { it >= 0L } && parts.sum() == total)
             check(gate.all { it >= 0L } && gate.sum() == parts[0])
             check(hold.all { it >= 0L } && hold.sum() == parts[3])
+            check(close.all { it >= 0L } && close.sum() == hold[2] && cpu >= 0)
             check(rowWork.all { it >= 0L } && rowWork.sum() == hold[0])
             check(pairs in 0L..1L && proof.all { it >= 0L } && proof.sum() <= rowWork.last())
             if (pairs == 0L) check(proof.sum() == 0L)
@@ -92,6 +95,20 @@ class CheckpointTailTraceTest {
             val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
             val samples = List(width) { ArrayList<Sample>(steps) }
             val stages = ArrayList<LongArray>(steps + 1)
+            // One read outside the timed workload, not a checkpoint or a change
+            // to connection policy. The native runner can differ from a phone.
+            val sql = db.writableDatabase
+            fun pragma(key: String) = sql.rawQuery("PRAGMA $key", null).use {
+                check(it.moveToFirst()); it.getString(0)
+            }
+            println("STORE journal=${pragma("journal_mode")} sync=${pragma("synchronous")} " +
+                "page=${pragma("page_size")} auto=${pragma("wal_autocheckpoint")}")
+            // CPU for the caller's WHOLE save, not just SQLite; sampled outside
+            // both the monitor and the wall interval. Never log thread identities.
+            val bean = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getThreadMXBean").invoke(null)
+            val threadCpu = Class.forName("java.lang.management.ThreadMXBean").getMethod("getCurrentThreadCpuTime")
+            fun cpuNow() = (threadCpu.invoke(bean) as Long).also { check(it >= 0L) }
             val gc = Class.forName("java.lang.management.ManagementFactory")
                 .getMethod("getGarbageCollectorMXBeans").invoke(null) as List<*>
             val cycles = Class.forName("java.lang.management.GarbageCollectorMXBean").getMethod("getCollectionCount")
@@ -111,10 +128,12 @@ class CheckpointTailTraceTest {
                     pressure.replayEvent.set(clock)
                     try {
                         gate.await(60L, SECONDS)
+                        val cpuStart = cpuNow()
                         val start = System.nanoTime()
                         store.commitCheckpoint(cp)
                         val end = System.nanoTime()
-                        samples[i].add(Sample(start, end, clock.completedCall(), ticket))
+                        val cpu = cpuNow() - cpuStart
+                        samples[i].add(Sample(start, end, clock.completedCall(), ticket, cpu))
                     } finally { pressure.replayEvent.remove() }
                 }
             } }
@@ -125,7 +144,6 @@ class CheckpointTailTraceTest {
             check(totals.getInt("cp_admitted_total") == width * steps && totals.getInt("cp_pending") == 0)
             check(totals.getInt("cp_mismatch_total") == 0)
             check(pressure.comparisonSnapshot()[0] == samples.sumOf { list -> list.sumOf { it.pairs } })
-            val sql = db.writableDatabase
             for (i in inputs.indices) {
                 val expected = value(i, steps)
                 check(SQLiteRuntimeStore.readCheckpointSnapshot(sql, expected.message.id.value) == expected)
@@ -158,6 +176,13 @@ class CheckpointTailTraceTest {
                     (minOf(last.end, it.marks[3]) - maxOf(last.start, it.marks[2])).coerceAtLeast(0L)
                 }
                 check(overlap + last.parts[3] <= last.total)
+                // Preserve all 20 samples in acquisition order: wave maxima
+                // cannot answer per-call percentiles or locate a blocking peer.
+                val calls = holds.joinToString(";") { s ->
+                    longArrayOf(s.total, s.gate[1], s.parts[2], s.parts[3], s.hold[2],
+                        s.close[0], s.close[1], s.close[2], s.cpu).joinToString(",")
+                }
+                println("ENDS wave=${wave+1} calls=$calls")
                 val slow = holds.maxBy { it.parts[3] }
                 val all = LongArray(4) { k -> holds.sumOf { it.hold[k] } }
                 check(all.sum() == holds.sumOf { it.parts[3] })

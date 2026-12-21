@@ -149,6 +149,11 @@ jobs:
           rows = [r for r in out if r.startswith('TAIL ')]
           nested = [r for r in out if r.startswith('NEST ')]
           work = [r for r in out if r.startswith('ROWS ')]
+          [store] = [r for r in out if r.startswith('STORE ')]
+          assert re.fullmatch(r'STORE journal=[a-zA-Z]+ sync=\d+ page=\d+ auto=\d+', store)
+          print(store)
+          ends = [r for r in out if r.startswith('ENDS ')]
+          assert len(ends) == 256
           scans = [r for r in out if r.startswith('SCAN ')]
           assert len(rows) == len(nested) == len(work) == len(scans) == 256
           for i, r in enumerate(rows, 1):
@@ -173,6 +178,15 @@ jobs:
               assert 0 <= covered <= min(emitted, calls) and emitted + calls - covered <= 20
               assert calls <= writes and build <= totals[6] and verify <= totals[8]
               assert calls or (writes == build == verify == 0)
+              end = re.fullmatch(r'ENDS wave=(\d+) calls=(\d+(?:,\d+){8}(?:;\d+(?:,\d+){8}){19})', ends[i-1])
+              assert end and int(end[1]) == i
+              samples = [list(map(int, r.split(','))) for r in end[2].split(';')]
+              for total, queued, wait, held, ret, pre, closing, post, cpu in samples:
+                  assert queued + wait + held <= total and held >= ret == pre + closing + post and closing > 0
+              assert max(s[0] for s in samples) == int(m[2]) and max(s[3] for s in samples) == int(m[5])
+              assert sum(s[3] for s in samples) == sum(wave) and sum(s[4] for s in samples) == wave[2]
+              assert [int(m[2]), gate[1], parts[2], parts[3], own[2]] in [s[:5] for s in samples]
+              print(ends[i-1])
               print(scans[i-1])
               print(work[i-1])
               print(nested[i-1])

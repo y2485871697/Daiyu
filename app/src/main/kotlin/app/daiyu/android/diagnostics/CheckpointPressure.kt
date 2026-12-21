@@ -147,12 +147,17 @@ internal class CheckpointPressure {
             var columnScans = 0L
             var checkScans = 0L
             var columnPrefixBytes = 0L
+            var endBegin = 0L
+            var endDone = 0L
         }
         var ticket: TicketTimes? = null
         private var tailStart = 0L
         private var tailEnd = 0L
         private var returned = 0L
         fun tail(start: Long) { tailStart = start; tailEnd = System.nanoTime() }
+        // Called on the same writer thread. Ignore any inner transactions
+        // before the checkpoint tail and all work after its outer return.
+        fun closingTicket(): TicketTimes? = ticket?.takeIf { tailEnd != 0L && returned == 0L && it.endBegin == 0L }
         fun returned() { returned = System.nanoTime() }
         private var begin = 0L
         private var ready = 0L

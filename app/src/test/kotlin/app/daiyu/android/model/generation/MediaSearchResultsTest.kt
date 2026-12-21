@@ -127,6 +127,98 @@ class MediaSearchResultsTest {
         }
     }
 
+    @Test fun researchRanksBeforeCutoffAndSkipsExtraIndexForStrongLabels() = runBlocking {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            val t = target.copy(video=video,hasImage=image)
+            val mode = mediaInputMode(video,image)
+            val cards = JSONArray()
+            for (i in 1..9) cards.put(JSONArray(listOf("$url/$i", "$mode API reference", "related family")))
+            cards.put(JSONArray(listOf("$url/end", "${t.model} $mode API reference", "Details")))
+            var requests = 0
+            val result = MediaSearchResults.research(t,query,null) { _,rss,_ ->
+                assertEquals(1,++requests); assertFalse(rss); cards.toString()
+            }
+            assertEquals(8,result.size)
+            assertEquals("$url/end",result.first().url.toString())
+        }
+    }
+
+    @Test fun researchAugmentsWeakHitsOnceAndKeepsBothIndexesBoundedAndPrivate() = runBlocking {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) {
+            val t = target.copy(video=video,hasImage=image)
+            val mode = mediaInputMode(video,image)
+            val trace = LookupBrowserTrace()
+            suspend fun lookup(log: LookupBrowserTrace?): List<MediaSearchResults.Candidate> {
+                val hosts = mutableListOf<String>()
+                val result = MediaSearchResults.research(t,query,log) { request,rss,_ ->
+                    assertFalse(rss); assertFalse(request.host in hosts); hosts.add(request.host)
+                    val cards = JSONArray()
+                    fun card(path: String, title: String, snippet: String = "Details") {
+                        cards.put(JSONArray(listOf(path,title,snippet)))
+                    }
+                    if (hosts.size == 1) {
+                        assertEquals(query,request.queryParameter("q"))
+                        for (i in 1..8) card("$url/$i", "$mode API reference", "${t.model}-sibling")
+                    } else {
+                        assertEquals(query,request.queryParameter("p"))
+                        val title = "${t.model} $mode API reference"
+                        for (i in 1..16) card("$url/alt/$i", "$mode API reference")
+                        for (bad in listOf("https://${t.host}/docs", "https://127.0.0.1/docs", "$url/login")) card(bad,title)
+                        card("$url/tutorial", "Tutorial $title")
+                        card("$url/end",title)
+                        card("$url/1",title)
+                        card("$url/2",t.model)
+                    }
+                    cards.toString()
+                }
+                assertEquals(listOf("html.duckduckgo.com","search.yahoo.co.jp"),hosts)
+                return result
+            }
+            val result = lookup(trace)
+            assertEquals(lookup(null),result)
+            assertEquals(16,result.map { it.url }.distinct().size)
+            assertEquals(16,result.size)
+            assertEquals(setOf("$url/end","$url/1"),result.take(2).map { it.url.toString() }.toSet())
+            assertEquals(2,result.count { MediaPublicGuide.relevant(t,it.description) })
+            for (i in 1..8) assertTrue(result.any { it.url.toString() == "$url/$i" })
+            val log = JSONObject().also(trace::appendTo)
+            val pages = log.getJSONArray("browser_pages")
+            assertEquals("REFERENCE",pages.getJSONObject(1).getString("page"))
+            for (word in listOf(t.model, t.host, url, query, mode, "sibling")) assertFalse(word in log.toString())
+        }
+    }
+
+    @Test fun weakResearchDoesNotReplayAfterRefusalTimeoutOrCancellation() = runBlocking {
+        val weak = """[["$url","Developer API reference","Request parameters"]]"""
+        for (outcome in listOf("empty","pending","403","429","timeout","cancel")) {
+            var calls = 0
+            val result = runCatching {
+                MediaSearchResults.research(target,query,null) { _,_,a ->
+                    when (++calls) {
+                        1 -> weak
+                        2 -> when (outcome) {
+                            "empty" -> "[]"
+                            "cancel" -> throw CancellationException()
+                            "timeout" -> { a.timedOut = true; weak }
+                            else -> {
+                                a.stage = LookupBrowserTrace.Stage.HTTP
+                                a.status = if (outcome == "pending") 202 else outcome.toInt()
+                                weak.replace("/generate", "/not-a-result")
+                            }
+                        }
+                        else -> error("replayed search")
+                    }
+                }
+            }
+            assertEquals(2,calls)
+            when (outcome) {
+                "empty", "pending" -> assertEquals(url,result.getOrThrow().single().url.toString())
+                "cancel" -> assertTrue(result.exceptionOrNull() is CancellationException)
+                else -> assertTrue(result.exceptionOrNull() is MediaLookupFailure)
+            }
+        }
+    }
+
     @Test fun rejectsInvalidFeedsAndDoesNotRetryRefusedPages() = runBlocking {
         val valid = feed(item(url))
         for (bad in listOf("<!DOCTYPE rss>" + valid, "<html>$valid</html>", valid.dropLast(1),

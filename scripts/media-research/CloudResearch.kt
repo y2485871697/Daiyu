@@ -170,6 +170,20 @@ class CloudResearch {
     }
 
     // Inspect only the local navigation envelope. Never retain the text, search terms or URLs.
+    private fun navigationStats(t: MediaTarget, nav: JSONArray): String {
+        val name = MediaPublicGuide.printedName(t)
+        var unread = 0
+        var named = 0
+        var matched = 0
+        for (i in 0 until nav.length()) {
+            val label = nav.getJSONObject(i).opt("candidate") as? String ?: continue
+            unread++
+            if (name?.containsMatchIn(label) == true) named++
+            if (MediaPublicGuide.relevant(t, label)) matched++
+        }
+        return "unread_candidates=$unread;visible_named=$named;visible_relevant=$matched"
+    }
+
     private fun windowStats(data: JSONObject): String {
         val nav = data.getJSONArray("navigation")
         val docs = data.getJSONArray("documents")
@@ -199,6 +213,11 @@ class CloudResearch {
     private fun receiptFixtures() {
         val model = java.util.UUID.randomUUID().toString()
         val t = MediaTarget(model,"relay.example.org","responses",true,false,"test")
+        val leads = JSONArray().put(JSONObject().put("candidate","$model text to video API reference"))
+            .put(JSONObject().put("candidate","$model overview")).put(JSONObject().put("unavailable",true))
+            .put(JSONObject().put("page",model).put("eligible",true))
+        check(navigationStats(t, leads) == "unread_candidates=2;visible_named=2;visible_relevant=1")
+        record("navigation_fixture=true")
         val ref = "https://docs.example.org/reference"
         val call = JSONObject().put("type","web_search_call").put("status","completed")
             .put("action",JSONObject().put("type","search").put("sources",JSONArray()
@@ -381,7 +400,11 @@ class CloudResearch {
                                     else check(definitions.isEmpty())
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
-                                    if (!discovery) record(windowStats(JSONObject(text)))
+                                    if (!discovery) {
+                                        val data = JSONObject(text)
+                                        record(navigationStats(t, data.getJSONArray("navigation")))
+                                        record(windowStats(data))
+                                    }
                                     if (native && !discovery && posts.get() == 1) {
                                         val tr = requireNotNull(nativeTrace)
                                         val n = JSONObject(text).getJSONArray("navigation").length()

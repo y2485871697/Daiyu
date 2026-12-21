@@ -89,29 +89,49 @@ internal object MediaSearchResults {
             val rows = fetch(url, rss, attempt)
             currentCoroutineContext().ensureActive()
             if (attempt.timedOut || attempt.stage == Stage.TIMEOUT) failedRead(attempt)
-            if (attempt.stage == Stage.HTTP && attempt.status == 202) {
+            if (attempt.stage == Stage.HTTP) {
+                if (attempt.status != 202) failedRead(attempt)
                 pending = true
                 return null
             }
             return rows ?: failedRead(attempt)
         }
-        val hits = find(t, query, attempts) { url, rss, attempt -> read(url, rss, requireNotNull(attempt)) }
-        val ranked = MediaPageChoice.order(t, hits)
-        if (!pending || ranked.isNotEmpty()) return ranked
-        // A pending second index must not trigger its own feed. Use the existing independent index.
+        // The first non-empty page can contain only unrelated hits. Rank all checked
+        // cards (at most 32), not just the first eight accepted destinations. This is
+        // a navigation heuristic only; it never qualifies a document or a parameter.
+        fun rank(rows: List<Candidate>): List<Candidate> {
+            val (matched, others) = MediaPageChoice.order(t, rows).partition {
+                MediaPublicGuide.relevant(t, it.description)
+            }
+            return (matched + others).distinctBy { it.url }
+        }
+        val hits = firstPage(t, query, attempts, 32) { url, rss, attempt -> read(url, rss, requireNotNull(attempt)) }
+        val primary = rank(hits).take(8)
+        if (primary.any { MediaPublicGuide.relevant(t, it.description) } || (hits.isEmpty() && !pending)) return primary
+
+        // One independent index for a weak page or pending search. Use only the
+        // caller's already checked query, never a snippet, link or generated URL.
         val url = alternate.newBuilder().addQueryParameter("p", query).build()
         val attempt = attempts.start(Page.REFERENCE) ?: attempts.researchAttempt(Page.REFERENCE)
-        try {
+        val extra = try {
             val rows = read(url, false, attempt)
-            if (rows != null) {
-                val more = MediaPageChoice.order(t, parseCandidates(rows, url, t, attempt, 16))
-                if (more.isNotEmpty()) return more
-            }
-            throw MediaLookupFailure("公开搜索返回 HTTP 202，备用搜索也未找到可核对的文档", Code.LOOKUP_DOCUMENT)
+            if (rows == null) emptyList() else parseCandidates(rows, url, t, attempt, 32)
         } finally { attempt.finish() }
+        // Keep primary leads (e.g. a publisher directory), but prefer a better
+        // label for the same URL. Do not concatenate labels across search results.
+        val merged = rank(primary + extra)
+        if (merged.isEmpty() && pending)
+            throw MediaLookupFailure("公开搜索返回 HTTP 202，备用搜索也未找到可核对的文档", Code.LOOKUP_DOCUMENT)
+        val keep = primary.mapTo(mutableSetOf()) { it.url }
+        for (row in merged) if (keep.size < 16) keep.add(row.url)
+        return merged.filter { it.url in keep }
     }
 
     suspend fun find(t: MediaTarget, query: String, trace: LookupBrowserTrace?,
+        fetch: suspend (HttpUrl, Boolean, Attempt?) -> String?): List<Candidate> =
+        firstPage(t, query, trace, 8, fetch)
+
+    private suspend fun firstPage(t: MediaTarget, query: String, trace: LookupBrowserTrace?, limit: Int,
         fetch: suspend (HttpUrl, Boolean, Attempt?) -> String?): List<Candidate> {
         for ((kind, base) in listOf(Page.DUCK to duck, Page.BING to bing, Page.BING_RSS to feed)) {
             currentCoroutineContext().ensureActive()
@@ -127,7 +147,7 @@ internal object MediaSearchResults {
                 }
                 currentCoroutineContext().ensureActive()
                 val rows = if (rss) feedRows(raw) ?: break else raw
-                val candidates = parseCandidates(rows, search, t, attempt)
+                val candidates = parseCandidates(rows, search, t, attempt, limit)
                 if (candidates.isNotEmpty()) return candidates
             } finally {
                 attempt?.finish()
@@ -194,7 +214,7 @@ internal object MediaSearchResults {
 
     data class Candidate(val url: HttpUrl, val description: String)
 
-    private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?, limit: Int = 8): List<Candidate> {
+    private fun parseCandidates(raw: String, search: HttpUrl, t: MediaTarget, attempt: Attempt?, limit: Int): List<Candidate> {
         attempt?.stage = Stage.JSON
         val rows = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         attempt?.stage = Stage.FILTER

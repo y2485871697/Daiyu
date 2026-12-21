@@ -143,7 +143,12 @@ internal class MediaResearchAgent(
                                 val focus = MediaPublicGuide.printedName(t)?.find(body)?.range?.first ?: 0
                                 window.add(id,body,focus)
                             } catch (_: MediaLookupFailure) { /* Still useful for navigation. */ }
-                            note = if (body.length < 100) "正文过短，仅可查目录或其他页面" else "已读 $id"
+                            note = when {
+                                id in qualified -> "已读 $id"
+                                body.length < 100 -> "正文过短，仅可查目录或其他页面"
+                                pages.getValue(id).links.isEmpty() -> "页 $id 未通过正文核对且无可用链接，换未读原厂页或补查"
+                                else -> "页 $id 未通过正文核对，仅可查同站链接或换页"
+                            }
                         }
                     }
                 }
@@ -194,6 +199,7 @@ internal class MediaResearchAgent(
         每轮只调用一个提供的工具，或只输出一个同名 JSON 动作。不返回网址、Markdown 或解释。完全无法核实才返回 {}。
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
         {"action":"read_page","id":0} 读 navigation 编号；已读页 moreText=true 时再用同一编号只翻到未展示的本地正文，不消耗 readsLeft。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
+        候选标题、摘要可能截断，不要求同时列出型号和操作。能确认原厂归属时，优先读对应操作的请求定义或同站型号页，仍须用正文核对两者。
         已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不列链接；有 moreText 仍可本地翻页。
         {"action":"list_links","id":0} 仅列 links>0 且 listed=false 的已读页同站链接。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
         {"action":"find_in_page","id":0,"text":"请求正文关键词"} 在合格页 completeText=false 时定位未展示的命中，也可调回已离开当前窗口的段落。offset 为原页位置，不能拼接不连续片段。

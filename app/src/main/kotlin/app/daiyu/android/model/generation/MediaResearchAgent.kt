@@ -3,6 +3,7 @@ package app.daiyu.android.model.generation
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
 import app.daiyu.android.domain.ToolDefinition
 import app.daiyu.android.model.generation.MediaSearchResults.Candidate
+import app.daiyu.android.model.generation.MediaSearchResults.RESEARCH_BATCH
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl
@@ -16,6 +17,9 @@ internal class MediaResearchAgent(
     private val secret: (String) -> Boolean, private val stage: (Code) -> Unit,
 ) {
     private val candidates = mutableListOf<Candidate>()
+    private val known = mutableSetOf<HttpUrl>()
+    private val matches = mutableListOf<Int>()
+    private val directories = mutableMapOf<Int, List<Candidate>>()
     private val clippedLeads = linkedMapOf<Int, String>()
     private val pixelHints = mutableMapOf<Int, JSONObject>()
     private val pages = linkedMapOf<Int, MediaReading>()
@@ -43,19 +47,39 @@ internal class MediaResearchAgent(
     private fun eligible(url: HttpUrl) = safe(url.toString()) && url.fragment == null && MediaSearchResults.document(url,t)
     private fun add(rows: List<Candidate>) {
         for (row in rows) {
-            if (candidates.size >= 96) break
+            if (candidates.size >= MAX_CANDIDATES) break
             val url = row.url.newBuilder().fragment(null).build()
-            if (url.host in blocked || !eligible(url) || !safe(row.description) || candidates.any { it.url == url }) continue
+            if (url.host in blocked || url in visited || !eligible(url) || !safe(row.description) || !known.add(url)) continue
             val label = row.description
             val short = label.take(210).dropLastWhile { it.isHighSurrogate() }
             // Ranking sees the entire sanitized card. Preserve the original card when
             // its prefix loses the match. Never manufacture or concatenate excerpts.
-            if (label.length > short.length && label.length <= 1536 &&
-                MediaPublicGuide.relevant(t,label) && !MediaPublicGuide.relevant(t,short))
-                clippedLeads[candidates.size] = label
+            if (label.length <= 1536 && MediaPublicGuide.relevant(t,label)) {
+                matches.add(candidates.size)
+                if (label.length > short.length && !MediaPublicGuide.relevant(t,short))
+                    clippedLeads[candidates.size] = label
+            }
             candidates.add(Candidate(url,short))
         }
     }
+
+    // IDs never move. A directory must not fill the remaining ledger in one turn.
+    // Once ordinary discovery is active, protect all remaining search batches. While
+    // using only native citations, prefer same-site links; reserve just the first
+    // optional switch, never issue a public query merely to unlock directory slots.
+    private fun linkSlots(): Int {
+        val reserved = if (searched.isEmpty()) 1 else searches.size - searched.size
+        return (MAX_CANDIDATES - candidates.size - reserved * RESEARCH_BATCH).coerceIn(0, RESEARCH_BATCH)
+    }
+
+    private fun pending(id: Int): List<Candidate> {
+        val slots = linkSlots()
+        if (slots == 0 || id in listed) return emptyList()
+        return directories[id].orEmpty().asSequence().filter {
+            it.url.host !in blocked && it.url !in visited && it.url !in known
+        }.take(slots).toList()
+    }
+
     private suspend fun search(focus: String) {
         val query = searches.getValue(focus)
         require(safe(query))
@@ -77,7 +101,7 @@ internal class MediaResearchAgent(
             val page = pages[id]
             if (page == null && (c.url in visited || c.url.host in blocked)) row.put("unavailable",true)
             else if (page == null) row.put("candidate",c.description).put("visited",c.url in visited)
-            else row.put("page",page.url.host + page.url.encodedPath).put("chars",page.text.length).put("links",page.links.size)
+            else row.put("page",page.url.host + page.url.encodedPath).put("chars",page.text.length).put("links",pending(id).size)
             if (page != null) row.put("eligible",id in qualified)
                 .put("listed",id in listed)
             navigation.put(row)
@@ -88,7 +112,7 @@ internal class MediaResearchAgent(
         // Optional detail cannot displace evidence or push this turn past either cap.
         val compact = data.toString()
         var room = minOf(4096,budget - compact.length)
-        if (room <= 0 || (clippedLeads.isEmpty() && docs.length() == 0)) return compact
+        if (room <= 0) return compact
         for ((id,label) in clippedLeads) {
             val row = navigation.getJSONObject(id)
             if (!row.has("candidate")) continue
@@ -96,6 +120,18 @@ internal class MediaResearchAgent(
             if (delta > room) continue
             row.put("candidate",label)
             room -= delta
+        }
+        // Only point to labels actually shown to the reader, not the hidden part of a
+        // clipped lead. This is navigation, not a new action or a source of evidence.
+        if (qualified.isEmpty() && readAttempts < 8 && round < 15) {
+            val ids = matches.asSequence().filter { id ->
+                val shown = navigation.getJSONObject(id).opt("candidate") as? String ?: return@filter false
+                id !in clippedLeads || clippedLeads[id] == shown
+            }.take(8 - readAttempts).toList()
+            if (ids.isNotEmpty()) {
+                val hint = JSONArray(ids)
+                if (JSONObject().put("matchedUnread",hint).toString().length <= room) data.put("matchedUnread",hint)
+            }
         }
         for (i in 0 until docs.length()) {
             val doc = docs.getJSONObject(i)
@@ -157,7 +193,8 @@ internal class MediaResearchAgent(
                     val focus = action.get("focus") as String
                     require(focus in searches)
                     stage(Code.LOOKUP_DOCUMENT)
-                    search(focus)
+                    if (candidates.size == MAX_CANDIDATES) note = "候选已满，只能使用现有候选或正文"
+                    else search(focus)
                 }
                 "read_page" -> {
                     fields("id")
@@ -180,7 +217,13 @@ internal class MediaResearchAgent(
                             require(page.url in visited && page.url.host == url.host && page.text.length <= 24000)
                             val body = MediaPublicGuide.cleanBody(page.text,secret)
                             require(safe(body))
-                            pages[id] = page.copy(text=body,links=page.links.filter { it.url.host == page.url.host && eligible(it.url) })
+                            val links = page.links.filter { it.url.host == page.url.host && eligible(it.url) }
+                            pages[id] = page.copy(text=body,links=links)
+                            // Retain the original cross-page references for independent proof.
+                            // The menu is separate, bounded, and checked again when listed.
+                            val fresh = links.filter { it.url !in known && it.url !in visited && safe(it.description) }
+                                .distinctBy { it.url }
+                            directories[id] = MediaPageChoice.order(t,fresh,links=true)
                             try {
                                 val guide = MediaPublicGuide.rendered(t,page.url.toString(),body,secret)
                                 if (!t.video && guide.excerpt == body) {
@@ -193,7 +236,7 @@ internal class MediaResearchAgent(
                             note = when {
                                 id in qualified -> "已读 $id"
                                 body.length < 100 -> "正文过短，仅可查目录或其他页面"
-                                pages.getValue(id).links.isEmpty() -> "页 $id 未通过正文核对且无可用链接，换未读原厂页或补查"
+                                pending(id).isEmpty() -> "页 $id 未通过正文核对且无可新增链接，换未读原厂页或补查"
                                 else -> "页 $id 未通过正文核对，仅可查同站链接或换页"
                             }
                         }
@@ -203,9 +246,15 @@ internal class MediaResearchAgent(
                     fields("id")
                     val id = id()
                     val prior = candidates.size
-                    val links = pages.getValue(id).links
-                    if (listed.add(id)) add(links)
-                    note = "页 $id 已列链接，新增 ${candidates.size - prior} 个候选，勿再列此页"
+                    require(id in pages)
+                    val links = pending(id)
+                    if (links.isEmpty()) note = "页 $id 当前无可新增链接，勿重复列出"
+                    else {
+                        listed.add(id)
+                        add(links)
+                        directories.remove(id)
+                        note = "页 $id 已列链接，新增 ${candidates.size - prior} 个候选，勿再列此页"
+                    }
                 }
                 "find_in_page" -> {
                     fields("id","text")
@@ -249,8 +298,9 @@ internal class MediaResearchAgent(
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
         {"action":"read_page","id":0} 读 navigation 编号；已读页 moreText=true 时再用同一编号只翻到未展示的本地正文，不消耗 readsLeft。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
         候选标题、摘要可能截断，不要求同时列出型号和操作。能确认原厂归属时，优先读对应操作的请求定义或同站型号页，仍须用正文核对两者。
+        matchedUnread 若有，仅提示可见标签同时匹配型号、操作和文档的未读编号，绝非原厂认证或证据。缺合格正文时先辨明归属，优先 read_page 查可核实的原厂候选，避免只翻目录。保留一轮提交，无法核实仍返回 {}。
         已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不列链接；有 moreText 仍可本地翻页。
-        {"action":"list_links","id":0} 仅列 links>0 且 listed=false 的已读页同站链接。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
+        {"action":"list_links","id":0} links 只计当前可加入的新候选，限 links>0 且 listed=false 时列一次同站链接。候选达 $MAX_CANDIDATES 个不再补搜。eligible=false 页仅可导航；true 仍须核对来源、字段和限制。
         {"action":"find_in_page","id":0,"text":"请求正文关键词"} 在合格页 completeText=false 时定位未展示的命中，也可调回已离开当前窗口的段落。offset 为原页位置，不能拼接不连续片段。
         actionsLeft 含本轮。连续三轮无新资料即停止。资料够就立即提交；stale>=2 时不要重复查阅，提交能核实的结果或换未读资料。
         提交动作名 submit_capability。最外层只能有 action、evidence、capability（工具调用不含 action）。
@@ -265,6 +315,7 @@ internal class MediaResearchAgent(
     """.trimIndent() + "\n" + MediaCapabilityLookup.parameterRules(t.video,t.hasImage) + "\n" + MediaDiscovery.bindingRules(t)
 
     companion object {
+        private const val MAX_CANDIDATES = 96
         val tools = listOf("search_web" to "focus", "read_page" to "id", "list_links" to "id",
             "find_in_page" to "id text", "submit_capability" to "evidence capability").map { (name,args) ->
             val keys = args.split(' ')

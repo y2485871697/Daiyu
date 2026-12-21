@@ -153,6 +153,10 @@ class MediaResearchTest {
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
+    @Test fun crowdedDirectoryLastLinkReachesAssemblyOnlyAfterReadingInAllModesAndRoutes() {
+        for (video in listOf(false,true)) for (image in listOf(false,true)) for (native in listOf(false,true))
+            exercise(video,image,native,"crowded")
+    }
     @Test fun weakIndexAfterPendingUsesIndependentLabelThenAssemblesOnlyFromReadPages() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image,issue="weakIndex")
     }
@@ -486,7 +490,7 @@ class MediaResearchTest {
         val level = "surface$random"
         val seconds = "clip.t$random"
         val header = "Official developer API reference for $model · $mode\nPOST /v1/create/$random\n"
-        val overview = if (issue == "directory") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
+        val overview = if (issue == "directory" || issue == "crowded") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
             (if (issue == "borrowedRange") "\n$seconds integer: range [10, 24]" else "")
         val request = header + "Request parameters\n$frame string: 7:5\n$level string: 1440p = high; 960p = low\n" +
             (if (video) "$seconds integer: 11, 23\n" else "") + "Supported combinations:\n7:5 | 1440p | 11\n7:5 | 960p | 23"
@@ -599,9 +603,17 @@ class MediaResearchTest {
                         }
                         "<main><pre>$body</pre></main>"
                     }
+                if (issue == "crowded" && url == entry) {
+                    val links = (1..63).joinToString("\n") { "[Section $it](/section/$it)" } +
+                        "\n[$model $mode API reference]($detail)"
+                    refs.markdown(entry,links.toByteArray())
+                }
                 if (issue == "missing" && url == entry) refs.markdown(entry,"[unavailable](/missing)".toByteArray())
                 val text = MediaPageBody.read(t,url,html,null,refs,{error("alternate")}) { null }.orEmpty()
-                if (url == entry) assertEquals(if (issue == "missing") listOf(missing,detail) else listOf(detail),refs.results().map { it.url })
+                if (url == entry && issue == "crowded") {
+                    assertEquals(64,refs.results().size)
+                    assertEquals(detail,refs.results().last().url)
+                } else if (url == entry) assertEquals(if (issue == "missing") listOf(missing,detail) else listOf(detail),refs.results().map { it.url })
                 return MediaReading(url,text,refs.results())
             }
         }
@@ -649,7 +661,7 @@ class MediaResearchTest {
         if (issue == "extraKey") capability.put("model",model)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
         val docId = if (issue == "missing") 2 else 1
-        if (issue == "directory") proof.put("model",docId)
+        if (issue == "directory" || issue == "crowded") proof.put("model",docId)
         if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
         val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
             action("find_in_page",docId).put("text",if (pixels) "1232x768" else level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
@@ -682,7 +694,18 @@ class MediaResearchTest {
                                     assertEquals(listOf("1440p","960p"),(0 until labels.length()).map { labels.getString(it) })
                                 }
                             }
-                            if (issue == "directory" && turns >= 1) {
+                            if (issue == "crowded" && turns >= 1) {
+                                val data = JSONObject(input)
+                                val nav = data.getJSONArray("navigation")
+                                assertEquals(if (turns == 1) 16 else 0,nav.getJSONObject(0).getInt("links"))
+                                assertEquals(if (turns == 1) 1 else 17,nav.length())
+                                if (turns == 2) {
+                                    assertEquals("[1]",data.getJSONArray("matchedUnread").toString())
+                                    assertTrue(model in nav.getJSONObject(1).getString("candidate"))
+                                    if (native) assertEquals(0,data.getJSONArray("nativeRemaining").length())
+                                } else assertFalse(data.has("matchedUnread"))
+                            }
+                            if ((issue == "directory" || issue == "crowded") && turns >= 1) {
                                 val data = JSONObject(input)
                                 assertFalse(input.contains("NOT_EVIDENCE"))
                                 assertFalse(data.getJSONArray("navigation").getJSONObject(0).getBoolean("eligible"))

@@ -200,18 +200,33 @@ class CloudResearch {
     }
 
     // Inspect only the local navigation envelope. Never retain the text, search terms or URLs.
-    private fun navigationStats(t: MediaTarget, nav: JSONArray): String {
+    private fun navigationStats(t: MediaTarget, nav: JSONArray, hints: JSONArray? = null): String {
         val name = MediaPublicGuide.printedName(t)
         var unread = 0
         var named = 0
-        var matched = 0
+        val matched = mutableSetOf<Int>()
+        var expandable = 0
+        check(nav.length() <= 96)
         for (i in 0 until nav.length()) {
-            val label = nav.getJSONObject(i).opt("candidate") as? String ?: continue
+            val row = nav.getJSONObject(i)
+            val count = row.optInt("links",0)
+            if (count != 0) {
+                check(count in 1..minOf(MediaSearchResults.RESEARCH_BATCH,96 - nav.length()) &&
+                    row.has("page") && !row.optBoolean("listed"))
+                expandable++
+            }
+            val label = row.opt("candidate") as? String ?: continue
             unread++
             if (name?.containsMatchIn(label) == true) named++
-            if (MediaPublicGuide.relevant(t, label)) matched++
+            if (MediaPublicGuide.relevant(t, label)) matched.add(i)
         }
-        return "unread_candidates=$unread;visible_named=$named;visible_relevant=$matched"
+        val shown = mutableSetOf<Int>()
+        if (hints != null) for (i in 0 until hints.length()) {
+            val id = hints.getInt(i)
+            check(id in matched && shown.add(id))
+        }
+        return "unread_candidates=$unread;visible_named=$named;visible_relevant=${matched.size};" +
+            "occupied=${nav.length()};expandable=$expandable;matched_hints=${shown.size}"
     }
 
     private fun windowStats(data: JSONObject): String {
@@ -246,7 +261,15 @@ class CloudResearch {
         val leads = JSONArray().put(JSONObject().put("candidate","$model text to video API reference"))
             .put(JSONObject().put("candidate","$model overview")).put(JSONObject().put("unavailable",true))
             .put(JSONObject().put("page",model).put("eligible",true))
-        check(navigationStats(t, leads) == "unread_candidates=2;visible_named=2;visible_relevant=1")
+        leads.getJSONObject(3).put("links",16)
+        check(navigationStats(t,leads,JSONArray().put(0)) ==
+            "unread_candidates=2;visible_named=2;visible_relevant=1;occupied=4;expandable=1;matched_hints=1")
+        check(runCatching { navigationStats(t,leads,JSONArray().put(2)) }.isFailure)
+        while (leads.length() < 96) leads.put(JSONObject().put("unavailable",true))
+        check(runCatching { navigationStats(t,leads) }.isFailure)
+        leads.getJSONObject(3).put("links",0)
+        check(navigationStats(t,leads).endsWith(";occupied=96;expandable=0;matched_hints=0"))
+        record("capacity_fixture=true")
         record("navigation_fixture=true")
         val mixed = JSONArray(listOf("3K","960P","990x990","480","3.14K","33×33",42,"unreported"))
         val counts = resolutionStats(mixed,"480 3.14K")
@@ -446,7 +469,7 @@ class CloudResearch {
                                     val text = (history.single().blocks.single() as MessageBlock.Text).text
                                     check(key !in text && key !in prompt && t.host !in text)
                                     val documents = if (discovery) null else JSONObject(text).let { data ->
-                                        record(navigationStats(t, data.getJSONArray("navigation")))
+                                        record(navigationStats(t, data.getJSONArray("navigation"), data.optJSONArray("matchedUnread")))
                                         record(windowStats(data))
                                         val docs = data.getJSONArray("documents")
                                         val counts = (0 until docs.length()).map { docs.getJSONObject(it).optJSONArray("tierLabels")?.length() ?: 0 }

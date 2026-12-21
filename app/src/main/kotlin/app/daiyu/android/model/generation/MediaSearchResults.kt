@@ -24,6 +24,9 @@ import org.xml.sax.helpers.DefaultHandler
 
 /** Discovery only. Every format passes the same destination checks before the single model choice. */
 internal object MediaSearchResults {
+    // Shared with the append-only research ledger: one search can yield this many new IDs.
+    const val RESEARCH_BATCH = 16
+
     private val duck = "https://html.duckduckgo.com/html/".toHttpUrl()
     private val bing = "https://www.bing.com/search".toHttpUrl()
     private val feed = bing.newBuilder().addQueryParameter("format", "rss").build()
@@ -123,7 +126,7 @@ internal object MediaSearchResults {
         if (merged.isEmpty() && pending)
             throw MediaLookupFailure("公开搜索返回 HTTP 202，备用搜索也未找到可核对的文档", Code.LOOKUP_DOCUMENT)
         val keep = primary.mapTo(mutableSetOf()) { it.url }
-        for (row in merged) if (keep.size < 16) keep.add(row.url)
+        for (row in merged) if (keep.size < RESEARCH_BATCH) keep.add(row.url)
         return merged.filter { it.url in keep }
     }
 

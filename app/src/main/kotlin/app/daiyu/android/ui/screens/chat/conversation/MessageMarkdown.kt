@@ -154,6 +154,9 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     val parser = if (streaming && configuredParser === defaultMarkdownParser) streamingMarkdownParser else configuredParser
     val parserIdentity = MarkdownParserIdentity(parser)
     val requestedWindows = windows.takeIf { it.any { window -> window != null } }.orEmpty()
+    if (parser === defaultMarkdownParser && sources.isNotEmpty()) {
+        LocalSealedBodies.current.firstOrNull { it.sources == sources && it.windows == requestedWindows }?.let { return it }
+    }
     val archive = LocalPreparedHistoryMarkdown.current.takeIf { parser === defaultMarkdownParser }
     val plan = if (archive != null) LocalArchivePlan.current else null
     val prepared = remember(archive, sources, requestedWindows, plan) {

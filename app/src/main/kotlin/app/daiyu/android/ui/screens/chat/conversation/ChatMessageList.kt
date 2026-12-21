@@ -882,6 +882,7 @@ private fun ChatMessageListContent(
     val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
     val turns = if (retainingRows) retainedTurns else incomingTurns
     val turnSnapshot = TurnSnapshotKey(turns)
+    val sealedBodies = rememberSealedBodies(turnSnapshot)
     val currentRetainingRows by rememberUpdatedState(retainingRows)
     SideEffect { if (incomingTurns.isNotEmpty() || !retainUnconfirmedRows) retainedTurns = incomingTurns }
     val reconnects = remember(timeline) {
@@ -3664,6 +3665,7 @@ private fun ChatMessageListContent(
                             val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
+                            LocalSealedBodies provides (if (turn.workflowPrefixSealed) sealedBodies?.ready.orEmpty() else emptyList()),
                             LocalCompressionBoundary provides boundary,
                             LocalReplySegments provides replySegments,
                             LocalMarkdownTableViewport provides tableViewport,
@@ -4171,6 +4173,7 @@ private fun AssistantTurnContent(
                             // A saved interrupted turn can mount twice (indexed prefix, then full row).
                             // Include its existing prose in both first measurements, not after card handoff.
                             settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
+                                turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && !turn.isStreaming && !turn.stopRequested ||
                                 (turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming),
                             backgroundBodyComplete = index + 1 < backgroundSections)
                     }

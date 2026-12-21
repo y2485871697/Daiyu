@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toPixelMap
@@ -42,6 +43,63 @@ import kotlin.math.abs
 
 class ChatTimelineDividerTest : WiredActivityTestCase() {
     private val anchor = TimelineAnchor("conversation", "run", "message", 0)
+    override val requiresWindowDraw: Boolean = true
+
+    fun testScrollBackAcrossCompressionMountsSealedRunningBodyAtFullHeight() {
+        val text = "压缩前的定位记录。".repeat(34) + "保留原来的阅读位置。"
+        val step = WorkStepUi("scan", "检查记录", "", WorkStepState.OK)
+        val prefix = ChatTurnUi.Assistant("sealed", listKey = anchor.listKey, status = RunStatus.RUNNING,
+            workflowPrefixSealed = true, content = listOf(MessageContentUi.Tool(step), MessageContentUi.Text("body", text)),
+            workProcess = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "已完成", running = false))
+        val tail = ChatTurnUi.Assistant("live", status = RunStatus.RUNNING,
+            finalText = "继续检查后续消息，正在整理结果。")
+        val entry = ChatTimelineEntry.Compression("scroll-cut", anchor, 1L, "summary", null, 4, null, null)
+        val evidence = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        markdownProjectionCache.clear()
+        app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optInt("source_chars") == text.length && row.optString("event") in
+                setOf("reply_reveal_source", "reply_text_draw")) evidence.add(row)
+        }.use {
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.fillMaxWidth().statusBarsPadding().height(360.dp).background(MiuixTheme.colorScheme.background)) {
+                    ChatMessageList(listOf(prefix, tail), ChatScreenActions(), timeline = listOf(entry),
+                        scrollRequest = ChatScrollRequest(1), turnExtras = { row ->
+                            if (row.id == tail.id) Spacer(Modifier.height(448.dp))
+                        })
+                }
+            } } }
+            ui.waitUntil(5000) { markdownProjectionCache.getBlocks(text, defaultMarkdownParser) != null }
+            val list = ui.onNodeWithTag("chat-messages")
+            val divider = ui.onNodeWithTag("timeline:scroll-cut")
+            divider.assertIsNotDisplayed()
+            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/compression-scroll")
+            check(dir.isDirectory || dir.mkdirs())
+            for (index in 1..5) {
+                list.performTouchInput {
+                    down(center.copy(y = height * .20f))
+                    for (n in 1..12) moveTo(center.copy(y = height * (.20f + n * .038f)), 32L)
+                    advanceEventTime(160L)
+                    up()
+                }
+                awaitVisualIdle()
+                if (divider.isDisplayed()) {
+                    val image = list.captureToImage().asAndroidBitmap()
+                    java.io.File(dir, "drag-$index.png").outputStream().use { out ->
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+                    }
+                    if (divider.fetchSemanticsNode().boundsInRoot.center.y >
+                        list.fetchSemanticsNode().boundsInRoot.center.y) break
+                }
+            }
+            divider.assertIsDisplayed()
+            java.io.File(dir, "first-paint.jsonl").writeText(evidence.joinToString("\n"))
+            val first = evidence.first { it.optString("event") == "reply_reveal_source" }
+            assertTrue("The first layout needs exact body blocks: $first", first.optBoolean("projection_exact"))
+            val paint = evidence.first { it.optString("event") == "reply_text_draw" }
+            assertEquals("No zero-height prose before the divider: $paint", text.length, paint.getInt("visible_chars"))
+        }
+    }
+
     fun testCompressionLineCentersInGapWithExternalSpacing() {
         val entry = ChatTimelineEntry.Compression("center-compression", anchor, 1L, "summary", null, 4, null, null)
         for (gap in listOf(ChatTurnSpacing, ChatTailClearance + ChatComposerVisualTopInset)) {

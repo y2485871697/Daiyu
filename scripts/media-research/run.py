@@ -1,8 +1,9 @@
 """Single-use runner. No credential in command arguments, device storage or reports."""
 import os, re, socket, subprocess, threading
 from receipt import verified
+from research_auth import select_config
 
-secret = os.environ.pop('RESEARCH_AUTH', '').strip()
+slot = os.environ.get('RESEARCH_SLOT', 'single')
 mode = os.environ['MODE']
 route = os.environ['ROUTE']
 target = os.environ['TARGET']
@@ -22,8 +23,10 @@ if not 1 <= len(cases) <= 7 or len(set(cases)) != len(cases):
 for case in cases:
     if len(case) != 2 or case[0] not in ('i2v','t2v','t2i','i2i') or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,80}',case[1]):
         raise SystemExit('Invalid public test case')
-if live and len(secret.strip().splitlines()) != 2:
-    raise SystemExit('No temporary configuration')
+# No adb process sees the source configuration, and no trial can change slots.
+secret = select_config(os.environ.pop('RESEARCH_AUTH', ''), slot, live, route)
+if live:
+    print('research-selected:', slot)
 
 def adb(*args):
     return subprocess.run(['adb',*args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
@@ -38,7 +41,7 @@ def lookup(mode, target, route):
             def deliver():
                 conn, _ = server.accept()
                 with conn:
-                    conn.sendall((secret.strip()+'\n').encode())
+                    conn.sendall((secret+'\n').encode())
             threading.Thread(target=deliver,daemon=True).start()
         result=adb('shell','am','instrument','-w','-r','-e','class','app.daiyu.android.model.generation.CloudResearch#lookup',
             '-e','route',route,'-e','readerId',reader,'-e','operation',mode,'-e','targetId',target,'-e','live','yes' if live else 'no',

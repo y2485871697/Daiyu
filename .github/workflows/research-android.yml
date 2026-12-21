@@ -18,6 +18,11 @@ on:
         description: 实网必须指定本次授权的公开文本查询模型 ID，非生成型号，勿填密钥
         type: string
         default: ''
+      credential_slot:
+        description: 同一已授权地址的测试配置。single 仅限单密钥，双密钥必须显式选 first 或 second，不要填写密钥
+        type: choice
+        options: [single, first, second]
+        default: single
       route:
         description: renderer 仅运行无密钥内存文档检查；paired 为逐例普通、原生各两次独立查参（不以回退冒充原生）
         type: choice
@@ -86,6 +91,7 @@ jobs:
         if: inputs.route == 'renderer' || inputs.live
         run: |
           set -euo pipefail
+          python3 -B scripts/media-research/research_auth.py
           python3 -B scripts/media-research/receipt.py
           adb shell am instrument -w -r -e class 'app.daiyu.android.model.generation.CloudResearch#documentFrame' app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/frame.txt"
           grep -Fq 'OK (1 test)' "$RUNNER_TEMP/frame.txt"
@@ -94,6 +100,7 @@ jobs:
         if: inputs.route != 'renderer'
         env:
           RESEARCH_AUTH: ${{ inputs.live && secrets.ST || '' }}
+          RESEARCH_SLOT: ${{ inputs.credential_slot }}
           LIVE: ${{ inputs.live }}
           ROUTE: ${{ inputs.route }}
           READER: ${{ inputs.reader }}

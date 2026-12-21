@@ -78,8 +78,7 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
         Layout(
             modifier = Modifier.fillMaxSize().focusProperties { canFocus = inputOwned }
                 .then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
-            // A wrapping Box would keep a stale child measurement dependency until
-            // placement. The visibility gate must itself own the page measurables.
+            // The visibility gate owns the page measurables directly.
             content = { content(active) },
         ) { children, constraints ->
             if (!visible) {
@@ -87,7 +86,16 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
             } else {
                 // Same loose minimums and logical top-start as a fillMaxSize Box.
                 val loose = constraints.copy(minWidth = 0, minHeight = 0)
-                if (children.size == 1) {
+                // A full-screen page cannot affect the parent's size. Measure in
+                // placement instead of registering a size dependency that Compose
+                // may service before unplacing a newly covered page. No frame delay.
+                if (constraints.hasFixedWidth && constraints.hasFixedHeight) {
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        for (index in children.indices) {
+                            children[index].measure(loose).placeRelative(0, 0)
+                        }
+                    }
+                } else if (children.size == 1) {
                     val page = children.single().measure(loose)
                     layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
                         page.placeRelative(0, 0)

@@ -80,7 +80,13 @@ jobs:
             test -x "$ANDROID_HOME/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           }
           if ! prepare_ndk; then
-            grep -Fiq 'Premature EOF' "$ndk_log" || exit 1
+            # Android CLI reports a closed archive as a package-specific line.
+            # Never match a generic 'closed' or a different download.
+            if ! grep -Fiq 'Premature EOF' "$ndk_log" &&
+               ! grep -Fxq "Failed to download package archive for ndk/$ndk: closed" "$ndk_log"; then
+              exit 1
+            fi
+            echo 'research ndk: interrupted download; one more dependency fetch'
             sleep 5
             prepare_ndk
           fi

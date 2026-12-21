@@ -85,7 +85,7 @@ internal class MediaResearchAgent(
         if (id in qualified) return "已读 $id"
         val page = pages.getValue(id)
         val reason = if (page.text.length < 100) "正文过短" else "未通过正文核对"
-        if (pending(id).isNotEmpty()) return "页 $id $reason，仅可查同站链接或换页"
+        if (pending(id).isNotEmpty()) return "页 $id $reason，仅可用 list_links 查同站链接或换页"
         val links = if (page.links.none { safe(it.description) }) "无可用链接" else "当前无可新增链接"
         val next = if (candidates.size < MAX_CANDIDATES && searched.size < searches.size)
             "换未读原厂页或补查" else "仅可使用已有候选或正文"
@@ -142,7 +142,24 @@ internal class MediaResearchAgent(
             }.take(8 - readAttempts).toList()
             if (ids.isNotEmpty()) {
                 val hint = JSONArray(ids)
-                if (JSONObject().put("matchedUnread",hint).toString().length <= room) data.put("matchedUnread",hint)
+                val delta = JSONObject().put("matchedUnread",hint).toString().length
+                if (delta <= room) {
+                    data.put("matchedUnread",hint)
+                    room -= delta
+                }
+            }
+            // Each turn is stateless. Separate still-readable IDs from menus after a dead end.
+            // Only project visible rows; no automatic read, rerank or new authority.
+            if (readAttempts > 0) {
+                val read = JSONArray()
+                val menus = JSONArray()
+                for (id in 0 until navigation.length()) {
+                    val row = navigation.getJSONObject(id)
+                    if (row.has("candidate")) read.put(id)
+                    if (row.optInt("links",0) > 0) menus.put(id)
+                }
+                val next = JSONObject().put("read_page",read).put("list_links",menus)
+                if (JSONObject().put("nextIds",next).toString().length <= room) data.put("nextIds",next)
             }
         }
         for (i in 0 until docs.length()) {
@@ -223,7 +240,9 @@ internal class MediaResearchAgent(
                     val url = candidates[id].url
                     stage(Code.LOOKUP_DOCUMENT)
                     if (id in qualified) note = window.more(id)
-                    else if (url !in visited && url.host !in blocked) {
+                    else if (id in pages) note = "页 $id 不可再用 read_page。" + pageNote(id)
+                    else if (url in visited || url.host in blocked) note = "页 $id 已不可用，不能再读或引用，请换未读资料"
+                    else {
                         if (++readAttempts > 8) limit()
                         val page = try {
                             web.read(t,url,{ eligible(it) && it.host == url.host && visited.add(it) },progress)
@@ -315,6 +334,8 @@ internal class MediaResearchAgent(
         每轮只决定下一步，不复述文档，不返回网址、Markdown 或解释。以下是动作格式示意，编号和取值须以当前资料为准。
         {"action":"search_web","focus":"overview"} 补搜，focus 仅 reference/overview/limits/local，各一次。
         {"action":"read_page","id":0} 读 navigation 编号；已读页 moreText=true 时再用同一编号只翻到未展示的本地正文，不消耗 readsLeft。unavailable 项不可再读或引用。候选、摘要、路径只供定位。
+        read_page 只用于含 candidate 的未读编号或 moreText=true 的本地翻页。不要照抄示例编号。eligible=false 不能重读，links>0 才可 list_links。
+        有 nextIds 时，read_page 和 list_links 只能分别选其同名数组中的编号，空数组表示该动作不可用。编号不是证据，不代表已确认原厂；先核对候选归属。
         候选标题、摘要可能截断，不要求同时列出型号和操作。能确认原厂归属时，优先读对应操作的请求定义或同站型号页，仍须用正文核对两者。
         matchedUnread 若有，仅提示可见标签同时匹配型号、操作和文档的未读编号，绝非原厂认证或证据。缺合格正文时先辨明归属，优先 read_page 查可核实的原厂候选，避免只翻目录。保留一轮提交，无法核实仍返回 {}。
         已读正文未明确匹配完整型号或本次输入方式时，继续查找同站的型号专页与对应操作的请求定义。links=0 时不列链接；有 moreText 仍可本地翻页。

@@ -150,6 +150,18 @@ class MediaResearchTest {
         assertEquals(8,turns)
     }
 
+    @Test fun unreadIdsAfterMimeAndMenuRejectionLeadOnlyToExplicitReadsInBothRoutes() {
+        for (native in listOf(false,true)) for (video in listOf(false,true)) for (image in listOf(false,true))
+            exercise(video,image,native,"readMenu")
+    }
+
+    @Test fun repeatedMenuAfterMimeStillStopsAtThreeStaleTurns() {
+        for (native in listOf(false,true)) {
+            val err = runCatching { exercise(true,false,native,"readStop") }.exceptionOrNull()
+            assertTrue(err is MediaLookupFailure && err.code == Code.LOOKUP_LIMIT)
+        }
+    }
+
     @Test fun fourModesWithoutNative() {
         for (video in listOf(true,false)) for (image in listOf(false,true)) exercise(video,image)
     }
@@ -581,7 +593,9 @@ class MediaResearchTest {
         val level = "surface$random"
         val seconds = "clip.t$random"
         val header = "Official developer API reference for $model · $mode\nPOST /v1/create/$random\n"
-        val overview = if (issue == "directory" || issue == "crowded") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
+        val deadEnd = issue == "readMenu" || issue == "readStop"
+        val withMissing = issue == "missing" || deadEnd
+        val overview = if (issue == "directory" || issue == "crowded" || deadEnd) "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
             (if (issue == "borrowedRange") "\n$seconds integer: range [10, 24]" else "") +
             // Visible on another selected page, but not on the page cited for the ratio.
             (if (issue == "field_CITED_VALUE") "\nRatio 7:5" else "")
@@ -631,7 +645,8 @@ class MediaResearchTest {
             override suspend fun read(t: MediaTarget,url: HttpUrl,visit: (HttpUrl) -> Boolean,progress: () -> Unit): MediaReading {
                 assertTrue(visit(url)); assertFalse(url in reads); reads.add(url)
                 if (url == missing) UnavailableDocument.reject(LookupBrowserTrace.Attempt(LookupBrowserTrace.Page.DOCUMENT).apply {
-                    stage = Stage.HTTP; status = 404
+                    if (deadEnd) { stage = Stage.MIME; status = 200 }
+                    else { stage = Stage.HTTP; status = 404 }
                 })
                 if (issue == "cancel") throw CancellationException()
                 if (issue == "network") throw java.io.IOException()
@@ -715,12 +730,12 @@ class MediaResearchTest {
                         "\n[$model $mode API reference]($detail)"
                     refs.markdown(entry,links.toByteArray())
                 }
-                if (issue == "missing" && url == entry) refs.markdown(entry,"[unavailable](/missing)".toByteArray())
+                if (withMissing && url == entry) refs.markdown(entry,"[unavailable](/missing)".toByteArray())
                 val text = MediaPageBody.read(t,url,html,null,refs,{error("alternate")}) { null }.orEmpty()
                 if (url == entry && issue == "crowded") {
                     assertEquals(64,refs.results().size)
                     assertEquals(detail,refs.results().last().url)
-                } else if (url == entry) assertEquals(if (issue == "missing") listOf(missing,detail) else listOf(detail),refs.results().map { it.url })
+                } else if (url == entry) assertEquals(if (withMissing) listOf(missing,detail) else listOf(detail),refs.results().map { it.url })
                 return MediaReading(url,text,refs.results())
             }
         }
@@ -771,13 +786,19 @@ class MediaResearchTest {
         }
         if (issue == "extraKey") capability.put("model",model)
         fun action(name: String,id: Int) = JSONObject().put("action",name).put("id",id)
-        val docId = if (issue == "missing") 2 else 1
-        if (issue == "directory" || issue == "crowded") proof.put("model",docId)
-        if (issue == "missing") for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
+        val docId = if (withMissing) 2 else 1
+        if (issue == "directory" || issue == "crowded" || deadEnd) proof.put("model",docId)
+        if (withMissing) for (k in listOf("ratio","resolution","duration","allow")) if (proof.has(k)) proof.put(k,docId)
         val actions = mutableListOf(action("read_page",0),action("list_links",0),action("read_page",docId),
             action("find_in_page",docId).put("text",if (pixels) "1232x768" else level),JSONObject().put("action","submit_capability").put("evidence",proof).put("capability",capability))
         if (issue == "nextWindow") actions[3] = action("read_page",docId)
-        if (issue == "missing") {
+        if (deadEnd) {
+            // A menu, a repeated menu, explicit link expansion, MIME rejection, then a stale ID.
+            actions.add(1,action("read_page",0))
+            actions.add(3,action("read_page",1))
+            actions.add(4,action("read_page",1))
+            if (issue == "readStop") actions.add(5,action("read_page",0))
+        } else if (issue == "missing") {
             actions.add(2,action("read_page",1))
             actions.add(3,action("read_page",1)) // a repeated ID must not fetch it again
         }
@@ -840,6 +861,25 @@ class MediaResearchTest {
                                 assertTrue(data.getJSONArray("navigation").getJSONObject(1).getBoolean("unavailable"))
                                 assertEquals(1,data.getJSONArray("documents").length())
                                 assertEquals(0,data.getJSONArray("documents").getJSONObject(0).getInt("id"))
+                            }
+                            if (deadEnd && !snapshot.requestOptions.nativeSearchRequested) {
+                                val data = JSONObject(input)
+                                assertTrue("nextIds" in prompt)
+                                assertFalse("NOT_EVIDENCE" in input)
+                                if (turns in 1..5) {
+                                    val next = data.getJSONObject("nextIds")
+                                    assertEquals(if (turns < 3) "[0]" else "[]",next.getJSONArray("list_links").toString())
+                                    assertEquals(when (turns) { 1,2 -> "[]"; 3 -> "[1,2]"; else -> "[2]" },
+                                        next.getJSONArray("read_page").toString())
+                                    assertEquals(0,data.getJSONArray("evidenceIds").length())
+                                    assertEquals(if (turns <= 3) 7 else 6,data.getInt("readsLeft"))
+                                    assertEquals(listOf(0,1,0,1,2)[turns-1],data.getInt("stale"))
+                                    if (turns == 2) assertTrue("不可再用 read_page" in data.getString("last") && "list_links" in data.getString("last"))
+                                    if (turns == 5) assertTrue("已不可用" in data.getString("last"))
+                                } else {
+                                    assertFalse(data.has("nextIds"))
+                                    if (turns >= 6) assertEquals("[2]",data.getJSONArray("evidenceIds").toString())
+                                }
                             }
                             val seed = snapshot.requestOptions.nativeSearchRequested
                             assertEquals(if (native && !seed) 5 else 0,definitions.size)
@@ -919,7 +959,7 @@ class MediaResearchTest {
                     } })
             }
             assertEquals(if (native && issue !in setOf("uncited","queryCitation")) 0 else 1,searches)
-            assertEquals(actions.size,turns); assertEquals(if (issue == "missing") listOf(entry,missing,detail) else listOf(entry,detail),reads)
+            assertEquals(actions.size,turns); assertEquals(if (withMissing) listOf(entry,missing,detail) else listOf(entry,detail),reads)
             assertEquals(proof.length(),result.provenance.size)
             val caps = requireNotNull(result.resolve(target,true))
             assertFalse("2160p" in caps.parameters.resolutions)
@@ -956,6 +996,11 @@ class MediaResearchTest {
                 assertEquals(if (native) 0 else 1,searches)
             }
             if (issue == "mixedTiers") { assertEquals(actions.size,turns); assertEquals(listOf(entry,detail),reads) }
+            if (issue == "readStop") {
+                assertEquals(6,turns)
+                assertEquals(listOf(entry,missing),reads)
+                assertEquals(if (native) 0 else 1,searches)
+            }
             if (issue == "duplicate") { assertEquals(1,reads.size); assertEquals(4,turns) }
             if (issue == "network" || issue == "cancel") { assertEquals(1,turns); assertEquals(1,reads.size) }
             if (issue == "unknown") assertTrue(reads.isEmpty())

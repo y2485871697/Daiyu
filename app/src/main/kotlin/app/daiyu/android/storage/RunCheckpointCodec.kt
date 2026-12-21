@@ -5,6 +5,9 @@ import app.daiyu.android.context.Utf8Payload
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.domain.question.ASK_USER_TOOL_NAME
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -128,10 +131,35 @@ internal object RunCheckpointCodec {
 
     internal fun decodeWithRecovery(text: String,
         resolveHistory: ((String, Boolean, Int) -> RunningHistoryFrame.Decoded)? = null): Decoded {
-        require(Utf8Payload.byteCount(text, Long.MAX_VALUE) <= MAX_BYTES)
+        val bytes = Utf8Payload.byteCount(text, Long.MAX_VALUE)
+        require(bytes <= MAX_BYTES)
+        return decodeWithRecovery(parseText(text), bytes.toInt(), resolveHistory)
+    }
+
+    internal fun parseText(text: String): JSONObject {
         val parser = JSONTokener(text)
         val parsed = parser.nextValue()
         require(parsed is JSONObject && parser.nextClean() == '\u0000')
+        return parsed
+    }
+
+    // The query owns the strict UTF-8 reader. Close the token reader before
+    // resolving any linked rows; a parser failure must not trigger a second read.
+    internal fun parseStorage(source: java.io.Reader): JSONObject {
+        val tokens = HistoryStringReader(source)
+        return JsonReader(tokens).use { reader ->
+            reader.strictness = Strictness.STRICT
+            val parsed = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE,
+                tokens::restore, preserveInt = true)
+            require(parsed is JSONObject && reader.peek() == JsonToken.END_DOCUMENT)
+            tokens.finish()
+            parsed
+        }
+    }
+
+    internal fun decodeWithRecovery(parsed: JSONObject, bytes: Int,
+        resolveHistory: ((String, Boolean, Int) -> RunningHistoryFrame.Decoded)? = null): Decoded {
+        require(bytes in 1..MAX_BYTES)
         val value = CheckpointStringPool.unpack(parsed, MAX_BYTES)
         val version = integer(value, "version")
         require(version in 1L..12L)
@@ -139,7 +167,6 @@ internal object RunCheckpointCodec {
         val linkedRows = if (link is String) {
             require((version == 6L || version == 7L || version == 8L || version == 12L) &&
                 string(value, "phase") != ExecutionPhase.TERMINAL.name && !value.has("recovery_source_owner"))
-            val bytes = Utf8Payload.byteCount(text, Long.MAX_VALUE).toInt()
             val frame = requireNotNull(resolveHistory)(link, version == 12L, MAX_BYTES - RECOVERY_RESERVE - bytes)
             // Account for the expanded array, not its reference or on-disk spelling.
             // The two brackets are already counted in the empty placeholder.

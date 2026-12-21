@@ -14,7 +14,9 @@ class ChatTimelineContractTest(unittest.TestCase):
     def reconnect_callback(self):
         controller = source('ChatController.kt')
         start = controller.index('reconnect=frozenReconnect.runnerPolicyWithDiagnostics')
-        end = controller.index('runtimeStore=checkNotNull', start)
+        end = controller.index('runtimeStore=bindingStore, receiptBatchExecutor=', start)
+        self.assertIn('val bindingStore = checkNotNull(runtimeStore)', controller[:start])
+        self.assertTrue(controller[start:end].rstrip().endswith('},'))
         return controller[start:end]
 
     def test_conversation_delete_cascades_display_events(self):

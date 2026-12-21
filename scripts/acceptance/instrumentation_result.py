@@ -51,6 +51,16 @@ def verify_target(text, target):
     expected_class, expected_method = target.split('#')
     frame, statuses = {}, []
     for line in text.split('\n'):
+        # A targeted runner has only two progress streams, one class banner
+        # and a numeric timing line. An unfamiliar diagnostic is not success,
+        # even when it lacks 'Error'/'Exception' and a later summary looks OK.
+        if line.startswith(('INSTRUMENTATION_STATUS: stream=', 'INSTRUMENTATION_RESULT: stream=')):
+            require(line.partition('=')[2] in ('', '.', expected_class + ':'), 'unexpected_target_stream')
+        elif line and not line.startswith('INSTRUMENTATION_'):
+            require(line == expected_class + ':' or line == '.' or OK.fullmatch(line)
+                    or re.fullmatch(r'Time: [0-9]+(?:[.,][0-9]+)?', line), 'unexpected_target_output')
+        if OK.fullmatch(line):
+            require(not frame and len(statuses) == 2, 'premature_target_summary')
         for key in ('id', 'class', 'test', 'numtests', 'current'):
             prefix = 'INSTRUMENTATION_STATUS: ' + key + '='
             if line.startswith(prefix):

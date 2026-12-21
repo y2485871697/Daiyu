@@ -100,6 +100,32 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
             .exceptionOrNull() is IllegalArgumentException)
     }
 
+    fun testCheckpointReaderConsumesExactBlobAndLeavesOuterTransactionUsable() = withDatabase { db ->
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        val value = "a".repeat(SQLiteText.CHUNK_BYTES - 7) + "🙂数" + "z".repeat(65_535) + "\n\"\\"
+        val data = org.json.JSONObject().put("v", value).put("n", 4294967301L).toString().toByteArray()
+        db.execSQL("INSERT INTO runtime_checkpoints VALUES('m', CAST(? AS TEXT))", arrayOf(data))
+        fun readBlob(n: Int) = SQLiteText.withCheckpointReader(db, "m", n, RunCheckpointCodec::parseStorage)
+        assertTrue(runCatching { readBlob(data.size) }.exceptionOrNull() is IllegalStateException)
+        db.beginTransactionNonExclusive()
+        try {
+            val parsed = readBlob(data.size)
+            assertEquals(value, parsed.getString("v"))
+            assertEquals(4294967301L, parsed.getLong("n"))
+            assertTrue(runCatching { readBlob(data.size - 1) }.isFailure)
+            assertTrue(runCatching { readBlob(data.size + 1) }.isFailure)
+            assertTrue(runCatching { SQLiteText.withCheckpointReader(db, "m", data.size) { it.read() } }.isFailure)
+            for (tail in listOf(byteArrayOf(-16, -97, -103), " {}".toByteArray(), byteArrayOf(0))) {
+                db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT)", arrayOf(data + tail))
+                assertTrue(runCatching { readBlob(data.size + tail.size) }.isFailure)
+                assertTrue(db.inTransaction())
+            }
+            db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT)", arrayOf(data))
+            assertEquals(value, readBlob(data.size).getString("v"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun testTransactionalRuntimeColumnPreservesUtf8AndRejectsDamagedTail() = withDatabase { db ->
         db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
         val text = "a".repeat(SQLiteText.CHUNK_BYTES - 1) + "🙂数\u0000" + "数🙂".repeat(340_000) + " \n"

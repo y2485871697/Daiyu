@@ -614,17 +614,24 @@ internal class SQLiteRuntimeStore private constructor(
                 else db.beginTransactionNonExclusive()
             }
             val raw = try {
-                val metadata = db.rawQuery("SELECT conversation_id,run_id,owner,revision,phase,process_owner,length(payload) FROM runtime_checkpoints WHERE message_id=?",
+                val metadata = db.rawQuery("SELECT conversation_id,run_id,owner,revision,phase,process_owner,length(CAST(payload AS BLOB)) FROM runtime_checkpoints WHERE message_id=?",
                     arrayOf(messageId)).use { c -> if (!c.moveToFirst()) null else {
                     require(c.getType(3) == android.database.Cursor.FIELD_TYPE_INTEGER)
                     val size = c.getLong(6); require(size in 1..(64L * 1024 * 1024))
                     listOf(c.getString(0), c.getString(1), c.getString(2), c.getLong(3).toString(), c.getString(4), c.getString(5), size.toString())
                 } } ?: return null
-                val payload = requireNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", messageId))
+                val bytes = metadata[6].toInt()
+                val payload = if (bytes >= SQLiteText.CHUNK_BYTES) {
+                    SQLiteText.withCheckpointReader(db, messageId, bytes, RunCheckpointCodec::parseStorage)
+                } else {
+                    val text = requireNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", messageId,
+                        maxBytes = bytes.toLong()))
+                    RunCheckpointCodec.parseText(text)
+                }
                 val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
                 var resolving = false
                 val decoded = try {
-                    RunCheckpointCodec.decodeWithRecovery(payload) { key, logical, limit ->
+                    RunCheckpointCodec.decodeWithRecovery(payload, bytes) { key, logical, limit ->
                         if (probe == null) RunningHistoryFrame.read(db, messageId, key, logical, limit)
                         else {
                             check(!resolving)

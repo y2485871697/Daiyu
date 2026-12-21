@@ -102,7 +102,19 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertLess(read.index("metadata to decoded"), read.index("if (ownTransaction) db.endTransaction()"))
         self.assertIn("val (metadata, decoded) = raw", read)
         self.assertIn("val value = decoded.checkpoint", read)
-        self.assertIn("RunCheckpointCodec.decodeWithRecovery(payload)", read)
+        self.assertIn("RunCheckpointCodec.decodeWithRecovery(payload, bytes)", read)
+        self.assertIn("return decodeWithRecovery(parseText(text), bytes.toInt(), resolveHistory)", codec)
+        self.assertEqual(1, codec.count('CheckpointStringPool.unpack(parsed, MAX_BYTES)'))
+        self.assertIn("MAX_BYTES - RECOVERY_RESERVE - bytes", codec)
+        self.assertIn("MAX_BYTES - RECOVERY_RESERVE - (frame.canonicalBytes - 2)", codec)
+        stream = codec.split('internal fun parseStorage(', 1)[1].split('internal fun decodeWithRecovery(', 1)[0]
+        for required in ['Strictness.STRICT', 'preserveInt = true', 'JsonToken.END_DOCUMENT', 'tokens.finish()']:
+            self.assertIn(required, stream)
+        for forbidden in ['readText(', 'JSONTokener(', 'catch (']:
+            self.assertNotIn(forbidden, stream)
+        large = read.split('if (bytes >= SQLiteText.CHUNK_BYTES)', 1)[1].split('} else {', 1)[0]
+        self.assertIn('SQLiteText.withCheckpointReader(db, messageId, bytes, RunCheckpointCodec::parseStorage)', large)
+        self.assertNotIn('SQLiteText.read(', large)
         self.assertIn("decoded.recoverySourceOwner", read)
         self.assertNotIn("JSONObject(payload)", read)
         for field in ["value.message.id.value == messageId", "value.message.conversationId.value == metadata[0]",

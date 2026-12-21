@@ -50,6 +50,43 @@ internal object SQLiteText {
             revision = diagnosticField(table, column), size = initial.first) { decode() }
     }
 
+    // Only the runtime snapshot path has already measured this exact BLOB in
+    // the same transaction. No first-chunk copy or whole-column witness on 35+.
+    // Never substitute this reader for cancellable queries outside that path.
+    internal fun <T> withCheckpointReader(db: SQLiteDatabase, id: String, bytes: Int,
+        read: (java.io.Reader) -> T): T {
+        check(db.inTransaction())
+        require(bytes in CHUNK_BYTES..RunCheckpointCodec.MAX_BYTES)
+        fun cancelled() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        cancelled()
+        val started = System.nanoTime()
+        try {
+            return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                revision = diagnosticField("runtime_checkpoints", "payload"), size = bytes.toLong()) {
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    db.createRawStatement("SELECT CAST(payload AS BLOB) FROM runtime_checkpoints WHERE message_id=?").use { query ->
+                        query.bindText(1, id)
+                        check(query.step() && query.getColumnLength(0).toLong() == bytes.toLong())
+                        RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(5, bytes.toLong())
+                        val slab = ByteArray(64 * 1024)
+                        readSlabs(bytes, slab, ::cancelled, { offset, count ->
+                            query.readColumnBlob(0, slab, 0, count, offset)
+                        }, read)
+                    }
+                } else {
+                    val (length, first) = checkNotNull(firstChunk(db, "runtime_checkpoints", "payload",
+                        "message_id", id, bytes.toLong(), null))
+                    check(length == bytes.toLong())
+                    chunkReader(length, first, ::cancelled) { offset ->
+                        nextChunk(db, "runtime_checkpoints", "payload", "message_id", id, null, offset)
+                    }.use { source -> read(source).also { check(source.read() == -1); cancelled() } }
+                }
+            }
+        } finally { RuntimeDiagnostics.slow(RuntimeDiagnostics.Stage.SQL_TEXT_READ, started, 4) }
+    }
+
     /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read = read)?.value

@@ -150,6 +150,8 @@ open class RunCheckpointQuotedStringsTest {
             repeat(2) {
                 val wire = assertEquivalent(value, writer)
                 assertEquals(version, JSONObject(wire).getInt("version"))
+                val parsed = RunCheckpointCodec.parseStorage(wire.reader())
+                assertEquals(value, RunCheckpointCodec.decodeWithRecovery(parsed, wire.toByteArray().size).checkpoint)
                 assertEquals(value, RunCheckpointCodec.decode(wire))
             }
         }
@@ -267,12 +269,54 @@ open class RunCheckpointQuotedStringsTest {
         reject { writer.writeRunningUtf8(root, raw.size - 1) }
     }
 
+    @Test fun streamedCheckpointRequiresCompleteJsonAndPreservesReferenceTypesAndBudgets() {
+        val original = checkpoint(output = "a".repeat(150_000) + "中🙂\n\u0000\"\\").copy(revision = 4294967301L)
+        val packed = RunCheckpointCodec.encodeUtf8(original, CheckpointJsonWriter())
+        fun parse(text: String) = RunCheckpointCodec.parseStorage(text.reader())
+        val encoded = String(packed, Charsets.UTF_8)
+        val root = parse(encoded)
+        assertTrue(root.get("checkpoint_storage") is Int)
+        assertTrue(root.getJSONObject("payload").get("revision") is Long)
+        assertEquals(original, RunCheckpointCodec.decodeWithRecovery(root, packed.size).checkpoint)
+        val decimal = parse(encoded)
+        decimal.getJSONArray("references").getJSONArray(0).put(1, 0.0)
+        reject { RunCheckpointCodec.decodeWithRecovery(decimal, packed.size) }
+        reject { RunCheckpointCodec.decodeWithRecovery(parse(encoded), RunCheckpointCodec.MAX_BYTES + 1) }
+        for (wire in listOf(encoded + " {}", encoded.trimEnd().dropLast(1), encoded + "\u0000",
+            "{\"a\":0,\"\\u0061\":1}", "{\"a\":\"" + "b".repeat(65535) + "\\x\"}", "{\"a\":0} // tail")) {
+            reject { parse(wire) }
+        }
+        val base = checkpoint(output = "small")
+        for (logical in listOf(false, true)) {
+            val expected = base.copy(logicalTail = logical)
+            val raw = JSONObject(RunCheckpointCodec.encode(expected))
+            val canonical = raw.getJSONArray("history").toString().toByteArray().size
+            val wire = raw.put("history", "frame-🙂").toString() + " \n"
+            val count = wire.toByteArray().size
+            var calls = 0
+            val restored = RunCheckpointCodec.decodeWithRecovery(parse(wire), count) { key, projected, limit ->
+                calls++
+                assertEquals("frame-🙂", key)
+                assertEquals(logical, projected)
+                assertEquals(RunCheckpointCodec.MAX_BYTES - RunCheckpointCodec.RECOVERY_RESERVE - count, limit)
+                RunningHistoryFrame.Decoded(expected.history, canonical)
+            }
+            assertEquals(1, calls)
+            assertEquals(expected, restored.checkpoint)
+            reject { RunCheckpointCodec.decodeWithRecovery(parse(wire), count) { _, _, _ ->
+                RunningHistoryFrame.Decoded(expected.history, RunCheckpointCodec.MAX_BYTES)
+            } }
+        }
+    }
+
     @Test fun actualCheckpointLargePoolRestoresLegacyAndNewFormatsWithoutChangingTools() {
         val value = checkpoint(output = "screenshot 中文🙂".repeat(100_000))
         val writer = CheckpointJsonWriter()
         val encoded = RunCheckpointCodec.encodeUtf8(value, writer)
         val envelope = JSONObject(String(encoded, Charsets.UTF_8))
         assertEquals(1, envelope.getInt("checkpoint_storage"))
+        val streamed = RunCheckpointCodec.parseStorage(encoded.inputStream().reader(Charsets.UTF_8))
+        assertEquals(value, RunCheckpointCodec.decodeWithRecovery(streamed, encoded.size).checkpoint)
         assertTrue(encoded.size < RunCheckpointCodec.encode(value).toByteArray(Charsets.UTF_8).size / 2)
         assertEquals(value, RunCheckpointCodec.decode(String(encoded, Charsets.UTF_8)))
         assertEquals(value, RunCheckpointCodec.decode(RunCheckpointCodec.encode(value)))

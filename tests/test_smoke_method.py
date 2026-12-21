@@ -158,6 +158,20 @@ class SmokeMethodTests(unittest.TestCase):
         with self.assertRaises(ResultError):
             instrumentation(report(total=2), 2, TARGET)
 
+    def test_unrecognized_diagnostic_does_not_hide_behind_a_matching_pass(self):
+        cls = NAME.encode()
+        raw = report().replace(b'INSTRUMENTATION_STATUS_CODE: 1',
+            b'INSTRUMENTATION_STATUS: stream=\n' + cls + b':\nINSTRUMENTATION_STATUS_CODE: 1')
+        raw = raw.replace(b'INSTRUMENTATION_STATUS_CODE: 0',
+            b'INSTRUMENTATION_STATUS: stream=.\nINSTRUMENTATION_STATUS_CODE: 0')
+        raw = raw.replace(b'OK (1 tests)', b'INSTRUMENTATION_RESULT: stream=\n\nTime: 3.201\n\nOK (1 test)')
+        self.assertEqual(1, instrumentation(raw, 1, TARGET))
+        for prefix in (b'', b'INSTRUMENTATION_STATUS: stream=', b'INSTRUMENTATION_RESULT: stream='):
+            with self.subTest(prefix=prefix), self.assertRaises(ResultError):
+                instrumentation(raw.replace(b'Time:', prefix + b'UnexpectedThrowable: x\nTime:'), 1, TARGET)
+        with self.assertRaises(ResultError):
+            instrumentation(b'OK (1 test)\n' + raw.replace(b'OK (1 test)\n', b''), 1, TARGET)
+
     def test_duplicate_metadata_is_rejected(self):
         raw = report().replace(b'INSTRUMENTATION_STATUS: class=' + NAME.encode() + b'\n',
                                (b'INSTRUMENTATION_STATUS: class=' + NAME.encode() + b'\n') * 2, 1)

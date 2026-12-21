@@ -20,6 +20,8 @@ def verified(status, junit_ok, live, native):
         raise SystemExit('Query refusal or incomplete model result; batch stopped')
     if any(s.startswith('action_syntax=') for s in status):
         raise SystemExit('Malformed query action; batch stopped')
+    if any(s.startswith('field_gap=') for s in status):
+        raise SystemExit('Unverified request field; batch stopped')
     failures = [s.split(';', 1)[0] for s in status if s.startswith('failure=')]
     if complete != junit_ok or (complete and failures):
         raise SystemExit('Conflicting test result; batch stopped')
@@ -92,6 +94,8 @@ if __name__ == '__main__':
                             (start + search[1:] + proof + assembly,True),
                             (miss,True), (ok + ['requests=1;complete=true'],True),
                             (start + ['failure=LOOKUP_RECEIPT'] + end,False),
+                            (ok[:-1] + ['field_gap=ABSENT;role=RATIO;nested=false;allow=true'] + ok[-1:],True),
+                            (start + ['field_gap=LEAF_ONLY;role=DURATION;nested=true;allow=false'] + miss[1:],False),
                             (ok[:-1] + ['action_syntax=OBJECT'] + ok[-1:],True),
                             (start + ['action_syntax=OTHER','failure=LOOKUP_JSON;type=MediaLookupFailure'] + end,False),
                             (ok[:-1] + ['stream_signal=OTHER'] + ok[-1:],True),

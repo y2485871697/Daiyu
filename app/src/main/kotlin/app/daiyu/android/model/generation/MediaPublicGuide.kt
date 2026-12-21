@@ -497,15 +497,43 @@ internal class MediaPublicGuide private constructor(val source: String, val exce
         throw MediaLookupFailure("原厂文档未能核实全部所选时长，未采用参数", Code.LOOKUP_OPTIONS, gap)
     }
 
+    // Called only AFTER the exact path and typed request-example checks both failed.
+    // These observations explain a refusal. None is an alternative source of evidence.
+    private fun missingField(t: MediaTarget, field: PublisherField, strictModel: Boolean): MediaLookupFailure.FieldGap {
+        val parts = field.path.split('.')
+        var differentModel = false
+        for (sample in requestExamples()) {
+            var parent: JSONObject? = sample
+            for (part in parts.dropLast(1)) parent = parent?.optJSONObject(part)
+            if (parent?.has(parts.last()) != true) continue
+            if ((strictModel || sample.has("model")) && sample.opt("model") != t.model) differentModel = true
+            else return MediaLookupFailure.FieldGap.SAMPLE_TYPE
+        }
+        if (differentModel) return MediaLookupFailure.FieldGap.SAMPLE_MODEL
+        if (exact(field.path.lowercase()).containsMatchIn(excerpt.lowercase())) return MediaLookupFailure.FieldGap.CASE_ONLY
+        if (parts.size > 1 && exact(parts.last()).containsMatchIn(excerpt)) {
+            if (parts.dropLast(1).all { exact(it).containsMatchIn(excerpt) }) return MediaLookupFailure.FieldGap.PARTS_ONLY
+            return MediaLookupFailure.FieldGap.LEAF_ONLY
+        }
+        return MediaLookupFailure.FieldGap.ABSENT
+    }
+
     fun check(root: JSONObject, caps: MediaCapabilities, shape: PublisherShape, t: MediaTarget,
-        durationPage: MediaPublicGuide? = null, tables: MediaTableEvidence? = null) {
+        durationPage: MediaPublicGuide? = null, tables: MediaTableEvidence? = null, research: Boolean = false) {
         fun present(word: String) = exact(word).containsMatchIn(excerpt)
         for ((role, field) in shape.fields) {
             val page = if (role == "duration" && durationPage != null && tables == null) durationPage else this
-            require(exact(field.path).containsMatchIn(page.excerpt) || page.exampleValues(field,t,durationPage != null && role == "duration").isNotEmpty())
+            val strictModel = durationPage != null && role == "duration"
+            val found = exact(field.path).containsMatchIn(page.excerpt) || page.exampleValues(field,t,strictModel).isNotEmpty()
+            if (research && !found) MediaLookupFailure.fieldFailure(role,field,
+                page.missingField(t,field,strictModel),root.has("allow"))
+            require(found)
             val lines = fieldLines(field)
             val types = lines.mapNotNull { Regex("""(?i)^\s*[|:` ()-]*\s*(integer|string|int\b|整数|字符串)""").find(it)?.groupValues?.get(1)?.lowercase() }
-            require(types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") })
+            val typeMatches = types.all { (it in setOf("int","integer","整数")) == (field.type == "integer") }
+            if (research && !typeMatches) MediaLookupFailure.fieldFailure(role,field,
+                MediaLookupFailure.FieldGap.DECLARED_TYPE,root.has("allow"))
+            require(typeMatches)
             if (role == "duration") {
                 if (tables != null) require(tables.documents(caps.parameters))
                 else page.checkDuration(t,field,caps.parameters.durations,durationPage != null)

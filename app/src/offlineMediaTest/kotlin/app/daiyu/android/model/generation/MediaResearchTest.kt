@@ -413,6 +413,44 @@ class MediaResearchTest {
         }
     }
 
+    @Test fun unverifiedFieldsExposeOnlyClosedReasonsAndNeverGrantChoices() {
+        val issues = listOf(
+            MediaLookupFailure.FieldGap.ABSENT, MediaLookupFailure.FieldGap.CASE_ONLY,
+            MediaLookupFailure.FieldGap.LEAF_ONLY, MediaLookupFailure.FieldGap.PARTS_ONLY,
+            MediaLookupFailure.FieldGap.SAMPLE_TYPE, MediaLookupFailure.FieldGap.SAMPLE_MODEL,
+            MediaLookupFailure.FieldGap.DECLARED_TYPE, MediaLookupFailure.FieldGap.CITED_DECLARATION,
+            MediaLookupFailure.FieldGap.CITED_VALUE,
+        )
+        for (native in listOf(false,true)) for (gap in issues) {
+            val e = runCatching { exercise(true,false,native,"field_" + gap.name) }.exceptionOrNull()
+            assertTrue(gap.name, e is MediaLookupFailure)
+            e as MediaLookupFailure
+            assertEquals(Code.LOOKUP_OPTIONS,e.code)
+            val role = when (gap) {
+                MediaLookupFailure.FieldGap.CASE_ONLY -> MediaLookupFailure.FieldRole.RESOLUTION
+                MediaLookupFailure.FieldGap.SAMPLE_TYPE, MediaLookupFailure.FieldGap.SAMPLE_MODEL,
+                MediaLookupFailure.FieldGap.DECLARED_TYPE -> MediaLookupFailure.FieldRole.DURATION
+                else -> MediaLookupFailure.FieldRole.RATIO
+            }
+            assertEquals(gap.name, MediaLookupFailure.FieldIssue(role,gap,
+                role != MediaLookupFailure.FieldRole.RESOLUTION, gap != MediaLookupFailure.FieldGap.LEAF_ONLY), e.fieldIssue)
+            assertEquals("返回的参数范围或组合不符合格式要求",e.message)
+            assertNull(e.cause)
+            assertNull(e.durationGap)
+        }
+    }
+
+    @Test fun missingFixedSizePathIsNotAnAuthorizationForPixelDefaults() {
+        for (native in listOf(false,true)) for (image in listOf(false,true)) {
+            val e = runCatching { exercise(false,image,native,"pixelsMissingPath") }.exceptionOrNull()
+            assertTrue(e is MediaLookupFailure)
+            e as MediaLookupFailure
+            assertEquals(MediaLookupFailure.FieldIssue(MediaLookupFailure.FieldRole.SIZE,
+                MediaLookupFailure.FieldGap.ABSENT,true,false),e.fieldIssue)
+            assertNull(e.sizeGap)
+        }
+    }
+
     @Test fun durationGapsRemainRejectionsInBothRoutes() {
         for (native in listOf(false,true)) for (image in listOf(false,true)) {
             for (gap in MediaLookupFailure.DurationGap.entries) {
@@ -544,7 +582,9 @@ class MediaResearchTest {
         val seconds = "clip.t$random"
         val header = "Official developer API reference for $model · $mode\nPOST /v1/create/$random\n"
         val overview = if (issue == "directory" || issue == "crowded") "Reference directory for this product family. See the linked version-specific specification. NOT_EVIDENCE" else header + "Request parameters for this exact operation are listed on the linked page." +
-            (if (issue == "borrowedRange") "\n$seconds integer: range [10, 24]" else "")
+            (if (issue == "borrowedRange") "\n$seconds integer: range [10, 24]" else "") +
+            // Visible on another selected page, but not on the page cited for the ratio.
+            (if (issue == "field_CITED_VALUE") "\nRatio 7:5" else "")
         val request = header + "Request parameters\n$frame string: 7:5\n$level string: 1440p = high; 960p = low\n" +
             (if (video) "$seconds integer: 11, 23\n" else "") + "Supported combinations:\n7:5 | 1440p | 11\n7:5 | 960p | 23"
         val reads = mutableListOf<HttpUrl>()
@@ -600,6 +640,20 @@ class MediaResearchTest {
                     else {
                         assertEquals(detail,url)
                         val body = when (issue) {
+                            "field_ABSENT" -> request.replace(frame,"otherAxis")
+                            "field_CASE_ONLY" -> request.replace(level,level.uppercase())
+                            "field_LEAF_ONLY" -> request.replace(frame,"frame")
+                            "field_PARTS_ONLY" -> request.replace(frame,"area$random object\nframe")
+                            "field_DECLARED_TYPE" -> request.replace("$seconds integer","$seconds string")
+                            "field_CITED_DECLARATION" -> request.replace("$frame string","$frame")
+                            "field_CITED_VALUE" -> request.replace("7:5","7:6")
+                            "field_SAMPLE_TYPE", "field_SAMPLE_MODEL" -> {
+                                val mismatch = issue == "field_SAMPLE_MODEL"
+                                val obj = JSONObject().put("model",if (mismatch) "$model-alt" else model)
+                                    .put("clip",JSONObject().put("t$random",if (mismatch) 11 else "11"))
+                                request.replace("$seconds integer: 11, 23",obj.toString())
+                            }
+                            "pixelsMissingPath" -> header + "Request parameters\notherAxis string: enum 1232x768, 960x960"
                             "pixelsListed", "pixelsWrongRatio" -> header + "Request parameters\n$frame string: allowed sizes: `1232x768`, `960x960`"
                             "pixelsDefault" -> header + "Request parameters\n$frame string: default 960x960, recommended 1232x768"
                             "pixelsMismatch" -> header + "Request parameters\n$frame string: enum 384x384\n$level string: enum 960x960, 1232x768"
@@ -703,6 +757,10 @@ class MediaResearchTest {
                     .put("ratios",JSONArray().put("1:1")).put("size","1232x768")))
                 proof.put("allow",1)
             }
+        }
+        if (issue == "field_LEAF_ONLY") {
+            capability.remove("allow")
+            proof.remove("allow")
         }
         if (issue in setOf("inventoryOnly","mixedTiers")) {
             capability.remove("allow"); proof.remove("allow")
@@ -892,6 +950,11 @@ class MediaResearchTest {
             assertTrue(runCatching { permit.apply(settings,body) }.isFailure)
         } finally {
             if (malformed != null) { assertEquals(2,turns); assertEquals(listOf(entry),reads); assertEquals(if (native) 0 else 1,searches) }
+            if (issue.startsWith("field_") || issue == "pixelsMissingPath") {
+                assertEquals(actions.size,turns)
+                assertEquals(listOf(entry,detail),reads)
+                assertEquals(if (native) 0 else 1,searches)
+            }
             if (issue == "mixedTiers") { assertEquals(actions.size,turns); assertEquals(listOf(entry,detail),reads) }
             if (issue == "duplicate") { assertEquals(1,reads.size); assertEquals(4,turns) }
             if (issue == "network" || issue == "cancel") { assertEquals(1,turns); assertEquals(1,reads.size) }

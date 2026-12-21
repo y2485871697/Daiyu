@@ -48,7 +48,7 @@ internal object MediaResearchProof {
             if (selected.any { guides.getValue(it.url).excerpt != it.text }) null
             else MediaTableEvidence.resolve(t,shape,selected,cited)
         }
-        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t,durationPage,tables)
+        MediaPublicGuide.rendered(t,guide.source,all,secret).check(root,caps,shape,t,durationPage,tables,research=true)
         val versions = selected.associate { page ->
             val digest = MessageDigest.getInstance("SHA-256").digest(page.text.toByteArray())
             page.url to (page.url.toString() + "#" + digest.joinToString("") { "%02x".format(it) })
@@ -70,8 +70,10 @@ internal object MediaResearchProof {
             val example = body.contains("\"${field.path.substringAfterLast('.')}\"") &&
                 field.path.split('.').all { body.contains("\"$it\"") }
             val type = if (field.type == "integer") Regex("(?i)\\b(?:int|integer)\\b|整数") else Regex("(?i)\\bstring\\b|字符串")
-            require(example || lines.any { type.containsMatchIn(it) })
-            require(values.all { token(it).containsMatchIn(body) })
+            if (!example && lines.none { type.containsMatchIn(it) }) MediaLookupFailure.fieldFailure(role,field,
+                MediaLookupFailure.FieldGap.CITED_DECLARATION,root.has("allow"))
+            if (values.any { !token(it).containsMatchIn(body) }) MediaLookupFailure.fieldFailure(role,field,
+                MediaLookupFailure.FieldGap.CITED_VALUE,root.has("allow"))
             if (role == "size" && caps.fixedSizeOnly) {
                 // A single wire scalar is already one complete choice. It needs its own
                 // field-scoped evidence, not a guessed second axis or arbitrary page digits.

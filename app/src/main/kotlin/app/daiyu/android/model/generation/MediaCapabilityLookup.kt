@@ -34,7 +34,21 @@ import kotlin.coroutines.resumeWithException
 
 internal class MediaLookupFailure(message: String, val code: Code? = null,
     val durationGap: DurationGap? = null, val sizeGap: SizeGap? = null,
-    val actionSyntax: ActionSyntax? = null) : Exception(message) {
+    val actionSyntax: ActionSyntax? = null, val fieldIssue: FieldIssue? = null) : Exception(message) {
+    // Closed categories only. Never retain the publisher path, body or submitted values.
+    enum class FieldRole { RATIO, RESOLUTION, DURATION, SIZE }
+    enum class FieldGap { ABSENT, CASE_ONLY, LEAF_ONLY, PARTS_ONLY, SAMPLE_MODEL, SAMPLE_TYPE,
+        DECLARED_TYPE, CITED_DECLARATION, CITED_VALUE }
+    data class FieldIssue(val role: FieldRole, val gap: FieldGap, val nested: Boolean, val hasAllow: Boolean)
+
+    companion object {
+        fun fieldFailure(role: String, field: PublisherField, gap: FieldGap, hasAllow: Boolean): Nothing {
+            // PublisherShape already validated the four semantic roles.
+            val issue = FieldIssue(FieldRole.valueOf(role.uppercase()),gap,'.' in field.path,hasAllow)
+            throw MediaLookupFailure("返回的参数范围或组合不符合格式要求", Code.LOOKUP_OPTIONS,fieldIssue = issue)
+        }
+    }
+
     // First non-JSON-whitespace token of the rejected terminal value, not a recovered action.
     enum class ActionSyntax { EMPTY, FENCE, ARRAY, QUOTED, OBJECT, OTHER }
     enum class SizeGap { NO_FIELD_VALUES, VALUE_MISMATCH, PARTIAL }

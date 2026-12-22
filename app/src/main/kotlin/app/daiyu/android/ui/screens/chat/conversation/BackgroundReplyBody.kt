@@ -322,8 +322,8 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             // An unresolved terminal can remove the entire card after the raw
                             // successor has confirmed the interlude. Wait for leading ink in
                             // both cases, but never synthesize a closure for a filtered card.
-                            if (pending == null && released && (workflowAdmission == null ||
-                                    workflowIndex == content.steps.size && (content.work?.running != true || sectionComplete))) {
+                            if (pending == null && workflowIndex == content.steps.size && released &&
+                                (content.work?.running != true || sectionComplete)) {
                                 if (workflowAdmission != null) visualScope.closeInBackground(displayKey, content.steps)
                                 if (restoreAfterClose) {
                                     answerInk.forEachIndexed { i, part ->

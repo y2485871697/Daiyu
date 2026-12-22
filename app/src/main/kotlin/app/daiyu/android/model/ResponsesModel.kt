@@ -435,11 +435,16 @@ class ResponsesModel internal constructor(
                 }
             }
             if (directImage) request.remove("include")
-            hostedImage = sessionContext?.mediaSend == null && directImage && !settings.requestOptions.codex &&
-                ResponsesImageOutput.applies(wireModel)
+            // A confirmed registry image uses the Responses image envelope independently of
+            // the model name. Replace the chat tools, never append to them or retry another shape.
+            val mediaSend = sessionContext?.mediaSend
+            hostedImage = directImage && !settings.requestOptions.codex &&
+                (mediaSend?.responsesImage ?: ResponsesImageOutput.applies(wireModel))
             val imageOutput = if (hostedImage) {
                 ResponsesImageOutput.configure(request)
-                sessionContext?.outputImageSize?.let { size -> request.getJSONArray("tools").getJSONObject(0).put("size", size) }
+                if (mediaSend == null) sessionContext?.outputImageSize?.let { size ->
+                    request.getJSONArray("tools").getJSONObject(0).put("size", size)
+                }
                 ResponsesImageOutput(sessionContext?.publishReplyImage)
             } else if (directImage && sessionContext?.mediaSend?.video == false) {
                 // Receive an existing terminal image only. Do not configure a hosted tool or change the wire plan.
@@ -457,7 +462,7 @@ class ResponsesModel internal constructor(
             ReasoningRequestPolicy.validate(request, ProviderProtocol.RESPONSES, if (summaryRequest) null else settings.reasoningOverride,
                 if (summaryRequest) null else request.opt("model") as? String)
             val sessionHeaders = SessionGateway.headers(finalUrl, sessionContext, settings.requestOptions.sessionGateway)
-            sessionContext?.mediaSend?.apply(settings, request, hostedImage)
+            mediaSend?.apply(settings, request, hostedImage)
             // Video-only allowlist and exact history binding apply to the final merged payload
             // on EVERY round, before serialization/connect. Ordinary provider options stay flexible.
             videoPlan?.validateRequest(settings, request, videoWireInput)

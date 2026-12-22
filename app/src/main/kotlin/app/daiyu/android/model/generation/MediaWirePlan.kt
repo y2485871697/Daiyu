@@ -8,7 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class MediaPlacement(private val values: Map<String, Any>,
-    val label: String = "按原厂格式发送，未实测中转兼容性", private val registry: Boolean = false) {
+    val label: String = "按原厂格式发送，未实测中转兼容性", private val registry: Boolean = false,
+    val toolSize: String? = null) {
     fun write(body: JSONObject) {
         if (registry) {
             for (prefix in listOf("", "parameters.", "video_config.", "image_config.", "generationConfig.imageConfig.")) {
@@ -44,7 +45,8 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
         require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
         if (registry != null) require(settings.model == target.model && registry.current(settings))
         checkCustom(settings.requestOptions.customBody, placement)
-        return MediaWireSend(target, option, endpoint, placement)
+        val responsesImage = registry != null && !target.video && settings.protocol == ProviderProtocol.RESPONSES
+        return MediaWireSend(target, option, endpoint, placement, responsesImage)
     }
     companion object {
         const val UNAVAILABLE = "当前接口无法确认这组参数的写法，未发送。"
@@ -77,13 +79,20 @@ internal class MediaConfigurationConflict : Exception()
 
 /** A new permit per explicit user send, shared by all sessions, continuations and reconnect paths. */
 class MediaWireSend internal constructor(private val target: MediaTarget, private val option: MediaOption,
-    private val endpoint: String, private val placement: MediaPlacement) {
+    private val endpoint: String, private val placement: MediaPlacement, internal val responsesImage: Boolean) {
     private val used = AtomicBoolean()
     internal val video get() = target.video
     internal fun apply(settings: ModelSettings, body: JSONObject, hosted: Boolean = false) {
         require(used.compareAndSet(false, true)) { "生成请求不允许重复提交" }
         require(settings.protocol.wireName == target.protocol && settings.requestEndpoint() == endpoint)
-        require(!hosted)
+        require(hosted == responsesImage)
+        if (hosted) {
+            require(settings.protocol == ProviderProtocol.RESPONSES && !video)
+            val tools = body.getJSONArray("tools")
+            require(tools.length() == 1 && tools.getJSONObject(0).opt("type") == "image_generation")
+            require(!body.has("tool_choice") && !body.has("parallel_tool_calls") && !body.has("max_tool_calls"))
+            require(tools.getJSONObject(0).length() == 1)
+        }
         val gemini = settings.protocol == ProviderProtocol.GEMINI
         require((if (gemini) settings.model else body.opt("model")) == target.model)
         val key = when (settings.protocol) {
@@ -101,5 +110,9 @@ class MediaWireSend internal constructor(private val target: MediaTarget, privat
             it.has("inlineData") || it.has("inline_data") || it.has("fileData") }
         require(hasImage == target.hasImage)
         placement.write(body)
+        placement.toolSize?.let { size ->
+            require(hosted && size == option.size)
+            body.getJSONArray("tools").getJSONObject(0).put("size", size)
+        }
     }
 }

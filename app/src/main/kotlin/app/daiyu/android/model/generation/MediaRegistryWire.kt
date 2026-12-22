@@ -59,6 +59,12 @@ internal class MediaRegistryWire(val fields: RegistryFields, private val service
             settings.responsesPath.isEmpty()) {
             // No advertised schema. Pass only the exact typed inputs actually declared by the
             // matched endpoint. Never reinterpret these as a guarantee about the relay.
+            // Only explicit pixel choices are sizes on the Responses tool. A named preset
+            // is not a pixel promise; keep its typed extension just like other relay fields.
+            if (!t.video && settings.protocol == ProviderProtocol.RESPONSES && o.size != null) {
+                require(fields.sizeCodes[o.resolution] == o.size && o.ratio.isEmpty())
+                return MediaPlacement(emptyMap(), "按模型字段发送，中转兼容性未验证", true, toolSize = o.size)
+            }
             if (o.ratio.isNotEmpty()) values["aspect_ratio"] = o.ratio
             fields.tiers[o.resolution]?.let { values["resolution"] = it }
             fields.sizeCodes[o.resolution]?.let { values["image_size"] = it }

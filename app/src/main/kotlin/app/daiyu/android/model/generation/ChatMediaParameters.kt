@@ -35,7 +35,8 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
     }
 }
 
-internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null, val size: String? = null) {
+internal data class MediaOption(val ratio: String, val resolution: String, val duration: Int? = null,
+    val size: String? = null, val preset: ImagePreset? = null) {
     val instruction get() = listOfNotNull(
         ratio.takeIf { it.isNotEmpty() }?.let { "画幅 $it" },
         resolution.takeIf { it.isNotEmpty() }?.let { if (it.endsWith('K') || it.endsWith('p')) "分辨率 $it" else "尺寸 $it" },

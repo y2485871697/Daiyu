@@ -26,7 +26,7 @@ class RegistryResponsesWireTest {
         val mode = if (edit) "image-to-image" else "text-to-image"
         val fields = requireNotNull(MediaRegistryIndex.parse("""{"version":1,"model_count":1,"live_model_count":1,
             "deprecated_model_count":0,"models":[{"endpoint_id":"${s.model}","category":"$mode","inputs":[
-            {"name":"image_size","type":"enum","enum":["square","portrait_16_9","1024x1536"]}]}]}""").find(target).fields)
+            {"name":"image_size","type":"enum","enum":["square","portrait_16_9","landscape_16_9","portrait_4_3","1024x1536"]}]}]}""").find(target).fields)
         val option = requireNotNull(fields.choice(null,size,null))
         return MediaSelection(target,option,MediaWirePlan.resolve(target,option,s,null,
             MediaRegistryWire(fields,MediaServiceFields.lookup(s))))
@@ -81,8 +81,52 @@ class RegistryResponsesWireTest {
         for (model in listOf("gpt-image-2","orchard/leaf")) for (tools in listOf(emptyList(),definitions)) {
             val s = settings.copy(model=model)
             val body = capture(s,selection(s,"竖版 9:16"),200,tools)
-            assertFalse(onlyTool(body).has("size"))
-            assertEquals("portrait_16_9",body.getString("image_size"))
+            assertEquals("864x1536",onlyTool(body).getString("size"))
+            assertFalse(body.has("image_size") || body.has("size") || body.has("aspect_ratio"))
+        }
+    }
+    @Test fun presetsUseTheSelectedOrientationAndNeverRetryOrAcceptAnOverride() {
+        for ((label, size) in mapOf("横版 16:9" to "1536x864", "竖版 3:4" to "1152x1536")) {
+            val selected = selection(settings,label)
+            assertTrue(selected.wire!!.label.contains(size.replace('x','×')))
+            assertEquals(size,onlyTool(capture(settings,selected,400,definitions)).getString("size"))
+        }
+        val other = settings.copy(requestOptions=settings.requestOptions.copy(customBody="""{"image_size":"square"}"""))
+        assertThrows(MediaConfigurationConflict::class.java) { selection(other,"竖版 9:16") }
+    }
+    @Test fun relayDeclarationsHaveOneDestinationAndTakePriorityOverToolSize() {
+        val s = settings.copy(endpoint="https://preset-fields.invalid/v1/responses")
+        fun schema(fields: String) = MediaServiceFields.observed(s.endpoint,s.apiKey,
+            """{"data":[{"id":"${s.model}","input_schema":{"properties":{"parameters":{"properties":{$fields}}}}}]}""")
+        for ((name, expected) in mapOf("size" to "1080x1920", "aspect_ratio" to "9:16", "image_size" to "portrait_16_9")) {
+            schema(""""$name":{"type":"string","enum":["$expected","1024x1024"]}""")
+            val body = capture(s,selection(s,"竖版 9:16"),200,definitions)
+            assertFalse(onlyTool(body).has("size") || body.has("image_size"))
+            assertEquals(expected,body.getJSONObject("parameters").getString(name))
+        }
+        schema(""""width":{"type":"integer"},"height":{"type":"integer"}""")
+        val dimensions = capture(s,selection(s,"竖版 9:16"),200,definitions).getJSONObject("parameters")
+        assertEquals(864,dimensions.getInt("width")); assertEquals(1536,dimensions.getInt("height"))
+        schema(""""size":{"type":"string"},"ratio":{"type":"string"}""")
+        assertThrows(IllegalArgumentException::class.java) { selection(s,"竖版 9:16") }
+        schema(""""size":{"type":"string","enum":["1024x1024"]}""")
+        assertThrows(NoSuchElementException::class.java) { selection(s,"竖版 9:16") }
+    }
+    @Test fun otherTransportsKeepTheExactCodeAndSelectionsAreRebuiltFromTheInventory() {
+        val s = settings.copy(protocol=ProviderProtocol.CHAT_COMPLETIONS,endpoint="https://chat-wire.invalid/v1")
+        val target = requireNotNull(MediaTarget.from("slot",s,false))
+        val fields = requireNotNull(RegistryFields.read(mapOf("image_size" to
+            JSONObject("""{"type":"enum","enum":["portrait_16_9","1024x1536"]}""")),false))
+        for (label in fields.axes.resolutions) {
+            val choice = requireNotNull(fields.choice(null,label,null))
+            val saved = choice.encode()
+            val restored = fields.choice(saved.getString("ratio"),saved.getString("resolution"),null)
+            assertEquals(choice, restored)
+            val body = JSONObject()
+            val wire = MediaRegistryWire(fields,null)
+            wire.placement(target,choice,s).write(body)
+            assertEquals(fields.sizeCodes[label],body.getString("image_size"))
+            assertThrows(IllegalArgumentException::class.java) { wire.placement(target,choice.copy(size="640x640"),s) }
         }
     }
     @Test fun exactPixelsHaveOneDestinationAndConflictsNeverConnect() {
@@ -111,7 +155,8 @@ class RegistryResponsesWireTest {
         val valid = body()
         val permit = plan.newSend(settings)
         permit.apply(settings,valid,true)
-        assertEquals("square",valid.getString("image_size"))
+        assertEquals("1024x1024",onlyTool(valid).getString("size"))
+        assertFalse(valid.has("image_size"))
         assertThrows(IllegalArgumentException::class.java) { permit.apply(settings,valid,true) }
         val mixed = body().also { it.getJSONArray("tools").put(JSONObject().put("type","function")) }
         val wrong = body().also { it.getJSONArray("tools").getJSONObject(0).put("type","function") }

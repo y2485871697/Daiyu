@@ -18,7 +18,20 @@ internal class MediaRegistryWire(val fields: RegistryFields, private val service
                 values[field.path] = field.encode(value)
             }
             // Encode pixel dimensions only on a declared size transport, with exact integer geometry.
-            val pixels = if (o.ratio.isNotEmpty() && o.resolution.endsWith('p') &&
+            val ratioFields = arrayOf("ratio", "aspect_ratio", "aspectRatio")
+            val preset = o.preset
+            if (preset != null) {
+                val destinations = listOf("image_size" in paths, ratioFields.any(paths::containsKey),
+                    "size" in paths, "width" in paths || "height" in paths)
+                require(destinations.count { it } == 1)
+            }
+            val pixels = if (preset != null && ("size" in paths || "width" in paths || "height" in paths)) {
+                val choices = paths["size"]?.values.orEmpty()
+                if (choices.isEmpty()) preset.canvas() else choices.filterIsInstance<String>().single { value ->
+                    MediaOption.fixedImageSize(value) != null &&
+                        value.substringBefore('x').toInt() * preset.height == value.substringAfter('x').toInt() * preset.width
+                }
+            } else if (o.ratio.isNotEmpty() && o.resolution.endsWith('p') &&
                 listOf("ratio", "aspect_ratio", "aspectRatio", "resolution", "imageSize").none(paths::containsKey)) {
                 val (a,b) = o.ratio.split(':').map(String::toInt)
                 val lines = o.resolution.dropLast(1).toInt()
@@ -38,6 +51,7 @@ internal class MediaRegistryWire(val fields: RegistryFields, private val service
                     when {
                         code == null -> put(fields.tiers.getValue(o.resolution), "resolution", "imageSize")
                         "image_size" in paths -> put(code,"image_size")
+                        preset != null -> put(preset.ratio, *ratioFields)
                         o.size != null && "size" in paths -> put(o.size,"size")
                         o.size != null -> {
                             put(o.size.substringBefore('x').toInt(),"width")
@@ -57,13 +71,12 @@ internal class MediaRegistryWire(val fields: RegistryFields, private val service
             }
         } else if (settings.protocol in setOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.RESPONSES) &&
             settings.responsesPath.isEmpty()) {
-            // No advertised schema. Pass only the exact typed inputs actually declared by the
-            // matched endpoint. Never reinterpret these as a guarantee about the relay.
-            // Only explicit pixel choices are sizes on the Responses tool. A named preset
-            // is not a pixel promise; keep its typed extension just like other relay fields.
-            if (!t.video && settings.protocol == ProviderProtocol.RESPONSES && o.size != null) {
-                require(fields.sizeCodes[o.resolution] == o.size && o.ratio.isEmpty())
-                return MediaPlacement(emptyMap(), "按模型字段发送，中转兼容性未验证", true, toolSize = o.size)
+            // Responses consumes a pixel canvas on its sole image tool. Do not send a second,
+            // competing top-level size. Other transports retain the original inventory code.
+            if (!t.video && settings.protocol == ProviderProtocol.RESPONSES && o.resolution in fields.sizeCodes) {
+                require(o.ratio.isEmpty())
+                val canvas = o.size ?: requireNotNull(o.preset).canvas()
+                return MediaPlacement(emptyMap(), "图片工具尺寸 ${canvas.replace('x', '×')}，中转兼容性未验证", true, toolSize = canvas)
             }
             if (o.ratio.isNotEmpty()) values["aspect_ratio"] = o.ratio
             fields.tiers[o.resolution]?.let { values["resolution"] = it }
@@ -81,6 +94,7 @@ internal fun RegistryFields.choice(ratio: String?, resolution: String?, duration
     if (axes.ratios.isNotEmpty() && ratio !in axes.ratios || axes.ratios.isEmpty() && !ratio.isNullOrEmpty()) return null
     if (axes.resolutions.isNotEmpty() && resolution !in axes.resolutions || axes.resolutions.isEmpty() && !resolution.isNullOrEmpty()) return null
     if (durations.isEmpty() && duration != null || durations.isNotEmpty() && duration !in durations) return null
-    val pixel = sizeCodes[resolution]?.takeIf { MediaOption.fixedImageSize(it) != null }
-    return MediaOption(ratio.orEmpty(), resolution.orEmpty(), duration, pixel)
+    val code = sizeCodes[resolution]
+    val preset = code?.let { ImagePreset.parse(it) }
+    return MediaOption(ratio.orEmpty(), resolution.orEmpty(), duration, if (preset == null) code else null, preset)
 }

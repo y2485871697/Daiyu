@@ -40,10 +40,11 @@ internal fun MediaOption.resultWarning(width: Int, height: Int, rotation: Int?, 
                 differences += "尺寸 ${pixels.first}×${pixels.second}，实际 ${w}×${h}"
         } else {
             val geometry = mutableListOf<String>()
-            ratio.positivePair(':')?.let { (a, b) ->
+            val expected = preset?.ratio ?: ratio
+            expected.positivePair(':')?.let { (a, b) ->
                 // Allow rounded dimensions and encoder alignment, including near-16:9 presets.
                 if (!possible { x, y -> abs(x.toDouble() * b / y / a - 1.0) <= 0.03 })
-                    geometry += "画幅 $ratio"
+                    geometry += "画幅 $expected"
             }
             // K is a publisher tier, not a pixel contract. For p allow either edge and padding.
             val lines = resolution.takeIf { it.endsWith('p', ignoreCase = true) }?.dropLast(1)?.toIntOrNull()

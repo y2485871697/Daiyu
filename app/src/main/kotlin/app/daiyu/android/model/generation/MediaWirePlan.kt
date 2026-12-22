@@ -111,7 +111,7 @@ class MediaWireSend internal constructor(private val target: MediaTarget, privat
         require(hasImage == target.hasImage)
         placement.write(body)
         placement.toolSize?.let { size ->
-            require(hosted && size == option.size)
+            require(hosted && size == (option.size ?: option.preset?.canvas()))
             body.getJSONArray("tools").getJSONObject(0).put("size", size)
         }
     }

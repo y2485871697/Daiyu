@@ -87,7 +87,6 @@ internal class RegistryFields private constructor(val axes: MediaAxes, val tiers
         private val ratio = Regex("[1-9][0-9]{0,2}:[1-9][0-9]{0,2}")
         private val tier = Regex("[1-9][0-9]{1,3}[pP]|[1-9][0-9]?(?:[.][0-9])?[kK]")
         private val seconds = Regex("[1-9][0-9]{0,2}s?")
-        private val shape = Regex("(portrait|landscape)_([1-9][0-9]?)_([1-9][0-9]?)")
         private fun values(f: JSONObject?): List<Any> {
             if (f == null || f.opt("type") != "enum" || f.opt("is_list") == true) return emptyList()
             val items = f.optJSONArray("enum") ?: return emptyList()
@@ -107,14 +106,7 @@ internal class RegistryFields private constructor(val axes: MediaAxes, val tiers
             val sizes = linkedMapOf<String,String>()
             if (!video && tiers.isEmpty() && ratios.isEmpty()) {
                 for (v in values(fields["image_size"]).filterIsInstance<String>()) {
-                    val parts = shape.matchEntire(v)?.groupValues
-                    val label = when {
-                        v == "square" -> "正方形"
-                        v == "square_hd" -> "高清正方形"
-                        parts != null -> if (parts[1] == "portrait") "竖版 ${parts[3]}:${parts[2]}" else "横版 ${parts[2]}:${parts[3]}"
-                        MediaOption.fixedImageSize(v) != null -> v
-                        else -> continue
-                    }
+                    val label = ImagePreset.parse(v)?.label ?: MediaOption.fixedImageSize(v)?.resolution ?: continue
                     if (sizes.put(label,v) != null) return null
                 }
             }

@@ -23,6 +23,27 @@ class MediaRegistryResultTest {
         assertNull(registry.option(MessageQuote.turnKey("other", "r", "a", 0), true))
     }
 
+    @Test fun presetsVerifyGeometryNotTheTemporaryToolCanvas() {
+        val fields = requireNotNull(RegistryFields.read(mapOf("image_size" to org.json.JSONObject(
+            """{"type":"enum","enum":["portrait_16_9","landscape_16_9","square","square_hd"]}""")),false))
+        fun option(label: String) = requireNotNull(fields.choice(null,label,null))
+        val portrait = option("竖版 9:16")
+        assertNull(portrait.size)
+        assertEquals("与所选参数不符：画幅 9:16，实际 2880×2880",portrait.resultWarning(2880,2880,null))
+        assertNull(portrait.resultWarning(1080,1920,0))
+        assertNull(portrait.resultWarning(1920,1080,90))
+        assertNull(portrait.resultWarning(1920,1080,null))
+        assertNull(portrait.resultWarning(0,0,0))
+        assertNotNull(portrait.resultWarning(1920,1080,0))
+        assertNull(option("横版 16:9").resultWarning(1366,768,0))
+        for (label in listOf("高清正方形","正方形")) {
+            assertNull(option(label).resultWarning(2880,2880,null))
+            assertNotNull(option(label).resultWarning(1920,1080,null))
+        }
+        assertNull(ImagePreset.parse("portrait_9_16"))
+        assertThrows(IllegalArgumentException::class.java) { requireNotNull(ImagePreset.parse("landscape_4_1")).canvas() }
+    }
+
     @Test fun fixedSizesRespectRotationAndUnknownOrientation() {
         val option = MediaOption("3:2", "1536x1024", size = "1536x1024")
         assertNull(option.resultWarning(1024, 1536, 270))

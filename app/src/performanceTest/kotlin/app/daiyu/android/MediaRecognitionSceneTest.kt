@@ -70,7 +70,9 @@ class MediaRecognitionSceneTest {
                 MediaWirePlan.resolve(t, choice, s, null, MediaRegistryWire(fields,null)).newSend(s)
                 s to a
             }
-            candidates.filter { (_,a) -> a.ratios.isNotEmpty() && a.resolutions.isNotEmpty() && a.resolutions.size <= 5 }
+            if (i == 0) candidates.filter { (_,a) -> "竖版 9:16" in a.resolutions && a.resolutions.size <= 8 }
+                .random(random).first
+            else candidates.filter { (_,a) -> a.ratios.isNotEmpty() && a.resolutions.isNotEmpty() && a.resolutions.size <= 5 }
                 .ifEmpty { candidates }.random(random).first
         }
         val ref = AtomicReference<MediaParameterState?>()
@@ -117,7 +119,7 @@ class MediaRecognitionSceneTest {
             val caps = requireNotNull(state.caps)
             val axes = caps.parameters
             val ratio = axes.ratios.firstOrNull()
-            val res = axes.resolutions.firstOrNull()
+            val res = if (i == 0) "竖版 9:16" else axes.resolutions.firstOrNull()
             val duration = axes.durations.firstOrNull()
             ratio?.let { node("media-ratio:$it").assertIsDisplayed().performClick() }
             res?.let { node("media-resolution:$it").assertIsDisplayed().performClick() }
@@ -128,6 +130,15 @@ class MediaRecognitionSceneTest {
             }
             ui.waitUntil(10_000L) { state.ready || state.blocked != null }
             check(state.ready && state.confirmed?.option == caps.choice(ratio,res,duration)) { state.blocked.orEmpty() }
+            if (i == 0) {
+                val selected = requireNotNull(state.confirmed)
+                val hint = requireNotNull(selected.wire).label
+                check("864×1536" in hint)
+                ui.onNodeWithText(hint, useUnmergedTree = true).assertIsDisplayed()
+                check(selected.option.resultWarning(2880,2880,null)?.contains("9:16") == true)
+                check(selected.option.resultWarning(1080,1920,0) == null)
+                log.appendText("portrait=9:16 canvas=864x1536 squareWarning=true proportionalWarning=false\n")
+            }
             save("$name-chosen")
             log.appendText("$name chosen=${state.confirmed?.option?.summary}\n")
             ui.runOnIdle { state.choose(null,null,null); check(!state.ready) }

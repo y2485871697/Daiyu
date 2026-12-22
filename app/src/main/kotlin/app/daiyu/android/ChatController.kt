@@ -771,9 +771,9 @@ class ChatController internal constructor(private val application:Application,
             postCompressionActivity(waiting)
             return CompressionAdmission.ACCEPTED
         }
-        // Only the other conversations' summary reservations can overlap. All other
-        // preparation, storage, child and exclusive-device guards still apply.
-        if (preparation != null || !historyStorageAvailable() || !historyOwnerAvailable(owner.conversationId)) return CompressionAdmission.BUSY
+        // A retained child journals its own result. Publishing a summary leaves the parent
+        // messages intact and rechecks their revision and idle status in the transaction.
+        if (preparation != null || !historyStorageAvailable() || !idleMainHistoryAvailable(target)) return CompressionAdmission.BUSY
         val token = IdleCompression(owner.conversationId)
         idleCompressions[token.owner] = token
         val queued = idleCompressions.size > manualCompressionParallelism
@@ -2626,11 +2626,11 @@ class ChatController internal constructor(private val application:Application,
     // device entry fences, but don't wait for another conversation's installed reply or children.
     @Synchronized internal fun messageMutationsAvailable(conversation: ConversationId?,
         behindCompressionDialog: Boolean = false): Boolean =
-        conversation != null && messageBranchAvailable(behindCompressionDialog) && historyOwnerAvailable(conversation)
+        conversation != null && messageBranchAvailable(behindCompressionDialog) &&
+            idleMainHistoryAvailable(conversation) && !hasLiveChildTasks(conversation)
 
-    private fun historyOwnerAvailable(conversation: ConversationId): Boolean =
-            activeFor(conversation) == null && !hasLiveChildTasks(conversation) &&
-            generationEntry == null && !guiBlocksConversation(conversation) &&
+    private fun idleMainHistoryAvailable(conversation: ConversationId): Boolean =
+        activeFor(conversation) == null && generationEntry == null && !guiBlocksConversation(conversation) &&
             generationReaders == 0 && pendingShizuku == null && pendingPlatformAction == null && unacceptedTools.isEmpty()
     @Synchronized internal fun messageBranchAvailable(behindCompressionDialog: Boolean = false): Boolean =
         !messageActionPreparationBusy(behindCompressionDialog) && historyStorageAvailable()

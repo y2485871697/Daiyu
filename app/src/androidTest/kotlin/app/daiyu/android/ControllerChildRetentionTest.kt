@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Looper
 import android.test.InstrumentationTestCase
+import app.daiyu.android.context.*
 import app.daiyu.android.delegation.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.delegation.ChildTaskStatus
@@ -12,6 +13,7 @@ import app.daiyu.android.domain.delegation.ChildTaskCommand
 import app.daiyu.android.domain.delegation.ChildTaskCommandKind
 import app.daiyu.android.domain.delegation.ChildTaskCommandReceipt
 import app.daiyu.android.domain.delegation.ChildTaskStop
+import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.catalog.CatalogCommitResult
 import app.daiyu.android.model.catalog.CatalogModelParameters
 import app.daiyu.android.model.catalog.SavedCatalogModel
@@ -34,7 +36,8 @@ class ControllerChildRetentionTest : InstrumentationTestCase() {
         override fun getApplicationContext(): Context = this
     }
     private class Fixture(base: Context, val submit: Boolean = true, holdParent: Boolean = false,
-        holdChildCleanup: Boolean = false) {
+        holdChildCleanup: Boolean = false,
+        contextFactory: ((Context, ContextService) -> ContextManagementBackend)? = null) {
         val id = UUID.randomUUID().toString()
         val filesRoot = File(base.cacheDir, "controller-retention-files-$id").apply { check(mkdirs()) }
         val app = FixtureApplication(object : ContextWrapper(testContext(base, "controller-retention-$id-")) {
@@ -113,7 +116,8 @@ class ControllerChildRetentionTest : InstrumentationTestCase() {
                         }
                     }
                 }
-            }, providerBalanceHost = { app.balances }, shizukuAuthorizationOverride = shizukuAuthorization)
+            }, contextManagementFactory = contextFactory, providerBalanceHost = { app.balances },
+                shizukuAuthorizationOverride = shizukuAuthorization)
         }
         fun prepare() {
             conversation = database.create("default")
@@ -147,8 +151,9 @@ class ControllerChildRetentionTest : InstrumentationTestCase() {
         try { assertTrue(label, done.await(5, TimeUnit.SECONDS)) }
         finally { main { f.controller.unobserve(listener) } }
     }
-    private fun fresh(submit: Boolean = true, holdParent: Boolean = false, holdChildCleanup: Boolean = false): Fixture =
-        Fixture(instrumentation.targetContext, submit, holdParent, holdChildCleanup).also {
+    private fun fresh(submit: Boolean = true, holdParent: Boolean = false, holdChildCleanup: Boolean = false,
+        contextFactory: ((Context, ContextService) -> ContextManagementBackend)? = null): Fixture =
+        Fixture(instrumentation.targetContext, submit, holdParent, holdChildCleanup, contextFactory).also {
             fixtures.add(it); awaitChange(it, "recovery") { it.controller.ready }; it.prepare()
         }
     private fun send(f: Fixture) {
@@ -467,6 +472,83 @@ class ControllerChildRetentionTest : InstrumentationTestCase() {
         awaitChange(f, "data task unblocked") { !f.controller.dataBusy }
         assertEquals(record, f.controller.childTasks(f.conversation.id).single())
         assertEquals(1, f.childOpens.get())
+    }
+
+    fun testManualCompressionPublishesWhileChildIsStillRunning() = compressWithRetainedChild(childFirst = false)
+    fun testChildCanFinishDuringManualCompression() = compressWithRetainedChild(childFirst = true)
+
+    private fun compressWithRetainedChild(childFirst: Boolean) {
+        val binding = SummaryModelBinding("offline", "summary")
+        val selection = ContextManagementSelection(binding, ProviderProtocol.CHAT_COMPLETIONS)
+        val summary = RunControlFixture.Session("short summary", true, 30)
+        val opens = AtomicInteger()
+        val profiles = object : ContextManagementSummaryProfiles {
+            override fun describe(binding: SummaryModelBinding) = SummaryProfileDescriptor(binding,
+                "fixture", "https://offline.invalid/v1/chat/completions", "summary")
+            override fun describeSelection(selection: ContextManagementSelection) = describe(checkNotNull(selection.binding))
+            override fun freeze(expected: SummaryProfileDescriptor, usagePort: BoundSummaryUsagePort) =
+                BoundSummaryModel(expected.binding, SummaryModelTransport { _, _ ->
+                    usagePort.claim(); opens.incrementAndGet(); summary
+                }, 128000, 110000, { SummaryRequestDeadline(30000) })
+        }
+        lateinit var service: ContextService
+        val f = fresh { _, shared ->
+            service = shared
+            ContextManagementWorker(shared, { CompressionSettings(contextWindowTokens = 128000, tokenTail = true) },
+                ProductionCompressionPolicyResolver, profiles)
+        }
+        val controller = f.controller
+        val id = f.conversation.id
+        fun finishChild() {
+            releaseChild(f)
+            awaitChange(f, "child drained") { !controller.hasLiveChildTasks(id) }
+        }
+        try {
+            assertNotNull(controller.sendWithChildren(f.conversation, "parent task ".repeat(200)))
+            assertTrue(f.childEntered.await(5, TimeUnit.SECONDS))
+            awaitChange(f, "parent completed") { controller.activeFor(id) == null }
+            assertParentCompleted(f)
+            val child = controller.childTasks(id).single().owner
+            val originals = f.database.messages(id)
+            main {
+                assertTrue(controller.hasLiveChildTasks(id))
+                assertFalse(controller.messageMutationsAvailable(id))
+                assertTrue(controller.conversationDeletionBlocked(id))
+                val visit = checkNotNull(controller.openContextManagement(ContextManagementOwner(id, 1)))
+                try {
+                    val accepted = visit.submitCompression(selection)
+                    assertTrue(visit.state.value.notice, accepted)
+                } finally { controller.invalidateContextManagement(visit) }
+                assertNull(controller.openContextManagement(ContextManagementOwner(id, 2)))
+            }
+            assertTrue("summary did not start: ${controller.problem}", summary.entered.await(5, TimeUnit.SECONDS))
+            assertChildStillBlocked(f)
+            assertEquals(0, f.childCancels.get())
+            if (childFirst) finishChild()
+            assertTrue(controller.isMainContextCompressing(id))
+            assertFalse(controller.parallelTextAvailable(id))
+            summary.release.countDown()
+            awaitChange(f, "summary drained") { !controller.isMainContextCompressing(id) }
+            val archive = controller.completedMainCompression(id)
+            assertNotNull(controller.problem, archive)
+            assertEquals(archive, service.managementHistory(id).second.archiveId)
+            if (!childFirst) {
+                assertChildStillBlocked(f)
+                assertEquals(0, f.childCancels.get())
+                assertFalse(controller.messageMutationsAvailable(id))
+                assertTrue(controller.conversationDeletionBlocked(id))
+                finishChild()
+            }
+            val record = controller.childTasks(id).single()
+            assertEquals(child, record.owner)
+            assertEquals(ChildTaskStatus.COMPLETED, record.status)
+            assertEquals("retained answer", record.text)
+            assertEquals(originals, f.database.messages(id))
+            assertEquals(1, opens.get()); assertEquals(1, f.childOpens.get()); assertEquals(1, f.parentOpens.get())
+            assertTrue(controller.messageMutationsAvailable(id))
+        } finally {
+            summary.release.countDown(); f.childRelease.countDown()
+        }
     }
 
     fun testChildSettlementDoesNotReleaseStillAcceptingParent() {

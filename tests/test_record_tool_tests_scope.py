@@ -868,7 +868,7 @@ class ChildStopScopeTest(unittest.TestCase):
                 inventory = json.loads((root / "smoke/instrumentation-shards.json").read_text())
                 selection = json.loads((root / "smoke/selection.json").read_text())
                 self.assertEqual("targeted", inventory["discovery_scope"])
-                self.assertEqual({classes[0]: 8, classes[1]: 17}, inventory["all_classes"])
+                self.assertEqual({classes[0]: 8, classes[1]: 19}, inventory["all_classes"])
                 seen.extend(selection["selected_classes"])
             self.assertCountEqual(classes, seen)
             for invalid in (classes[0], ",".join((*classes, classes[0])), ",".join((*classes, "unknown"))):

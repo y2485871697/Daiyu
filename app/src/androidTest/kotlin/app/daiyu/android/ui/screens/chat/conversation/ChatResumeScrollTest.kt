@@ -452,7 +452,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             mainThread {
                 source = source.copy(content = listOf(tool, prose.copy(text = old + suffix),
                     MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("later", thought,
-                        activeSinceNanos = System.nanoTime()))))
+                        elapsedMillis = 0L, activeSinceNanos = System.nanoTime()))))
             }
             until("first interlude paint") { bodyDraws().isNotEmpty() }
             val first = bodyDraws().first()

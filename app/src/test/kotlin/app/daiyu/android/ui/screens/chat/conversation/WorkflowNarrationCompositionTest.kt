@@ -337,7 +337,7 @@ class WorkflowNarrationCompositionTest {
         val snapshot = before.workflowContent()
         val saved = checkNotNull(ReopenedInterlude.capture("r", snapshot))
         val appended = old.copy(text = old.text + " new")
-        val thought = MessageContentUi.Reasoning(ReportedReasoning("new", "next", activeSinceNanos = 1L))
+        val thought = MessageContentUi.Reasoning(ReportedReasoning("new", "next", elapsedMillis = 0L, activeSinceNanos = 1L))
         val live = before.copy(content = listOf(lead, tool, appended, MessageContentUi.Text("extra", "extra"), thought))
         val closed = live.workflowContent().presentationSections().first()
         val expected = listOf(MarkdownTypingSource("intro", "lead"), MarkdownTypingSource("middle", "**old**"))
@@ -372,7 +372,7 @@ class WorkflowNarrationCompositionTest {
             content = listOf(tool, old))
         val snapshot = before.workflowContent()
         val turn = before.copy(content = listOf(tool, old.copy(text = old.text + " new suffix"),
-            MessageContentUi.Reasoning(ReportedReasoning("later", "still active", activeSinceNanos = 1L))))
+            MessageContentUi.Reasoning(ReportedReasoning("later", "still active", elapsedMillis = 0L, activeSinceNanos = 1L))))
         val control = ReplyPresentationControl(turn.listKey, true)
         val scope = control.workflowScope
         scope.restoreWorkflowSnapshot("r", snapshot)

@@ -106,6 +106,46 @@ class ChatRunnerBatchTransactionTest {
         } finally { runner.stop(); owner.join(5000); assertFalse(owner.isAlive) }
     }
 
+    @Test(timeout = 15000) fun pausedCorrectionRestoresBothDetectionWindowsBeforeResume() {
+        for (reasoning in listOf(false, true)) {
+            val runtime = Runtime()
+            lateinit var owner: ChatRunner
+            val session = object : Session() {
+                override fun nextAcknowledged(outputs: List<ToolOutput>, sink: (ModelEventBatch) -> ModelDeliveryAck) {
+                    assertEquals(ModelDeliveryAck.ACCEPTED, sink(batch(0,
+                        ModelEvent.TextDelta("t", "x".repeat(4095)),
+                        ModelEvent.ReasoningDelta("r", "y".repeat(4095)))))
+                    val staged = object : AbstractList<ModelEvent>() {
+                        override val size = 3
+                        override fun get(index: Int): ModelEvent = when (index) {
+                            0 -> ModelEvent.TextFinal("t", "changed answer") // resets both guards
+                            1 -> ModelEvent.ReasoningDelta("r", "uncommitted")
+                            else -> { assertTrue(owner.pause()); ModelEvent.Usage(2, 1) }
+                        }
+                    }
+                    sink(ModelEventBatch(staged, batch(1).checkpoint))
+                    fail("staged correction must not be acknowledged")
+                }
+                override fun resumeAcknowledged(sink: (ModelEventBatch) -> ModelDeliveryAck) {
+                    sink(batch(2, if (reasoning) ModelEvent.ReasoningDelta("r", "y") else ModelEvent.TextDelta("t", "x")))
+                    fail("the very next character must be rejected")
+                }
+            }
+            owner = runner(ModelPort { session }, runtime)
+            val result = FutureTask { owner.run(initial(), emptyList()) }
+            val worker = Thread(result).apply { isDaemon = true; start() }
+            try {
+                assertTrue(runtime.paused.await(5, TimeUnit.SECONDS))
+                assertTrue(owner.resume())
+                val message = result.get(5, TimeUnit.SECONDS)
+                assertEquals(RunStatus.FAILED, message.status)
+                assertTrue(message.error!!.contains(if (reasoning) "思考摘要高度重复" else "正文高度重复"))
+                assertEquals("x".repeat(4095), message.blocks.filterIsInstance<MessageBlock.Text>().single().text)
+                assertFalse(runtime.writes.any { it.transport?.sequence in listOf(1L, 2L) })
+            } finally { owner.stop(); worker.join(2000); assertFalse(worker.isAlive) }
+        }
+    }
+
     @Test fun acceptedSearchIsPublishedAfterCommitAndKeepsIdentityAcrossCursorResume() {
         val runtime = Runtime()
         val searches = mutableListOf<ModelEvent.NativeSearch>()

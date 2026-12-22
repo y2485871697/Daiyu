@@ -140,7 +140,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (retainedChars > 0) { keptParts++; keptChars += retainedChars }
         if (restoredChars > 0) { restoredParts++; restoredCharsTotal += restoredChars }
     }
-    // Cumulative across the replay. A foreground binding includes ordinary reopen
+    // Cumulative across the replay. An attached binding includes ordinary reopen
     // baselines; the detached delta is only new credit after interlude closure.
     // Neither is a frame, a count of unique characters or a visible paint.
     private var bindingCount = 0L

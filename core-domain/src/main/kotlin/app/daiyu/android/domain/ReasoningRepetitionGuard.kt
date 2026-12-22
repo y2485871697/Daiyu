@@ -11,12 +11,47 @@ internal class ReasoningRepetitionGuard {
     private var untilCheck = CHECK_STRIDE
     private var rejected = false
 
+    // Only one serialized ACK can be in flight. Appends preserve the old prefix
+    // until a slide or a reset; copy it at most once, just before losing it.
+    private var savedLength = -1
+    private var savedStride = 0
+    private var savedRejection = false
+    private var savedPrefix: String? = null
+    internal val rollbackChars: Int get() = savedPrefix?.length ?: 0
+
+    fun beginBatch() {
+        check(savedLength < 0)
+        savedLength = window.length
+        savedStride = untilCheck
+        savedRejection = rejected
+    }
+
+    private fun protectPrefix() {
+        if (savedLength > 0 && savedPrefix == null) savedPrefix = window.substring(0, savedLength)
+    }
+
+    fun finishBatch(committed: Boolean) {
+        check(savedLength >= 0)
+        if (!committed) {
+            val prefix = savedPrefix
+            if (prefix == null) window.setLength(savedLength) else {
+                window.setLength(0)
+                window.append(prefix)
+            }
+            untilCheck = savedStride
+            rejected = savedRejection
+        }
+        savedLength = -1
+        savedPrefix = null
+    }
+
     fun append(delta: String): Boolean {
         if (rejected) return true
         var offset = 0
         while (offset < delta.length) {
             val count = minOf(untilCheck, delta.length - offset)
             if (window.length + count > WINDOW_CHARS) {
+                protectPrefix()
                 window.delete(0, window.length + count - WINDOW_CHARS)
             }
             window.append(delta, offset, offset + count)
@@ -34,6 +69,7 @@ internal class ReasoningRepetitionGuard {
     }
 
     fun reset() {
+        protectPrefix()
         window.setLength(0)
         untilCheck = CHECK_STRIDE
         rejected = false

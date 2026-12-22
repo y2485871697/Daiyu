@@ -53,6 +53,9 @@ jobs:
             --tests app.daiyu.android.domain.MessageHistoryTest \
             --tests app.daiyu.android.domain.ModelHistoryTest \
             --tests app.daiyu.android.domain.ChatRunnerRequestRetryTest \
+            --tests app.daiyu.android.domain.ReasoningRepetitionGuardTest \
+            --tests app.daiyu.android.domain.ChatRunnerRepetitionTest \
+            --tests app.daiyu.android.domain.ChatRunnerBatchTransactionTest \
             :app:testDebugUnitTest --tests app.daiyu.android.model.SessionTranscriptTest \
             --tests app.daiyu.android.model.PreparedRequestBodyTest \
             --tests app.daiyu.android.MessageMediaPreviewBridgeTest \
@@ -106,7 +109,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           from collections import Counter
           writers = {}
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
@@ -116,6 +119,11 @@ jobs:
                   print(name, root.get('tests'), 'tests', flush=True)
                   assert int(root.get('tests')) > 0 and all(int(root.get(k, '0')) == 0 for k in ('skipped','failures','errors'))
                   methods = Counter(t.get('name').split('[')[0] for t in root.findall('testcase'))
+                  if name == 'ReasoningRepetitionGuardTest':
+                      for method in ('rollbackRestoresPartialStrideAfterEvictionAndMultipleResets', 'appendOnlyBatchTruncatesWithoutCopyAndCommitDoesNotKeepRollbackText', 'longStreamAndCumulativeCorrectionsKeepOnlyOneBoundedPreimage'):
+                          assert methods[method] == 1
+                  if name == 'ChatRunnerBatchTransactionTest':
+                      assert methods['pausedCorrectionRestoresBothDetectionWindowsBeforeResume'] == 1
                   if name in ('CheckpointJsonWriterTest', 'AndroidCheckpointJsonWriterTest'):
                       writers[name] = methods
                   if name == 'ConversationMessageDecodeReuseSQLiteTest':

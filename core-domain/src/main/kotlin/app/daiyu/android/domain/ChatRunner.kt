@@ -925,28 +925,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 if (reopenAfterCompaction) { cancelSession(active); active = open() }
                 if (stopped.get()) throw InterruptedException()
                 val pending = mutableListOf<ToolInvocation>()
-                var repetition = ReasoningRepetitionGuard()
-                var reasoningRepetition = ReasoningRepetitionGuard()
-                // Keep the exact append/reset order; rebuilding from final text would change
-                // the detector's stride, correction and body-progress semantics.
-                val guardEdits = mutableListOf<Pair<Boolean, String?>>()
-                fun appendGuard(reasoning: Boolean, text: String): Boolean {
-                    guardEdits.add(reasoning to text)
-                    return (if (reasoning) reasoningRepetition else repetition).append(text)
-                }
-                fun resetGuard(reasoning: Boolean) {
-                    guardEdits.add(reasoning to null)
-                    (if (reasoning) reasoningRepetition else repetition).reset()
-                }
-                fun restoreGuards(size: Int) {
-                    guardEdits.subList(size, guardEdits.size).clear()
-                    repetition = ReasoningRepetitionGuard()
-                    reasoningRepetition = ReasoningRepetitionGuard()
-                    guardEdits.forEach { (reasoning, text) ->
-                        val guard = if (reasoning) reasoningRepetition else repetition
-                        if (text == null) guard.reset() else guard.append(text)
-                    }
-                }
+                val repetition = ReasoningRepetitionGuard()
+                val reasoningRepetition = ReasoningRepetitionGuard()
                 val responseText = linkedMapOf<String, String>()
                 val reasoningText = linkedMapOf<String, String>()
                 var reasoningBaseline: Map<String, String> = emptyMap()
@@ -961,13 +941,14 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     }
                     val before = uncounted(itemId, previous)
                     val after = uncounted(itemId, next)
+                    val guard = if (reasoning) reasoningRepetition else repetition
                     val repetitive = if (after.startsWith(before)) {
-                        appendGuard(reasoning, after.substring(before.length))
+                        guard.append(after.substring(before.length))
                     } else {
-                        resetGuard(reasoning)
+                        guard.reset()
                         val corrected = LinkedHashMap(texts)
                         corrected[itemId] = next
-                        corrected.any { (id, value) -> appendGuard(reasoning, uncounted(id, value)) }
+                        corrected.any { (id, value) -> guard.append(uncounted(id, value)) }
                     }
                     if (repetitive) {
                         val surface = if (reasoning) "思考摘要" else "正文"
@@ -980,7 +961,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 fun bodyProgress(changed: Boolean) {
                     if (changed) {
-                        resetGuard(reasoning = true)
+                        reasoningRepetition.reset()
                         reasoningBaseline = reasoningText.toMap()
                     }
                 }
@@ -1201,7 +1182,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             val beforeBaseline = reasoningBaseline
                             val beforeSurface = repetitiveSurface
                             val beforeFloor = textFloor
-                            val beforeGuardSize = guardEdits.size
                             val beforeEffectiveOutput = effectiveOutput
                             val beforeDeliveredOutput = requestDeliveredOutput
                             val beforeContinuationText = continuationText.fork()
@@ -1212,13 +1192,22 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 }
                                 reconnectBudget?.check()
                                 segmentHistory = segmentHistory.fork()
-                                stagingTransportBatch = true
-                                try { batch.events.forEach(sink) } finally { stagingTransportBatch = false }
-                                if (!currentAttempt()) throw ModelDeliveryRejectedException()
-                                reconnectBudget?.check()
-                                transportCheckpoint = batch.checkpoint
-                                checkpoint()
-                                committed = true
+                                // Preserve the actual detection stride and resets, not a replay
+                                // of all previous deltas or a reconstruction from final text.
+                                repetition.beginBatch()
+                                reasoningRepetition.beginBatch()
+                                try {
+                                    stagingTransportBatch = true
+                                    try { batch.events.forEach(sink) } finally { stagingTransportBatch = false }
+                                    if (!currentAttempt()) throw ModelDeliveryRejectedException()
+                                    reconnectBudget?.check()
+                                    transportCheckpoint = batch.checkpoint
+                                    checkpoint()
+                                    committed = true
+                                } finally {
+                                    repetition.finishBatch(committed)
+                                    reasoningRepetition.finishBatch(committed)
+                                }
                                 recovered()
                                 // The successful atomic write is the ACK linearization point.
                                 // Pause/stop/deadline may fence later deliveries, not undo this ACK.
@@ -1251,7 +1240,6 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                     effectiveOutput = beforeEffectiveOutput
                                     requestDeliveredOutput = beforeDeliveredOutput
                                     continuationText = beforeContinuationText
-                                    restoreGuards(beforeGuardSize)
                                 }
                                 // An uncertain write seals the run because the candidate may already
                                 // have been persisted.
@@ -1341,7 +1329,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                         responseText.clear(); reasoningText.clear()
                                         reasoningBaseline = emptyMap()
                                         repetitiveSurface = null
-                                        restoreGuards(0)
+                                        repetition.reset()
+                                        reasoningRepetition.reset()
                                         textFloor = current.blocks.size
                                         continuationText = ContinuationText(prefix)
                                         reasoningScope = checkNotNull(request).attemptId + ":"

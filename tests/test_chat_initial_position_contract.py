@@ -114,7 +114,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         chat = CHAT.read_text()
         initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
         for token in ('withFrameNanos', 'layout.viewportSize.height', 'layout.visibleItemsInfo',
-                      '!projectionReady(it)', 'it.listKey in visibleKeys && it.status != RunStatus.RUNNING',
+                      '!projectionReady(row)', 'layout.visibleItemsInfo.any { item ->', 'row.status != RunStatus.RUNNING',
                       'layout.afterContentPadding - layout.viewportEndOffset', 'listState.canScrollForward',
                       'listState.scrollBy(overflow.toFloat())', 'aligned = true'):
             self.assertIn(token, initial)
@@ -196,7 +196,11 @@ class ChatInitialPositionContract(unittest.TestCase):
         initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
         self.assertIn('if (!allowPendingProjection) {', initial)
         gate = initial.split('if (!allowPendingProjection) {', 1)[1].split('aligned = true', 1)[0]
-        self.assertIn('it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)', gate)
+        self.assertIn('val replies = currentAssistants', gate)
+        self.assertIn('layout.visibleItemsInfo.any { item ->', gate)
+        self.assertIn('val row = replies[item.key] ?: return@any false', gate)
+        self.assertIn('row.status != RunStatus.RUNNING && !projectionReady(row)', gate)
+        self.assertNotIn('currentTurns.filterIsInstance', gate)
         self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.index('if (!allowPendingProjection) {'))
         self.assertLess(initial.index('if (!allowPendingProjection) {'), initial.index('aligned = true'))
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()

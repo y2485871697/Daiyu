@@ -982,7 +982,9 @@ private fun ChatMessageListContent(
     val archiveTarget = remember(indexedHistory, indexedPrefixSize, scrollRequest) {
         indexedHistory?.target(scrollRequest, indexedPrefixSize) ?: -1
     }
-    val liveTarget = scrollRequest?.targetIndex(turns)?.takeIf { it >= 0 }?.plus(indexedPrefixSize) ?: -1
+    val liveTarget = remember(turnSnapshot, scrollRequest, indexedPrefixSize) {
+        scrollRequest?.targetIndex(turns)?.takeIf { it >= 0 }?.plus(indexedPrefixSize) ?: -1
+    }
     val requestedIndex = if (liveTarget >= 0) liveTarget else archiveTarget
     val initialIndex = synchronousTrace("daiyu.chat.position-seed") {
         initialChatListIndex(scrollRequest, requestedIndex, tailIndex)
@@ -1129,9 +1131,8 @@ private fun ChatMessageListContent(
     // the measured growth is cleared by a same-frame list correction instead, and the border never moves.
     val reasoningDocumentOwner = documentFollowOwner?.takeIf { it != liveDocumentOwner }
     val currentReasoningDocumentOwner by rememberUpdatedState(reasoningDocumentOwner)
-    val pacedDocumentOwner = liveDocumentOwner?.takeIf {
-        tailAssistant?.workflowContent()?.work == null
-    }
+    val tailHasWork = remember(tailSnapshot) { tailAssistant?.hasSourceWork() == true }
+    val pacedDocumentOwner = liveDocumentOwner?.takeUnless { tailHasWork }
     val currentPacedDocumentOwner by rememberUpdatedState(pacedDocumentOwner)
     val tailHasCompressionProgress = tailCompressions.isNotEmpty() ||
         (replacementSpace.placeholderKey == null && compressionAfter[turns.lastOrNull()?.listKey].orEmpty().isNotEmpty())
@@ -1146,7 +1147,8 @@ private fun ChatMessageListContent(
     val currentDragging by rememberUpdatedState(dragging)
     val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = turns }
-    val assistantTurns = remember(turnSnapshot) { turns.filterIsInstance<ChatTurnUi.Assistant>().associateBy { it.listKey } }
+    val windowRows = remember(turnSnapshot) { ChatWindowRows(turns) }
+    val assistantTurns = windowRows.assistants
     val currentAssistants by remember { mutableStateOf(assistantTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = assistantTurns }
     val sentReplyKey = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
@@ -1156,20 +1158,26 @@ private fun ChatMessageListContent(
             (user.matchesKey(request.messageId) || user.matchesKey(request.key))
         accepted && (tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true)
     }?.listKey
-    val workflowAdmissions = remember(revealResetEpoch) { WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey) }
-    replyPlayback?.let { playback ->
-        tailAssistant?.takeIf { playback.control.matches(it) && playback.control.hasObservedLive() }?.let { turn ->
-            workflowAdmissions.attach(turn.listKey, playback.control.workflowScope)
+    val visitAdmissions = remember(revealResetEpoch) { WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey) }
+    // A control may start observing the live tail without publishing any new rows.
+    // Attach it before seeding. A later attach must not inherit the old scope's paint.
+    val liveScope = replyPlayback?.control?.takeIf { control ->
+        tailAssistant != null && control.matches(tailAssistant) && control.hasObservedLive()
+    }?.workflowScope
+    val workflowAdmissions = remember(visitAdmissions, turnSnapshot, liveScope) {
+        if (liveScope != null && tailAssistant != null) visitAdmissions.attach(tailAssistant.listKey, liveScope)
+        for (turn in assistantTurns.values) {
+            val initialScope = visitAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
+                live = turn.listKey == tailAssistant?.listKey &&
+                    (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true))
+            initialScope.seedToolPaint { buildList {
+                turn.forEachSourceTool { step ->
+                    if (step.deliveredFiles.isNotEmpty()) initialScope.claimDelivery(step.renderKey)
+                    add(step.renderKey)
+                }
+            } }
         }
-    }
-    assistantTurns.values.forEach { turn ->
-        val initialScope = workflowAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
-            live = turn.listKey == tailAssistant?.listKey &&
-                (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true))
-        initialScope.seedToolPaint { turn.workflowContent().steps.filterIsInstance<MessageContentUi.Tool>().map {
-            if (it.step.deliveredFiles.isNotEmpty()) initialScope.claimDelivery(it.step.renderKey)
-            it.step.renderKey
-        } }
+        visitAdmissions
     }
     replyPlayback?.let { playback ->
         tailAssistant?.takeIf(playback.control::matches)?.let { turn ->
@@ -1219,7 +1227,6 @@ private fun ChatMessageListContent(
             }
         }
     }
-    SideEffect { workflowAdmissions.retain(assistantTurns.keys) }
     val requestTouchEpoch = remember(scrollRequest?.serial) { touchEpoch }
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
@@ -1262,7 +1269,7 @@ private fun ChatMessageListContent(
         val bottom = layout.viewportEndOffset - maxOf(layout.afterContentPadding, currentOcclusionPx + currentFollowClearancePx)
         return tail.offset.toLong() + tail.size <= bottom + 1L || !listState.canScrollForward
     }
-    val workflowTailOwner = remember(tailSnapshot) { tailAssistant?.takeIf { it.workflowContent().work != null }?.listKey }
+    val workflowTailOwner = if (tailHasWork) tailAssistant?.listKey else null
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
     val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
@@ -1278,30 +1285,35 @@ private fun ChatMessageListContent(
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
-    // All tool blocks belong to the workflow. A route change needs their question keys,
-    // not a fresh partition of every historical answer into sections, prose and steps.
-    assistantTurns.forEach { (key, turn) ->
-        nestedStates.getOrPut(key) {
-            // A restored reader has one saved list anchor, not a second inner scroll position.
-            // Never pin the first (possibly partial) window to the end while history loads.
-            val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
-            StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
+    // Initialize new rows only when the publication changes. A viewport remains
+    // owned by its row until a replacement publication actually commits.
+    val questionsSeeded = remember(turnSnapshot) {
+        assistantTurns.forEach { (key, turn) ->
+            nestedStates.getOrPut(key) {
+                // A restored reader has one saved list anchor, not a second inner scroll position.
+                val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
+                StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
+            }
         }
+        booleanArrayOf(false)
     }
     if (initialQuestionContent) DisposableEffect(turnSnapshot, nestedStates) {
-        assistantTurns.forEach { (key, turn) ->
-            val state = nestedStates.getValue(key)
-            if (turn.content.isNotEmpty()) {
-                for (item in turn.content) if (item is MessageContentUi.Tool) state.registerExistingQuestion(item.step)
-            } else {
-                turn.workProcess?.segments?.forEach { segment ->
-                    for (step in segment.steps) state.registerExistingQuestion(step)
-                }
+        // Presented question ids only grow within the same viewport. Covering or
+        // resuming the same rows again cannot contribute a new question.
+        if (!questionsSeeded[0]) {
+            assistantTurns.forEach { (key, turn) ->
+                val state = nestedStates.getValue(key)
+                turn.forEachSourceTool { step -> state.registerExistingQuestion(step) }
             }
+            questionsSeeded[0] = true
         }
         onDispose { }
     }
-    SideEffect { nestedStates.keys.retainAll(assistantTurns.keys) }
+    DisposableEffect(turnSnapshot, workflowAdmissions) {
+        workflowAdmissions.retain(assistantTurns.keys)
+        nestedStates.keys.retainAll(assistantTurns.keys)
+        onDispose { }
+    }
     val unboundedTail = remember { StreamingTailViewport(false) }
     val nestedTail = nestedStates[tailAssistant?.listKey] ?: unboundedTail
     val currentNestedTail by rememberUpdatedState(nestedTail)
@@ -1427,7 +1439,7 @@ private fun ChatMessageListContent(
             })
     }
     val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
-    val turnKeys = remember(turnSnapshot) { turns.map { it.listKey } }
+    val turnKeys = windowRows.keys
     val clearanceLayout = remember(listState) { FollowClearanceLayout() }
     fun traceSendScroll(phase: String, velocity: Float? = null, consumed: Float? = null) {
         if (!sendScroll.active()) return
@@ -1847,7 +1859,7 @@ private fun ChatMessageListContent(
                 // Ordinary live text uses the frame follower, not a line-sized layout correction.
                 val liveTextTail = activeTail?.let {
                     it.status == RunStatus.RUNNING &&
-                        (it.isStreaming && it.hasBodyTextActions() && it.workflowContent().work == null ||
+                        (it.isStreaming && it.hasBodyTextActions() && !it.hasSourceWork() ||
                             it.hasPlainTextBody(allowEmpty = true) && !hasTurnExtras(it) &&
                                 reconnectPartsByKey[it.listKey]?.placedIds.isNullOrEmpty() &&
                                 fallbackAfter[it.listKey].isNullOrEmpty() && compressionAfter[it.listKey].isNullOrEmpty())
@@ -1980,8 +1992,12 @@ private fun ChatMessageListContent(
         }
         return true
     }
-    val boundaryRequests = nestedStates.mapNotNull { (key, state) ->
-        state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
+    val boundaryRequests by remember(turnSnapshot) {
+        derivedStateOf {
+            nestedStates.mapNotNull { (key, state) ->
+                if (key !in assistantTurns) null else state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
+            }
+        }
     }
     LaunchedEffect(boundaryRequests, touchEpoch, pageActive, scrollResumed, scrollRequest?.serial) {
         if (!pageActive || !scrollResumed || followBottom || currentScrollSerial != consumedScrollSerial) return@LaunchedEffect
@@ -2271,9 +2287,10 @@ private fun ChatMessageListContent(
                             // Finish placement independently of the sidebar's bounded presentation
                             // check so the follower can realign late content before handoff.
                             if (!allowPendingProjection) {
-                                val visibleKeys = layout.visibleItemsInfo.map { it.key }.toSet()
-                                if (currentTurns.filterIsInstance<ChatTurnUi.Assistant>().any {
-                                    it.listKey in visibleKeys && it.status != RunStatus.RUNNING && !projectionReady(it)
+                                val replies = currentAssistants
+                                if (layout.visibleItemsInfo.any { item ->
+                                    val row = replies[item.key] ?: return@any false
+                                    row.status != RunStatus.RUNNING && !projectionReady(row)
                                 }) {
                                     probe?.position(LandingPosition.PROJECTION)
                                     continue

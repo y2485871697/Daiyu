@@ -621,6 +621,164 @@ class ConversationMessageDecodeReuseSQLiteTest {
         assertEquals(recovered.message, rows().last())
     }
 
+    private fun pairedRow(row: Message, chars: Int, tail: String = "Aa"): Message {
+        val blocks = listOf(MessageBlock.Text("body", "x".repeat(chars) + "中🙂" + tail))
+        return row.copy(blocks = blocks, historySegments = listOf(
+            MessageHistorySegment(row.id, row.role, blocks, createdAt = row.createdAt)))
+    }
+
+    @Test fun privatePairBoundaryChecksBothTreesAndRejectsMixedOrOversizedKeys() {
+        transaction { db, reuse ->
+            reuse.enablePacking(rotatingRows = true)
+            val writer = CheckpointJsonWriter()
+            for (kib in listOf(248, 256, 304, 384, 392)) {
+                // Both physical columns round up to the next 4096-byte bucket.
+                val row = pairedRow(assistant, kib * 512 - 1024)
+                database.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true)
+                val blocks = database.encodeStoredBlocks(row.blocks)
+                val segments = MessageHistoryCodec.encode(row.historySegments)
+                val b = writer.writeRunningColumnUtf8(blocks, RunCheckpointCodec.MAX_BYTES)
+                val h = writer.writeRunningColumnUtf8(segments, RunCheckpointCodec.MAX_BYTES)
+                assertEquals(kib * 1024, b.size + h.size)
+                fun proof(candidate: Message, bytes: ByteArray? = b) = reuse.compactWritten(db, row, bytes, h,
+                    RuntimeRowRead.Written(writer).apply {
+                        if (bytes != null) body = database.encodeStoredBlocks(candidate.blocks)
+                        history = MessageHistoryCodec.encode(candidate.historySegments)
+                    }, database::encodeStoredBlocks)
+                val key = proof(row)
+                if (kib > 384) {
+                    assertNull(key)
+                    assertNull(reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.BEFORE))
+                    assertEquals(row, database.runtimeMessage(db, assistant, reuse))
+                    continue
+                }
+                assertEquals(kib >= 256, checkNotNull(key).extendedPair)
+                assertSame(b, key.compactBody)
+                assertSame(h, key.compactHistory)
+                assertNotNull(proof(row, null))
+                val wrong = pairedRow(assistant, kib * 512 - 1024, "BB")
+                assertNull(proof(row.copy(blocks = wrong.blocks)))
+                assertNull(proof(row.copy(historySegments = wrong.historySegments)))
+                if (kib >= 256) {
+                    assertNull(RuntimeRowRead.read(db, row.id.value, row.conversationId.value, RuntimeRowRead.Point.BEFORE))
+                    assertNotNull(reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.BEFORE))
+                    val mixed = key.copy(blocks = String(b, Charsets.UTF_8), compactBody = null)
+                    reuse.read(mixed, { row }, { MessageHistoryCodec.validate(it) })
+                    assertNull(reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.BEFORE))
+                }
+            }
+        }
+    }
+
+    @Test fun privatePairsRotateAcrossTransactionsWithoutGrowingTheSharedAllowance() {
+        val replies = List(20) { lane ->
+            val id = database.create("default").id
+            val question = user.copy(id = MessageId("q$lane"), conversationId = id, runId = RunId("r$lane"))
+            val reply = assistant.copy(id = MessageId("a$lane"), conversationId = id, runId = question.runId)
+            database.send(question, reply)
+            pairedRow(reply, 152 * 1024 - 1024)
+        }
+        val db = database.writableDatabase
+        fun committed(work: () -> Unit) {
+            db.beginTransaction()
+            try { work(); db.setTransactionSuccessful() } finally { db.endTransaction() }
+        }
+        CommitMessageDecodeReuse().use { reuse ->
+            reuse.enablePacking(rotatingRows = true)
+            val writer = CheckpointJsonWriter()
+            for (row in replies) {
+                committed { database.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true) }
+                reuse.committed(row.id.value)
+            }
+            val count = reuse.decodeCount
+            assertEquals(40, reuse.retainedEntries)
+            assertTrue(reuse.retainedCharacters in (20L * 304 * 1024)..(40L * 256 * 1024))
+            for (row in replies) committed {
+                val prior = database.runtimeMessage(db, row, reuse)
+                assertEquals(row, prior)
+                assertNotSame(row, prior)
+                assertSame(prior, reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.AFTER_CHECKPOINT))
+                assertNull(reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.AFTER_MESSAGE))
+            }
+            assertEquals(count, reuse.decodeCount)
+            val row = replies.first()
+            committed {
+                val key = checkNotNull(reuse.compactWritten(db, row,
+                    writer.writeRunningColumnUtf8(database.encodeStoredBlocks(row.blocks), RunCheckpointCodec.MAX_BYTES),
+                    writer.writeRunningColumnUtf8(MessageHistoryCodec.encode(row.historySegments), RunCheckpointCodec.MAX_BYTES),
+                    RuntimeRowRead.Written(writer).apply {
+                        body = database.encodeStoredBlocks(row.blocks)
+                        history = MessageHistoryCodec.encode(row.historySegments)
+                    }, database::encodeStoredBlocks))
+                // Distinct full-size charges force byte eviction well before slot 40.
+                repeat(40) { i ->
+                    val id = MessageId("other$i")
+                    val copy = row.copy(id = id, historySegments = listOf(row.historySegments.single().copy(messageId = id)))
+                    reuse.read(key.copy(messageId = id.value), { copy }, { MessageHistoryCodec.validate(it) })
+                    assertTrue(reuse.retainedCharacters <= 40L * 256 * 1024)
+                    assertTrue(reuse.retainedEntries <= 40)
+                }
+                assertTrue(reuse.retainedEntries < 40)
+                assertFalse(reuse.hasRow(row.id.value))
+            }
+            reuse.clear()
+            assertEquals(0L, reuse.retainedCharacters)
+        }
+    }
+
+    @Test fun privatePairFreshSqlSeesPaddingMalformedBytesAndCancellation() {
+        val row = pairedRow(assistant, 160_000)
+        val db = database.writableDatabase
+        CommitMessageDecodeReuse().use { reuse ->
+            reuse.enablePacking(rotatingRows = true)
+            db.beginTransaction()
+            try {
+                database.writeRuntimeMessage(db, row, reuse, allowUnchanged = true)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            reuse.committed(row.id.value)
+            for (column in listOf("blocks", "history_segments")) {
+                for (change in listOf("replace($column,'Aa','BB')", "substr($column,1,length($column)-1)||char(9)",
+                    "CAST(substr(CAST($column AS BLOB),1,length(CAST($column AS BLOB))-1)||x'FF' AS TEXT)")) {
+                    db.beginTransaction()
+                    try {
+                        assertEquals(row, reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.BEFORE))
+                        db.execSQL("UPDATE messages SET $column=$change WHERE id='assistant'")
+                        assertNull(reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.AFTER_CHECKPOINT))
+                    } finally { db.endTransaction() } // Roll back each change independently.
+                }
+            }
+            db.beginTransaction()
+            try {
+                val cancelled = try {
+                    Thread.currentThread().interrupt()
+                    runCatching { reuse.compactPrior(db, row.conversationId.value, row.id.value, RuntimeRowRead.Point.BEFORE) }.exceptionOrNull()
+                } finally { Thread.interrupted() }
+                assertTrue(cancelled is java.util.concurrent.CancellationException)
+                assertEquals(row, database.runtimeMessage(db, row, reuse))
+            } finally { db.endTransaction() }
+        }
+    }
+
+    @Test fun privatePairBothTriggerBoundariesRollbackWithoutPublishing() {
+        val db = database.writableDatabase
+        fun step(n: Long) = checkpoint(pairedRow(assistant, 160_000, "Aa$n"), n)
+        runtime.commitCheckpoint(step(1))
+        runtime.commitCheckpoint(step(2))
+        for ((table, id) in listOf("runtime_checkpoints" to "NEW.message_id", "messages" to "NEW.id")) {
+            db.execSQL("CREATE TRIGGER bad_pair AFTER UPDATE ON $table WHEN $id='assistant' " +
+                "AND instr((SELECT history_segments FROM messages WHERE id=$id),'message_id')>0 BEGIN " +
+                "UPDATE messages SET history_segments=replace(history_segments,'message_id','message_xx') WHERE id=$id; END")
+            rejected { runtime.commitCheckpoint(step(3)) }
+            db.execSQL("DROP TRIGGER bad_pair")
+            assertEquals(step(2), runtime.readCommittedCheckpoint(step(2)))
+            assertEquals(step(2), SQLiteRuntimeStore.readCheckpointSnapshot(db, assistant.id.value))
+            assertEquals(step(2).message, rows().last())
+        }
+        runtime.commitCheckpoint(step(3))
+        assertEquals(step(3), runtime.readCommittedCheckpoint(step(3)))
+    }
+
     @Test fun crossTransactionReuseStillReadsExactColumns() {
         val reuse = CommitMessageDecodeReuse()
         fun <T> sql(work: (SQLiteDatabase) -> T): T {

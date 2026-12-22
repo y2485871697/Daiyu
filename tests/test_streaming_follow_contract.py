@@ -146,7 +146,7 @@ class StreamingFollowContract(unittest.TestCase):
             "if (!listState.canScrollForward)", 1)[0]
         for token in ("shortBoundedTail", "val liveTextTail = activeTail?.let {",
                       "it.status == RunStatus.RUNNING &&",
-                      "(it.isStreaming && it.hasBodyTextActions() && it.workflowContent().work == null ||",
+                      "(it.isStreaming && it.hasBodyTextActions() && !it.hasSourceWork() ||",
                       "it.hasPlainTextBody(allowEmpty = true) && !hasTurnExtras(it) &&",
                       "reconnectPartsByKey[it.listKey]?.placedIds.isNullOrEmpty() &&",
                       "fallbackAfter[it.listKey].isNullOrEmpty() && compressionAfter[it.listKey].isNullOrEmpty())",

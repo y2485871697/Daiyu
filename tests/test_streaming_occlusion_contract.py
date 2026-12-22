@@ -92,9 +92,13 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("RunStatus", classifier)
         self.assertNotIn("isStreaming", classifier)
         for token in ("!error.isNullOrBlank()", "workProcess != null", "reportedReasoning.isNotEmpty()",
-                      "leadingContent.isNotEmpty()", "reconnectSource != null", "val source = workflowContent()",
-                      "source.pending.isEmpty()", "source.body.all { it is MessageContentUi.Text }"):
+                      "leadingContent.isNotEmpty()", "reconnectSource != null",
+                      "if (content.isNotEmpty()) return content.all { it is MessageContentUi.Text }",
+                      "allowEmpty || content.any { it is MessageContentUi.Text && it.text.isNotBlank() }",
+                      "if (finalContent.isNotEmpty()) return allowEmpty || finalContent.any { it.text.isNotBlank() }",
+                      "return allowEmpty || finalText.isNotBlank()"):
             self.assertIn(token, classifier)
+        self.assertNotIn("workflowContent()", classifier)
         self.assertNotIn("withResolvedTerminalCards", classifier)
         self.assertIn("hasTurnExtras = hasTurnExtras", (CHAT.parent / "ChatScreen.kt").read_text())
         self.assertIn("turn.segmentIndex == 0 && questionRows[turn.id]?.retryCleanup == true",

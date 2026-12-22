@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.FrameMetrics
 import android.view.Window
+import app.daiyu.android.diagnostics.NavigationFrameBand
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -62,6 +63,18 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         }
         fun slice(metric: Int, start: Long, end: Long): List<Frame> = buildList {
             for (i in 0 until this@ActivityFrames.size) if (value(i, metric) in start until end) add(this@ActivityFrames[i])
+        }
+        // After drain only. Inspect two primitive columns; never materialize the whole
+        // recording just to recover long frames that straddle the action boundary.
+        fun navigation(vsync: Int, total: Int, down: Long, from: Long, end: Long,
+            drag: MutableList<Frame>, action: MutableList<Frame>) {
+            for (i in 0 until size) {
+                when (NavigationFrameBand.of(value(i, vsync), value(i, total), down, from, end)) {
+                    NavigationFrameBand.DRAG -> drag.add(this[i])
+                    NavigationFrameBand.ACTION -> action.add(this[i])
+                    NavigationFrameBand.OUTSIDE -> Unit
+                }
+            }
         }
         operator fun get(index: Int): Frame {
             val page = pages[index / 512]
@@ -181,25 +194,30 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             val from = row.getLong(if (phase == 1) "start_ns" else "release_ns")
             val end = row.getLong("end_ns")
             val period = (1e9 / row.getDouble("hz")).toLong().coerceAtLeast(1L)
-            val window = frames.slice(vsync, from - period, end).filter {
-                it.values[vsync] + it.values[total] >= from
-            }
+            val down = if (phase == 1) from else row.getLong("drag_ns")
+            val drag = ArrayList<Frame>()
+            val window = ArrayList<Frame>()
+            frames.navigation(vsync, total, down, from, end, drag, window)
             val costs = window.map { it.values[total] }.sorted()
             val early = window.filter { it.values[vsync] < from + 100_000_000L }
             val moving = window.filter { it.values[vsync] < from + 400_000_000L }
-            val gap = moving.zipWithNext { a, b -> b.values[vsync] - a.values[vsync] }.maxOrNull() ?: 0L
+            // A gap needs two actual samples. Leave it absent for a sparse window.
+            val gap = moving.zipWithNext { a, b -> b.values[vsync] - a.values[vsync] }.maxOrNull()
             log("nav_phase=$phase")
             if (row.has("source")) {
                 for (key in listOf("source", "destination", "visit", "early_deltas", "tail_deltas", "lanes", "selected_deltas")) {
                     log("nav_${key}=${row.getInt(key)}")
                 }
-                if (phase != 1) {
-                    val drag = frames.slice(vsync, row.getLong("drag_ns"), from).filter { it.values[vsync] + it.values[total] < from }
-                    log("nav_drag_frames=${drag.size}")
-                    log("nav_drag_slow=${drag.count { it.values[total] > 32_000_000L }}")
-                    log("nav_drag_peak_us=${(drag.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
-                }
             }
+            if (phase != 1) {
+                log("nav_drag_frames=${drag.size}")
+                log("nav_drag_slow=${drag.count { it.values[total] > 32_000_000L }}")
+                drag.maxOfOrNull { it.values[total] }?.let { log("nav_drag_peak_us=${it / 1000}") }
+            }
+            val crossing = window.filter { it.values[vsync] < from }
+            log("nav_cross_frames=${crossing.size}")
+            log("nav_cross_slow=${crossing.count { it.values[total] > 32_000_000L }}")
+            crossing.maxOfOrNull { it.values[total] }?.let { log("nav_cross_peak_us=${it / 1000}") }
             log("nav_travel=${(row.optDouble("travel", 0.0) * 100 + .5).toInt()}")
             log("nav_period_us=${period / 1000}")
             log("nav_frames=${costs.size}")
@@ -207,10 +225,10 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             log("nav_moving=${moving.size}")
             log("nav_over=${costs.count { it > period }}")
             log("nav_slow=${costs.count { it > 32_000_000L }}")
-            log("nav_gap_us=${gap / 1000}")
-            log("nav_early_us=${(early.maxOfOrNull { it.values[total] } ?: 0L) / 1000}")
+            if (gap != null) log("nav_gap_us=${gap / 1000}")
+            early.maxOfOrNull { it.values[total] }?.let { log("nav_early_us=${it / 1000}") }
             costs.lastOrNull()?.let { log("nav_peak_us=${it / 1000}") }
-            log("nav_pninetyfive_us=${(costs.getOrNull((costs.size * 95 + 99) / 100 - 1) ?: 0L) / 1000}")
+            costs.getOrNull((costs.size * 95 + 99) / 100 - 1)?.let { log("nav_pninetyfive_us=${it / 1000}") }
             // Report loss at the callback that carries the counter. This cannot
             // establish which specific missing frames belonged to an interval.
             log("nav_drop_notices=${window.sumOf { it.dropped.toLong() }}")

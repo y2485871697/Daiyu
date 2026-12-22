@@ -30,6 +30,30 @@ class PageBackMotionTest {
         }
     }
 
+    @Test fun dragPublishesOnlyTheVisiblePositionAfterClaimAndChecksPreviewOncePerOwner() = runTest {
+        var previews = 0
+        val state = PageBackGestureState(false, true, 1f, backgroundScope, Any(),
+            beginPreview = { ++previews; true }) { _, _, _, _, _, _ -> }
+        val owner = Any()
+        state.update(owner, 0f, false)
+        assertEquals(0, previews)
+        for (value in listOf(.1f, .5f, .2f, 0f, .7f, 1f)) {
+            state.update(owner, value, false)
+            assertEquals(1, previews)
+            assertEquals(value.coerceAtMost(.999f), state.progress, 0f)
+            assertEquals(state.progress, state.visualProgress, 0f)
+            assertEquals(value > 0f, state.gestureVisualActive)
+        }
+        state.update(Any(), .35f, false, direction = -1f)
+        assertEquals(2, previews)
+        assertEquals(-1f, state.direction, 0f)
+        assertEquals(.35f, state.visualProgress, 0f)
+        state.blockPreview()
+        assertEquals(0f, state.visualProgress, 0f)
+        assertEquals(0f, state.progress, 0f)
+        assertFalse(state.gestureVisualActive)
+    }
+
     @Test fun preservesStationaryRelease() = assertEquals(0f, pageBackInitialVelocity(.6f, 0f), .000001f)
     @Test fun preservesMeasuredForwardVelocity() = assertEquals(2f, pageBackInitialVelocity(.6f, 2f), .000001f)
     @Test fun preservesReverseVelocity() = assertEquals(-.8f, pageBackInitialVelocity(.6f, -.8f), .000001f)

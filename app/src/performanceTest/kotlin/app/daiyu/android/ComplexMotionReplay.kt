@@ -193,6 +193,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val control = privateProfile != null && (kind == "settings_enter" || kind == "release")
         if (child || control) {
             if (child) await("child_source_not_ready") { readyPage == childSource }
+            gestureStart = 0L
             releaseNs = 0L
             outputWindow = null
             WorkflowReplay.navigationDelta = { lane -> outputWindow?.delta(lane) }
@@ -277,7 +278,10 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
-        if (privateProfile != null && kind == "release") row.put("release_ns", releaseNs)
+        if ((control && kind == "release") || kind == "child_swipe") {
+            check(gestureStart in start until releaseNs && releaseNs <= returned)
+            row.put("drag_ns", gestureStart).put("release_ns", releaseNs)
+        }
         if (control) {
             val window = checkNotNull(outputWindow)
             row.put("control_lanes", (0 until 20).count { window.lanes.get(it) > 0 })
@@ -291,10 +295,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             })
             if (kind == "child_swipe") {
                 val result = checkNotNull(released) { "child_not_claimed" }
-                check(gestureStart in start until releaseNs && releaseNs <= returned)
                 check(kotlin.math.abs(result.first - target) < .005f && result.third == (childSource != childTarget))
-                row.put("travel", result.first).put("commit", result.third).put("release_ns", releaseNs)
-                    .put("drag_ns", gestureStart)
+                row.put("travel", result.first).put("commit", result.third)
             }
             val w = checkNotNull(outputWindow)
             row.put("source", childSource).put("destination", childTarget).put("visit", childVisit)

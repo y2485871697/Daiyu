@@ -80,13 +80,18 @@ internal object SettingsCatalog {
         "balance", "generation", "platform_tools", "browser", "overlay", "enhancements", "accessibility",
     )
 
-    // Retain underlying routes; remove only product entry points.
-    @Suppress("UNUSED_PARAMETER")
-    fun visibleGroups(engineeringUi: Boolean = false): List<SettingsGroup> = groups.mapNotNull { group ->
-        val entries = if (group.id == "about") group.entries.filter { it.id == "app_info" }
-            else group.entries.filterNot { it.id in hiddenEntryIds }
-        group.copy(entries = entries).takeIf { entries.isNotEmpty() }
+    // The product inventory is identical in both modes. Keep immutable lists of
+    // catalog entries, never a visit's handlers, lifecycle or expansion state.
+    private val homeGroups = buildList {
+        for (group in groups) {
+            val entries = group.entries.filter { entry ->
+                if (group.id == "about") entry.id == "app_info" else entry.id !in hiddenEntryIds
+            }
+            if (entries.isNotEmpty()) add(if (entries.size == group.entries.size) group else group.copy(entries = entries))
+        }
     }
+    @Suppress("UNUSED_PARAMETER")
+    fun visibleGroups(engineeringUi: Boolean = false): List<SettingsGroup> = homeGroups
     val appInfoEntries: List<SettingsEntry> = groups.single { it.id == "about" }.entries.filterNot { it.id == "app_info" }
     val entries: List<SettingsEntry> = groups.flatMap { it.entries }
     fun entry(id: String): SettingsEntry = entries.single { it.id == id }

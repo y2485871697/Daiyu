@@ -13,6 +13,24 @@ internal class TurnSnapshotKey(val turns: List<ChatTurnUi>) {
     override fun hashCode() = System.identityHashCode(turns)
 }
 
+/** Index only one immutable publication. Keep the actual row instances (not equal
+ * rows from a previous edit); the list order also includes non-assistant rows. */
+internal class ChatWindowRows(turns: List<ChatTurnUi>) {
+    val keys: List<String>
+    val assistants: Map<String, ChatTurnUi.Assistant>
+
+    init {
+        val ordered = ArrayList<String>(turns.size)
+        val replies = linkedMapOf<String, ChatTurnUi.Assistant>()
+        for (turn in turns) {
+            ordered.add(turn.listKey)
+            if (turn is ChatTurnUi.Assistant) replies[turn.listKey] = turn
+        }
+        keys = ordered
+        assistants = replies
+    }
+}
+
 /** Identity is only a cache key. Receipt gates still require exact content equality. */
 @androidx.compose.runtime.Stable
 internal class ReplySnapshotKey(val reply: ChatTurnUi.Assistant) {

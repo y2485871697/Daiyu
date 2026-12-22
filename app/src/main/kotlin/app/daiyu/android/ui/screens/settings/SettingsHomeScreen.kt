@@ -160,7 +160,8 @@ private fun SettingsHomeRows(entries: List<SettingsEntry>, diagnosticsUi: State<
                             if (relayExpanded) "收起" else "展开", modifier = Modifier.settingsDisclosureRotation(relayExpanded), size = 20.dp)
                     })
                 SettingsExpandableContent(relayExpanded) {
-                    entries.filter { it.id in setOf("relay_st", "relay_moyu") }.forEach { child ->
+                    for (child in entries) {
+                        if (child.id != "relay_st" && child.id != "relay_moyu") continue
                         SettingsRow(child.title, onClick = { open(child) },
                             leading = { Spacer(Modifier.width(SettingsHomeIconSlotWidth)) })
                     }

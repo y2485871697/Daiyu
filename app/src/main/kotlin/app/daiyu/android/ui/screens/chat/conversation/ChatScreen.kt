@@ -396,7 +396,7 @@ internal fun DaiyuChatScreen(
         state.submissionPreview == null && state.conversationKey != null &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !it.stopRequested && !it.reasoningStopped && !presentation.pauseRequested &&
-            !presentation.stopped && !presentation.finished && it.workflowContent().steps.isNotEmpty()
+            !presentation.stopped && !presentation.finished && it.hasSourceSteps()
     }
     val reopenedRunningReply = returnedWorkflow ?: visit.snapshot
     SideEffect {

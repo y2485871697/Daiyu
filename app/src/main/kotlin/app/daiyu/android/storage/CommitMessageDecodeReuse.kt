@@ -8,6 +8,11 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.io.Closeable
 import java.util.Collections
 
+// Cursor reads keep their original limit. Only a closed private UPDATE with
+// two proven byte arrays can use the remaining space in the rotation.
+private const val COMPACT_CHARGE = SQLiteText.CHUNK_BYTES / 4
+private const val PRIVATE_PAIR_BYTES = 384 * 1024
+
 /** 从 SQL 读出的完整原值，用于精确匹配缓存。 */
 internal data class StoredMessageColumns(
     val messageId: String,
@@ -29,6 +34,9 @@ internal data class StoredMessageColumns(
     // Their presence replaces the corresponding string in a compact running row.
     val compactBody: ByteArray? = null,
     val compactHistory: ByteArray? = null,
+    // Only compactWritten sets this after checking eligibility. Neither the
+    // general cursor nor a mixed string/byte key may widen its admission.
+    val extendedPair: Boolean = false,
 ) {
     // Charge one unit per retained UTF-16 code unit or byte of a streamed SQL witness.
     val characterCount: Long get() = messageId.length.toLong() + conversationId.length + runId.length +
@@ -313,6 +321,7 @@ internal class CommitMessageDecodeReuse(
         app.daiyu.android.domain.MessageImages.validate(entry.message)
         RuntimeDiagnostics.checkpointPressure?.let {
             it.observedRuntimeRow(point.ordinal, true)
+            if (c.extendedPair) it.extendedRow(point.ordinal)
             if (c.compactBody != null || c.compactHistory != null) it.compactByteHits.incrementAndGet()
             if (point == RuntimeRowRead.Point.BEFORE) it.compactBefore.incrementAndGet()
             else it.compactAfter.incrementAndGet()
@@ -379,7 +388,7 @@ internal class CommitMessageDecodeReuse(
         encodeBlocks: (List<MessageBlock>) -> org.json.JSONArray): StoredMessageColumns? {
         if (!packing || message.role != Message.ASSISTANT_ROLE || message.error != null ||
             message.status != app.daiyu.android.domain.RunStatus.RUNNING || message.protocolItems.isNotEmpty() ||
-            history.size >= SQLiteText.CHUNK_BYTES / 4) return null
+            history.size >= PRIVATE_PAIR_BYTES) return null
         check(!closed && db.inTransaction())
         val tree = candidate.history ?: return null
         val previous = if (changedBody == null) entries.firstOrNull {
@@ -387,11 +396,19 @@ internal class CommitMessageDecodeReuse(
                 it.columns.runId == message.runId.value && it.columns.smallRunning()
         } ?: return null else null
         val body = changedBody ?: previous?.columns?.compactBody ?: return null
-        if (body.size.toLong() + history.size + ChatHistoryPayload.ROW_OVERHEAD + 2L +
-            message.runId.value.toByteArray().size >= SQLiteText.CHUNK_BYTES / 4) return null
+        val bytes = body.size.toLong() + history.size
+        if (bytes > PRIVATE_PAIR_BYTES) return null
+        val extended = bytes + ChatHistoryPayload.ROW_OVERHEAD + 2L +
+            message.runId.value.toByteArray().size >= COMPACT_CHARGE
+        // Size alone does not bound the number of objects in a decoded graph.
+        // Only normal-sized lists can borrow unused space from the other slots.
+        if (extended && (smallSlots <= maxEntries || message.historySegments.size > 32 ||
+            message.blocks.size.toLong() + message.reportedReasoning.size + message.historySegments.sumOf {
+                it.blocks.size.toLong() + it.protocolItems.size + it.reportedReasoning.size
+            } > 256L)) return null
         val c = StoredMessageColumns(message.id.value, message.conversationId.value, message.runId.value,
             message.role, message.status.name, message.createdAt, "", null, "[]", "",
-            compactBody = body, compactHistory = history)
+            compactBody = body, compactHistory = history, extendedPair = extended)
         if (!c.smallRunning()) return null
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         if (!sameRunning(db, c, body, history)) return null
@@ -401,6 +418,7 @@ internal class CommitMessageDecodeReuse(
         RuntimeDiagnostics.checkpointPressure?.let {
             it.observedRuntimeRow(RuntimeRowRead.Point.AFTER_MESSAGE.ordinal, true)
             it.compactBound.incrementAndGet()
+            if (extended) it.extendedRow(RuntimeRowRead.Point.AFTER_MESSAGE.ordinal)
             if (previous != null) it.compactUnchangedBody.incrementAndGet()
             it.compactBoundBytes.addAndGet(body.size.toLong() + history.size)
         }
@@ -639,10 +657,14 @@ internal class CommitMessageDecodeReuse(
     private fun StoredMessageColumns.smallRunning() = role == Message.ASSISTANT_ROLE &&
         status == app.daiyu.android.domain.RunStatus.RUNNING.name && error == null &&
         blocksWitness == null && historyWitness == null &&
-        // Byte keys pay for every cursor byte, not a UTF-16 length. Keep them
-        // in the same rotation up to the compact SQL boundary. The combined
-        // cache grant, number of slots and per-read SQL proof are unchanged.
-        characterCount <= (if (compactBody != null || compactHistory != null) SQLiteText.CHUNK_BYTES / 4 else 128 * 1024)
+        when {
+            extendedPair -> smallSlots > maxEntries && protocol == "[]" && blocks.isEmpty() && history.isEmpty() &&
+                compactBody != null && compactHistory != null &&
+                compactBody.size.toLong() + compactHistory.size <= PRIVATE_PAIR_BYTES &&
+                characterCount - compactBody.size - compactHistory.size <= 4096L
+            compactBody != null || compactHistory != null -> characterCount <= COMPACT_CHARGE
+            else -> characterCount <= 128 * 1024
+        }
 
     private fun StoredMessageColumns.smallUser() = role == "user" && historyWitness == null &&
         characterCount < 64 * 1024
@@ -666,6 +688,27 @@ internal class CommitMessageDecodeReuse(
         }
     }
 
+    private fun StoredMessageColumns.rotating() = smallUser() || smallRunning()
+
+    // Across the entire rotation (including short users), never retain more
+    // keys than before: 40 x 256 Ki units. Streamed pairs still pay separately
+    // against the same overall limit. Skip the scan below the shared ceiling.
+    private fun makeRotationSpace(size: Long) {
+        val room = smallSlots.toLong() * COMPACT_CHARGE - size
+        if (characters <= room) return
+        var used = entries.sumOf { if (it.columns.rotating()) it.columns.characterCount else 0L }
+        if (used <= room) return
+        val iterator = entries.iterator()
+        while (used > room && iterator.hasNext()) {
+            val old = iterator.next().columns
+            if (old.rotating()) {
+                iterator.remove()
+                used -= old.characterCount
+                characters -= old.characterCount
+            }
+        }
+    }
+
     private fun reserve(columns: StoredMessageColumns, size: Long): Boolean {
         if (columns.historyWitness != null && columns.blocksWitness != null &&
             columns.blocksWitness.size >= SQLiteText.CHUNK_BYTES && entries.isNotEmpty()) {
@@ -677,14 +720,15 @@ internal class CommitMessageDecodeReuse(
         while (entries.isNotEmpty() && characters > minOf(maxCharacters, budget - extra) - size) {
             characters -= entries.removeAt(0).columns.characterCount
         }
+        if (smallSlots > maxEntries && columns.rotating()) makeRotationSpace(size)
         if (entries.size < maxEntries) return true
-        // Extra slots for small live messages and their users, never for large
+        // Extra slots for bounded live messages and their users, never for large
         // graphs. The byte/character admission above still applies to all slots.
         if (smallSlots > maxEntries) {
-            if (columns.smallUser() || columns.smallRunning()) {
+            if (columns.rotating()) {
                 if (entries.size < smallSlots) return true
             } else {
-                val cold = entries.indexOfFirst { !it.columns.smallUser() && !it.columns.smallRunning() }
+                val cold = entries.indexOfFirst { !it.columns.rotating() }
                 if (cold >= 0) {
                     characters -= entries.removeAt(cold).columns.characterCount
                     return true

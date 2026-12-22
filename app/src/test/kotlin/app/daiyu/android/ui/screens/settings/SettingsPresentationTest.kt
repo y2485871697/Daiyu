@@ -2,11 +2,24 @@ package app.daiyu.android.ui.screens.settings
 
 import app.daiyu.android.model.ProviderProtocol
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsPresentationTest {
+    @Test
+    fun visitsReuseOnlyTheProductInventoryWithoutChangingSearchOrRoutes() {
+        val first = SettingsCatalog.visibleGroups()
+        assertSame(first, SettingsCatalog.visibleGroups())
+        assertSame(first, SettingsCatalog.visibleGroups(engineeringUi = true))
+        val filtered = filterSettingsGroups("外观", first)
+        assertTrue(filtered.isNotEmpty())
+        assertTrue(filtered.size < first.size)
+        assertSame(first, filterSettingsGroups(""))
+        for (group in first) for (entry in group.entries) assertSame(entry, SettingsCatalog.entry(entry.id))
+    }
+
     @Test
     fun retainedSettingsKeepInventoryAndSixVisibleGroups() {
         val entries = SettingsCatalog.entries

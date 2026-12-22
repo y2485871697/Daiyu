@@ -149,6 +149,12 @@ class PageBackGestureContractTest(unittest.TestCase):
     def test_drag_motion_stays_in_layer_properties_and_cancel_keeps_a_settle_spring(self):
         self.assertNotIn('animateFloatAsState', self.host)
         self.assertIn('visualProgress = nextProgress', self.host)
+        self.assertNotIn('var progress by mutableFloatStateOf', self.host)
+        move = self.host.split('fun update(owner: Any, value: Float', 1)[1].split('fun reset(owner:', 1)[0]
+        self.assertIn('val newOwner = this.owner !== owner', move)
+        self.assertIn('progress = nextProgress', move)
+        self.assertIn('if (newOwner) {', move)
+        self.assertLess(move.rindex('if (newOwner) {'), move.index('settleJob?.cancel()'))
         self.assertIn('val value = state.visualProgress', self.host)
         self.assertIn('alpha = 0.5f * (1f - state.visualProgress)', self.host)
         self.assertIn('state.gestureVisualActive', self.host)
@@ -892,7 +898,9 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn('return canBegin', begin)
         self.assertIn('if (frame.frozen) return', layers)
         self.assertIn('gesturePreviewReady = beginPreview()', self.host)
-        self.assertIn('layers.beginGesture(frame, layers.find(visualBackTargetKey, viewport),', self.host)
+        self.assertIn('val destination = layers.find(visualBackTargetKey, currentViewport)', self.host)
+        self.assertIn('layers.beginGesture(frame, destination,', self.host)
+        self.assertIn('if (destination == null) layers.missingTargetReason(visualBackTargetKey, currentViewport) else 0', self.host)
         self.assertIn('layers.missingTargetReason(visualBackTargetKey, viewport)', self.host)
         self.assertIn('PREVIEW_CONTEXT_CHANGED, token, contextChangeReason', layers)
         self.assertIn('contextChangeReason = changed, snapshot = previewCapture', self.host)

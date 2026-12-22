@@ -3,6 +3,7 @@ package app.daiyu.android
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.context.ContextRevision
 import app.daiyu.android.storage.MessageActionSnapshot
+import app.daiyu.android.storage.MessageActionTarget
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,6 +22,24 @@ class MessageActionRenderedRevisionTest {
             listOf(MessageBlock.Text("segment-text", "segment body"), tool, image),
             listOf("segment protocol"), reportedReasoning = listOf(reasoning))),
         reportedReasoning = listOf(reasoning))
+
+    @Test fun regenerationAppearanceUsesRenderedPrecedenceAndBelongsToOneSnapshot() {
+        val assistant = MessageActionTarget(owner, MessageId("reply"), MessageId("physical"),
+            RunId("run"), Message.ASSISTANT_ROLE, "revision", null)
+        val user = assistant.copy(role = Message.USER_ROLE)
+        val branch = assistant.copy(branchPrefixSize = 3)
+        val first = MessageActionSnapshot(owner, "revision",
+            targets = mapOf("physical" to assistant, "hidden" to assistant, "branch" to assistant,
+                "question" to user, "virtual" to user, "prefix" to branch),
+            renderedTargets = mapOf("virtual" to assistant, "hidden" to user, "branch" to branch,
+                "segment" to assistant.copy(segmentIndex = 1)))
+        val keys = first.regenerationTargetKeys
+        assertEquals(setOf("physical", "virtual", "segment"), keys)
+        repeat(20) { assertSame(keys, first.regenerationTargetKeys) }
+        val replacement = first.copy(targets = emptyMap(), renderedTargets = mapOf("virtual" to branch))
+        assertTrue(replacement.regenerationTargetKeys.isEmpty())
+        assertEquals(setOf("physical", "virtual", "segment"), first.regenerationTargetKeys)
+    }
 
     private class Counting {
         var calls = 0

@@ -21,6 +21,17 @@ internal data class MessageActionSnapshot(val conversationId: ConversationId, va
     val rowRevisions: Map<String, String> = emptyMap(),
     val renderedTargets: Map<String, MessageActionTarget> = emptyMap(),
     val editBaseline: MessageEditBaseline? = null) {
+    // Eagerly project once on the snapshot worker. A rendered alias wins even when
+    // ineligible. This is appearance only; clicks still resolve the actual target.
+    val regenerationTargetKeys: Set<String> = buildSet {
+        fun eligible(target: MessageActionTarget) =
+            target.role == Message.ASSISTANT_ROLE && target.branchPrefixSize == null
+        for ((key, target) in targets) {
+            if (key !in renderedTargets && eligible(target)) add(key)
+        }
+        for ((key, target) in renderedTargets) if (eligible(target)) add(key)
+    }
+
     fun refreshedEditTarget(key: String, original: MessageActionTarget,
         previous: MessageActionSnapshot): MessageActionTarget? {
         val current = renderedTargets[key] ?: targets[key] ?: return null

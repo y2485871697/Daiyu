@@ -1815,6 +1815,11 @@ class MainActivity : ComponentActivity() {
     private var messageActionSnapshot: app.daiyu.android.storage.MessageActionSnapshot? = null
     private data class MessageActionRenderKey(val conversation: ConversationId, val editor: Long,
         val rows: List<Message>, val data: Long)
+    // Always compare all displayed values in order, including nested lists. Never
+    // cache a match against the mutable window or materialize it for every rebind.
+    private fun MessageActionRenderKey.matchesShown(): Boolean =
+        rows.size == shown.size && rows.indices.all { index -> rows[index] == shown[index].second }
+
     private var messageActionKey: MessageActionRenderKey? = null
     // Verification may finish without changing a single message. Observe the busy
     // edge in Compose without publishing the entire render key (including its rows).
@@ -3073,15 +3078,19 @@ class MainActivity : ComponentActivity() {
                                     val mediaLease = imageHost.mediaPreviews
                                     val archive = chatState.indexedHistory
                                     val prefix = chatState.indexedPrefixSize
-                                    val mediaGallery = remember(TurnSnapshotKey(chatState.turns), mediaLease, messageMediaSnapshot, displayWindow, pageImageLoader,
+                                    // Never subscribe the gallery calculation to the whole chat state:
+                                    // composer and route-only copies are not media publications.
+                                    val galleryTurns = chatState.turns
+                                    val tailMedia = messageMediaSnapshot.takeIf { displayWindow == null }
+                                    val mediaGallery = remember(TurnSnapshotKey(galleryTurns), mediaLease, tailMedia, displayWindow, pageImageLoader,
                                         archive, prefix) { derivedStateOf {
-                                        val tailMedia = messageMediaSnapshot.takeIf { displayWindow == null }
                                         val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
                                         val bindings = tailMedia?.withBindings(indexedBindings) ?: archive?.let {
                                             ControllerMessageMediaSnapshot(it.index.conversation, indexedBindings)
                                         }
-                                        chatMediaPreviewGallery(archive?.mediaTurns(prefix).orEmpty() + chatState.turns,
-                                            mediaLease, bindings, pageImageLoader)
+                                        val archived = archive?.mediaTurns(prefix).orEmpty()
+                                        val visible = if (archived.isEmpty()) galleryTurns else archived + galleryTurns
+                                        chatMediaPreviewGallery(visible, mediaLease, bindings, pageImageLoader)
                                     } }.value
                             val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.acceptedMediaPreviews,
                                 images, videos, mediaLease) {
@@ -4081,7 +4090,7 @@ class MainActivity : ComponentActivity() {
         // A covered footer still shows the capabilities of the rendered messages, without granting input.
         val renderedActionSnapshot = messageActionSnapshot?.takeIf {
             chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
-                it.conversationId.value == renderedConversation && messageActionKey?.rows == shown.map { row -> row.second }
+                it.conversationId.value == renderedConversation && messageActionKey?.matchesShown() == true
         }
         val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
@@ -4266,13 +4275,7 @@ class MainActivity : ComponentActivity() {
         regenerationTargetsPending = checkingActionTargets && renderedActionSnapshot == null && messageActionLoading?.let {
             it.conversation == renderedMessageOwner && it.editor == renderedEditorGeneration && it.data == controller.dataRevision
         } == true,
-        regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.let { snapshot ->
-            (snapshot.targets.keys + snapshot.renderedTargets.keys).filterTo(mutableSetOf()) { key ->
-                (snapshot.renderedTargets[key] ?: snapshot.targets[key])?.let {
-                    it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null
-                } == true
-            }
-        } ?: emptySet(),
+        regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.regenerationTargetKeys ?: emptySet(),
         messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance,
         regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
         messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready,

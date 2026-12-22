@@ -28,7 +28,11 @@ class ToolCardPaintReceiptsContract(unittest.TestCase):
         self.assertIn("paintedToolCards.addAll(keys())", source)
         self.assertIn("fun awaitsToolPaint(key: String) = toolPaintBaselineSeeded && key !in paintedToolCards", source)
         listing = (CHAT / "ChatMessageList.kt").read_text()
-        self.assertLess(listing.index(".seedToolPaint { turn.workflowContent().steps"), listing.index("items(turns, key ="))
+        seed = listing.split("initialScope.seedToolPaint {", 1)[1].split("items(turns, key =", 1)[0]
+        self.assertIn("turn.forEachSourceTool { step ->", seed)
+        self.assertIn("if (step.deliveredFiles.isNotEmpty()) initialScope.claimDelivery(step.renderKey)", seed)
+        self.assertIn("add(step.renderKey)", seed)
+        self.assertNotIn("turn.workflowContent()", seed.split("} }", 1)[0])
         unit = (ROOT / "app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowToolPaintAdmissionTest.kt").read_text()
         self.assertIn("restoredOwnerSeedsOnlyItsExistingCardsAndAdmitsLaterArrivals", unit)
         self.assertIn("acceptedSendKeepsItsFirstCardsLiveEvenInInitialLayout", unit)

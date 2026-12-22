@@ -40,13 +40,23 @@ class MessageGenerationActionsContract(unittest.TestCase):
         rendered = activity.split("val renderedActionSnapshot =", 1)[1].split("val actionSnapshot =", 1)[0]
         self.assertNotIn("sidebarVisible", rendered)
         for check in ("chatRouteSelected", "messageActionKey?.data == controller.dataRevision",
-                      "it.conversationId.value == renderedConversation", "messageActionKey?.rows == shown.map"):
+                      "it.conversationId.value == renderedConversation", "messageActionKey?.matchesShown() == true"):
             self.assertIn(check, rendered)
         self.assertIn("val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }", activity)
         self.assertIn("messageActionHost.bind(actionSnapshot, owner = renderedMessageOwner", activity)
-        targets = activity.split("else renderedActionSnapshot?.let", 1)[1].split("messageBranchEnabled =", 1)[0]
-        self.assertIn("it.role == Message.ASSISTANT_ROLE && it.branchPrefixSize == null", targets)
-        self.assertIn("?: emptySet()", targets)
+        targets = activity.split("regenerationTargetKeys = if (historyDisplayPreview)", 1)[1].split("messageBranchEnabled =", 1)[0]
+        self.assertEqual("null else renderedActionSnapshot?.regenerationTargetKeys ?: emptySet(),", targets.strip())
+        store = (SRC / "storage/MessageActionStore.kt").read_text()
+        projection = store.split("val regenerationTargetKeys: Set<String> = buildSet {", 1)[1].split("fun refreshedEditTarget", 1)[0]
+        self.assertIn("target.role == Message.ASSISTANT_ROLE && target.branchPrefixSize == null", projection)
+        self.assertIn("key !in renderedTargets && eligible(target)", projection)
+        self.assertIn("for ((key, target) in renderedTargets) if (eligible(target)) add(key)", projection)
+        click = activity.split("onRegenerate = regenerate@", 1)[1].split("action = confirm@", 1)[0]
+        for check in ("!controller.messageMutationsAvailable(renderedMessageOwner)", "!messageActionOwnerCurrent()",
+                      "actionSnapshot !== messageActionSnapshot", "actionSnapshot.renderedTargets[firstSourceKey] ?: actionSnapshot.targets[firstSourceKey]",
+                      "target?.role != Message.ASSISTANT_ROLE || target.branchPrefixSize != null"):
+            self.assertIn(check, click)
+        self.assertNotIn("regenerationTargetKeys", click)
         bar = (SRC / "ui/screens/chat/conversation/MessageActionBar.kt").read_text()
         self.assertIn("val acceptsInput = interactionEnabled && !actions.messageActionsCovered", bar)
         self.assertIn("val regenerationAvailable = actionsEnabled && actions.regenerationTargetKeys?.contains(id) != false", bar)
@@ -54,7 +64,7 @@ class MessageGenerationActionsContract(unittest.TestCase):
     def test_switching_under_drawer_keeps_inert_display_buttons_undimmed(self):
         activity = (SRC / "MainActivity.kt").read_text()
         self.assertIn("val historyDisplayPreview = chatRouteSelected && displayWindow != null", activity)
-        self.assertIn("regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.let", activity)
+        self.assertIn("regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.regenerationTargetKeys ?: emptySet()", activity)
         self.assertIn("messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready", activity)
         self.assertIn("messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance", activity)
         self.assertIn("val historyActionsReadyForAppearance = displayWindow == null || historyDisplayPreview", activity)

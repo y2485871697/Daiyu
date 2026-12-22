@@ -170,7 +170,10 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
     }
     private var owner: Any? = null
     private var settleJob: Job? = null
-    var progress by mutableFloatStateOf(0f)
+    // Input callbacks and the UP snapshot read this value synchronously. Publishing
+    // it as a second Compose float for each move does not drive any layer.
+    var progress = 0f
+        private set
     /**
      * The visual value is read only from graphicsLayer/draw lambdas below. Keeping it separate
      * from the logical progress prevents every pointer move from re-entering the page content.
@@ -197,7 +200,8 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
     var direction by mutableFloatStateOf(1f)
 
     fun update(owner: Any, value: Float, predictive: Boolean, direction: Float = 1f) {
-        if (this.owner !== owner) {
+        val newOwner = this.owner !== owner
+        if (newOwner) {
             releaseMotion = null
             previewStarted = false
             predictiveMotion = null
@@ -210,12 +214,16 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
             val tracker = predictiveMotion ?: VelocityTracker().also { predictiveMotion = it }
             tracker.addPosition(SystemClock.uptimeMillis(), Offset(value * 1000f, 0f))
         }
-        this.owner = owner
-        this.predictive = predictive
-        this.direction = direction
-        settleJob?.cancel()
-        settleJob = null
-        active = true
+        // Both input paths keep their mode and direction for the pointer session.
+        // Only a takeover needs to detach the previous cancel job and publish mode.
+        if (newOwner) {
+            this.owner = owner
+            this.predictive = predictive
+            this.direction = direction
+            settleJob?.cancel()
+            settleJob = null
+            active = true
+        }
         val nextProgress = if (previewAllowed) value.coerceIn(0f, 0.999f) else 0f
         progress = nextProgress
         visualProgress = nextProgress
@@ -571,8 +579,10 @@ internal fun PageBackGestureHost(
     val state = remember(visualRouteKey, swipeDismissEnabled, predictiveBackEnabled, resumed, layers, visualBackTargetKey) {
         PageBackGestureState(predictiveBackEnabled && Build.VERSION.SDK_INT >= 34, resumed, if (layoutDirection == LayoutDirection.Ltr) 1f else -1f, scope, diagnosticOwner,
             beginPreview = {
-                layers.beginGesture(frame, layers.find(visualBackTargetKey, viewport),
-                    layers.missingTargetReason(visualBackTargetKey, viewport))
+                val currentViewport = viewport
+                val destination = layers.find(visualBackTargetKey, currentViewport)
+                layers.beginGesture(frame, destination,
+                    if (destination == null) layers.missingTargetReason(visualBackTargetKey, currentViewport) else 0)
             }) { value, predictive, direction, velocity, previewAllowed, back ->
             if (!previewAllowed) frame.animateReturn = false
             if (!previewAllowed) {

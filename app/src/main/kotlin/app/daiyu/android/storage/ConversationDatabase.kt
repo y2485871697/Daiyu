@@ -601,6 +601,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } else null
         if (compact != null) {
             fun decode(): Message {
+                if (runtimePoint != null) RuntimeDiagnostics.checkpointPressure?.decodingRow(runtimePoint.ordinal)
                 // A compact byte key has no parseable string fallback. Only a
                 // matching local tree from this read may supply that decoder.
                 check(compact.compactBody == null || candidate?.body != null)
@@ -663,8 +664,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }) ?: decodeReuse?.verifiedBlocks(db, messageId) ?: requireNotNull(text("blocks")), text("error"),
             requireNotNull(text("protocol")), if (streamed) "" else requireNotNull(text(historyColumn)),
             verified?.witness ?: history?.witness, blockBytes)
-        fun decodeColumns() = decodeStoredMessage(columns, strictBlocks,
-            verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)
+        fun decodeColumns(): Message {
+            if (runtimePoint != null) RuntimeDiagnostics.checkpointPressure?.decodingRow(runtimePoint.ordinal)
+            return decodeStoredMessage(columns, strictBlocks,
+                verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)
+        }
         fun validateRead(message: Message) {
             MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
             MessageImages.validate(message)

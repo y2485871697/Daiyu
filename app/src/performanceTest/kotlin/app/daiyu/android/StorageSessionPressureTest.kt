@@ -140,6 +140,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     .put("checkpoint_writes_us", org.json.JSONArray(pressure.writeIntervals().toList()))
                     .put("checkpoint_checks", org.json.JSONArray(pressure.comparisonSnapshot().toList()))
                     .put("runtime_row_reads", org.json.JSONArray(pressure.runtimeReadSnapshot().toList()))
+                    .put("runtime_row_detail", org.json.JSONArray(pressure.runtimeDetailSnapshot().toList()))
             }
         }
         android.util.Log.i("DaiyuDbReplay", row.toString())

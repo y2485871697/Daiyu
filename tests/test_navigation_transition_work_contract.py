@@ -22,6 +22,24 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('coveredEditor = if (chatBodyVisible) null else pageGeneration', main)
         self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy())', main)
 
+    def test_private_navigation_measures_both_drags_and_frames_crossing_up(self):
+        perf = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
+        motion = (perf / 'ComplexMotionReplay.kt').read_text()
+        sample = motion.split('if ((control && kind == "release") || kind == "child_swipe") {', 1)[1].split('if (control)', 1)[0]
+        self.assertIn('check(gestureStart in start until releaseNs && releaseNs <= returned)', sample)
+        self.assertIn('row.put("drag_ns", gestureStart).put("release_ns", releaseNs)', sample)
+        collector = (perf / 'SyntheticFrameCollector.kt').read_text()
+        measure = collector.split('fun reportNavigation(', 1)[1].split('fun editStats(', 1)[0]
+        self.assertIn('val down = if (phase == 1) from else row.getLong("drag_ns")', measure)
+        self.assertIn('frames.navigation(vsync, total, down, from, end, drag, window)', measure)
+        self.assertNotIn('from - period', measure)
+        self.assertIn('if (gap != null) log("nav_gap_us=${gap / 1000}")', measure)
+        self.assertNotIn('.maxOrNull() ?: 0L', measure)
+        self.assertNotIn('?: 0L) / 1000', measure)
+        self.assertIn('val crossing = window.filter { it.values[vsync] < from }', measure)
+        for metric in ('nav_drag_frames', 'nav_drag_peak_us', 'nav_cross_frames', 'nav_cross_slow', 'nav_cross_peak_us'):
+            self.assertIn(metric, measure)
+
     def test_up_waits_for_next_frame_without_queued_start(self):
         host = (APP / 'navigation/PageBackGestures.kt').read_text()
         cancel = host.split('val previous = settleJob', 1)[1].split('private class PageBackCallbackSession', 1)[0]
@@ -167,9 +185,13 @@ class NavigationTransitionWorkContract(unittest.TestCase):
             self.assertIn(f'val {name} = compositionLocalOf', listing + reply)
         baseline = listing.split('val initialQuestionContent =', 1)[1].split('val unboundedTail', 1)[0]
         self.assertNotIn('workflowContent()', baseline)
-        self.assertIn('if (turn.content.isNotEmpty())', baseline)
-        self.assertIn('state.registerExistingQuestion(item.step)', baseline)
-        self.assertIn('turn.workProcess?.segments', baseline)
+        self.assertIn('val questionsSeeded = remember(turnSnapshot)', baseline)
+        self.assertIn('if (!questionsSeeded[0])', baseline)
+        self.assertIn('turn.forEachSourceTool { step ->', baseline)
+        source = (CHAT / 'AssistantWorkflowContent.kt').read_text().split('Assistant.forEachSourceTool(', 1)[1].split('Assistant.workflowContent()', 1)[0]
+        self.assertIn('if (content.isNotEmpty())', source)
+        self.assertIn('if (item is MessageContentUi.Tool) visit(item.step)', source)
+        self.assertIn('for (segment in workProcess?.segments.orEmpty()) for (step in segment.steps) visit(step)', source)
         self.assertIn('state.registerExistingQuestion(step)', baseline)
         self.assertIn('if (step.toolName == "ask_user") step.dedicatedKey', listing)
 

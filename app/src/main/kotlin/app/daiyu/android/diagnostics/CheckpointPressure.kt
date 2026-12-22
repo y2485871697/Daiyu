@@ -274,6 +274,12 @@ internal class CheckpointPressure {
     val compactBoundBytes = AtomicLong()
     val bodyTree = AtomicLong()
     val historyTree = AtomicLong()
+    // Replay only: [proven wide pairs, actual domain decoder entries], each
+    // ordered BEFORE / AFTER_CHECKPOINT / AFTER_MESSAGE. No row identifiers.
+    private val runtimeDetail = Array(6) { AtomicLong() }
+    fun extendedRow(point: Int) { runtimeDetail[point].incrementAndGet() }
+    fun decodingRow(point: Int) { runtimeDetail[3 + point].incrementAndGet() }
+    fun runtimeDetailSnapshot() = LongArray(runtimeDetail.size) { runtimeDetail[it].get() }
     private val runtimeReads = Array(6) { AtomicLong() }
     fun observedRuntimeRow(point: Int, hit: Boolean) {
         runtimeReads[point * 2 + if (hit) 0 else 1].incrementAndGet()

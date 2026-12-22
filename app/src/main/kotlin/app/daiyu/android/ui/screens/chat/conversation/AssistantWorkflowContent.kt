@@ -147,6 +147,29 @@ internal fun orderedWorkflowContent(content: List<MessageContentUi>, roles: List
         pending = sections.last().pending, leading = sections.first().leading, sections = sections)
 }
 
+// Presence checks on the layout, cover and resume paths must not partition a
+// reply just to throw away every section. Mixed content takes precedence over
+// the legacy template, including when the template still contains stale steps.
+internal fun ChatTurnUi.Assistant.hasSourceSteps(): Boolean {
+    if (content.isNotEmpty()) return content.any { it is MessageContentUi.Reasoning || it is MessageContentUi.Tool }
+    return workProcess?.segments?.any { it.reasoning != null || it.steps.isNotEmpty() }
+        ?: reportedReasoning.any { hasReportedReasoningText(it.text) || it.activeSinceNanos != null }
+}
+
+// A legacy control-only card can exist with no steps. Neither test filters
+// undispatched tools: those are removed only after slicing the original source.
+internal fun ChatTurnUi.Assistant.hasSourceWork(): Boolean =
+    (content.isEmpty() && workProcess != null) || hasSourceSteps()
+
+/** All tools remain steps regardless of where prose or a delivery splits the source. */
+internal inline fun ChatTurnUi.Assistant.forEachSourceTool(visit: (WorkStepUi) -> Unit) {
+    if (content.isNotEmpty()) {
+        for (item in content) if (item is MessageContentUi.Tool) visit(item.step)
+    } else {
+        for (segment in workProcess?.segments.orEmpty()) for (step in segment.steps) visit(step)
+    }
+}
+
 internal fun ChatTurnUi.Assistant.workflowContent(): AssistantWorkflowContent {
     if (content.isNotEmpty()) {
         val running = workProcess?.running ?: (status == RunStatus.RUNNING)
@@ -219,10 +242,12 @@ internal fun ChatTurnUi.Assistant.isPlainStreamingBody(): Boolean =
 internal fun ChatTurnUi.Assistant.hasPlainTextBody(allowEmpty: Boolean = false): Boolean {
     if (!error.isNullOrBlank() ||
         workProcess != null || reportedReasoning.isNotEmpty() || leadingContent.isNotEmpty() || reconnectSource != null) return false
-    val source = workflowContent()
-    return source.work == null && source.steps.isEmpty() && source.leading.isEmpty() && source.pending.isEmpty() &&
-        source.body.all { it is MessageContentUi.Text } &&
-        (allowEmpty || source.body.any { it is MessageContentUi.Text && it.text.isNotBlank() })
+    // With only text there is no step to create a leading or pending partition.
+    // A blank mixed or legacy part still overrides the fallback finalText.
+    if (content.isNotEmpty()) return content.all { it is MessageContentUi.Text } &&
+        (allowEmpty || content.any { it is MessageContentUi.Text && it.text.isNotBlank() })
+    if (finalContent.isNotEmpty()) return allowEmpty || finalContent.any { it.text.isNotBlank() }
+    return allowEmpty || finalText.isNotBlank()
 }
 
 internal fun MessageContentUi.workflowKey(index: Int): String = when (this) {

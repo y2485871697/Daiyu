@@ -14,6 +14,57 @@ class AssistantWorkflowContentTest {
     private val thought = ReportedReasoning("r1", "first summary", 0L, 1L, blockOffset = 0)
     private fun keys(content: List<MessageContentUi>) = content.mapIndexed { index, item -> item.workflowKey(index) }
 
+    @Test fun windowIndexPreservesRenderOrderAndOwnsTheExactPublication() {
+        val a = ChatTurnUi.Assistant("a", listKey = "a:0", finalText = "seen")
+        val b = a.copy(listKey = "a:1", segmentIndex = 1, status = RunStatus.RUNNING)
+        val user = ChatTurnUi.User("u", "question")
+        val first = ChatWindowRows(listOf(user, a, b))
+        assertEquals(listOf("u", "a:0", "a:1"), first.keys)
+        assertEquals(listOf("a:0", "a:1"), first.assistants.keys.toList())
+        assertSame(b, first.assistants["a:1"])
+        assertNull(first.assistants["u"])
+        val replacement = a.copy()
+        val second = ChatWindowRows(listOf(replacement, user))
+        assertSame(replacement, second.assistants["a:0"])
+        assertSame(a, first.assistants["a:0"])
+        assertNull(second.assistants["a:1"])
+        assertTrue(ChatWindowRows(emptyList()).keys.isEmpty())
+    }
+
+    @Test fun allocationFreeSourceQueriesMatchUnfilteredPartitionsOnEntryAndScroll() {
+        val step = WorkStepUi("repeat", "tool", "", awaitingDispatch = true)
+        val other = step.copy(renderKey = "other", awaitingDispatch = false)
+        val template = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(other, step))), "running", true)
+        val blank = MessageContentUi.Text("b", "  ")
+        val text = MessageContentUi.Text("t", "正文")
+        val sources = listOf(emptyList(), listOf(blank), listOf(text), listOf(MessageContentUi.Reasoning(thought)),
+            listOf(text, MessageContentUi.Tool(step), blank, MessageContentUi.Tool(other), text),
+            listOf(MessageContentUi.Tool(step), text, MessageContentUi.Tool(other), MessageContentUi.Tool(step)))
+        for (status in RunStatus.entries) for (mixed in sources) {
+            val row = ChatTurnUi.Assistant("a", content = mixed, status = status, finalText = "fallback")
+            for (turn in listOf(row, row.copy(finalText = ""), row.copy(finalContent = listOf(blank)),
+                row.copy(leadingContent = listOf(text)), row.copy(error = "error"),
+                row.copy(workProcess = template), row.copy(workProcess = template.copy(segments = emptyList())),
+                row.copy(workProcess = template.copy(segments = listOf(WorkSegmentUi(reasoning = thought)))),
+                row.copy(reportedReasoning = listOf(thought)), row.copy(reportedReasoning = listOf(thought.copy(text = ""))))) {
+                val full = turn.workflowContent()
+                assertEquals(full.work != null, turn.hasSourceWork())
+                assertEquals(full.steps.isNotEmpty(), turn.hasSourceSteps())
+                val tools = mutableListOf<WorkStepUi>()
+                turn.forEachSourceTool { tools.add(it) }
+                assertEquals(full.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step }, tools)
+                for (allowEmpty in listOf(false, true)) {
+                    val plain = turn.error.isNullOrBlank() && turn.workProcess == null && turn.reportedReasoning.isEmpty() &&
+                        turn.leadingContent.isEmpty() && turn.reconnectSource == null && full.work == null &&
+                        full.steps.isEmpty() && full.leading.isEmpty() && full.pending.isEmpty() &&
+                        full.body.all { it is MessageContentUi.Text } &&
+                        (allowEmpty || full.body.any { it is MessageContentUi.Text && it.text.isNotBlank() })
+                    assertEquals(plain, turn.hasPlainTextBody(allowEmpty))
+                }
+            }
+        }
+    }
+
     @Test fun proseNeverEntersTheWorkflowAcrossStatesAndContentPaths() {
         for (status in RunStatus.entries) for (dedicated in listOf(false, true)) {
             for (reasoning in listOf(emptyList(), listOf(thought.copy(blockOffset = 1)))) {

@@ -203,7 +203,8 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
                       'rows == requested', 'snapshot.matchesRendered(requested)'):
             self.assertIn(guard, callback)
         self.assertIn('snapshot.matchesRendered(shown.map { it.second })', self.main)
-        self.assertIn('messageActionKey?.rows == shown.map { row -> row.second }', self.main)
+        self.assertIn('messageActionKey?.matchesShown() == true', self.main)
+        self.assertIn('rows.size == shown.size && rows.indices.all { index -> rows[index] == shown[index].second }', self.main)
         self.assertIn('snapshot.matchesRendered(rows)', self.main)
         self.assertEqual(1, self.main.count('synchronousTrace("daiyu.chat.action-match")'))
         self.assertEqual(1, self.main.count('synchronousTrace("daiyu.chat.action-revision")'))

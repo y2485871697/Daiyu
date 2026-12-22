@@ -209,13 +209,27 @@ internal object NativeCompletionRequest {
         else JSONObject().put("role", if (role == "assistant") "model" else role).put("parts", JSONArray().put(JSONObject().put("text", text)))
     }
 
+    /** history() already validated the protocol and paired every invocation with its
+     * result. Check the row envelope, but do not clone the transcript for a request
+     * that will never be sent. Configuration checks use the very same builder. */
+    fun preflight(settings: ModelSettings, history: JSONArray, tools: List<ToolDefinition>, instructions: String?) {
+        requireNative(settings.protocol)
+        for (index in 0 until history.length()) history.getJSONObject(index)
+        configuredBody(settings, JSONArray(), tools, instructions)
+    }
+
     fun body(settings: ModelSettings, history: JSONArray, tools: List<ToolDefinition>, instructions: String?): JSONObject {
         requireNative(settings.protocol)
-        val gemini = settings.protocol == ProviderProtocol.GEMINI
         val contents = JSONArray().also { projected ->
             for (index in 0 until history.length()) projected.put(RequestBodyMerge.copyObject(history.getJSONObject(index))
                 .also { it.remove("groundingMetadata"); it.remove("search_sources"); it.remove("search_info") })
         }
+        return configuredBody(settings, contents, tools, instructions)
+    }
+
+    private fun configuredBody(settings: ModelSettings, contents: JSONArray, tools: List<ToolDefinition>,
+        instructions: String?): JSONObject {
+        val gemini = settings.protocol == ProviderProtocol.GEMINI
         val request = if (gemini) JSONObject().put("contents", contents) else JSONObject().put("model", settings.model)
             .put("messages", contents).put("stream", true).put("stream_options", JSONObject().put("include_usage", true))
         if (!gemini && URI(settings.endpoint).host.equals("api.mistral.ai", true)) request.remove("stream_options")

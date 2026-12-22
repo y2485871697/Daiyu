@@ -392,8 +392,15 @@ class WorkflowNarrationCompositionTest {
         assertEquals(0.0, zero.inkFor(old.id, false).position, 0.0)
     }
 
-    @Test fun backgroundInterludeWaitsForClosureAndDoesNotAcknowledgePaint() = runBlocking {
-        val tool = MessageContentUi.Tool(WorkStepUi("first", "Tool", "", WorkStepState.OK))
+    @Test fun backgroundInterludeWaitsForClosureAndDoesNotAcknowledgePaint() =
+        checkBackgroundInterlude(filtered = false)
+
+    @Test fun filteredTerminalInterludeRestoresOnlyThePrefixWithoutCreatingACardReceipt() =
+        checkBackgroundInterlude(filtered = true)
+
+    private fun checkBackgroundInterlude(filtered: Boolean) = runBlocking {
+        val tool = MessageContentUi.Tool(WorkStepUi("first", "Tool", "", WorkStepState.OK,
+            category = if (filtered) "terminal" else "generic"))
         val old = MessageContentUi.Text("middle", "**old**")
         val before = ChatTurnUi.Assistant("r", status = app.daiyu.android.domain.RunStatus.RUNNING,
             content = listOf(tool, old))
@@ -409,6 +416,9 @@ class WorkflowNarrationCompositionTest {
         val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
         val composition = Composition(NoNodes(), recomposer)
         val interlude = checkNotNull(ReopenedInterlude.capture("r", snapshot))
+        val first = turn.workflowContent().presentationSections().first()
+        assertNotNull(interlude.prefix("r", first, hasSuccessor = true))
+        assertEquals(filtered, first.withResolvedTerminalCards().work == null)
         var advances = 0
         try {
             composition.setContent {
@@ -422,7 +432,12 @@ class WorkflowNarrationCompositionTest {
             assertEquals(0.0, ink.position, 0.0)
             assertFalse(scope.backgroundClosed("r", snapshot.steps))
             clock.sendFrame(1_000_000_000L)
-            withTimeout(10_000) { while (!scope.backgroundClosed("r", snapshot.steps)) yield() }
+            if (filtered) {
+                // Wait for the next frame request, not a receipt for a nonexistent card.
+                withTimeout(10_000) { while (!clock.hasAwaiters) yield() }
+                assertFalse(scope.backgroundClosed("r", emptyList()))
+                assertFalse(scope.backgroundClosed("r", snapshot.steps))
+            } else withTimeout(10_000) { while (!scope.backgroundClosed("r", snapshot.steps)) yield() }
             assertEquals(3.0, ink.position, 0.0)
             assertEquals(3, ink.feedbackFrontier)
             assertTrue(ink.hasRemaining)

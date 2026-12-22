@@ -318,21 +318,25 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                     visualScope.advanceBackgroundEntry(displayKey, content.steps, through)
                                     admittedThrough = through
                                 }
-                                if (workflowIndex == content.steps.size && released && (content.work?.running != true || sectionComplete)) {
-                                    visualScope.closeInBackground(displayKey, content.steps)
-                                    if (restoreAfterClose) {
-                                        answerInk.forEachIndexed { i, part ->
-                                            val end = restored[bodySources[leadingCount + i].id] ?: 0
-                                            if (end > 0) {
-                                                if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
-                                                    val added = end - part.ink.position.toInt()
-                                                    if (added > 0) ChatGeometryTrace.replayWorkflow?.interlude(added, part.text.length, true)
-                                                }
-                                                part.ink.restorePrefix(end)
+                            }
+                            // An unresolved terminal can remove the entire card after the raw
+                            // successor has confirmed the interlude. Wait for leading ink in
+                            // both cases, but never synthesize a closure for a filtered card.
+                            if (pending == null && released && (workflowAdmission == null ||
+                                    workflowIndex == content.steps.size && (content.work?.running != true || sectionComplete))) {
+                                if (workflowAdmission != null) visualScope.closeInBackground(displayKey, content.steps)
+                                if (restoreAfterClose) {
+                                    answerInk.forEachIndexed { i, part ->
+                                        val end = restored[bodySources[leadingCount + i].id] ?: 0
+                                        if (end > 0) {
+                                            if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
+                                                val added = end - part.ink.position.toInt()
+                                                if (added > 0) ChatGeometryTrace.replayWorkflow?.interlude(added, part.text.length, true)
                                             }
+                                            part.ink.restorePrefix(end)
                                         }
-                                        restoreAfterClose = false
                                     }
+                                    restoreAfterClose = false
                                 }
                             }
                             val waitForWorkflow = workflowAdmission != null && workflowIndex < content.steps.size

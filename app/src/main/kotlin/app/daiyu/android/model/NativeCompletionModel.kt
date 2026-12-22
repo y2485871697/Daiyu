@@ -71,7 +71,7 @@ class NativeCompletionModel internal constructor(
         private var usable = true
         private var started = false
         private var pending = emptyMap<String, String>()
-        init { NativeCompletionRequest.body(settings, rows, tools, sessionContext?.assistantPrompt?.invoke() ?: instructions) }
+        init { NativeCompletionRequest.preflight(settings, rows, tools, sessionContext?.assistantPrompt?.invoke() ?: instructions) }
         private fun checkCancelled() { if (cancelled.get()) throw InterruptedException() }
 
         @Synchronized

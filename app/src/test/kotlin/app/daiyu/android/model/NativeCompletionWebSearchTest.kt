@@ -82,6 +82,49 @@ class NativeCompletionWebSearchTest {
         }
     }
 
+    @Test fun nativePreflightChecksConfigurationAndRowsButDoesNotBuildAThrowawayWireTree() {
+        for (protocol in listOf(ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.GEMINI)) {
+            val value = settings(false, protocol)
+            val tool = ToolDefinition("lookup", "lookup", """{"type":"object"}""")
+            val invalid = ToolDefinition("bad", "bad", """{"type":"string"}""")
+            val rows = JSONArray()
+            var traversals = 0
+            val part = object : JSONObject() {
+                override fun keys(): MutableIterator<String> {
+                    traversals++
+                    return super.keys()
+                }
+            }.put("text", "old")
+            val field = if (protocol == ProviderProtocol.GEMINI) "parts" else "content"
+            repeat(512) {
+                rows.put(JSONObject().put("role", "user").put(field, JSONArray().put(part)).put("search_info", "local"))
+            }
+            NativeCompletionRequest.preflight(value, rows, listOf(tool), "system")
+            assertEquals(0, traversals)
+            assertThrows(IllegalArgumentException::class.java) {
+                NativeCompletionRequest.preflight(value, rows, listOf(invalid), null)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                NativeCompletionRequest.preflight(value, rows, listOf(tool, tool), null)
+            }
+            assertThrows(org.json.JSONException::class.java) {
+                NativeCompletionRequest.preflight(value, JSONArray().put("not a row"), emptyList(), null)
+            }
+            fun wire(): JSONObject {
+                val body = NativeCompletionRequest.body(value, rows, listOf(tool), "system")
+                return if (protocol == ProviderProtocol.GEMINI) body.getJSONArray("contents").getJSONObject(0)
+                    else body.getJSONArray("messages").getJSONObject(1)
+            }
+            val first = wire()
+            assertTrue(traversals >= rows.length())
+            assertFalse(first.has("search_info"))
+            first.getJSONArray(field).getJSONObject(0).put("text", "changed")
+            assertEquals("old", part.getString("text"))
+            assertTrue(rows.getJSONObject(0).has("search_info"))
+            assertEquals("old", wire().getJSONArray(field).getJSONObject(0).getString("text"))
+        }
+    }
+
     @Test fun chatOmitsSearchWhileResponsesAndGeminiHonorTheFrozenPreference() {
         val tool = ToolDefinition("lookup", "lookup", "{\"type\":\"object\",\"properties\":{}}")
         for (enabled in listOf(false, true)) {

@@ -51,6 +51,27 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     // Slots never slide with completed: a later round's draw cannot fill an earlier gap.
     // Six batches cover the two preceding rounds plus this 15 s visit (96 + 32 ticks/round).
     private class Preparing(val first: Int) {
+        // Slot (round relative to first, tool index) never moves during a visit.
+        // First observations in ms, not receipts. A zero denotes no observation.
+        private val times = Array(30) { LongArray(6) }
+        fun stamp(bit: Int, phase: Int, startNs: Long) {
+            if (bit == 0) return
+            val timesForCall = times[Integer.numberOfTrailingZeros(bit)]
+            if (timesForCall[phase] == 0L) timesForCall[phase] = 1L + (System.nanoTime() - startNs) / 1_000_000L
+        }
+        fun timingRows() = JSONArray().apply {
+            times.forEachIndexed { slot, ms ->
+                if (ms.any { it != 0L }) {
+                    val values = JSONArray().put(first + slot / 5).put(slot % 5)
+                    for (value in ms) values.put(value)
+                    put(values)
+                }
+            }
+        }
+        var firstBlockedMs = 0L
+        var firstOpenMs = 0L
+        var firstTickMs = 0L
+        var lastTickMs = 0L
         var published = -1 // -1: no projection tap; otherwise a mask, even for non-PREPARING inputs
         var samples = 0
         var runningSamples = 0
@@ -286,8 +307,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             for (step in steps) {
                 val bit = targets[step.toolCallId] ?: continue
                 window.published = window.published or bit
-                if (step.isVisibleInWorkflow && step.displayActivity == ToolActivityUi.RUNNING)
+                if (step.isVisibleInWorkflow && step.displayActivity == ToolActivityUi.RUNNING) {
+                    window.stamp(bit, 3, windowStart)
                     window.admittedRunning = window.admittedRunning or bit
+                }
                 if (step.activity == ToolActivityUi.RUNNING && step.awaitingExecutionTarget && !step.awaitingDispatch)
                     window.runningNoTarget = window.runningNoTarget or bit
                 if (step.activity == ToolActivityUi.PREPARING && step.awaitingDispatch)
@@ -314,6 +337,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             if (awaitingDispatch) prep.awaitingDispatch = prep.awaitingDispatch or bit
             if (raw) prep.raw = prep.raw or bit
             if (atCard) prep.card = prep.card or bit
+            if (visible) prep.stamp(bit, if (atCard) 1 else 0, windowStart)
             return
         }
     }
@@ -357,6 +381,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         needsDraw: Boolean, remaining: Int) {
         val key = prep.blockedKey ?: return
         if (prep.owners[key] != owner || foreground?.invoke() != true) return
+        prep.lastTickMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
+        if (prep.tickCount == 0) prep.firstTickMs = prep.lastTickMs
         prep.tickCount++
         if (progress) prep.progressed++
         if (needsDraw) prep.waitingDraw++
@@ -385,6 +411,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
         prep.blockedKey = priorKey.takeIf { waitingBody && !admitted }
+        if (admitted && prep.gateOpen == 0) prep.firstOpenMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
+        if (!admitted && prep.gateBlocked == 0) prep.firstBlockedMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
         if (admitted) prep.gateOpen++ else prep.gateBlocked++
         if (waitingBody) {
             prep.priorBodyUnsettled++
@@ -449,6 +477,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
             if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
             val bit = prep.bit(round, index)
+            if (!clipped) prep.stamp(bit, 2, windowStart)
             if (clipped) prep.clippedHeaders = prep.clippedHeaders or bit else prep.headers = prep.headers or bit
             return
         }
@@ -464,7 +493,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             if (index == 2) terminalDraws++
             states = states or (1 shl activity)
             val bit = prep.bit(round, index)
+            if (activity == ToolActivityUi.PREPARING.ordinal) prep.stamp(bit, 4, windowStart)
             if (activity == ToolActivityUi.RUNNING.ordinal) {
+                prep.stamp(bit, 5, windowStart)
                 running += id
                 prep.preparingToRunning = prep.preparingToRunning or (prep.drawn and bit)
             }
@@ -542,6 +573,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "source_mismatch" to waits[0], "cursor_pending" to waits[1], "ink_incomplete" to waits[2],
             "not_published" to waits[3], "render_pending" to waits[4], "installing" to waits[5], "ink_busy" to waits[6],
             "prior_ticks" to prep.tickCount, "prior_moved" to prep.progressed, "prior_needs_draw" to prep.waitingDraw,
+            "first_blocked_ms" to prep.firstBlockedMs, "first_open_ms" to prep.firstOpenMs,
+            "first_tick_ms" to prep.firstTickMs, "last_tick_ms" to prep.lastTickMs,
+            // [round, index, preparing projection, card, header, running projection, preparing draw, running draw]
+            "call_phase_ms" to prep.timingRows(),
             "prior_paused" to prep.pausedTicks, "prior_gap_us" to prep.maxGapUs,
             "prior_peak_left" to prep.peakRemaining, "prior_last_left" to prep.lastRemaining,
             "active_surface" to prep.activeSurface, "closing_reason" to prep.closingReason,

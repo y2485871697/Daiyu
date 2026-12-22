@@ -399,7 +399,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val retention = ChatReplyPresentationRetention()
         val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
         val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
-            if (row.optString("event") in setOf("workflow_reopen_snapshot", "reply_text_draw", "reasoning_disclosure_state"))
+            if (row.optString("event") in setOf("workflow_reopen_snapshot", "reply_text_draw", "reasoning_disclosure_state",
+                    "reply_body_state", "reply_reveal_source"))
                 rows += row
         }
         fun frame() {
@@ -449,6 +450,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             repeat(4) { frame() }
             capture("pending")
             assertTrue("unconfirmed answer must stay protected", bodyDraws().isEmpty())
+            val reopened = rows.single { it.optString("event") == "workflow_reopen_snapshot" }
+            assertTrue(reopened.toString(), reopened.getBoolean("interlude_candidate"))
             mainThread {
                 source = source.copy(content = listOf(tool, prose.copy(text = old + suffix),
                     MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("later", thought,
@@ -458,7 +461,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             val first = bodyDraws().first()
             capture("prefix")
             assertEquals(first.toString(), old.length + suffix.length, first.getInt("source_chars"))
-            assertTrue(first.toString(), first.getInt("visible_chars") >= old.length)
+            val binding = rows.filter { it.optLong("owner") == first.optLong("owner") &&
+                it.optString("event") in setOf("reply_body_state", "reply_reveal_source") }.takeLast(4)
+            assertTrue("$first binding=$binding", first.getInt("visible_chars") >= old.length)
             assertTrue(first.toString(), first.getDouble("ink_cursor_chars").toInt() in old.length until old.length + suffix.length)
             until("suffix painted, live thought admitted") {
                 bodyDraws().any { it.optDouble("ink_cursor_chars") >= old.length + suffix.length } &&

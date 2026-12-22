@@ -61,6 +61,11 @@ internal class MarkdownReveal(
 ) : MarkdownPresentation {
     override fun existingInk(id: String) = publication.inks[id]
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
+    // A zero-length display is resolved; a missing mapping is not. Only a
+    // confirmed interlude needs this rendezvous before its first text mount.
+    fun interludeReady(received: List<MarkdownTypingSource>): Boolean =
+        exact && received.all { it.id in reopenedInk }
+
     fun inkFor(id: String, stopped: Boolean): MarkdownInk {
         val original = if (inkBaseline != null) inkBaseline[id] ?: 0 else target?.let { it.limit(id, it.start) } ?: 0
         val restored = reopenedInk[id] ?: 0
@@ -539,8 +544,11 @@ internal fun reopenedMarkdownInk(sources: List<MarkdownTypingSource>, projection
         val length = when {
             // A projection that hasn't caught up yet can show only what has actually been parsed.
             markdownTypingAppends(listOf(part.source), listOf(source)) -> part.length
-            projection != null && projection.sources.getOrNull(index) == source.text &&
-                markdownTypingAppends(listOf(source), listOf(part.source)) -> {
+            markdownTypingAppends(listOf(source), listOf(part.source)) -> {
+                // The old prefix and the new body are parsed independently. Never
+                // infer a formatted prefix from the raw length or a stale window.
+                if (projection == null || projection.sources.getOrNull(index) != source.text ||
+                    projection.windows.getOrNull(index) != source.window) return@mapNotNull null
                 val displayed = projection.displayTextAt(index)
                 val baseline = MarkdownTypingPart(source, displayed.length, displayed)
                 MarkdownTextBoundaries(part.displayed).floor(mappedMarkdownFrontier(baseline, part, baseline.length))

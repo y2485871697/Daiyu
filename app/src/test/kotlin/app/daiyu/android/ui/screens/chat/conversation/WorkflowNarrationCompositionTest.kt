@@ -365,6 +365,33 @@ class WorkflowNarrationCompositionTest {
         }
     }
 
+    @Test fun coldInterludeRequiresBothProjectionsBeforeMountButNotAPositiveDisplayLength() = runBlocking {
+        val old = MarkdownTypingSource("mid", "**old**")
+        val live = old.copy(text = old.text + " new")
+        val parts = listOf(MarkdownTypingPart(live, 7, "old new"))
+        val target = MarkdownTypingTarget(parts, 0, streaming = true, terminal = true)
+        fun bind(parsed: MarkdownProjection?, exact: Boolean = true): MarkdownReveal = MarkdownReveal(target,
+            mutableStateOf(MarkdownTypingFrame(target, 7)), exact = exact, inkEnabled = true,
+            reopenedInk = reopenedMarkdownInk(listOf(old), parsed, parts))
+        val received = listOf(old)
+        assertFalse(bind(null).interludeReady(received))
+        assertFalse(bind(projectMarkdown(listOf("**ol"))).interludeReady(received))
+        val oldProjection = projectMarkdown(listOf(old.text))
+        val window = app.daiyu.android.MarkdownSourceWindow(old.text + "!", 0, old.text.length)
+        assertFalse(bind(MarkdownProjection(oldProjection.sources, oldProjection.blocks, oldProjection.parser,
+            windows = listOf(window))).interludeReady(received))
+        assertFalse(bind(oldProjection, exact = false).interludeReady(received))
+        val ready = bind(oldProjection)
+        assertTrue(ready.interludeReady(received))
+        assertEquals(3.0, ready.inkFor(old.id, false).position, 0.0)
+        assertFalse(ready.wasDrawn(live.id, live.text, null))
+        val emptyDisplay = MarkdownProjection(listOf(old.text), emptyMap(), oldProjection.parser,
+            displayText = mapOf(old.text to ""))
+        val zero = bind(emptyDisplay)
+        assertTrue(zero.interludeReady(received))
+        assertEquals(0.0, zero.inkFor(old.id, false).position, 0.0)
+    }
+
     @Test fun backgroundInterludeWaitsForClosureAndDoesNotAcknowledgePaint() = runBlocking {
         val tool = MessageContentUi.Tool(WorkStepUi("first", "Tool", "", WorkStepState.OK))
         val old = MessageContentUi.Text("middle", "**old**")

@@ -169,7 +169,8 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertNotIn('IconButton(onClick = onBack)', source)
 
     def test_fixed_sync_phases_wrap_original_entry_bodies_not_composables_or_io(self):
-        refresh = body(self.main, 'private fun refresh()')
+        self.assertEqual('refresh(null)', body(self.main, 'private fun refresh()').strip())
+        refresh = body(self.main, 'private fun refresh(stream: DeferredStream?)')
         publish = body(self.main, 'private fun publishChat(rowsChanged: Boolean,')
         self.assertTrue(refresh.strip().startswith('app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.refresh") {'))
         self.assertTrue(publish.strip().startswith('app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {'))
@@ -296,7 +297,15 @@ class ContentRecoveryWitnessContract(unittest.TestCase):
                        "currentNestedTail.scrollOffset", "currentNestedTail.contentHeight",
                        "ChatRecoveryGeometry.Item(it.index, it.offset, it.size)"):
             self.assertIn(source, witness)
-        for forbidden in (".key", "scrollToItem", "scrollBy", "forceRemeasure", "invalidate", "turns"):
+        # The key is required to reject a different row at the same index.
+        # Its only two uses are equality and a numeric trace handle, never the payload.
+        match = 'it.index == replyIndex && it.key == turn.listKey'
+        handle = 'ChatGeometryTrace.replayOwnerId(turn.listKey)'
+        self.assertEqual(1, witness.count(match))
+        self.assertEqual(1, witness.count(handle))
+        self.assertIn('data class Reply(val owner: Long?', code)
+        witness = witness.replace(match, '').replace(handle, '')
+        for forbidden in (".key", ".listKey", "scrollToItem", "scrollBy", "forceRemeasure", "invalidate", "turns"):
             self.assertNotIn(forbidden, witness)
         self.assertIn("ViewTreeObserver.OnDrawListener", code)
         self.assertIn("MAX_FRAMES = 16", code)

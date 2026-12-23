@@ -2341,7 +2341,7 @@ class MainActivity : ComponentActivity() {
         // The SQL reader needs only the three scalar ids, never an assistant body.
         val requested = owners.orderedReplies
         replyIdentityJob = lifecycleScope.launch {
-            val result = try {
+            val result: Map<String, app.daiyu.android.assistants.AssistantReplyIdentity> = try {
                 withContext(Dispatchers.IO) {
                     buildMap {
                         for (owner in requested) {

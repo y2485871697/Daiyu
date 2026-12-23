@@ -49,8 +49,12 @@ class StopDisclosureContractTest(unittest.TestCase):
                        'val expanded = currentOverride?.takeUnless { requireClose && finished }',
                        'SideEffect { if (finished) automaticallyClosed = true }',
                        'reasoningReady && fullyClosed',
-                       'rememberSaveable(step.renderKey) { mutableStateOf(false) }'):
+                       'rememberSaveable(step.renderKey) { mutableStateOf(replayExpandedCards) }'):
             self.assertIn(marker, work)
+        # Expansion at first mount is opt-in for the isolated performance variant only.
+        flag = (CHAT / 'ExpandedWorkflowPaint.kt').read_text().split('internal val replayExpandedCards: Boolean', 1)[1]
+        self.assertEqual('get() = BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" && '
+                         'ChatGeometryTrace.replayWorkflow?.expandCards == true', flag.strip().splitlines()[0])
 
         mapper = (CHAT / 'ChatTurnMapper.kt').read_text()
         self.assertIn('renderKey = toolRenderKey(message, block, occurrence)', mapper)

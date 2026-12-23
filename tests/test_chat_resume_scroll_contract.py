@@ -104,7 +104,10 @@ class ChatResumeScrollContract(unittest.TestCase):
 
     def test_resume_does_not_issue_a_new_request_or_replay_a_consumed_serial(self):
         request = self.chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
-        self.assertIn('tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows, '
+        self.assertIn('currentRequestSlot == requestSlot', request)
+        self.assertIn('currentTailKey == placementTail && currentNestedTail === placementViewport', request)
+        self.assertIn('requestedIndex, requestSlot, turns.size, tailIndex, placementTail, placementViewport, '
+                      'touchEpoch, scrollResumed, pageActive, retainingRows, '
                       'viewportRestore == null || historyReady)', ' '.join(request.split()))
         self.assertIn('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect', request)
         self.assertIn('it.serial != consumedScrollSerial', request)
@@ -123,7 +126,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('alignViewport', follow)
         self.assertNotIn('observedViewport', follow)
         self.assertIn('clearanceLayout.viewportLoss.pendingPx > 0f', follow)
-        self.assertIn('correctFollowClearance()', follow)
+        self.assertIn('val latestCorrection by rememberUpdatedState { correctFollowClearance() }', self.chat)
+        self.assertIn('latestCorrection()', follow)
+        self.assertIn('if (!ownsFrame() || clearanceLayout.viewportVisit !== visit) continue', follow)
         self.assertIn('observeFollowViewport(layout)', follow)
         self.assertIn('clearanceLayout.viewportLoss.consume(consumed)', follow)
         alignment = follow.split('if (alignment) {', 1)[1].split('}', 1)[0]

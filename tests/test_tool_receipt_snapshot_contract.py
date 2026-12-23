@@ -10,7 +10,10 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertIn('prepareToolReceipts(currentReceipts)', publish)
         self.assertIn('checkNotNull(publication).history', publish)
         self.assertIn('ChatTurnMapper.Publication(projection.timelineRows())', publish)
-        self.assertIn('val messages = currentShownWindow().messages', host)
+        batch = host.split('fun timelineRows(): ChatTimelineRows {', 1)[1].split('fun displayRows(', 1)[0]
+        self.assertIn('val window = currentShownWindow()', batch)
+        self.assertIn('val messages = window.messages', batch)
+        self.assertIn('ChatTimelineRows(messages, window.timelinePrefix).also { batch = it }', batch)
         self.assertIn('batch?.takeIf { it.messages === messages }', host)
         self.assertIn('displayBatch?.takeIf { it.window === window }', host)
         self.assertIn('displayWindow?.let { displayRows(it).anchorKeys() }', host)

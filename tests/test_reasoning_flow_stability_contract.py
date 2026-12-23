@@ -121,7 +121,8 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
                             'visibleTimeline !== chatState.timeline && !sameReconnectPositions(reconnects, chatState.timeline)',
                             'if (entry !is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect) continue',
                             'val next = current.getOrNull(index++) ?: return false',
-                            'if (entry.id != next.id || entry.position != next.position) return false',
+                            'if (entry.id != next.id || entry.anchor != next.anchor || entry.position != next.position ||',
+                            '(entry.status == "failed") != (next.status == "failed")) return false',
                             'return index == current.size',
                             'boundariesAfter = workflowBoundaries',
                             'workflowBoundaries(visibleTimeline)'):

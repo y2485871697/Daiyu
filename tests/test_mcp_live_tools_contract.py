@@ -39,7 +39,7 @@ class McpLiveToolsContractTest(unittest.TestCase):
         self.assertIn('val catalog = currentCatalog()', source)
         self.assertIn('catalog.advertisements(session)', source)
         live = text(APP / 'integration/tools/RunCatalogTools.kt').split('val result = CatalogModelBridge(snapshot, capabilities, ledger', 1)[1].split('result.bindOwner', 1)[0]
-        self.assertIn('val additional = liveMcp?.registeredTools().orEmpty() +', live)
+        self.assertIn('val additional = skillTools + memoryTools + liveMcp?.registeredTools().orEmpty() +', live)
         self.assertIn('snapshot.withAdditional(additional)', live)
         self.assertIn('allowedToolNames?.let(latest::restrictedTo) ?: latest', live)
 

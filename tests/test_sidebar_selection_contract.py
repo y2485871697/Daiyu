@@ -32,7 +32,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('catch (cancelled: kotlinx.coroutines.CancellationException)', click)
         self.assertIn('select(snapshot.conversation, snapshot)', click)
         self.assertIn(
-            'if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)) {',
+            'if (snapshot.timeline != null && snapshot.timeline.revision != controller.timelineVersion(snapshot.conversation.id)) {',
             ' '.join(click.split()),
         )
         pause = host.split('override fun onPause() {', 1)[1].split('override fun onStop()', 1)[0]
@@ -77,7 +77,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('prepare(id, snapshot, checkActive)', prepare)
         self.assertIn(
             'snapshot.copy(presentations = presentations, '
-            'timeline = timeline, timelineRevision = timelineRevision,',
+            'timeline = timeline,',
             ' '.join(prepare.split()),
         )
         self.assertNotIn('RetainedToolOutcomes.Snapshot.read(', prepare)
@@ -91,7 +91,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertLess(normalized_click.index('if (revision != currentPaneRevision()) {'),
                         normalized_click.index('if (snapshot == null)'))
         self.assertLess(
-            normalized_click.index('if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)) {'),
+            normalized_click.index('if (snapshot.timeline != null && snapshot.timeline.revision != controller.timelineVersion(snapshot.conversation.id)) {'),
             normalized_click.index('select(snapshot.conversation, snapshot)'),
         )
         selected = host.split('private fun select(conversation: Conversation?, prepared:', 1)[1].split('private fun sendDraft(', 1)[0]
@@ -159,7 +159,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         publish = switch.split('if (snapshot != null) trace(HC.HISTORY_HIT_PREPARED)', 1)[1]
         publish = publish.split('traceHistoryPublication("expanded")', 1)[0]
         order = ['paneSelectionRequest !== request', 'editorGeneration != editor', 'revision != currentPaneRevision()',
-                 'snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)', 'select(snapshot.conversation, snapshot)',
+                 'snapshot.timeline.revision != controller.timelineVersion(snapshot.conversation.id)', 'select(snapshot.conversation, snapshot)',
                  'fun attachHistory(', 'paneSelectionRequest !== request', 'historyTimeline != controller.timelineVersion(snapshot.conversation.id)',
                  'indexedHistory = history', 'request.offer { attachHistory(near) }', 'val full = try',
                  'request.finish()', 'if (full != null) attachHistory(full)', 'request.beforeExpansion()',

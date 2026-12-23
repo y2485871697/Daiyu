@@ -24,6 +24,14 @@ internal data class CompletionReadOwner(
     val completed: Set<Pair<String, String>>,
 )
 
+/** Only the host that captured an exact receipt can identify the lifetime of
+ * its observation. This instance changes with the receipt, editor or final
+ * segment, not whenever the surrounding action bundle is rebuilt. It grants
+ * no write by itself: the host still rechecks the current receipt and page. */
+internal class CompletionReadAction(private val acknowledge: (Set<String>) -> Unit) : (Set<String>) -> Unit {
+    override fun invoke(keys: Set<String>) = acknowledge(keys)
+}
+
 /** One receipt for the current terminal snapshot; text deltas do not re-enter SQLite. */
 @Composable
 internal fun rememberCompletionReceipt(owner: CompletionReadOwner?, read: suspend (ConversationId) -> Receipt?): MutableState<Receipt?> {

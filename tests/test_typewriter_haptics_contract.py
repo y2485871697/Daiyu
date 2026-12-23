@@ -75,7 +75,7 @@ class TypewriterHapticsContract(unittest.TestCase):
         setup = main.split("private fun chatActions(onVisibleCompleted:", 1)[1].split("fun editorMatches()", 1)[0]
         self.assertIn("onVisibleTextAdvance = { key ->", main)
         call = main.split("onVisibleTextAdvance = { key ->", 1)[1].split("onTerminalTextAdvance =", 1)[0]
-        for token in ["renderedRevealOwner", "associateBy { it.listKey }", "hapticsHost?.revealAdvance(renderedConversation)"]:
+        for token in ["renderedRevealOwner", "StreamingTurns.replies(turns)", "hapticsHost?.revealAdvance(renderedConversation)"]:
             self.assertIn(token, setup)
         for token in ["renderedRevealTurns[key]", "active.runId == renderedRevealOwner.runId",
                       "active.conversationId == renderedRevealOwner.conversationId", "controller.isRunUnfenced(active)",

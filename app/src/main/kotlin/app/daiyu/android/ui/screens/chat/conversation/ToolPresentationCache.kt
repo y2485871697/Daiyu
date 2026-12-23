@@ -2,8 +2,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
-import java.util.LinkedHashMap
+import app.daiyu.android.timeline.ChatTimelineRows
+import app.daiyu.android.timeline.TimelinePrefix
+import java.lang.ref.WeakReference
 import java.util.IdentityHashMap
+import java.util.LinkedHashMap
 
 /** Activity-owned pure presentation reuse; receipt state and execution authority are never cached. */
 class ToolPresentationCache internal constructor(
@@ -19,30 +22,95 @@ class ToolPresentationCache internal constructor(
         override fun hashCode(): Int = if (large) 31 * (31 * name.hashCode() +
             System.identityHashCode(arguments)) + System.identityHashCode(result)
             else 31 * (31 * name.hashCode() + arguments.hashCode()) + (result?.hashCode() ?: 0)
-        override fun equals(other: Any?): Boolean = other is Key && name == other.name && large == other.large &&
-            if (large) arguments === other.arguments && result === other.result
-            else arguments == other.arguments && result == other.result
+        override fun equals(other: Any?): Boolean = other is Key && large == other.large &&
+            matches(other.name, other.arguments, other.result)
+
+        // The source budget is fixed for this cache. An exact match has the same
+        // charge, so a prefix lookup needn't construct another Key per LRU entry.
+        fun matches(block: MessageBlock.Tool) = matches(block.invocation.name, block.invocation.arguments, block.result)
+        private fun matches(tool: String, args: String, output: String?): Boolean = name == tool &&
+            if (large) arguments === args && result === output
+            else arguments == args && result == output
     }
 
     private val entries = LinkedHashMap<Key, ToolCardPresentations.Presentation>(16, 0.75f, true)
-    private val mounted = IdentityHashMap<MessageBlock.Tool, ToolCardPresentations.Presentation?>()
+    // The active window owns the blocks. Keep its pure projections available even when
+    // the LRU is full, but don't pin the source JSON of a discarded window or IO seed.
+    // WeakHashMap would use data-class equality (and hash the entire result). A hash here
+    // only chooses a bucket; distinct, even equal-valued blocks have independent slots.
+    private class Slot(block: MessageBlock.Tool) : WeakReference<MessageBlock.Tool>(block) {
+        val identity = System.identityHashCode(block)
+        var presentation: ToolCardPresentations.Presentation? = null
+    }
+
+    private class MountedTools {
+        private val buckets = HashMap<Int, MutableList<Slot>>()
+
+        operator fun get(block: MessageBlock.Tool): Slot? =
+            buckets[System.identityHashCode(block)]?.firstOrNull { it.get() === block }
+
+        fun mount(block: MessageBlock.Tool): Slot {
+            val bucket = buckets.getOrPut(System.identityHashCode(block)) { ArrayList(1) }
+            return bucket.firstOrNull { it.get() === block } ?: Slot(block).also { bucket.add(it) }
+        }
+
+        fun remove(slot: Slot) {
+            val bucket = buckets[slot.identity] ?: return
+            bucket.remove(slot)
+            if (bucket.isEmpty()) buckets.remove(slot.identity)
+        }
+
+        fun retain(keep: (MessageBlock.Tool) -> Boolean) {
+            val iterator = buckets.values.iterator()
+            while (iterator.hasNext()) {
+                val bucket = iterator.next()
+                for (index in bucket.lastIndex downTo 0) {
+                    if (bucket[index].get()?.let(keep) != true) bucket.removeAt(index)
+                }
+                if (bucket.isEmpty()) iterator.remove()
+            }
+        }
+
+        // Refresh and adoption must never share mutable slots across threads.
+        fun copyInto(target: MountedTools, includeUnprepared: Boolean) {
+            for (bucket in buckets.values) for (slot in bucket) {
+                val block = slot.get() ?: continue
+                if (includeUnprepared || slot.presentation != null) {
+                    val copy = target.mount(block)
+                    if (copy.presentation == null) copy.presentation = slot.presentation
+                }
+            }
+        }
+
+        fun count(): Int = buckets.values.sumOf { bucket -> bucket.count { it.get() != null } }
+        fun clear() = buckets.clear()
+    }
+
+    private val mounted = MountedTools()
+    // A second strong Set<Key> here would retain precisely the large strings the weak
+    // slots avoid. The prefix and suffix indexes borrow the same identity slots.
+    private class StreamMount(prefix: TimelinePrefix, val fixed: Map<Int, List<Slot>>, val live: List<Slot>) {
+        val prefix = WeakReference(prefix)
+    }
+    private var stream: StreamMount? = null
     private var sourceChars = 0L
     private var largeEntries = 0
     private var conversation: String? = null
 
     // Main-thread diagnostic only. Mounted sources may overlap the LRU.
     internal fun sourceCharge(): Long = entries.keys.sumOf { it.sourceChars }
-    internal fun mountedCount(): Int = mounted.size
+    internal fun mountedCount(): Int = mounted.count()
 
     internal fun present(block: MessageBlock.Tool): ToolCardPresentations.Presentation {
-        mounted[block]?.let { return it }
+        val slot = mounted[block]
+        slot?.presentation?.let { return it }
         val key = key(block)
         entries[key]?.let {
-            if (mounted.containsKey(block)) mounted[block] = it
+            slot?.presentation = it
             return it
         }
         val presentation = build(key.name, key.arguments, key.result)
-        if (mounted.containsKey(block)) mounted[block] = presentation
+        slot?.presentation = presentation
         if (maxEntries <= 0 || (key.large && (maxLargeEntries <= 0 ||
                 key.sourceChars > app.daiyu.android.media.NativeScreenImage.MAX_RESULT_CHARS))) return presentation
         entries[key] = presentation
@@ -62,20 +130,58 @@ class ToolPresentationCache internal constructor(
     internal fun retain(messages: List<Message>) {
         // Mounted rows already own these projections. Do not let the smaller off-window
         // LRU evict them in scan order and reparse every result on each streaming update.
-        retainBlocks(messages.asSequence().flatMap { it.blocks.asSequence() })
+        if (messages !is ChatTimelineRows.StreamHistory) {
+            retainBlocks(messages.asSequence().flatMap { it.blocks.asSequence() })
+            return
+        }
+        // This is still one full-window retain. Only a proven unchanged prefix can
+        // skip rebuilding its identity membership and its value-based LRU keys.
+        val earlier = messages.prefix.tools
+        val live = IdentityHashMap<MessageBlock.Tool, Boolean>()
+        for (row in messages.current) for (block in row.blocks) if (block is MessageBlock.Tool) live[block] = true
+        val previous = stream?.takeIf { it.prefix.get() === messages.prefix }
+        stream = null
+        val fixed = if (previous == null) {
+            mounted.retain { it in earlier || live.containsKey(it) }
+            earlier.groupBy({ key(it).hashCode() }, { mounted.mount(it) })
+        } else {
+            // A block can be aliased on both sides even when the mapper refuses a
+            // turn cut. Dropping it from the suffix must not evict the prefix.
+            for (slot in previous.live) {
+                val block = slot.get()
+                if (block == null || (block !in earlier && !live.containsKey(block))) mounted.remove(slot)
+            }
+            previous.fixed
+        }
+        val suffix = live.keys.map { mounted.mount(it) }
+        if (entries.isNotEmpty()) {
+            val liveKeys = live.keys.mapTo(HashSet(), ::key)
+            retainEntries { candidate ->
+                candidate in liveKeys || fixed[candidate.hashCode()]?.any { slot ->
+                    slot.get()?.let { candidate.matches(it) } == true
+                } == true
+            }
+        }
+        stream = StreamMount(messages.prefix, fixed, suffix)
     }
 
     internal fun retainBlocks(blocks: Sequence<MessageBlock>) {
+        stream = null
         val sources = IdentityHashMap<MessageBlock.Tool, Boolean>()
         blocks.forEach { block -> if (block is MessageBlock.Tool) sources[block] = true }
-        mounted.keys.retainAll(sources.keys)
-        sources.keys.forEach { if (!mounted.containsKey(it)) mounted[it] = null }
-        if (entries.isEmpty()) return
-        val retained = sources.keys.mapTo(HashSet(), ::key)
+        mounted.retain { sources.containsKey(it) }
+        for (block in sources.keys) mounted.mount(block)
+        if (entries.isNotEmpty()) {
+            val retained = sources.keys.mapTo(HashSet(), ::key)
+            retainEntries { it in retained }
+        }
+    }
+
+    private inline fun retainEntries(keep: (Key) -> Boolean) {
         val existing = entries.entries.iterator()
         while (existing.hasNext()) {
             val entry = existing.next()
-            if (entry.key !in retained) {
+            if (!keep(entry.key)) {
                 release(entry.key)
                 existing.remove()
             }
@@ -86,16 +192,15 @@ class ToolPresentationCache internal constructor(
     // rows keep their projections and the mapper need not parse the incoming tool results.
     internal fun adoptPrepared(page: ToolPresentationCache) {
         if (conversation != page.conversation) return
-        page.mounted.forEach { (block, presentation) ->
-            if (presentation != null && mounted[block] == null) mounted[block] = presentation
-        }
+        stream = null
+        page.mounted.copyInto(mounted, includeUnprepared = false)
     }
 
     // The refreshed range isn't known until IO completes. Copy references, not the source
     // strings or the LRU; prepareHistoryPresentations drops rows outside the new range.
     internal fun copyForRefresh(): ToolPresentationCache = ToolPresentationCache().also { page ->
         page.scope(conversation)
-        page.mounted.putAll(mounted)
+        mounted.copyInto(page.mounted, includeUnprepared = true)
     }
 
     internal fun copyForHistoryPage(window: app.daiyu.android.storage.MessageDisplayWindow): ToolPresentationCache =
@@ -107,7 +212,7 @@ class ToolPresentationCache internal constructor(
         ToolPresentationCache().also { page ->
             page.scope(conversation)
             blocks.filterIsInstance<MessageBlock.Tool>().forEach { block ->
-                mounted[block]?.let { page.mounted[block] = it }
+                mounted[block]?.presentation?.let { page.mounted.mount(block).presentation = it }
             }
         }
 
@@ -118,6 +223,7 @@ class ToolPresentationCache internal constructor(
     }
 
     fun clear() {
+        stream = null
         entries.clear()
         mounted.clear()
         sourceChars = 0L

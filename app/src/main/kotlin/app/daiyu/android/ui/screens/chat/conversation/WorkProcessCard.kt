@@ -392,12 +392,21 @@ private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
     if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
     val frame = remember(step.renderKey) { ToolCardPaintFrame() }
     val preparing = step.displayActivity == ToolActivityUi.PREPARING
+    val mount = if (preparing && app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
+        // A new render occurrence gets a fresh binding even when its invocation id repeats.
+        remember(step.renderKey, step.toolCallId) {
+            trace.replayWorkflow?.bindPaint(step.toolCallId, thought = false)?.let(::ReplayMount)
+        }
+    } else null
     if (preparing) androidx.compose.runtime.SideEffect {
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = false)
         }
     }
-    return onPlaced { frame.coordinates = it }.drawWithContent {
+    return then(mount ?: Modifier).onPlaced {
+        frame.coordinates = it
+        mount?.observe(ChatGeometryTrace.PaintStage.PLACED)
+    }.drawWithContent {
         drawContent()
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             val node = frame.coordinates?.takeIf { it.isAttached }
@@ -406,9 +415,11 @@ private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
                 if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f)
                     trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
                         step.displayActivity.ordinal, step.hasScreenScreenshot)
-                else if (preparing) trace.replayWorkflow?.preparingHeader(
-                    checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = true)
-            }
+                else if (preparing) {
+                    mount?.missed(located = true, sized = size.width > 0f && size.height > 0f)
+                    trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = true)
+                }
+            } else mount?.observe(ChatGeometryTrace.PaintStage.UNLOCATED)
         }
     }
 }

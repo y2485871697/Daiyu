@@ -143,7 +143,10 @@ internal class ArchiveSources {
         // keys (including non-default list keys) remain authoritative.
         if (row.copyText.size == 1) {
             val entry = row.copyText.entries.first()
-            return row.copy(turns = turns, copyText = mapOf(entry.key to text(entry.value)))
+            val shared = text(entry.value)
+            if (turns === row.turns && shared === entry.value) return row
+            val copyText = if (shared === entry.value) row.copyText else mapOf(entry.key to shared)
+            return row.copy(turns = turns, copyText = copyText)
         }
         var copies: MutableMap<String, String>? = null
         row.copyText.forEach { (key, value) ->

@@ -12,8 +12,13 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         s = self.read('ChatTurnMapper.kt')
         for requirement in ('previous.message.status == message.status',
                             'previous.message.role == message.role && previous.owner == owner',
-                            'previous.keys.last() !in boundariesAfter',
-                            'owner.listKey(segment) !in boundariesAfter',
+                            'val prepared = rowKeys?.get(index)',
+                            'val key = prepared?.listKey ?: owner.listKey(segment)',
+                            'previous.lastKey !in boundariesAfter && key !in boundariesAfter',
+                            'val lastKey: String get() = join?.keys?.last() ?: key',
+                            'if (joins) checkNotNull(previous).append(message, segment, key)',
+                            'target.segments.add(segment)', 'target.keys.add(key)',
+                            'val offset = target.blocks.size',
                             '(it.blockOffset ?: 0) + offset',
                             'sourceListKeys = source.keys, sourceSegmentIndices = source.segments'):
             self.assertIn(requirement, s)
@@ -113,7 +118,11 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
         main = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         for requirement in ('val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||',
                             'workflowBoundaries != oldBoundaries ||',
-                            'reconnects.map { it.id to it.position } != oldReconnects.map { it.id to it.position }',
+                            'visibleTimeline !== chatState.timeline && !sameReconnectPositions(reconnects, chatState.timeline)',
+                            'if (entry !is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect) continue',
+                            'val next = current.getOrNull(index++) ?: return false',
+                            'if (entry.id != next.id || entry.position != next.position) return false',
+                            'return index == current.size',
                             'boundariesAfter = workflowBoundaries',
                             'workflowBoundaries(visibleTimeline)'):
             self.assertIn(requirement, main)

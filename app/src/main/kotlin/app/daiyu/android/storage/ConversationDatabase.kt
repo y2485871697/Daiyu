@@ -82,6 +82,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             ChatRowRevision.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
+            app.daiyu.android.timeline.ChatTimelineStore.installArchiveIndex(transaction)
             PreparedChatDisplayStore.install(transaction)
             SearchTextIndex.install(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
@@ -958,6 +959,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
     fun replyIdentity(message: Message): app.daiyu.android.assistants.AssistantReplyIdentity? =
         AssistantReplyIdentities.read(readableDatabase, message)
 
+    internal fun replyIdentity(conversation: ConversationId, run: RunId, message: MessageId) =
+        AssistantReplyIdentities.read(readableDatabase, conversation, run, message)
+
     override fun save(message:Message) {
         try { transaction { db ->
             require(message.role == Message.ASSISTANT_ROLE) { "仅允许保存 assistant 运行回执" }
@@ -1628,7 +1632,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     val cached = previous[key]?.takeIf { it.revision == revision }
                     val wireBytes = if (bounded) cost(key, revision) else 0L
                     val entry = cached ?: run {
-                        val stored = storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
+                        val decoded = storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
+                        val stored = if (newer) decoded else shareTerminalHistoryLeaves(decoded)
                         val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
                         app.daiyu.android.model.LegacySearchDisplay.prepare(message)
                         ChatRowRevision.Entry(revision, message, wireBytes)

@@ -68,10 +68,20 @@ def check(stages, motion, meta, lanes, workflow):
     edges = [once(name) for name in ('begin', 'end', 'before_report', 'after_report', 'owners_drained', 'persisted', 'fixture_closed')]
     require(all(a['ns'] < b['ns'] for a, b in zip(edges, edges[1:])), 'heap_phase_order')
     require(all(r['used'] > 0 and r['committed'] > 0 and r['native_allocated'] >= 0 for r in edges), 'heap_phase_missing')
-    peak = max(live['used'], max(r['max_bytes'] for r in usage))
-    print('synthetic_replay_coverage', lanes, count, 'live_sampled_peak_bytes', peak,
-          'phase_used_bytes', [r['used'] for r in edges])
-    require(peak <= 350 * 1024 * 1024, 'live_heap_over_budget')
+    # The live sampler stops before serialization, owner drain and persistence.
+    # Include every observed Java-heap sample, not just the mandatory boundaries.
+    # Committed heap, native allocations and cumulative allocations are not usage.
+    samples = [row for row in stages if 'used' in row]
+    require(all(type(row['used']) is int and row['used'] > 0 for row in samples), 'invalid_stage_heap')
+    high = max(samples, key=lambda row: row['used'])
+    live_peak = max(live['used'], max(r['max_bytes'] for r in usage))
+    peak = max(live_peak, high['used'])
+    print('synthetic_replay_coverage', lanes, count, 'live_sampled_peak_bytes', live_peak,
+          'phase_used_bytes', [r['used'] for r in edges], 'stage_peak', high['stage'],
+          'stage_peak_bytes', high['used'], 'whole_sampled_peak_bytes', peak)
+    budget = 350 * 1024 * 1024
+    require(live_peak <= budget, 'live_heap_over_budget')
+    require(peak <= budget, 'stage_heap_over_budget')
 
 
 def main(folder, lanes, workflow):

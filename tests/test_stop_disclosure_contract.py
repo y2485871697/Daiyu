@@ -68,7 +68,7 @@ class StopDisclosureContractTest(unittest.TestCase):
     def test_projection_uses_final_physical_owner_and_retains_real_reconnect_evidence(self):
         source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
         for marker in ('MessageHistory.expandWithSources(messages)', 'sourcePhysicalIndex', 'lastByOwner[owner]',
-                       'entry.status in setOf("running", "stopped")', 'ownerByAnchor[entry.anchor.listKey] in stoppedOwners'):
+                       '(entry.status == "running" || entry.status == "stopped")', 'ownerByAnchor[entry.anchor.listKey] in stoppedOwners'):
             self.assertIn(marker, source)
         self.assertNotIn('SQLite', source)
         store = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/ChatTimelineStore.kt').read_text()
@@ -77,7 +77,11 @@ class StopDisclosureContractTest(unittest.TestCase):
 
     def test_stopping_keeps_positioned_source_cuts_without_persisting_display_flags(self):
         source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
-        self.assertEqual(2, source.count('entry.takeIf { it.position != null }?.copy(status = "stopped", noticeVisible = false)'))
+        self.assertEqual(2, source.count('return timeline.withStoppedOwners('))
+        self.assertIn('sourceAt = { expanded[it].sourcePhysicalIndex }', source)
+        self.assertIn('sourceAt = { entries[it].sourcePhysicalIndex }', source)
+        common = source.split('private inline fun List<ChatTimelineEntry>.withStoppedOwners(', 1)[1]
+        self.assertIn('if (entry.position != null) result.add(entry.copy(status = "stopped", noticeVisible = false))', common)
         divider = (CHAT / 'ChatTimelineDivider.kt').read_text()
         self.assertIn('is ChatTimelineEntry.Reconnect -> noticeVisible', divider)
         guard = 'if (!entry.showsDivider()) return'
@@ -95,14 +99,25 @@ class StopDisclosureContractTest(unittest.TestCase):
         begin = source.index('val savedTimeline = timelineEntries.takeIf { timelineConversation == selected?.id }')
         end = source.index('turns = ChatTurnMapper.withStreamingOwner', begin)
         before_map = source[begin:end]
-        self.assertIn('withStoppedDisplayRows(it, savedTimeline)', before_map)
-        self.assertIn('withStoppedRuns(shown.map { it.second }, savedTimeline)', before_map)
-        self.assertIn('val workflowBoundaries = app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)', before_map)
+        self.assertIn('projection.displayRows(it).withStoppedRuns(savedTimeline)', before_map)
+        self.assertIn('projection.timelineRows().withStoppedRuns(savedTimeline)', before_map)
+        rows = source.split('fun timelineRows(): ChatTimelineRows {', 1)[1].split('fun displayRows(', 1)[0]
+        self.assertIn('val window = currentShownWindow()', rows)
+        self.assertIn('val messages = window.messages', rows)
+        self.assertIn('batch?.takeIf { it.messages === messages }', rows)
+        self.assertIn('?: ChatTimelineRows(messages, window.timelinePrefix)', rows)
+        self.assertIn('ChatTurnMapper.Publication(projection.timelineRows())', before_map)
+        self.assertIn('projection.timelineRows().prefix?.mappingFor(visibleTimeline)', before_map)
+        self.assertIn('val workflowBoundaries = timelineMapping?.boundaries', before_map)
+        self.assertIn('?: app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)', before_map)
+        stopped = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
+        self.assertIn('val boundaries = workflowBoundaries(visible)', stopped)
         placement = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/CompressionPlacement.kt').read_text()
         projection = placement.split('fun workflowBoundaries(', 1)[1].split('internal fun compressionActivitiesByAnchor', 1)[0]
         self.assertIn('timeline.filterNot { it is ChatTimelineEntry.Stopped', projection)
         self.assertIn('it.anchor.listKey', projection)
-        self.assertIn('boundariesAfter = workflowBoundaries', source[end:])
+        self.assertEqual(2, before_map.count('boundariesAfter = workflowBoundaries'))
+        self.assertIn('else mapPublishedTurns()', source[end:])
         self.assertIn('timeline = visibleTimeline', before_map)
 
 if __name__ == '__main__': unittest.main()

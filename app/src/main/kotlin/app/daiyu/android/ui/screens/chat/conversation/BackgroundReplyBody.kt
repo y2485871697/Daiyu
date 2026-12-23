@@ -18,6 +18,34 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+/** Effect-local hints, not a second AST cache. Only the last section can survive a
+ * collectLatest handoff. A cancelled parse never replaces the previous projection. */
+internal class BackgroundMarkdown {
+    private var section: String? = null
+    private val hints = mutableMapOf<Pair<MarkdownParserIdentity, Boolean>, java.lang.ref.WeakReference<MarkdownProjection>>()
+
+    fun clear() {
+        section = null
+        hints.clear()
+    }
+
+    suspend fun project(key: String, sources: List<MarkdownTypingSource>,
+        parser: (String) -> List<app.daiyu.android.MarkdownBlock>, narration: Boolean = false): MarkdownProjection {
+        if (section != key) {
+            hints.clear()
+            section = key
+        }
+        val slot = MarkdownParserIdentity(parser) to narration
+        val previous = hints[slot]?.get()
+        val text = sources.map { it.text }
+        val windows = sources.map { it.window }.takeIf { list -> list.any { it != null } }.orEmpty()
+        if (previous != null && previous.sources == text && previous.windows == windows) return previous
+        return projectMarkdown(text, parser, previous = previous, windows = windows).also {
+            hints[slot] = java.lang.ref.WeakReference(it)
+        }
+    }
+}
+
 /** Spends the retained ink cursor without a visible row or window frame. */
 @Composable
 internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualScope: WorkflowVisualScope,
@@ -70,6 +98,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         val recheck = mutableIntStateOf(0)
         // collectLatest cancels on each network publication. Retain one clock sample
         // only for the same cursor within this effect (owner, parser, epoch, route).
+        val markdown = BackgroundMarkdown()
         var previousInk: MarkdownInk? = null
         var previousFrame = 0L
         val identity = MarkdownParserIdentity(parser)
@@ -93,6 +122,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 else null
                 playback.control.detachedProgress = progress
                 if (input == null) {
+                    markdown.clear()
                     previousInk = null
                     if (!currentViewportDetached()) viewportGate = null
                     else viewportDiagnostic(if (currentPlayback.paused) HC.VIEWPORT_REPLY_PAUSED else HC.VIEWPORT_REPLY_INACTIVE)
@@ -151,7 +181,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val narration = content.steps.filterIsInstance<MessageContentUi.Text>()
                         .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
                     val narrationProjection = if (narration.isEmpty()) null else
-                        projectMarkdown(narration.map { it.text }, effectiveParser, windows = narration.map { it.window })
+                        markdown.project(displayKey, narration, effectiveParser, narration = true)
                     val released = visualScope.bodyWasReleased(displayKey) || sectionComplete || content.work?.running != true &&
                         reasoning.none { it.reported.activeSinceNanos != null }
                     val sources = buildList {
@@ -180,7 +210,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val display = Array(sources.size) { "" }
                     parserByIndex.forEach { (mode, indices) ->
                         val inputs = indices.map { sources[it].source }
-                        val projected = projectMarkdown(inputs.map { it.text }, mode, windows = inputs.map { it.window })
+                        val projected = markdown.project(displayKey, inputs, mode)
                         indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
                     }
                     val leadingCount = content.leading.count { it is MessageContentUi.Text }

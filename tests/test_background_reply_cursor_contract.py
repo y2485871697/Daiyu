@@ -109,7 +109,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         self.assertIn('fun currentBackground() = currentViewportDetached() || activityBackground()', body)
         self.assertIn('if (away) viewportOwner else activityBackground()', body)
-        self.assertIn('LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor())', chat)
+        self.assertIn('LocalReplyCursorDetached provides (playback != null && turn.listKey == tailOwner && detachedReplyOwnsCursor())', chat)
         typing = (CHAT / 'MarkdownTyping.kt').read_text()
         self.assertIn('if (!cursorDetached) motion.receive', typing)
         self.assertIn('if (cursorDetached && !streamSnapshot) motion.target', typing)
@@ -142,7 +142,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         anchor = chat.split('val replacementAnchor =', 1)[1].split('val replacementClearancePx', 1)[0]
         for token in ['replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)',
                       'retained.any { it.listKey == row.key }', 'retained.lastOrNull()',
-                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor + indexedPrefixSize, -offset)']:
+                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor + currentHistoryPrefix, -offset)']:
             self.assertIn(token, anchor)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
         for token in ['testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport',

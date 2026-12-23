@@ -9,6 +9,23 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertEqual(1, publish.count('currentToolReceiptKey()'))
         self.assertIn('prepareToolReceipts(currentReceipts)', publish)
         self.assertIn('checkNotNull(publication).history', publish)
+        self.assertIn('ChatTurnMapper.Publication(projection.timelineRows())', publish)
+        self.assertIn('val messages = currentShownWindow().messages', host)
+        self.assertIn('batch?.takeIf { it.messages === messages }', host)
+        self.assertIn('displayBatch?.takeIf { it.window === window }', host)
+        self.assertIn('displayWindow?.let { displayRows(it).anchorKeys() }', host)
+        self.assertIn('?: timelineRows().anchorKeys()', host)
+        self.assertIn('projection.timelineRows(), validateFlat = receiptsReady', publish)
+        mapping = publish.split('fun mapPublishedTurns()', 1)[1].split('val remapTurns', 1)[0]
+        self.assertIn('RetainedToolOutcomes.committedReader(', mapping)
+        self.assertIn('else mapPublishedTurns()', publish)
+        rows = (ROOT / 'app/src/main/kotlin/app/daiyu/android/timeline/StoppedTimeline.kt').read_text()
+        self.assertIn('sources?.map { it.message } ?: MessageHistory.expand(messages)', rows)
+        mapper = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatTurnMapper.kt').read_text()
+        self.assertIn('TimelineAnchor.forEachExpandedKey(history)', rows)
+        self.assertIn('timeline?.history ?: MessageHistory.expand(messages)', mapper)
+        self.assertIn('val rowKeys = timeline?.preparedKeys', mapper)
+        self.assertIn('val segment = prepared?.segment ?: nextSegment?.get(owner) ?: 0', mapper)
         self.assertIn('ChatTurnMapper.map(publication ?:', publish)
         self.assertNotIn('MessageHistory.expand(shown', publish)
         self.assertIn('val retainedReceipts = if (displayWindow != null) null', publish)
@@ -53,7 +70,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
             ('visibleDisplayReceipts', 'committedReceipts(owner, block)', 'retainedDisplayReceipts?.invoke(owner, block)'),
         ):
             with self.subTest(path=path):
-                body = visible.split(f'val {path} =', 1)[1].split('\n            val ', 1)[0]
+                body = visible.split(f'val {path} =', 1)[1].split('\n                val ', 1)[0]
                 self.assertLess(body.index(committed), body.index(retained))
                 self.assertLess(body.index(retained), body.index('RetainedToolOutcomes.pendingProjection('))
         source = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/RetainedToolOutcomes.kt').read_text()
@@ -94,7 +111,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertIn('toolReceiptRequested != key', prepare)
     def test_display_projection_consumes_receipts_without_forging_authoritative_messages(self):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
-        display_call = host.split('else displayWindow?.let { window -> ChatTurnMapper.mapDisplay(window,', 1)[1].split('} ?: ChatTurnMapper.map(', 1)[0]
+        display_call = host.split('return displayWindow?.let { window -> ChatTurnMapper.mapDisplay(window,', 1)[1].split('?: ChatTurnMapper.map(', 1)[0]
         self.assertIn('toolReceipt = visibleDisplayReceipts', display_call)
         mapper = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatTurnMapper.kt').read_text()
         display = mapper.split('internal fun mapDisplay(', 1)[1].split('private data class RenderMessage', 1)[0]
@@ -131,7 +148,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertNotIn('adoptPreparedToolReceipts', host)
         self.assertIn('RetainedToolOutcomes.Snapshot.read(controller.database, rows, display)', host)
         worker = host.split('private fun prepareToolReceipts(key: ToolReceiptKey): Boolean', 1)[1].split('private fun completeToolReceipts(', 1)[0]
-        for fragment in ('val rows = shown.map { it.second }', 'val display = displayWindow', 'val read = toolReceiptReader',
+        for fragment in ('val rows = currentShownWindow().messages', 'val display = displayWindow', 'val read = toolReceiptReader',
                          'toolReceiptRead?.cancel()', 'toolReceiptRequested?.canDisplayFor(key) == true',
                          'withContext(Dispatchers.IO)', 'read(rows, display)', 'completeToolReceipts(request, key, snapshot)',
                          'catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }',

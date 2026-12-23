@@ -45,6 +45,27 @@ class MessageMediaPreviewBridgeTest {
         assertEquals(1, keys.indexOf(messageVideoPreviewKey(video)))
     }
 
+    @Test fun streamingGalleryOmitsOnlyTextAndRetainsCompleteOrderedMediaIdentity() {
+        val owner = WorkStepOwnerUi("conversation", "run", "reply")
+        val historic = ChatTurnUi.User("old", "earlier", content = listOf(MessageContentUi.Image(image)))
+        val input = MessageContentUi.Video(video)
+        val output = MessageContentUi.Image(image)
+        val seed = StreamingTurns.join(listOf(historic), 1, emptyList(), owner)
+        fun publish(text: String, vararg media: MessageContentUi) = StreamingTurns.join(seed, 1, listOf(
+            ChatTurnUi.User("user", "input", content = media.toList()),
+            ChatTurnUi.Assistant("reply", content = listOf(MessageContentUi.Text("answer", text)))), owner)
+        val before = publish("first", input, output)
+        val after = publish("next", input.copy(video = video.copy()), output.copy())
+        assertEquals(before.galleryBasis, after.galleryBasis)
+        assertEquals(listOf(output, input, output), messageMediaSequence(after))
+        assertNotEquals(before.galleryBasis, publish("next", output, input).galleryBasis)
+        assertNotEquals(before.galleryBasis, publish("next", input, output, input).galleryBasis)
+        val changed = input.copy(video = video.copy(expectedOwner = MessageVideoOwner("conversation", "other")))
+        assertNotEquals(before.galleryBasis, publish("next", changed, output).galleryBasis)
+        assertNotEquals(before.galleryBasis, StreamingTurns.join(listOf(historic), 1, after.runRows, owner).galleryBasis)
+        assertNotEquals(before.galleryBasis, publish("next").galleryBasis)
+    }
+
     @Test fun videoOnlyMessageIsNotFlattenedToTextAndWrongOwnerProjectionIsRejected() {
         val textRow = row.copy(blocks = listOf(MessageBlock.Text("body", "caption")))
         val turn = ChatTurnMapper.map(listOf(textRow), messageVideos = { listOf(video) }).single() as ChatTurnUi.User

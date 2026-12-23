@@ -70,13 +70,13 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         retry = switch.split('if (reuse != null) {', 1)[1].split('stage("recent_read_begin"', 1)[0]
         self.assertNotIn('read(id)', retry)
         self.assertNotIn('preparePaneSnapshot(', retry)
-        stages = ['stage("timeline_refresh_begin"', 'val version = controller.timelineVersion',
-                  'val entries = readPaneTimeline(reuse)', 'stage("timeline_refresh_ready"',
-                  'return@withContext reuse.copy(timeline = entries, timelineRevision = version)']
+        stages = ['stage("timeline_refresh_begin"', 'val timeline = readPaneTimeline(reuse)',
+                  'stage("timeline_refresh_ready"', 'return@withContext reuse.copy(timeline = timeline)']
         offsets = [retry.index(stage) for stage in stages]
         self.assertEqual(sorted(offsets), offsets)
         reader = switch.split('private fun readPaneTimeline(', 1)[1].split('private suspend fun preparePaneSnapshot(', 1)[0]
-        self.assertIn('controller.timelineHistory(snapshot.conversation.id, anchors)', reader)
+        self.assertLess(reader.index('val revision = controller.timelineVersion(snapshot.conversation.id)'),
+                        reader.index('RefreshTimeline(revision, anchors, controller.timelineHistory(snapshot.conversation.id, anchors))'))
 
     def test_projection_readiness_is_bounded_and_can_follow_the_first_draw(self):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()

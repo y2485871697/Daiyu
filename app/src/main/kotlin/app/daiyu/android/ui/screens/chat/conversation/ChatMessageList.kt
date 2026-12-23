@@ -229,6 +229,46 @@ private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = lay
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
+// A prepared archive slot and a live row can occupy the same numeric position.
+// Use only scalar destination identity across suspensions, never a row or its list.
+private data class ScrollSlot(val index: Int, val key: String, val owner: String, val live: Boolean,
+    val assistant: Boolean, val offset: Int)
+
+private fun scrollSlot(index: Int, history: IndexedChatHistory?, prefix: Int, turns: List<ChatTurnUi>,
+    offset: Int = 0): ScrollSlot? {
+    if (index < 0) return null
+    if (index < prefix) return history?.index?.rows?.getOrNull(index)?.let {
+        ScrollSlot(index, it.key, it.id, live = false, assistant = false, offset = offset)
+    }
+    return turns.getOrNull(index - prefix)?.let {
+        ScrollSlot(index, it.listKey, it.ownerMessageId, live = true, assistant = it is ChatTurnUi.Assistant, offset = offset)
+    }
+}
+
+// Kept by the visit, never by a lazy item. Only the applied structure may lend
+// viewports and scopes to a later publication. Nothing here keeps the turns list.
+private class AppliedChatRows {
+    var basis: ChatWindowRows.Basis? = null
+        private set
+    var admissions: WorkflowVisualAdmissions? = null
+        private set
+    private var viewports: Map<String, StreamingTailViewport> = emptyMap()
+
+    fun prepareViewports(rows: ChatWindowRows, create: (ChatTurnUi.Assistant) -> StreamingTailViewport) =
+        buildMap<String, StreamingTailViewport>(rows.structure.positions.size) {
+            rows.forEachAssistant { turn ->
+                put(turn.listKey, viewports[turn.listKey] ?: create(turn))
+            }
+        }
+
+    fun commit(order: ChatWindowRows.Basis, members: Map<String, StreamingTailViewport>,
+        scopes: WorkflowVisualAdmissions) {
+        basis = order
+        viewports = members
+        admissions = scopes
+    }
+}
+
 // Plain, list-local state. A short trace survives the preview -> saved row handoff.
 // Read only from existing callbacks; no new draw subscriptions, timers or scroll jobs.
 private class SendScrollTrace {
@@ -281,6 +321,10 @@ private class FollowResumeGate {
     }
 }
 
+// No row reference: the visit survives text/height changes, not a different
+// viewport, a new request, a touch or a return to the same reply.
+private class FollowVisit(val epoch: Long, val gesture: Long)
+
 private class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
     var correcting = false
@@ -291,6 +335,7 @@ private class FollowClearanceLayout : RemeasurementModifier {
     var active = false
     var coordinates: LayoutCoordinates? = null
     var followViewport: Triple<androidx.compose.ui.unit.IntSize, Int, Int>? = null
+    var viewportVisit: FollowVisit? = null
     val viewportLoss = BottomFollowViewport()
 
     override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
@@ -462,6 +507,13 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var clearanceDiagnostic = ""
     var scroller by mutableStateOf<ScrollableState?>(null)
     private val presentedQuestions = mutableSetOf<String>()
+    private var questionBaseline: java.lang.ref.WeakReference<ChatTurnUi.Assistant>? = null
+
+    fun seedQuestions(turn: ChatTurnUi.Assistant, seed: () -> Unit) {
+        if (questionBaseline?.get() === turn) return
+        seed()
+        questionBaseline = java.lang.ref.WeakReference(turn)
+    }
 
     fun registerExistingQuestion(step: WorkStepUi) {
         if (step.toolName == "ask_user") step.dedicatedKey?.let { presentedQuestions.add(it) }
@@ -902,24 +954,45 @@ private fun ChatMessageListContent(
     val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
     val turns = if (retainingRows) retainedTurns else incomingTurns
     val turnSnapshot = TurnSnapshotKey(turns)
+    val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = turns }
     val sealedBodies = rememberSealedBodies(turnSnapshot)
     val currentRetainingRows by rememberUpdatedState(retainingRows)
     SideEffect { if (incomingTurns.isNotEmpty() || !retainUnconfirmedRows) retainedTurns = incomingTurns }
     val reconnects = remember(timeline) {
         timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
     }
-    // Most streams never reconnect. Do not walk the entire history and allocate a blank
-    // ReconnectParts for every assistant each time only the live suffix changes.
+    // A durable stop, compression receipt or reconnect elsewhere in the chat
+    // must not rebuild the entire historical placement index on every live token.
+    // The fixed result never retains the stream list or its previous live reply.
     val noReconnect = remember { ReconnectParts(emptyList(), emptySet()) }
-    val reconnectPartsByKey = if (reconnects.isEmpty()) emptyMap() else {
-        val projection = remember { ReconnectProjection() }
-        remember(turnSnapshot, reconnects) { projection.project(turns, reconnects) }
+    val stream = turns as? StreamingTurns
+    val timelineSplit = if (stream == null || timeline.isEmpty()) null else remember(stream.stamp, timeline) {
+        TimelinePlacement.split(stream, timeline)
     }
-    val placedReconnectIds = if (reconnects.isEmpty()) emptySet<String>() else remember(turnSnapshot, reconnects) {
-        reconnectPartsByKey.values.flatMapTo(hashSetOf()) { it.placedIds }
+    val runReconnects = timelineSplit?.reconnects ?: reconnects
+    val reconnectProjection = if (runReconnects.isEmpty()) null else remember { ReconnectProjection() }
+    val placement = when {
+        timeline.isEmpty() || timelineSplit?.current?.isEmpty() == true -> TimelinePlacement.Empty
+        timelineSplit != null && runReconnects.isEmpty() -> {
+            val run = checkNotNull(stream).runRows
+            val keys = remember(turnSnapshot) { TimelinePlacement.footerKeys(run) }
+            remember(timelineSplit, keys) {
+                TimelinePlacement.project(run, timelineSplit.current, emptyList())
+            }
+        }
+        else -> remember(turnSnapshot, timeline, timelineSplit) {
+            val rows = if (timelineSplit == null) turns else checkNotNull(stream).runRows
+            TimelinePlacement.project(rows, timelineSplit?.current ?: timeline, runReconnects, reconnectProjection)
+        }
     }
-    val fallbackAfter = remember(turnSnapshot, timeline, placedReconnectIds) {
-        if (timeline.isEmpty()) emptyMap() else reconnectFallbackEntriesForTurns(turns, timeline, placedReconnectIds)
+    // A page rebind alone does not replace the lookups captured by the lazy rows.
+    // Both keys have reference identity; never compare or flatten their maps.
+    val reconnectPartsByKey = remember(timelineSplit, placement) {
+        TimelinePlacement.Lookup(timelineSplit?.earlier?.parts, placement.parts)
+    }
+    val fallbackAfter = remember(timelineSplit, placement) {
+        TimelinePlacement.Lookup(timelineSplit?.earlier?.after, placement.after)
     }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
@@ -949,7 +1022,8 @@ private fun ChatMessageListContent(
     val indexedHistory = if (hidden == 0) publishedHistory else remember(publishedHistory, hidden) {
         publishedHistory?.visibleSuffix(hidden)
     }
-    val allCompressions = compressionActivities + listOfNotNull(compressionActivity)
+    val allCompressions = if (compressionActivity == null) compressionActivities
+        else compressionActivities + compressionActivity
     val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turnSnapshot, allCompressions, timeline) {
         compressionNoticesForTurns(turns, allCompressions, timeline)
     }
@@ -976,14 +1050,27 @@ private fun ChatMessageListContent(
     val tailIndex = indexedPrefixSize + turns.lastIndex + tailCompressions.size + if (localSendFailureKey != null) 1 else 0
     val currentTailIndex by rememberUpdatedState(tailIndex)
     val currentTailKey by rememberUpdatedState(
-        localSendFailureKey ?: tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" } ?: turns.lastOrNull()?.listKey)
+        localSendFailureKey ?: tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" }
+            ?: turns.lastOrNull()?.listKey ?: indexedHistory?.index?.rows?.getOrNull(tailIndex)?.key)
     // Seed the first measure at the destination, not at the oldest loaded message.
     // LazyListState's saver still owns an existing reader position on restoration.
     val archiveTarget = remember(indexedHistory, indexedPrefixSize, scrollRequest) {
         indexedHistory?.target(scrollRequest, indexedPrefixSize) ?: -1
     }
-    val liveTarget = remember(turnSnapshot, scrollRequest, indexedPrefixSize) {
-        scrollRequest?.targetIndex(turns)?.takeIf { it >= 0 }?.plus(indexedPrefixSize) ?: -1
+    // A request for a prepared archive row also has to rule out a live
+    // occurrence. Cache the first hit (including a miss) only on the proven
+    // immutable prefix. Joined aliases in the current run may still change.
+    val earlierTarget = if (stream == null || scrollRequest == null) -1 else remember(stream.stamp, scrollRequest) {
+        scrollRequest.targetIndex(stream.earlierRows)
+    }
+    val liveTarget = remember(turnSnapshot, scrollRequest, indexedPrefixSize, earlierTarget) {
+        val index = when {
+            scrollRequest == null -> -1
+            stream == null -> scrollRequest.targetIndex(turns)
+            earlierTarget >= 0 -> earlierTarget
+            else -> scrollRequest.targetIndex(stream.runRows).let { if (it < 0) -1 else stream.stamp.size + it }
+        }
+        if (index < 0) -1 else indexedPrefixSize + index
     }
     val requestedIndex = if (liveTarget >= 0) liveTarget else archiveTarget
     val initialIndex = synchronousTrace("daiyu.chat.position-seed") {
@@ -1005,6 +1092,8 @@ private fun ChatMessageListContent(
     // Keep the owner in view in that case, but do not apply an offset from a different slot.
     val restoreOffset = if (requestedIndex >= 0 && (liveTarget >= 0 ||
         indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
+    val requestSlot = scrollSlot(requestedIndex, indexedHistory, indexedPrefixSize, turns, restoreOffset)
+    val currentRequestSlot by rememberUpdatedState(requestSlot)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
         initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
     val dragging by listState.interactionSource.collectIsDraggedAsState()
@@ -1098,9 +1187,9 @@ private fun ChatMessageListContent(
         withFrameNanos { }
         if (touchEpoch != gesture || !scrollResumed || !pageActive || listState.isScrollInProgress) return@LaunchedEffect
         val (key, offset) = replacementAnchor
-        val anchor = turns.indexOfFirst { it.listKey == key }
+        val anchor = currentTurns.indexOfFirst { it.listKey == key }
         if (anchor >= 0 && replacementSpace.anchorKey == key && listState.layoutInfo.visibleItemsInfo.none { it.key == key })
-            listState.scrollToItem(anchor + indexedPrefixSize, -offset)
+            listState.scrollToItem(anchor + currentHistoryPrefix, -offset)
     }
     val replacementClearancePx = replacementSpace.clearance(turns, anchoredReplacement, turnHeights,
         with(density) { ChatTurnSpacing.roundToPx() }, with(density) { pendingReplyGap.roundToPx() },
@@ -1145,12 +1234,18 @@ private fun ChatMessageListContent(
         (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
     val currentDragging by rememberUpdatedState(dragging)
-    val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
-        .apply { value = turns }
-    val windowRows = remember(turnSnapshot) { ChatWindowRows(turns) }
+    val appliedRows = remember(revealResetEpoch) { AppliedChatRows() }
+    val windowRows = remember(turnSnapshot, appliedRows) { ChatWindowRows(turns, appliedRows.basis) }
+    val rowBasis = windowRows.basis
+    val rowStructure = rowBasis.structure
     val assistantTurns = windowRows.assistants
-    val currentAssistants by remember { mutableStateOf(assistantTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
-        .apply { value = assistantTurns }
+    val assistantKeys = rowStructure.positions.keys
+    val observed = remember(rowStructure) { ChatWindowRows.Observed(rowStructure) }
+    val publishedRows = remember(turnSnapshot, observed) { observed.publish(windowRows) }
+    val currentRows by remember { mutableStateOf(publishedRows, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = publishedRows }
+    val currentAssistants by remember { mutableStateOf(publishedRows.assistants, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = publishedRows.assistants }
     val sentReplyKey = (turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { tail ->
         val request = userMessageEntrance?.request
         val user = turns.getOrNull(turns.lastIndex - 1) as? ChatTurnUi.User
@@ -1158,15 +1253,17 @@ private fun ChatMessageListContent(
             (user.matchesKey(request.messageId) || user.matchesKey(request.key))
         accepted && (tail.status == RunStatus.RUNNING || replyPlayback?.control?.pending(tail) == true)
     }?.listKey
-    val visitAdmissions = remember(revealResetEpoch) { WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey) }
     // A control may start observing the live tail without publishing any new rows.
     // Attach it before seeding. A later attach must not inherit the old scope's paint.
     val liveScope = replyPlayback?.control?.takeIf { control ->
         tailAssistant != null && control.matches(tailAssistant) && control.hasObservedLive()
     }?.workflowScope
-    val workflowAdmissions = remember(visitAdmissions, turnSnapshot, liveScope) {
-        if (liveScope != null && tailAssistant != null) visitAdmissions.attach(tailAssistant.listKey, liveScope)
-        for (turn in assistantTurns.values) {
+    val tailOwner = tailAssistant?.listKey
+    val workflowAdmissions = remember(appliedRows, rowStructure, liveScope, tailOwner) {
+        val visitAdmissions = appliedRows.admissions?.forWindow(assistantKeys)
+            ?: WorkflowVisualAdmissions(assistantTurns.keys, sentReplyKey)
+        if (liveScope != null && tailOwner != null) visitAdmissions.attach(tailOwner, liveScope)
+        windowRows.forEachAssistant { turn ->
             val initialScope = visitAdmissions.scope(turn.listKey, initialPositionPending && turn.listKey != sentReplyKey,
                 live = turn.listKey == tailAssistant?.listKey &&
                     (turn.status == RunStatus.RUNNING || replyPlayback?.control?.pending(turn) == true))
@@ -1181,7 +1278,10 @@ private fun ChatMessageListContent(
     }
     replyPlayback?.let { playback ->
         tailAssistant?.takeIf(playback.control::matches)?.let { turn ->
-            workflowAdmissions.scope(turn.listKey, initialPositionPending).retainReplyControl(playback.control)
+            // This composition already supplies playback directly. Only a committed
+            // attachment may be used after that control leaves the active tail.
+            val scope = workflowAdmissions.scope(turn.listKey, initialPositionPending)
+            SideEffect { scope.retainReplyControl(playback.control) }
         }
     }
     val reopenedSnapshot = reopenedRunningReply?.takeIf { historyReady && it.listKey == tailAssistant?.listKey }
@@ -1196,7 +1296,7 @@ private fun ChatMessageListContent(
             if (!reopenBaselineApplied) {
                 // Older reconnect parts already have historical scopes. Only seed the part
                 // that shares the live reply's scope, using the snapshot captured on entry.
-                val part = if (reconnects.isEmpty()) null else reconnectParts(reopenedSnapshot, reconnects).parts.lastOrNull()
+                val part = if (reconnects.isEmpty()) null else reconnectTailPart(reopenedSnapshot, reconnects)
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
                 val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
                 control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
@@ -1227,7 +1327,9 @@ private fun ChatMessageListContent(
             }
         }
     }
-    val requestTouchEpoch = remember(scrollRequest?.serial) { touchEpoch }
+    // Long-lived follow and readiness collectors must see the epoch belonging to
+    // the current request, not the one in force when the collector was launched.
+    val requestTouchEpoch by rememberUpdatedState(remember(scrollRequest?.serial) { touchEpoch })
     val exactNavigationOwnsScroll by rememberUpdatedState(
         (scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)
     val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)
@@ -1271,7 +1373,17 @@ private fun ChatMessageListContent(
     }
     val workflowTailOwner = if (tailHasWork) tailAssistant?.listKey else null
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
-    val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }
+    val rowViewports = remember(rowStructure) {
+        appliedRows.prepareViewports(windowRows) { turn ->
+            // A restored reader has one saved list anchor, not a second inner scroll position.
+            val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
+            StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
+        }
+    }
+    // Long-lived callbacks read the current membership, not the map from their
+    // launch frame. A discarded composition cannot insert into the applied map.
+    val nestedStates by remember { mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy()) }
+        .apply { value = rowViewports }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
     fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true
     // Between tool calls a live workflow can have no open text stream. Its next
@@ -1285,43 +1397,38 @@ private fun ChatMessageListContent(
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
         !presentationActive || retainingRows
-    // Initialize new rows only when the publication changes. A viewport remains
-    // owned by its row until a replacement publication actually commits.
-    val questionsSeeded = remember(turnSnapshot) {
-        assistantTurns.forEach { (key, turn) ->
-            nestedStates.getOrPut(key) {
-                // A restored reader has one saved list anchor, not a second inner scroll position.
-                val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
-                StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
-            }
-        }
-        booleanArrayOf(false)
-    }
-    if (initialQuestionContent) DisposableEffect(turnSnapshot, nestedStates) {
+    val questionsSeeded = remember(turnSnapshot) { booleanArrayOf(false) }
+    // Only a committed seed for these exact viewports AND fixed rows can
+    // skip the prefix. Merely publishing while visible is not a seed.
+    val prefixSeeded = remember(rowBasis) { booleanArrayOf(false) }
+    if (initialQuestionContent) DisposableEffect(turnSnapshot, rowStructure) {
         // Presented question ids only grow within the same viewport. Covering or
         // resuming the same rows again cannot contribute a new question.
         if (!questionsSeeded[0]) {
-            assistantTurns.forEach { (key, turn) ->
-                val state = nestedStates.getValue(key)
-                turn.forEachSourceTool { step -> state.registerExistingQuestion(step) }
+            val from = if (prefixSeeded[0]) rowBasis.prefix?.size ?: 0 else 0
+            windowRows.forEachAssistant(from) { turn ->
+                val state = rowViewports.getValue(turn.listKey)
+                state.seedQuestions(turn) {
+                    turn.forEachSourceTool { step -> state.registerExistingQuestion(step) }
+                }
             }
+            prefixSeeded[0] = true
             questionsSeeded[0] = true
         }
         onDispose { }
     }
-    DisposableEffect(turnSnapshot, workflowAdmissions) {
-        workflowAdmissions.retain(assistantTurns.keys)
-        nestedStates.keys.retainAll(assistantTurns.keys)
+    DisposableEffect(rowBasis, workflowAdmissions) {
+        appliedRows.commit(rowBasis, rowViewports, workflowAdmissions)
         onDispose { }
     }
     val unboundedTail = remember { StreamingTailViewport(false) }
-    val nestedTail = nestedStates[tailAssistant?.listKey] ?: unboundedTail
+    val nestedTail = rowViewports[tailOwner] ?: unboundedTail
     val currentNestedTail by rememberUpdatedState(nestedTail)
-    val detachedBody = remember(listState, tailAssistant?.listKey, nestedTail) { derivedStateOf {
+    val detachedBody = remember(listState, tailOwner, nestedTail) { derivedStateOf {
         if (followBottom || !presentationActive || !pageActive || !scrollResumed || initialPositionPending || currentRetainingRows) false
         else {
             val layout = listState.layoutInfo
-            val row = layout.visibleItemsInfo.firstOrNull { it.key == tailAssistant?.listKey }
+            val row = layout.visibleItemsInfo.firstOrNull { it.key == tailOwner }
             val bottom = layout.viewportEndOffset - currentOcclusionPx
             layout.visibleItemsInfo.isNotEmpty() && (row == null || row.offset >= bottom ||
                 row.offset + row.size > bottom + 1 || nestedTail.bounded && nestedTail.scrollOffset + 1 < nestedTail.maxOffset)
@@ -1392,13 +1499,16 @@ private fun ChatMessageListContent(
             control.traceTerminalBody(phase, touchEpoch)
         }
     }
-    if (tailAssistant?.status == RunStatus.COMPLETED && replyPlayback != null &&
+    if (tailAssistant?.status == RunStatus.COMPLETED && tailOwner != null && replyPlayback != null &&
         pageActive && scrollResumed && presentationActive && !retainingRows) {
-        LaunchedEffect(replyPlayback.control, tailAssistant.listKey, resumeFollowEpoch) {
-            if (!ChatGeometryTrace.active || !replyPlayback.control.needsComposerControls(tailAssistant)) return@LaunchedEffect
+        LaunchedEffect(replyPlayback.control, tailOwner, resumeFollowEpoch) {
+            fun pending() = ChatGeometryTrace.active && currentAssistants[tailOwner]?.let { row ->
+                row.status == RunStatus.COMPLETED && replyPlayback.control.needsComposerControls(row)
+            } == true
+            if (!pending()) return@LaunchedEffect
             for (interval in listOf(200L, 600L, 1200L, 2000L)) {
                 kotlinx.coroutines.delay(interval)
-                if (!ChatGeometryTrace.active || !replyPlayback.control.needsComposerControls(tailAssistant)) break
+                if (!pending()) break
                 terminalProbe("timer")
             }
         }
@@ -1435,12 +1545,18 @@ private fun ChatMessageListContent(
             livePart = { current ->
                 if (reconnects.isEmpty()) null
                 else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
-                else reconnectParts(current, reconnects).parts.lastOrNull()
+                else reconnectTailPart(current, reconnects)
             })
     }
-    val assistantOwnerKey by rememberUpdatedState(tailAssistant?.listKey)
+    val assistantOwnerKey by rememberUpdatedState(tailOwner)
     val turnKeys = windowRows.keys
     val clearanceLayout = remember(listState) { FollowClearanceLayout() }
+    // The outer tail may be a notice or pending user while playback still owns
+    // an earlier reply. A prepend changes the index but not this motion phase.
+    val currentFollowVisit by rememberUpdatedState(remember(currentTailKey, tailOwner, nestedTail,
+        turns.lastOrNull()?.ownerMessageId, scrollRequest?.serial, resumeFollowEpoch, touchEpoch) {
+        FollowVisit(resumeFollowEpoch, touchEpoch)
+    })
     fun traceSendScroll(phase: String, velocity: Float? = null, consumed: Float? = null) {
         if (!sendScroll.active()) return
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
@@ -1671,6 +1787,9 @@ private fun ChatMessageListContent(
         currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
+    fun ownsFollowVisit(visit: FollowVisit) = currentFollowVisit === visit && visit.epoch == resumeFollowEpoch &&
+        visit.gesture == touchEpoch && canFollowBottom()
+
     // Run after layout, outside placement callbacks, but before a displaced frame is drawn.
     val historyAnchor = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom &&
         touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll) {
@@ -1792,6 +1911,12 @@ private fun ChatMessageListContent(
         resumeFollowPending = false
     }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {
+        val visit = currentFollowVisit
+        if (clearanceLayout.viewportVisit !== visit) {
+            clearanceLayout.viewportLoss.reset()
+            clearanceLayout.followViewport = null
+            clearanceLayout.viewportVisit = visit
+        }
         val viewport = Triple(layout.viewportSize, layout.beforeContentPadding,
             currentOcclusionPx + currentFollowClearancePx)
         // Enabling the document's output spacer is follow debt, not a physical viewport resize.
@@ -1811,6 +1936,8 @@ private fun ChatMessageListContent(
                 }
                 return
             }
+            val visit = currentFollowVisit
+            if (!ownsFollowVisit(visit)) return
             val remeasurement = clearanceLayout.remeasurement ?: return
             var layout = listState.layoutInfo
             if (layout.viewportSize.height <= 0) return
@@ -1851,23 +1978,27 @@ private fun ChatMessageListContent(
             try {
                 if (protectMeasuredTail && last.size != nestedTail.contentHeight) {
                     remeasurement.forceRemeasure()
+                    if (!ownsFollowVisit(visit)) return
                     layout = listState.layoutInfo
                     last = layout.visibleItemsInfo.lastOrNull {
                         it.index == currentTailIndex && it.key == currentTailKey
                     } ?: return
                 }
                 // Ordinary live text uses the frame follower, not a line-sized layout correction.
-                val liveTextTail = activeTail?.let {
-                    it.status == RunStatus.RUNNING &&
-                        (it.isStreaming && it.hasBodyTextActions() && !it.hasSourceWork() ||
-                            it.hasPlainTextBody(allowEmpty = true) && !hasTurnExtras(it) &&
-                                reconnectPartsByKey[it.listKey]?.placedIds.isNullOrEmpty() &&
-                                fallbackAfter[it.listKey].isNullOrEmpty() && compressionAfter[it.listKey].isNullOrEmpty())
-                } == true
-                if (shortBoundedTail && liveTextTail && !resumeFollowPending && !nestedTail.followCatchup &&
-                    !viewportCorrection &&
-                    clearanceLayout.followViewport == Triple(layout.viewportSize,
-                        layout.beforeContentPadding, currentOcclusionPx + currentFollowClearancePx)) return
+                // Only a short, already-following tail can take this exit. During
+                // resume or viewport repair don't walk the reply's text and steps
+                // just to discard the classification. Extras remain a live read.
+                if (shortBoundedTail && !resumeFollowPending && !nestedTail.followCatchup && !viewportCorrection) {
+                    val liveTextTail = activeTail?.let {
+                        it.status == RunStatus.RUNNING &&
+                            (it.isStreaming && it.hasBodyTextActions() && !it.hasSourceWork() ||
+                                it.hasPlainTextBody(allowEmpty = true) && !hasTurnExtras(it) &&
+                                    reconnectPartsByKey[it.listKey]?.placedIds.isNullOrEmpty() &&
+                                    fallbackAfter[it.listKey].isNullOrEmpty() && compressionAfter[it.listKey].isNullOrEmpty())
+                    } == true
+                    if (liveTextTail && clearanceLayout.followViewport == Triple(layout.viewportSize,
+                            layout.beforeContentPadding, currentOcclusionPx + currentFollowClearancePx)) return
+                }
                 if (!listState.canScrollForward) {
                     clearanceLayout.viewportLoss.correction(0f)
                     return
@@ -1883,6 +2014,7 @@ private fun ChatMessageListContent(
                 if (correction == 0f) return
                 val consumed = listState.dispatchRawDelta(correction)
                 if (ChatGeometryTrace.active) clearanceLayout.tracedRestorePx += consumed
+                if (!ownsFollowVisit(visit) || clearanceLayout.viewportVisit !== visit) return
                 clearanceLayout.viewportLoss.consume(consumed)
                 nestedTail.clearanceDiagnostic = "delta=$correction,consumed=$consumed"
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("restore", "delta" to correction, "consumed" to consumed,
@@ -1915,7 +2047,7 @@ private fun ChatMessageListContent(
     }
     // A non-following viewport keeps its reader anchor while visible. Once off-screen,
     // its full-height row must be ordinary content before the reader re-enters it.
-    LaunchedEffect(listState, turnKeys, assistantOwnerKey) {
+    LaunchedEffect(listState, rowStructure, assistantOwnerKey) {
         val cleanupCandidates = derivedStateOf {
             nestedStates.filter { (key, viewport) ->
                 !(key == assistantOwnerKey && followBottom) && viewport.bounded && !viewport.migrating
@@ -1992,20 +2124,20 @@ private fun ChatMessageListContent(
         }
         return true
     }
-    val boundaryRequests by remember(turnSnapshot) {
+    val boundaryRequests by remember(rowStructure) {
         derivedStateOf {
-            nestedStates.mapNotNull { (key, state) ->
-                if (key !in assistantTurns) null else state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
+            rowViewports.mapNotNull { (key, state) ->
+                state.boundaryDelta.takeIf { it != 0f }?.let { key to it }
             }
         }
     }
-    LaunchedEffect(boundaryRequests, touchEpoch, pageActive, scrollResumed, scrollRequest?.serial) {
-        if (!pageActive || !scrollResumed || followBottom || currentScrollSerial != consumedScrollSerial) return@LaunchedEffect
+    LaunchedEffect(boundaryRequests, rowStructure, touchEpoch, pageActive, scrollResumed, retainingRows, scrollRequest?.serial) {
+        if (!pageActive || !scrollResumed || currentRetainingRows || followBottom || currentScrollSerial != consumedScrollSerial) return@LaunchedEffect
         val epoch = touchEpoch
         val serial = currentScrollSerial
         for ((key, _) in boundaryRequests) {
             val viewport = nestedStates[key] ?: continue
-            fun current() = pageActive && scrollResumed && !followBottom && touchEpoch == epoch &&
+            fun current() = pageActive && scrollResumed && !currentRetainingRows && !followBottom && touchEpoch == epoch &&
                 currentScrollSerial == serial && currentScrollSerial == consumedScrollSerial && nestedStates[key] === viewport
             if (!viewport.bounded || viewport.migrating || !current()) continue
             viewport.migrating = true
@@ -2014,6 +2146,7 @@ private fun ChatMessageListContent(
             try {
                 traceTailScrollTransfer("edge_stop", viewport, key)
                 viewport.scroller?.stopScroll(MutatePriority.PreventUserInput)
+                if (!current()) return@LaunchedEffect
                 listState.stopScroll(MutatePriority.PreventUserInput)
                 if (!current()) return@LaunchedEffect
                 val remainder = viewport.boundaryDelta.roundToInt()
@@ -2063,43 +2196,42 @@ private fun ChatMessageListContent(
     }
     // Unwrap only after terminal formatting/reveal has settled. Capture the live
     // offset AFTER stopping a possible fling, never an earlier touch-up offset.
-    val tailAssistantEffectKey = rememberEqualNavigationInput(NavigationInput(tailAssistant))
-    LaunchedEffect(nestedTail, currentTailKey, turnKeys, tailAssistantEffectKey, scrollRequest?.serial,
-        consumedScrollSerial, touchEpoch, pageActive, scrollResumed) {
-        val tail = tailAssistant ?: return@LaunchedEffect
+    // No migration job per live token. The effect owns a viewport, never a reply
+    // object. Re-read the current row and its own receipt after *every* suspension,
+    // including a same-key replacement while stopping the inner or outer fling.
+    val terminalOwner = tailOwner?.takeIf { tailAssistant?.status != RunStatus.RUNNING }
+    LaunchedEffect(nestedTail, currentTailKey, rowStructure, terminalOwner, scrollRequest?.serial,
+        consumedScrollSerial, touchEpoch, pageActive, scrollResumed, retainingRows) {
+        val key = terminalOwner ?: return@LaunchedEffect
         val requestSerial = currentScrollSerial
         val migrationTouchEpoch = touchEpoch
-        fun ownsMigration() = currentNestedTail === nestedTail && currentTailKey == tail.listKey &&
-            assistantOwnerKey == tail.listKey &&
-            currentAssistants[tail.listKey] == tail && nestedStates[tail.listKey] === nestedTail &&
+        fun ownsMigration() = currentNestedTail === nestedTail && currentTailKey == key &&
+            assistantOwnerKey == key && nestedStates[key] === nestedTail && nestedTail.bounded &&
             currentScrollSerial == requestSerial && currentScrollSerial == consumedScrollSerial &&
-            touchEpoch == migrationTouchEpoch && pageActive && scrollResumed && !exactNavigationOwnsScroll
-        // A separate compression tail must not take ownership of the visible reply's inner anchor.
-        if (!ownsMigration() || !nestedTail.bounded || tail.status == RunStatus.RUNNING) return@LaunchedEffect
-        while (!projectionReady(tail) || !revealSettled(tail)) {
-            withFrameNanos { }
-            if (!ownsMigration()) return@LaunchedEffect
+            touchEpoch == migrationTouchEpoch && pageActive && scrollResumed && !currentRetainingRows &&
+            !exactNavigationOwnsScroll
+        suspend fun awaitSettled(): Boolean {
+            while (ownsMigration()) {
+                val ready = currentAssistants[key]?.let { row ->
+                    if (row.status == RunStatus.RUNNING) return false
+                    projectionReady(row) && revealSettled(row)
+                } ?: return false
+                // A follower must catch the virtual origin before it unwraps. Waiting
+                // here must not turn an older projection into the next row's receipt.
+                if (ready && (!followBottom || disclosureViewport.active == null &&
+                        abs(nestedTail.scrollOffset - nestedTail.viewportOffset) <= 1f)) return true
+                withFrameNanos { }
+            }
+            return false
         }
-        // A following reader keeps the original bounded outer motion until its
-        // virtual origin has caught the real content origin. Unwrapping then has
-        // no visible jump and cannot pay the outstanding growth in one frame.
-        while (followBottom && (disclosureViewport.active != null ||
-                abs(nestedTail.scrollOffset - nestedTail.viewportOffset) > 1f)) {
-            withFrameNanos { }
-            if (!ownsMigration()) return@LaunchedEffect
-        }
-        if (!ownsMigration()) return@LaunchedEffect
-        traceTailScrollTransfer("settled_stop", nestedTail, tail.listKey)
+        if (!awaitSettled()) return@LaunchedEffect
+        traceTailScrollTransfer("settled_stop", nestedTail, key)
         nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
         if (!ownsMigration()) return@LaunchedEffect
         listState.stopScroll(MutatePriority.PreventUserInput)
-        withFrameNanos { }
         if (!ownsMigration()) return@LaunchedEffect
-        while (followBottom && (disclosureViewport.active != null ||
-                abs(nestedTail.scrollOffset - nestedTail.viewportOffset) > 1f)) {
-            withFrameNanos { }
-            if (!ownsMigration()) return@LaunchedEffect
-        }
+        withFrameNanos { }
+        if (!awaitSettled()) return@LaunchedEffect
         nestedTail.migrating = true
         var unwrapped = false
         var committed = false
@@ -2114,7 +2246,7 @@ private fun ChatMessageListContent(
             // waiting another frame here would expose a one-frame anchor jump.
             listState.scrollToItem(index, offset + delta)
             committed = true
-            traceTailScrollTransfer("settled_placed", nestedTail, tail.listKey)
+            traceTailScrollTransfer("settled_placed", nestedTail, key)
         } finally {
             if (unwrapped && !committed) nestedTail.bounded = true
             nestedTail.migrating = false
@@ -2180,9 +2312,19 @@ private fun ChatMessageListContent(
     }
     val presentationProgress = LocalChatPresentationProgress.current
     val landingWork = (presentationProgress as? SidebarLandingWork.Progress)?.work
-    LaunchedEffect(scrollRequest, requestedIndex, turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,
-        viewportRestore == null || historyReady) {
+    // Exact placement is bound to a slot. A bottom request has no such slot: bind
+    // it to the actual last item and the viewport it may release/bound instead.
+    val placementTail = if (requestSlot == null) currentTailKey else null
+    val placementViewport = if (requestSlot == null) nestedTail else null
+    val currentEntrance by rememberUpdatedState(userMessageEntrance)
+    LaunchedEffect(scrollRequest, requestedIndex, requestSlot, turns.size, tailIndex, placementTail, placementViewport,
+        touchEpoch, scrollResumed, pageActive, retainingRows, viewportRestore == null || historyReady) {
         if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+        val gesture = touchEpoch
+        fun ownsPlacement() = scrollResumed && pageActive && !currentRetainingRows && touchEpoch == gesture &&
+            currentScrollSerial == scrollRequest?.serial && (scrollRequest == null || consumedScrollSerial != scrollRequest.serial) &&
+            currentRequestSlot == requestSlot && (if (requestedIndex >= 0) requestSlot != null else
+                currentTailIndex == tailIndex && currentTailKey == placementTail && currentNestedTail === placementViewport)
         var request = scrollRequest?.takeIf { it.serial != consumedScrollSerial }
         val passive = request?.takeIf { it.viewportOffsetPx != null }
         if (passive != null) {
@@ -2191,6 +2333,7 @@ private fun ChatMessageListContent(
                 followBottom = false
                 withFrameNanos { }
                 if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                if (!currentHistoryReady || !ownsPlacement()) return@LaunchedEffect
                 // The bookmark can arrive after the short live window has already pinned
                 // its end. Release that offset in the same placement as the outer restore.
                 val restoredTail = currentNestedTail
@@ -2201,6 +2344,7 @@ private fun ChatMessageListContent(
                     restoredTail.scrollOffset = 0f
                 }
                 listState.scrollToItem(requestedIndex, restoreOffset)
+                if (!currentHistoryReady || !ownsPlacement()) return@LaunchedEffect
                 consumedScrollSerial = passive.serial
                 initialPositionPending = false
                 return@LaunchedEffect
@@ -2223,6 +2367,7 @@ private fun ChatMessageListContent(
                 // Subcomposition may start this effect during measurement.
                 withFrameNanos { }
                 if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                if (!ownsPlacement()) return@LaunchedEffect
                 if (request != null && (request.messageId != null || request.listKey != null)) {
                     if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(when {
                         liveTarget >= 0 -> HC.HISTORY_HIT_TARGET_LIVE
@@ -2235,9 +2380,11 @@ private fun ChatMessageListContent(
                         return@LaunchedEffect
                     }
                     if (liveTarget >= 0) {
-                        val targetTurn = turns[liveTarget - indexedPrefixSize]
-                        nestedStates[targetTurn.listKey]?.let { nestedTail ->
+                        val key = currentTurns.getOrNull(liveTarget - currentHistoryPrefix)?.listKey ?: return@LaunchedEffect
+                        if (key != requestSlot?.key) return@LaunchedEffect
+                        nestedStates[key]?.let { nestedTail ->
                             nestedTail.scroller?.stopScroll(MutatePriority.PreventUserInput)
+                            if (!ownsPlacement() || nestedStates[key] !== nestedTail) return@LaunchedEffect
                             // Only the explicit destination relinquishes its inner
                             // position. Other retained viewports keep their live anchor.
                             nestedTail.bounded = false
@@ -2247,23 +2394,25 @@ private fun ChatMessageListContent(
                         }
                         if (request.snapToTarget) listState.scrollToItem(liveTarget)
                         else listState.animateScrollToItem(liveTarget)
+                        if (!ownsPlacement()) return@LaunchedEffect
                         consumedScrollSerial = request.serial
                         if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, request.serial)
                     }
                 } else if (followBottom && tailIndex >= 0) {
-                    if (tailAssistant?.status == RunStatus.RUNNING) {
-                        nestedTail.boundaryDelta = 0f
-                        nestedTail.bounded = true
+                    if (presentationReply(currentTurns)?.status == RunStatus.RUNNING) {
+                        currentNestedTail.boundaryDelta = 0f
+                        currentNestedTail.bounded = true
                     }
                     traceSendScroll("request_bottom")
                     probe?.position(LandingPosition.SEEK)
                     listState.scrollToItem(tailIndex)
-                    if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {
+                    if (!ownsPlacement()) return@LaunchedEffect
+                    if (initialPositionPending || currentEntrance?.request?.claimed == false) {
                         // Restore and place a new send before revealing it; live output keeps its follower.
                         while (true) {
                             probe?.position(LandingPosition.FRAME)
                             withFrameNanos { }
-                            if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
+                            if (!ownsPlacement()) return@LaunchedEffect
                             val index = currentTailIndex
                             val layout = listState.layoutInfo
                             if (index < 0 || layout.viewportSize.height <= 0) {
@@ -2300,6 +2449,7 @@ private fun ChatMessageListContent(
                             break
                         }
                     }
+                    if (!ownsPlacement()) return@LaunchedEffect
                     if (request != null) consumedScrollSerial = request.serial
                     traceSendScroll("request_complete")
                     aligned = true
@@ -2347,7 +2497,7 @@ private fun ChatMessageListContent(
         pageActive && pageInputOwned && presentationActive && scrollResumed && !initialPositionPending &&
         !retainingRows && revisionExit == null && !holdingReplacement && indexedPrefixSize + turns.size > 0)
     var navigationInteraction by remember { mutableLongStateOf(0L) }
-    var navigationAnchor by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var navigationAnchor by remember { mutableStateOf<ScrollSlot?>(null) }
     val navigationScope = rememberCoroutineScope()
     var navigationStepJob by remember(listState) { mutableStateOf<Job?>(null) }
     fun cancelNavigationStep() {
@@ -2500,7 +2650,9 @@ private fun ChatMessageListContent(
         }
     }
     // Keep a single motion across target-height updates instead of snapping each new line.
+    val collectorEpoch = resumeFollowEpoch
     LaunchedEffect(listState, resumeFollowEpoch) {
+        if (collectorEpoch != resumeFollowEpoch) return@LaunchedEffect
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("chat_follow_collector_start",
             "epoch" to resumeFollowEpoch, "following" to followBottom,
             "resumed" to scrollResumed, "active" to pageActive)
@@ -2508,13 +2660,14 @@ private fun ChatMessageListContent(
         clearanceLayout.viewportLoss.reset()
         val motion = BottomFollowMotion()
         var motionOwner: String? = null
+        var motionVisit: FollowVisit? = null
         // Process each measured target update through a frame; collectLatest would cancel a
         // pending motion step whenever the streaming item's size changes again.
         snapshotFlow {
             if (!canFollowBottom()) return@snapshotFlow null
             val layout = listState.layoutInfo
             val index = currentTailIndex
-            val last = layout.visibleItemsInfo.lastOrNull { it.index == index }
+            val last = layout.visibleItemsInfo.lastOrNull { it.index == index && it.key == currentTailKey }
             val tail = currentTurns.lastOrNull() as? ChatTurnUi.Assistant
             val resumeReady = !resumeFollowPending || tail == null ||
                 layout.visibleItemsInfo.none { it.key == tail.listKey } ||
@@ -2524,21 +2677,28 @@ private fun ChatMessageListContent(
                     currentOcclusionPx + currentFollowClearancePx),
                     Triple(resumeReady to sidebarLandingOwnsFollow(), currentNestedTail.contentHeight,
                         Triple(currentTailKey, currentNestedTail, currentNestedTail.textClearance.typingPending)))) to
-                (listState.canScrollForward to (tail?.let(::revealSettled) == true))
+                Triple(listState.canScrollForward, tail?.let(::revealSettled) == true, currentFollowVisit)
         }.collect { target ->
+            if (collectorEpoch != resumeFollowEpoch) return@collect
             if (target == null) {
                 motion.reset()
                 clearanceLayout.viewportLoss.reset()
                 clearanceLayout.followViewport = null
                 return@collect
             }
-            currentNestedTail.followDiagnostic = "target"
             while (canFollowBottom()) {
-                if (motionOwner != currentTailKey) {
+                val visit = currentFollowVisit
+                if (visit.epoch != collectorEpoch || !ownsFollowVisit(visit)) return@collect
+                if (motionVisit !== visit) {
                     motion.reset()
                     motionOwner = currentTailKey
+                    motionVisit = visit
                 }
+                currentNestedTail.followDiagnostic = "target"
                 val index = currentTailIndex
+                // Re-read after every suspension. A numerical index is valid for
+                // one measured step only, even within an unchanged visit.
+                fun ownsFrame() = ownsFollowVisit(visit) && currentTailIndex == index
                 if (index < 0) { motion.reset(); return@collect }
                 var layout = listState.layoutInfo
                 var last = layout.visibleItemsInfo.lastOrNull {
@@ -2547,6 +2707,7 @@ private fun ChatMessageListContent(
                 if (last == null) {
                     traceSendScroll("follow_missing_tail")
                     listState.scrollToItem(index)
+                    if (!ownsFrame()) continue
                     layout = listState.layoutInfo
                     last = layout.visibleItemsInfo.lastOrNull {
                         it.index == index && it.key == currentTailKey
@@ -2562,6 +2723,7 @@ private fun ChatMessageListContent(
                 if (currentNestedTail.bounded && currentTailKey == assistantOwnerKey &&
                     currentNestedTail.contentHeight > 0 && last.size != currentNestedTail.contentHeight) {
                     clearanceLayout.remeasurement?.forceRemeasure()
+                    if (!ownsFrame()) continue
                     layout = listState.layoutInfo
                     last = layout.visibleItemsInfo.lastOrNull {
                         it.index == index && it.key == currentTailKey
@@ -2569,7 +2731,10 @@ private fun ChatMessageListContent(
                 }
                 observeFollowViewport(layout)
                 if (clearanceLayout.viewportLoss.pendingPx > 0f) {
-                    correctFollowClearance()
+                    // The callback owns the current notices, reconnect cuts and
+                    // extras; don't retain the launch composition's maps here.
+                    latestCorrection()
+                    if (!ownsFrame()) continue
                     layout = listState.layoutInfo
                     last = layout.visibleItemsInfo.lastOrNull {
                         it.index == index && it.key == currentTailKey
@@ -2590,6 +2755,7 @@ private fun ChatMessageListContent(
                 if (followDistance <= 0f) {
                     if (currentNestedTail.followCatchup) {
                         clearanceLayout.remeasurement?.forceRemeasure()
+                        if (!ownsFrame()) continue
                         val settledLayout = listState.layoutInfo
                         val settledTail = settledLayout.visibleItemsInfo.lastOrNull {
                             it.index == index && it.key == currentTailKey
@@ -2643,7 +2809,7 @@ private fun ChatMessageListContent(
                             motion.reset()
                             return@withFrameNanos
                         }
-                        if (canFollowBottom()) {
+                        if (ownsFrame()) {
                             val frameLayout = listState.layoutInfo
                             val frameLast = frameLayout.visibleItemsInfo.lastOrNull {
                                 it.index == index && it.key == currentTailKey
@@ -2665,10 +2831,12 @@ private fun ChatMessageListContent(
                         }
                     }
                 }
+                if (!ownsFrame()) continue
                 if (delta > 0f && canFollowBottom()) {
                     val scrollOwner = currentTailKey
                     val consumed = listState.scrollBy(delta)
                     if (ChatGeometryTrace.active) clearanceLayout.tracedFollowPx += consumed
+                    if (!ownsFrame() || clearanceLayout.viewportVisit !== visit) continue
                     if (clearanceLayout.viewportLoss.owner == scrollOwner) clearanceLayout.viewportLoss.consume(consumed)
                     currentNestedTail.followDiagnostic = "distance=$followDistance,delta=$delta,consumed=$consumed"
                     app.daiyu.android.diagnostics.ChatGeometryTrace.record("follow", "distance" to followDistance,
@@ -2691,6 +2859,7 @@ private fun ChatMessageListContent(
                     return@collect
                 }
             }
+            if (collectorEpoch != resumeFollowEpoch) return@collect
             clearanceLayout.viewportLoss.reset()
             clearanceLayout.followViewport = null
             motion.reset()
@@ -2703,8 +2872,8 @@ private fun ChatMessageListContent(
         val reply = (currentTurns.lastOrNull() as? ChatTurnUi.Assistant)?.let { turn ->
             val control = replyPlayback?.control?.takeIf { it.matches(turn) }
             val body = control?.diagnosticBodyProgress()
-            val replyIndex = indexedPrefixSize + currentTurns.lastIndex
-            val item = layout.visibleItemsInfo.firstOrNull { it.index == replyIndex }
+            val replyIndex = currentHistoryPrefix + currentTurns.lastIndex
+            val item = layout.visibleItemsInfo.firstOrNull { it.index == replyIndex && it.key == turn.listKey }
             val visiblePixels = item?.let {
                 (minOf(it.offset + it.size, layout.viewportEndOffset - currentOcclusionPx) -
                     maxOf(it.offset, visibleTop(layout))).coerceAtLeast(0)
@@ -2748,14 +2917,14 @@ private fun ChatMessageListContent(
         }
         val window by derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy<IntRange>()) {
             val layout = listState.layoutInfo
-            val current = currentTurns
+            val current = currentRows
             var first = -1
             var last = -1
             if (presentationActive && pageActive && scrollResumed && !initialPositionPending && !currentRetainingRows) {
                 val bottom = layout.viewportEndOffset - currentOcclusionPx
                 for (item in layout.visibleItemsInfo) {
                     if (item.size <= 0 || item.offset >= bottom || item.offset + item.size <= visibleTop(layout) ||
-                        current.getOrNull(item.index - currentHistoryPrefix)?.listKey != item.key) continue
+                        current.keyAt(item.index - currentHistoryPrefix) != item.key) continue
                     if (first == -1) first = item.index - currentHistoryPrefix
                     last = item.index - currentHistoryPrefix
                 }
@@ -2764,8 +2933,8 @@ private fun ChatMessageListContent(
         }
         snapshotFlow {
             val visible = window
-            val turns = currentTurns
-            fun mediaAt(index: Int) = when (val turn = turns.getOrNull(index)) {
+            val rows = currentRows
+            fun mediaAt(index: Int) = when (val turn = rows.getOrNull(index)) {
                 is ChatTurnUi.User -> turn.content
                 is ChatTurnUi.Assistant -> turn.content
                 null -> emptyList()
@@ -2804,6 +2973,21 @@ private fun ChatMessageListContent(
             prefetch.update(missing, visible)
         }
     }
+    // One pass per actual layout sample, never cache geometry across frames. Admission
+    // needs intersection; completion also needs the end of the row above the occlusion.
+    fun measuredReplyKeys(layout: LazyListLayoutInfo, requireEnd: Boolean): Set<Any>? {
+        val top = visibleTop(layout)
+        val bottom = layout.viewportEndOffset - currentOcclusionPx
+        // No readable band is not evidence that all admission targets are off-screen.
+        if (bottom <= top) return null
+        val keys = linkedSetOf<Any>()
+        for (item in layout.visibleItemsInfo) {
+            if (item.size <= 0 || item.offset >= bottom) continue
+            val end = item.offset.toLong() + item.size
+            if (end > top && (!requireEnd || end <= bottom)) keys.add(item.key)
+        }
+        return keys
+    }
     // Only new-user admission consumes this receipt. Tool continuations never wait here.
     val replyDraw = remember { mutableStateOf<ReplyAdmissionFrame?>(null) }
     fun admissionFrame(): ReplyAdmissionFrame? {
@@ -2820,9 +3004,7 @@ private fun ChatMessageListContent(
         }
         val layout = listState.layoutInfo
         if (layout.visibleItemsInfo.isEmpty()) return null
-        val bottom = layout.viewportEndOffset - currentOcclusionPx
-        val visible = layout.visibleItemsInfo.filter { it.size > 0 && it.offset < bottom &&
-            it.offset + it.size > visibleTop(layout) }.map { it.key }.toSet()
+        val visible = measuredReplyKeys(layout, requireEnd = false) ?: return null
         val targets = keys.map { currentAssistants[it] ?: return null }
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
             val visibleTargets = targets.filter { it.listKey in visible }
@@ -2844,29 +3026,28 @@ private fun ChatMessageListContent(
         }
     }
     // Read confirmation observes existing measured layout only; it never changes follow/scroll.
-    LaunchedEffect(listState, actions.hasCompletionToRead) {
+    // A raw callback change wakes the observer, but is not itself a new receipt.
+    // Restart only for a host-bound observation or a new page visit. Ordinary
+    // callback churn must not starve an unchanged, already measured answer.
+    val readOwner = currentReadAction as? CompletionReadAction
+    val readVisit = resumeFollowEpoch
+    LaunchedEffect(listState, actions.hasCompletionToRead, readOwner, readVisit) {
         if (!actions.hasCompletionToRead) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
-            val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-            val visibleKeys = layout.visibleItemsInfo.filter {
-                it.size > 0 && it.offset < visibleBottom &&
-                    it.offset + it.size in (visibleTop(layout) + 1)..visibleBottom
-            }.map { it.key }.toSet()
-            val completed = if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else
+            val completed = if (!presentationActive || !scrollResumed || initialPositionPending || !pageActive || currentRetainingRows) emptyList() else {
+                val visibleKeys = measuredReplyKeys(layout, requireEnd = true).orEmpty()
                 completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)
+            }
             Triple(currentReadAction, layout, completed)
         }.collect { (_, _, completed) ->
             if (presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && completed.isNotEmpty()) {
                 // Wait for the formatted terminal body, not a shorter raw-text placeholder.
                 withFrameNanos { }
                 withFrameNanos { }
+                if (readVisit != resumeFollowEpoch || readOwner !== (currentReadAction as? CompletionReadAction)) return@collect
                 val layout = listState.layoutInfo
-                val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
-                val stillVisible = layout.visibleItemsInfo.filter {
-                    it.size > 0 && it.offset < visibleBottom &&
-                    it.offset + it.size in (visibleTop(layout) + 1)..visibleBottom
-                }.map { it.key }.toSet()
+                val stillVisible = measuredReplyKeys(layout, requireEnd = true).orEmpty()
                 val current = currentAssistants
                 actions.onVisibleCompleted(completed.filter {
                     presentationActive && scrollResumed && pageActive && !initialPositionPending && !currentRetainingRows && it.listKey in stillVisible && current[it.listKey] == it && projectionReady(it) && revealSettled(it)
@@ -3077,12 +3258,20 @@ private fun ChatMessageListContent(
         }
     }
 
-    fun navigationKey(index: Int): String? = if (index < currentHistoryPrefix) {
-        currentIndexedHistory?.index?.rows?.getOrNull(index)?.key
-    } else currentTurns.getOrNull(index - currentHistoryPrefix)?.listKey
+    fun navigationSlot(index: Int) = scrollSlot(index, currentIndexedHistory, currentHistoryPrefix, currentTurns)
+
+    // A numeric animation would otherwise keep scrolling through an unrelated
+    // replacement until animateScrollToItem returns. Never cancel for text growth.
+    SideEffect {
+        val target = navigationAnchor
+        if (target != null && navigationSlot(target.index) != target) {
+            cancelNavigationStep()
+            navigationAnchor = null
+        }
+    }
 
     fun visibleMessageEnd(index: Int): Boolean {
-        val key = navigationKey(index) ?: return false
+        val key = navigationSlot(index)?.key ?: return false
         val layout = listState.layoutInfo
         val bottom = layout.viewportEndOffset - currentOcclusionPx
         val item = layout.visibleItemsInfo.firstOrNull { it.index == index && it.key == key } ?: return false
@@ -3094,7 +3283,7 @@ private fun ChatMessageListContent(
         val lastMessage = currentHistoryPrefix + currentTurns.lastIndex
         // Older rows may still be visible above the latest message, even when it has reached its end.
         val anchor = if (followBottom) lastMessage else {
-            navigationAnchor?.takeIf { (index, key) -> navigationKey(index) == key }?.first
+            navigationAnchor?.takeIf { navigationSlot(it.index) == it }?.index
                 ?: if (visibleMessageEnd(lastMessage)) lastMessage
                 else listState.firstVisibleItemIndex.coerceAtMost(lastMessage.coerceAtLeast(0))
         }
@@ -3119,8 +3308,7 @@ private fun ChatMessageListContent(
         }
         if (index < 0) return
         val toBottom = action == MessageNavigationAction.BOTTOM
-        val destination = if (toBottom) navigationKey(targets.lastMessageIndex) else navigationKey(index)
-        if (destination == null) return
+        val destination = navigationSlot(if (toBottom) targets.lastMessageIndex else index) ?: return
         cancelNavigationStep()
         disclosureViewport.cancelAnchor()
         replacementSpace.clearAnchor()
@@ -3129,7 +3317,7 @@ private fun ChatMessageListContent(
         wasDragged = false
         followBottom = toBottom
         resumeFollowPending = toBottom
-        navigationAnchor = (if (toBottom) targets.lastMessageIndex else index) to destination
+        navigationAnchor = destination
         if (toBottom) {
             val tail = currentNestedTail
             tail.boundaryDelta = 0f
@@ -3137,7 +3325,7 @@ private fun ChatMessageListContent(
             traceSendScroll("navigation_bottom")
             listState.requestScrollToItem(index, Int.MAX_VALUE / 4)
         } else {
-            nestedStates[destination]?.let { viewport ->
+            nestedStates[destination.key]?.takeIf { destination.live && destination.assistant }?.let { viewport ->
                 viewport.bounded = false
                 viewport.boundaryDelta = 0f
                 viewport.viewportOffset = 0
@@ -3148,12 +3336,15 @@ private fun ChatMessageListContent(
             } else {
                 // Retain the logical destination immediately so quick taps continue from it.
                 val serial = currentScrollSerial
+                val gesture = touchEpoch
+                fun ownsStep() = navigationAvailable && currentScrollSerial == serial && touchEpoch == gesture &&
+                    navigationAnchor == destination && navigationSlot(index) == destination
                 val step = navigationScope.launch(start = CoroutineStart.LAZY) {
                     var landed = false
                     try {
-                        if (navigationAvailable && currentScrollSerial == serial && navigationKey(index) == destination) {
+                        if (ownsStep()) {
                             listState.animateScrollToItem(index)
-                            landed = navigationKey(index) == destination
+                            landed = ownsStep()
                         }
                     } finally {
                         if (navigationStepJob === coroutineContext[Job]) {
@@ -3399,8 +3590,7 @@ private fun ChatMessageListContent(
                     if (!initialPositionPending) {
                         if (presentationActive && pageActive && scrollResumed && !retainingRows &&
                             scrollRequest?.snapToTarget == true && scrollRequest.serial == consumedScrollSerial) {
-                            val targetKey = if (liveTarget >= 0) turns.getOrNull(liveTarget - indexedPrefixSize)?.listKey
-                                else indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key
+                            val targetKey = requestSlot?.key
                             val layout = listState.layoutInfo
                             val visible = layout.visibleItemsInfo.firstOrNull { it.key == targetKey && it.size > 0 }
                             if (visible != null && visible.offset + visible.size > visibleTop(layout) &&
@@ -3652,16 +3842,20 @@ private fun ChatMessageListContent(
                     }
                 }
             }
-            items(turns, key = { it.listKey }, contentType = { if (it is ChatTurnUi.User) "user" else "assistant" }) { turn ->
+            // Keep the lazy provider on the installed order. A content update invalidates
+            // its own cell, not every row via a new list captured by the item lambda.
+            items(turnKeys.size, key = { turnKeys[it] },
+                contentType = { if (rowStructure.isAssistant(it)) "assistant" else "user" }) { rowIndex ->
+                val turn = publishedRows[rowIndex]
                 val viewportState = nestedStates[turn.listKey]
                 val rowStartedNs = remember(turn.listKey) { System.nanoTime() }
-                val isTailRow = turn.listKey == turns.lastOrNull()?.listKey
+                val isTailRow = rowIndex == turnKeys.lastIndex
                 if (settledPins != null && turn is ChatTurnUi.Assistant && turn.status == RunStatus.COMPLETED &&
                     !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed) {
                     RetainSettledReply(settledPins, listState, turn.listKey)
                 }
                 if (historyPin != null && !isTailRow && turn is ChatTurnUi.Assistant &&
-                    turn.listKey != tailAssistant?.listKey && turn.status == RunStatus.COMPLETED &&
+                    turn.listKey != tailOwner && turn.status == RunStatus.COMPLETED &&
                     !turn.isStreaming && !turn.workflowPrefixSealed && !turn.stopRequested) {
                     RetainVisitedLongHistory(historyPin, listState, turn.listKey)
                 }
@@ -3708,13 +3902,13 @@ private fun ChatMessageListContent(
                             // Whole-message segmentation and table placement have different
                             // owners. Neither is evidence of a completed historical turn.
                             val earlierCompleted = !isTailRow &&
-                                turn.listKey != tailAssistant?.listKey && playback == null && visualScope.historicalBaseline &&
+                                turn.listKey != tailOwner && playback == null && visualScope.historicalBaseline &&
                                 turn.status == RunStatus.COMPLETED && !turn.isStreaming && !turn.stopRequested &&
                                 !turn.workflowPrefixSealed && turn.listKey !in actions.replyAdmissionKeys &&
                                 turn.listKey !in actions.workflowClosingKeys && reconnectPartsByKey[turn.listKey]?.parts.isNullOrEmpty()
                             // Observe the exact settled projection and pending lanes in composition;
                             // their final update must re-run the row receipt without a new gesture.
-                            val detachedControlsReady = turn.listKey == tailAssistant?.listKey && detachedBody.value &&
+                            val detachedControlsReady = turn.listKey == tailOwner && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalSealedBodies provides (if (turn.workflowPrefixSealed) sealedBodies?.ready.orEmpty() else emptyList()),
@@ -3732,7 +3926,7 @@ private fun ChatMessageListContent(
                                     else ScrollTextTiming.RowKind.EARLIER, rowStartedNs, landing = landingWork?.detail)
                             },
                             LocalReplyPlayback provides playback,
-                            LocalReplyCursorDetached provides (playback != null && turn.listKey == tailAssistant?.listKey && detachedReplyOwnsCursor()),
+                            LocalReplyCursorDetached provides (playback != null && turn.listKey == tailOwner && detachedReplyOwnsCursor()),
                             LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
@@ -3764,7 +3958,7 @@ private fun ChatMessageListContent(
                                     val layout = listState.layoutInfo
                                     val visibleBottom = layout.viewportEndOffset - currentOcclusionPx
                                     if (!waitingForBaseline && !turn.workflowPrefixSealed && presentationActive && pageActive && !currentRetainingRows && !initialPositionPending && scrollResumed && turn.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) &&
-                                        !(turn.listKey == tailAssistant?.listKey && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
+                                        !(turn.listKey == tailOwner && detachedBody.value) && layout.visibleItemsInfo.any { it.key == turn.listKey && it.size > 0 &&
                                             it.offset < visibleBottom && it.offset + it.size > visibleTop(layout) }) {
                                         if (turn.status == RunStatus.RUNNING) {
                                             HapticTrace.mark(HC.ROW_FORWARD)
@@ -3789,7 +3983,7 @@ private fun ChatMessageListContent(
                                 },
                                 onTerminalDrawn = { drawn ->
                                     val currentTurn = currentAssistants[turn.listKey] == turn
-                                    val detached = turn.listKey == tailAssistant?.listKey && detachedBody.value
+                                    val detached = turn.listKey == tailOwner && detachedBody.value
                                     if (presentationActive && currentTurn && turn.status == RunStatus.COMPLETED) {
                                         replyPlayback?.control?.takeIf { it.needsComposerControls(turn) }?.observeTerminalGates(turn,
                                             TerminalReplyGates(viewportState?.receipt?.readyFor(turn) == true,
@@ -3824,7 +4018,7 @@ private fun ChatMessageListContent(
                     composition?.end(composeStart)
                 }
                 val turnModifier = Modifier.testTag("chat-turn:${turn.id}")
-                    .then(if (indexedPrefixSize == 0 && turn.listKey == turns.firstOrNull()?.listKey)
+                    .then(if (indexedPrefixSize == 0 && rowIndex == 0)
                         topEdge.firstRow(turn.listKey) else Modifier)
                     .then(if (revisionExit != null && turn.listKey in revisionExit.suffix) Modifier.graphicsLayer {
                         alpha = revisionExit.alpha.value
@@ -3886,7 +4080,7 @@ private fun ChatMessageListContent(
             }
             val betweenProgressGap = 14.dp
             tailCompressions.forEachIndexed { index, activity ->
-                val hasPrecedingItem = index > 0 || turns.isNotEmpty() || indexedPrefixSize > 0 ||
+                val hasPrecedingItem = index > 0 || turnKeys.isNotEmpty() || indexedPrefixSize > 0 ||
                     replacementSpace.placeholderKey != null
                 val precedingGap = if (hasPrecedingItem) betweenProgressGap else 0.dp
                 val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else betweenProgressGap

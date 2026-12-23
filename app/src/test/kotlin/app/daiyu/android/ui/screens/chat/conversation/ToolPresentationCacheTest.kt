@@ -56,6 +56,72 @@ class ToolPresentationCacheTest {
         assertEquals("An unmounted source must not survive as an identity cache entry", blocks.size + 2, builds)
     }
 
+    @Test fun streamingMountPrunesOnlyRemovedIdentitiesEvenWithEqualCopiesAndAnAliasedPrefix() {
+        var builds = 0
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) },
+            maxEntries = 0)
+        val earlier = tool("earlier", 512)
+        val equalCopy = earlier.copy()
+        val history = message(earlier)
+        val live = message(earlier, equalCopy).copy(id = MessageId("tail"), runId = RunId("run-tail"),
+            status = RunStatus.RUNNING)
+        val prefix = checkNotNull(app.daiyu.android.timeline.TimelinePrefix.from(listOf(history, live), live))
+        fun retain(row: Message) = cache.retain(app.daiyu.android.timeline.ChatTimelineRows.StreamHistory(prefix, listOf(row)))
+        retain(live)
+        val first = cache.present(earlier)
+        cache.present(equalCopy)
+        assertEquals(2, builds)
+        assertEquals(2, cache.mountedCount())
+        val next = live.copy(blocks = listOf(MessageBlock.Text("t", "new")))
+        retain(next)
+        assertEquals(1, cache.mountedCount())
+        assertSame(first, cache.present(earlier))
+        cache.present(equalCopy)
+        assertEquals(3, builds)
+        val seed = cache.copyForRefresh()
+        seed.retain(emptyList())
+        assertEquals(0, seed.mountedCount())
+        assertSame(first, cache.present(earlier))
+        assertEquals(3, builds)
+        cache.retain(emptyList())
+        assertEquals(0, cache.mountedCount())
+    }
+
+    @Test fun streamPrefixHashCollisionCannotPreserveAnUnrelatedLruSource() {
+        var builds = 0
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) })
+        val fixed = tool("fixed", 0).copy(result = "Aa")
+        val removed = fixed.copy(result = "BB")
+        assertEquals(fixed.result.hashCode(), removed.result.hashCode())
+        val history = message(fixed)
+        val live = message(removed).copy(id = MessageId("tail"), runId = RunId("run-tail"), status = RunStatus.RUNNING)
+        val prefix = checkNotNull(app.daiyu.android.timeline.TimelinePrefix.from(listOf(history, live), live))
+        cache.retain(app.daiyu.android.timeline.ChatTimelineRows.StreamHistory(prefix, listOf(live)))
+        cache.present(fixed)
+        cache.present(removed)
+        cache.retain(app.daiyu.android.timeline.ChatTimelineRows.StreamHistory(prefix, listOf(live.copy(blocks = emptyList()))))
+        cache.present(fixed.copy())
+        assertEquals(2, builds)
+        cache.present(removed)
+        assertEquals(3, builds)
+    }
+
+    @Test fun workerSeedDoesNotPublishAnUnpreparedSlotBackToItsHost() {
+        var builds = 0
+        val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) },
+            maxEntries = 0)
+        val tool = tool("pending", 12)
+        cache.retain(listOf(message(tool)))
+        val worker = cache.copyForRefresh()
+        val prepared = worker.present(tool)
+        val current = cache.present(tool)
+        assertEquals(1, builds)
+        assertNotSame(prepared, current)
+        cache.adoptPrepared(worker)
+        assertSame(current, cache.present(tool))
+        assertSame(prepared, worker.present(tool))
+    }
+
     @Test fun windowPruningScopeAndBudgetsReleaseOldPresentations() {
         var builds = 0
         val cache = ToolPresentationCache({ n, a, r -> builds++; ToolCardPresentations.presentForChat(n, a, r) }, maxEntries = 2, maxSourceChars = 200)

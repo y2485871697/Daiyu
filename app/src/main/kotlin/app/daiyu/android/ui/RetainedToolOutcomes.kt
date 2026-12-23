@@ -129,6 +129,8 @@ internal object RetainedToolOutcomes {
         private val questions: Map<Owner, QuestionCheckpointEvidence>,
         private val blockPositions: Map<Owner, IdentityHashMap<MessageBlock.Tool, Int>>,
         val childAgentNames: Map<ChildRunOwner, String>) {
+        val hasQuestionEvidence: Boolean get() = questions.isNotEmpty()
+
         fun questionEvidence(message: Message): QuestionCheckpointEvidence? =
             questionEvidence(message.conversationId.value, message.runId.value, message.id.value)
 

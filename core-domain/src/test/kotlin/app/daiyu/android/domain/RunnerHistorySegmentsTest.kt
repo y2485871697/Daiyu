@@ -133,4 +133,83 @@ class RunnerHistorySegmentsTest {
         assertTrue(result.historySegments.all {"unexecuted-raw-call" !in it.protocolItems})
     }
 
+    @Test fun sharedReasoningBaseIsIdentityExactAndBatchForkCannotMutateEarlierSnapshots() {
+        val history = RunnerHistorySegments(initial())
+        val first = String(charArrayOf('a', 'b'))
+        assertTrue(history.sameReasoningBase("r", null))
+        history.acceptReasoning("r", first, final = false, blockOffset = 0, replace = true)
+        val before = history.project(initial()).historySegments.single()
+        assertTrue(history.sameReasoningBase("r", first))
+        assertFalse(history.sameReasoningBase("r", String(first.toCharArray())))
+        assertFalse(history.sameReasoningBase("r", null))
+        val fork = history.fork()
+        assertTrue(fork.sameReasoningBase("r", first))
+        val joined = first + "c"
+        fork.acceptReasoning("r", joined, final = false, blockOffset = 1, replace = true)
+        assertTrue(fork.sameReasoningBase("r", joined))
+        assertSame(first, before.reportedReasoning.single().text)
+        assertTrue(history.sameReasoningBase("r", first))
+        val next = fork.project(initial()).historySegments.single().reportedReasoning.single()
+        assertSame(joined, next.text)
+        assertEquals(0, next.blockOffset)
+        assertEquals(before.reportedReasoning.single().activeSinceNanos, next.activeSinceNanos)
+    }
+
+    @Test fun checkpointKeepsEveryAnchorButInterruptedSealingExcludesPendingCallsBeforeIt() {
+        val history = RunnerHistorySegments(initial())
+        val message = initial().copy(blocks = listOf(MessageBlock.Text("t", "answer"), MessageBlock.Tool(call)))
+        history.acceptReasoning("r", "step", final = false, blockOffset = 2)
+        val checkpoint = history.project(message).historySegments.single()
+        val sealed = history.sealSession(message, emptyList()).historySegments.single()
+        assertEquals(2, checkpoint.blocks.size)
+        assertEquals(2, checkpoint.reportedReasoning.single().blockOffset)
+        assertEquals(1, sealed.blocks.size)
+        assertEquals(1, sealed.reportedReasoning.single().blockOffset)
+        assertNotNull(checkpoint.reportedReasoning.single().activeSinceNanos)
+        assertNull(sealed.reportedReasoning.single().activeSinceNanos)
+    }
+
+    @Test fun timerAndLengthBelongToTheAcceptedBranchAcrossCorrectionsAndSeals() {
+        var now = 0L
+        val accepted = RunnerHistorySegments(initial()) { now }
+        fun items(history: RunnerHistorySegments) = history.project(initial()).historySegments.last().reportedReasoning
+        accepted.acceptReasoning("a", "x".repeat(1_999_999), false, 0)
+        now = 3_000_000L
+        val staged = accepted.fork()
+        staged.acceptReasoning("b", "y", false, 0)
+        assertEquals(3L, items(staged).first().elapsedMillis)
+        assertNull(items(staged).first().activeSinceNanos)
+        assertEquals(0L, items(accepted).single().activeSinceNanos)
+        now = 6_000_000L
+        try {
+            staged.acceptReasoning("c", "z", false, 0)
+            fail("fork must count all accepted characters")
+        } catch (_: IllegalStateException) { }
+        assertEquals(3_000_000L, items(staged).last().activeSinceNanos)
+        staged.acceptReasoning("a", "short", false, 0, replace = true)
+        assertEquals(3L, items(staged).last().elapsedMillis)
+        assertEquals(6_000_000L, items(staged).first().activeSinceNanos)
+        now = 8_000_000L
+        staged.acceptReasoning("a", "final", true)
+        assertEquals(5L, items(staged).first().elapsedMillis)
+        assertTrue(items(staged).all { it.activeSinceNanos == null })
+        accepted.finishReasoning()
+        assertEquals(8L, items(accepted).single().elapsedMillis)
+        accepted.sealSession(initial(), emptyList())
+        accepted.acceptReasoning("new", "after", false, 0)
+        assertEquals("after", items(accepted).single().text)
+    }
+
+    @Test fun discardedCallsRebaseAllAnchorsAndKeepProtocolBoundaryOwnership() {
+        val history = RunnerHistorySegments(initial())
+        val blocks = listOf(MessageBlock.Text("one", "a"), MessageBlock.Tool(call), MessageBlock.Text("two", "b"))
+        for (offset in 0..3) history.acceptReasoning("r$offset", "text", false, offset)
+        val projected = history.continueRequest(initial().copy(blocks = blocks), setOf(call.id), listOf("raw"), 2)
+        val parts = projected.historySegments
+        assertEquals(listOf(blocks.first(), blocks.last()), projected.blocks)
+        assertEquals(listOf("r0"), parts.first().reportedReasoning.map { it.itemId })
+        assertEquals(listOf("r1", "r2", "r3"), parts.last().reportedReasoning.map { it.itemId })
+        assertEquals(listOf(0, 0, 1), parts.last().reportedReasoning.map { it.blockOffset })
+        assertTrue(parts.all { part -> part.reportedReasoning.all { it.activeSinceNanos == null } })
+    }
 }

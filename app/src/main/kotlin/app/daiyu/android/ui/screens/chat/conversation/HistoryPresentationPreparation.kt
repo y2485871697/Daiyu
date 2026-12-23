@@ -5,6 +5,7 @@ import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageHistory
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.storage.MessageDisplayWindow
+import app.daiyu.android.timeline.ChatTimelineRows
 
 /** Only the matching physical owner can replace the stored row before segment expansion. */
 internal fun Message.forHistoryPresentation(live: Message?): Message =
@@ -34,16 +35,36 @@ internal fun prepareHistoryPresentations(
     presentations: ToolPresentationCache = ToolPresentationCache(),
     checkActive: () -> Unit = {},
 ): ToolPresentationCache {
-    // Replay the same ordered sources, not a flattened copy of every block.
+    // Expand segments in physical order. The downstream sequence is consumed once.
     val blocks = display?.rows?.asSequence()?.flatMap { (_, row) ->
         if (row.segments.isEmpty()) row.blocks.asSequence()
         else row.segments.asSequence().flatMap { it.blocks.asSequence() }
     } ?: MessageHistory.expand(messages).asSequence().flatMap { it.blocks.asSequence() }
+    return prepareHistoryBlocks(conversation, blocks, presentations, checkActive)
+}
+
+/** The timeline and optional card preparation share one validated expansion on the same worker. */
+internal fun prepareHistoryPresentations(
+    conversation: String, rows: ChatTimelineRows, presentations: ToolPresentationCache, checkActive: () -> Unit,
+): ToolPresentationCache = prepareHistoryBlocks(conversation,
+    rows.history.asSequence().flatMap { it.blocks.asSequence() }, presentations, checkActive)
+
+private fun prepareHistoryBlocks(
+    conversation: String, source: Sequence<MessageBlock>, presentations: ToolPresentationCache, checkActive: () -> Unit,
+): ToolPresentationCache {
     presentations.scope(conversation)
-    presentations.retainBlocks(blocks)
-    blocks.forEach { block ->
+    // Build membership and the ordered work list in the same walk. Identity sets are
+    // unordered; replaying their keys would change the LRU and alias handling. Don't
+    // start a parse until obsolete entries have been removed from this worker's seed.
+    val tools = ArrayList<MessageBlock.Tool>()
+    val blocks = source.onEach { block ->
         checkActive()
-        if (block is MessageBlock.Tool) presentations.present(block)
+        if (block is MessageBlock.Tool) tools.add(block)
+    }
+    presentations.retainBlocks(blocks)
+    for (tool in tools) {
+        checkActive()
+        presentations.present(tool)
     }
     checkActive()
     return presentations

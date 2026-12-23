@@ -117,7 +117,7 @@ class MediaSendContract(unittest.TestCase):
         prepare = source.split("private fun prepareMessageMedia()", 1)[1].split("private var toolPresentations", 1)[0]
         self.assertIn(
             "MessageMediaKey(selected?.id, controller.dataRevision, "
-            "editorGeneration, messageMediaCommitRevision, shown.map { it.second.id })", source)
+            "editorGeneration, messageMediaCommitRevision, currentShownWindow().owners.media)", source)
         self.assertIn("val owners = key.owners.mapTo(hashSetOf()) { it.value }", prepare)
         self.assertIn("controller.messageMediaProjection(id, owners)", prepare)
         self.assertIn(

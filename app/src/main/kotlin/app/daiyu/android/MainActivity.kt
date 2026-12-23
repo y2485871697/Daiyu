@@ -72,6 +72,10 @@ import app.daiyu.android.ui.navigation.RootExitConfirmation
 import app.daiyu.android.ui.navigation.rememberRetainedRootContent
 import androidx.lifecycle.lifecycleScope
 import app.daiyu.android.tasksurface.*
+import app.daiyu.android.timeline.ChatTimelineRows
+import app.daiyu.android.timeline.TimelinePrefix
+import app.daiyu.android.timeline.DisplayTimelineRows
+import app.daiyu.android.domain.question.ASK_USER_TOOL_NAME
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -131,6 +135,7 @@ import app.daiyu.android.appearance.DaiyuIconResources
 import app.daiyu.android.appearance.MainThreadIconNotifications
 import app.daiyu.android.domain.appearance.IconSyncResult
 import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.ReplyAdmissionGate
 import app.daiyu.android.domain.runtime.SupplementAdmission
 import app.daiyu.android.ui.actions.ConversationExportSelection
 import app.daiyu.android.ui.actions.SupplementEditor
@@ -1735,8 +1740,7 @@ class MainActivity : ComponentActivity() {
         val messages: List<Pair<Long, Message>>,
         val display: app.daiyu.android.storage.MessageDisplayWindow? = null,
         val presentations: app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache? = null,
-        val timeline: List<app.daiyu.android.timeline.ChatTimelineEntry>? = null,
-        val timelineRevision: Long? = null,
+        val timeline: RefreshTimeline? = null,
         val modelSelection: ChatGptSpeedSelection? = null,
         val toolReceipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot? = null,
         val receiptKey: ToolReceiptKey? = null,
@@ -1773,7 +1777,14 @@ class MainActivity : ComponentActivity() {
     private var paneRefreshRunning = false
     private var paneRefreshClosed = false
     private var paneReadFailureReported = false
-    private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false))
+    // A row publication already changed a field of ChatScreenState. Check it before
+    // data-class equality walks turns (including long tool results) to reach that field.
+    // For equal revisions retain the normal structural policy, including chrome updates.
+    private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false),
+        object : androidx.compose.runtime.SnapshotMutationPolicy<ChatScreenState> {
+            override fun equivalent(a: ChatScreenState, b: ChatScreenState) =
+                a.contentRevision == b.contentRevision && a == b
+        })
     // The diagnostic route depends on identity, not every streamed token.
     private val frameChatOwner by derivedStateOf(structuralEqualityPolicy()) { chatState.conversationKey }
     private var initialChatReadFailed = false
@@ -1879,7 +1890,7 @@ class MainActivity : ComponentActivity() {
         if (!activityUsable() || !voiceForeground || !selectionReady || displayWindow != null ||
             !controller.messageMutationsAvailable(owner)) return
         // Keep hashing and verification on the action worker. Paging only freezes list structure.
-        val requested = messageActionRenderedRevision.rows(owner, shown.map { it.second })
+        val requested = messageActionRenderedRevision.rows(owner, currentShownWindow().messages)
         val key = MessageActionRenderKey(owner, editorGeneration, requested, controller.dataRevision)
         if (messageActionKey == key || messageActionLoading == key || messageActionAttempted == key) return
         messageActionSnapshot = null; messageActionKey = null
@@ -2229,34 +2240,128 @@ class MainActivity : ComponentActivity() {
     private var restoredSupplementEditor: SupplementEditor? = null
     private var supplementMountEditor: SupplementEditor? = null
     private val selections get() = controller.selections
-    private var shown = mutableListOf<Pair<Long, Message>>()
+    // Main-thread publications replace the list; they never edit a published row in place.
+    // A disjoint terminal prefix is owned here, not in the physical list passed to
+    // IO. A reload, different slot or new visit cannot inherit it by business id.
+    private class ShownWindow private constructor(val rows: List<Pair<Long, Message>>, val owners: ChatPhysicalOwners,
+        private val fixed: StreamingRunInputs?) {
+        constructor(rows: List<Pair<Long, Message>>) : this(rows, ChatPhysicalOwners(rows), null)
+        val messages: List<Message> = if (rows is StreamingMessageRows) rows.messages else rows.map { it.second }
+        val timelinePrefix get() = fixed?.timeline
+        // Extract each current block exactly once. The read key always sees every
+        // owner; a proven local map can use the identical suffix objects on their own.
+        val runSources by lazy(LazyThreadSafetyMode.NONE) {
+            val current = if (fixed == null) messages else messages.subList(fixed.timeline.physicalSize, messages.size)
+            app.daiyu.android.ui.RetainedToolOutcomes.sources(current)
+        }
+        val receiptSources by lazy(LazyThreadSafetyMode.NONE) {
+            fixed?.withEarlierSources(runSources) ?: runSources
+        }
+        fun questionRows(history: List<Message>) = fixed?.questionRows(history) ?: history
+        val token = Any() // A composition key must not keep a retired physical window alive.
+        var mappedRun: MappedRun? = null
+
+        fun replace(active: Message): ShownWindow? {
+            val next = StreamingMessageRows.replace(rows, active) ?: return null
+            if (rows === next) return this
+            val prefix = if (next.sharesSlot(rows)) fixed else
+                TimelinePrefix.from(next.messages, active)?.let(::StreamingRunInputs)
+            // Retire the publication proof even for a structurally equal new message.
+            return ShownWindow(next, owners, prefix)
+        }
+    }
+
+    // The window owns the proof, not a cache of old replies. A collected dependency is
+    // a miss, never equivalent to an intentionally absent snapshot. No authority flows
+    // from these identities: the current receipt and question gates must still pass.
+    private class MappingInputs(val partition: StreamingTurnPartition, val window: Any,
+        private val data: Long, private val editor: Long, private val zone: java.time.ZoneId?,
+        loaded: ToolReceiptKey, receipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot?,
+        media: ControllerMessageMediaSnapshot?, identities: Map<String, app.daiyu.android.assistants.AssistantReplyIdentity>,
+        questions: Map<Pair<WorkStepOwnerUi, ToolInvocation>, ChatController.QuestionProjection>) {
+        private class Identity(value: Any?) {
+            private object Absent
+            private val reference = java.lang.ref.WeakReference(value ?: Absent)
+            fun same(other: Identity) = reference.get()?.let { it === other.reference.get() } == true
+        }
+        private val key = Identity(loaded)
+        private val snapshot = Identity(receipts)
+        private val videos = Identity(media)
+        private val replies = Identity(identities)
+        private val cards = Identity(questions)
+
+        fun matches(previous: MappingInputs) = data == previous.data && editor == previous.editor &&
+            zone == previous.zone && key.same(previous.key) && snapshot.same(previous.snapshot) &&
+            videos.same(previous.videos) && replies.same(previous.replies) && cards.same(previous.cards)
+    }
+    private class MappedRun(val inputs: MappingInputs, turns: List<ChatTurnUi>) {
+        val published = java.lang.ref.WeakReference(turns)
+    }
+    private class StreamOverlay(val previous: MappedRun, val target: Any)
+    private var chatPublishSerial = 0L
+    private var shownWindow: ShownWindow? = null
+    private var shown: List<Pair<Long, Message>> = emptyList()
+        set(value) {
+            shownWindow = null
+            field = value
+        }
+    private fun currentShownWindow(): ShownWindow = shownWindow?.takeIf { it.rows === shown }
+        ?: ShownWindow(shown).also { shownWindow = it }
+
+    // The loaded window can be all history, or already carry this exact live instance.
+    // Copy once on the first replacement only. An equal but newer snapshot still wins.
+    private fun overlayLiveRows(rows: List<Pair<Long, Message>>, active: Message?): MutableList<Pair<Long, Message>>? {
+        if (active == null) return null
+        var changed: MutableList<Pair<Long, Message>>? = null
+        rows.forEachIndexed { index, (sequence, message) ->
+            if (message !== active && message.conversationId == active.conversationId &&
+                message.id == active.id && message.runId == active.runId) {
+                val result = changed ?: rows.toMutableList().also { changed = it }
+                result[index] = sequence to active
+            }
+        }
+        return changed
+    }
     private var displayWindow by mutableStateOf<app.daiyu.android.storage.MessageDisplayWindow?>(null)
-    private data class ReplyOwner(val conversation: String, val run: String, val message: String)
-    private data class ReplyIdentityKey(val owners: Set<ReplyOwner>, val dataRevision: Long)
+    private data class ReplyIdentityKey(val owners: Set<ChatPhysicalOwners.Reply>, val dataRevision: Long)
     private var replyIdentityKey: ReplyIdentityKey? = null
     private var replyIdentityRequest: ReplyIdentityKey? = null
     private var replyIdentityJob: Job? = null
     private var replyIdentities = emptyMap<String, app.daiyu.android.assistants.AssistantReplyIdentity>()
     private fun refreshReplyIdentities() {
-        val messages = shown.map { it.second }.filter { it.role == Message.ASSISTANT_ROLE }
-        val key = ReplyIdentityKey(messages.map { ReplyOwner(it.conversationId.value, it.runId.value, it.id.value) }.toSet(), controller.dataRevision)
+        val owners = currentShownWindow().owners
+        val key = ReplyIdentityKey(owners.replies, controller.dataRevision)
         if (replyIdentityRequest != null && replyIdentityRequest != key) {
             replyIdentityJob?.cancel()
             replyIdentityRequest = null
         }
         if (key == replyIdentityKey || key == replyIdentityRequest) return
         replyIdentityRequest = key
+        // Preserve physical order and last non-null wins, even for repeated ids.
+        // The SQL reader needs only the three scalar ids, never an assistant body.
+        val requested = owners.orderedReplies
         replyIdentityJob = lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    messages.mapNotNull { message -> controller.database.replyIdentity(message)?.let { message.id.value to it } }.toMap()
+                    buildMap {
+                        for (owner in requested) {
+                            controller.database.replyIdentity(owner.conversation, owner.run, owner.message)?.let {
+                                put(owner.message.value, it)
+                            }
+                        }
+                    }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) { emptyMap() }
-            if (replyIdentityRequest == key) {
+            if (replyIdentityRequest === key) {
                 replyIdentityKey = key
                 replyIdentityRequest = null
-                replyIdentities = replyIdentities.filterKeys { id -> key.owners.any { it.message == id } } + result
+                // Retain mounted identities for pending writes, then prefer this read's result.
+                val previous = replyIdentities
+                replyIdentities = buildMap {
+                    for (owner in key.owners) previous[owner.message.value]?.let { put(owner.message.value, it) }
+                    putAll(result)
+                }
                 publishChat()
             }
         }
@@ -2276,14 +2381,16 @@ class MainActivity : ComponentActivity() {
     // One invalidation, not a queue of Messages. Never retain the covered run graph.
     private class DeferredStream(val owner: ConversationId, val editor: Long, val version: Long)
     private var deferredStream: DeferredStream? = null
-    private fun chatBodyVisibleOn(route: String) = route !in setOf(
-                    "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
-                    "conversation-search", "message-search", "usage", "permission-check",
-                    "shizuku-settings", "terminal", "linux-settings", "chat-workspace", "generation-settings",
-                    "title-model-settings", "compression-settings", "reconnect-settings", "mcp-settings",
-                    "browser-settings", "gui-settings", "skills", "voice-settings", "session-gateway",
-                    "platform-settings", "settings", "offline-speech", "haptics", "providers", "models",
-                    "backup", "appearance", "subagents")
+    private fun chatBodyVisibleOn(route: String) = when (route) {
+        "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
+        "conversation-search", "message-search", "usage", "permission-check",
+        "shizuku-settings", "terminal", "linux-settings", "chat-workspace", "generation-settings",
+        "title-model-settings", "compression-settings", "reconnect-settings", "mcp-settings",
+        "browser-settings", "gui-settings", "skills", "voice-settings", "session-gateway",
+        "platform-settings", "settings", "offline-speech", "haptics", "providers", "models",
+        "backup", "appearance", "subagents" -> false
+        else -> true
+    }
     private fun streamPending(): Boolean = deferredStream?.let {
         it.owner == selected?.id && it.editor == editorGeneration
     } == true
@@ -2299,7 +2406,7 @@ class MainActivity : ComponentActivity() {
                 deferredStream = DeferredStream(owner, editorGeneration, revision)
             return
         }
-        refresh()
+        refresh(DeferredStream(owner, editorGeneration, revision))
     }
     private val listener: () -> Unit = { refresh() }
     @Volatile private var activityCallbacksAllowed = false
@@ -3075,23 +3182,38 @@ class MainActivity : ComponentActivity() {
                             val pageAssistant = projectedAssistants.firstOrNull {
                                 it.id == (if (selected == null) activeAssistant else selected?.assistantId)
                             }
-                                    val mediaLease = imageHost.mediaPreviews
-                                    val archive = chatState.indexedHistory
-                                    val prefix = chatState.indexedPrefixSize
-                                    // Never subscribe the gallery calculation to the whole chat state:
-                                    // composer and route-only copies are not media publications.
-                                    val galleryTurns = chatState.turns
-                                    val tailMedia = messageMediaSnapshot.takeIf { displayWindow == null }
-                                    val mediaGallery = remember(TurnSnapshotKey(galleryTurns), mediaLease, tailMedia, displayWindow, pageImageLoader,
-                                        archive, prefix) { derivedStateOf {
-                                        val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
-                                        val bindings = tailMedia?.withBindings(indexedBindings) ?: archive?.let {
-                                            ControllerMessageMediaSnapshot(it.index.conversation, indexedBindings)
-                                        }
-                                        val archived = archive?.mediaTurns(prefix).orEmpty()
-                                        val visible = if (archived.isEmpty()) galleryTurns else archived + galleryTurns
-                                        chatMediaPreviewGallery(visible, mediaLease, bindings, pageImageLoader)
-                                    } }.value
+                            val mediaLease = imageHost.mediaPreviews
+                            val archive = chatState.indexedHistory
+                            val prefix = chatState.indexedPrefixSize
+                            // Keep text out of the streaming gallery key. The lease, video proof,
+                            // preview window, loader and archive range still invalidate separately.
+                            val publishedTurns = chatState.turns
+                            val galleryOpen = mediaLease?.isOpen() == true
+                            val galleryKey = when {
+                                !galleryOpen -> null
+                                publishedTurns is StreamingTurns -> publishedTurns.galleryBasis
+                                else -> TurnSnapshotKey(publishedTurns)
+                            }
+                            val tailMedia = if (galleryOpen && displayWindow == null) messageMediaSnapshot else null
+                            // Group physical bindings once per source window, even when the run
+                            // contains an attachment and its displayed turns change on every delta.
+                            // No gallery items, original streams or authorization decisions here.
+                            val bindings = if (!galleryOpen) null else remember(mediaLease, tailMedia, displayWindow,
+                                pageImageLoader, archive, prefix) {
+                                val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
+                                tailMedia?.withBindings(indexedBindings) ?: archive?.let {
+                                    ControllerMessageMediaSnapshot(it.index.conversation, indexedBindings)
+                                }
+                            }
+                            val mediaGallery = remember(galleryKey, mediaLease, tailMedia, displayWindow, pageImageLoader,
+                                archive, prefix, galleryOpen) {
+                                if (!galleryOpen) emptyList() else {
+                                    val archived = archive?.mediaTurns(prefix).orEmpty()
+                                    // A miss still reads the whole current publication, including
+                                    // the streaming prefix's own raw media index.
+                                    chatMediaPreviewGallery(publishedTurns, mediaLease, bindings, pageImageLoader, archived)
+                                }
+                            }
                             val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.acceptedMediaPreviews,
                                 images, videos, mediaLease) {
                                 (listOfNotNull(pageState.submissionPreview) + pageState.acceptedMediaPreviews).distinctBy { it.key }
@@ -4039,18 +4161,108 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(controller) { onDispose { controller.replyAdmission.detach(this@MainActivity) } }
         val state = chatState
         val turns = state.turns
-        val renderedRevealTurns = remember(TurnSnapshotKey(turns)) { indexRevealTurns(turns) }
-        return buildChatActions(onVisibleCompleted, renderedRevealTurns, mediaParameters)
+        // PageRetainedContent supplies the same active flag to the root and this
+        // local. Covered actions keep the background cursor but discard foreground
+        // receipts. Keep an existing index through a cover; don't build a new one
+        // just to discard it. The sidebar alone does not deactivate the page.
+        val foreground = app.daiyu.android.ui.navigation.LocalPageContentActive.current
+        val renderedRevealTurns = remember(TurnSnapshotKey(turns)) {
+            lazy(LazyThreadSafetyMode.NONE) { indexRevealTurns(turns) }
+        }
+        val conversation = state.conversationKey
+        val generation = editorGeneration
+        val cursor = remember(conversation, generation) { backgroundCursor(conversation, generation) }
+        return buildChatActions(onVisibleCompleted, if (foreground) renderedRevealTurns.value else emptyMap(),
+            mediaParameters, prepareForegroundActions = foreground, cursor = cursor)
     }
 
-    private fun indexRevealTurns(turns: List<ChatTurnUi>) =
-        turns.filterIsInstance<ChatTurnUi.Assistant>().associateBy { it.listKey }
+    // The cursor captures a visit, not its messages or its input callbacks. Always
+    // look up the latest tail, including on the first tick after an Activity pause.
+    internal class BackgroundCursor(
+        val readBackgroundReply: (String) -> ChatTurnUi.Assistant?,
+        val onBackgroundTextAdvance: (String, Boolean) -> Unit,
+    )
+
+    private fun backgroundCursor(renderedConversation: String?, renderedEditorGeneration: Long) = BackgroundCursor(
+        readBackgroundReply = { key ->
+            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                controller.activeForKey(renderedConversation)?.let { controller.runState(it)?.pauseRequested } != true) {
+                (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
+                    !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
+            } else null
+        },
+        onBackgroundTextAdvance = { key, reasoning ->
+            val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
+            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
+                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
+                tail?.listKey == key && !tail.stopRequested && tail.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED))
+                hapticsHost?.backgroundAdvance(renderedConversation, reasoning) ?: HapticTrace.mark(HC.BINDING_GONE)
+            else HapticTrace.mark(HC.BACKGROUND_HOST_REJECTED)
+        },
+    )
+
+    private fun indexRevealTurns(turns: List<ChatTurnUi>) = StreamingTurns.replies(turns)
+
+    private fun showsReply(target: ReplyAdmissionGate.Target): Boolean =
+        (shown as? StreamingMessageRows)?.matchesLive(target) ?: shown.any { target.matches(it.second) }
 
     internal fun buildChatActions(
         onVisibleCompleted: (Set<String>) -> Unit,
         renderedRevealTurns: Map<String, ChatTurnUi.Assistant> = indexRevealTurns(chatState.turns),
         mediaParameters: MediaParameterState? = null,
+        prepareForegroundActions: Boolean = true,
+        cursor: BackgroundCursor = backgroundCursor(chatState.conversationKey, editorGeneration),
     ): ChatScreenActions {
+        val renderedConversation = chatState.conversationKey
+        val renderedMessageOwner = selected?.id?.takeIf { it.value == renderedConversation }
+        val renderedRegeneration = controller.regenerationPreview(renderedMessageOwner)
+        val renderedEditorGeneration = editorGeneration
+        // Do not subscribe the retained conversation to every settings push/pop. The callbacks
+        // below still check the live page and revocation epoch, not this presentation snapshot.
+        val actionRoute = chatActionRoute
+        // The read-only window outlives the drawer. Keep its appearance until durable
+        // rows actually replace it, without enabling actions against preview rows.
+        val historyDisplayPreview = chatRouteSelected && displayWindow != null
+        val historyActionsReadyForAppearance = displayWindow == null || historyDisplayPreview
+        val renderedActionSnapshot = messageActionSnapshot?.takeIf {
+            chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
+                it.conversationId.value == renderedConversation && messageActionKey?.matchesShown() == true
+        }
+        val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }
+        fun quoteAvailable(ignoreSidebar: Boolean = false): Boolean {
+            val composer = chatState.composer
+            // The drawer blocks input, not the appearance of an otherwise available quote.
+            val composerAvailable = if (ignoreSidebar && (sidebarVisible || historyDisplayPreview))
+                composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()
+            else composer.enabled
+            return (displayWindow == null || ignoreSidebar && historyDisplayPreview) && composerAvailable && inlineMessageEditor == null &&
+                currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
+        }
+        val behindCompressionDialog = actionRoute.behindCompressionDialog
+        fun renderedAppearance() = app.daiyu.android.ui.screens.chat.conversation.ChatActionAppearance(
+            messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
+            historyActionsReadOnly = historyDisplayPreview,
+            // Target verification can finish after the durable rows. Keep the icon's tint,
+            // but retain an empty target set until the matching snapshot actually arrives.
+            regenerationTargetsPending = checkingActionTargets && renderedActionSnapshot == null && messageActionLoading?.let {
+                it.conversation == renderedMessageOwner && it.editor == renderedEditorGeneration && it.data == controller.dataRevision
+            } == true,
+            regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.regenerationTargetKeys ?: emptySet(),
+            messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance,
+            regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
+            messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready,
+            messageQuoteEnabled = quoteAvailable(ignoreSidebar = true),
+            editingMessageKey = inlineMessageEditor?.key?.takeUnless {
+                renderedRegeneration?.let { it.editedText != null && it.target == inlineMessageEditor?.target } == true
+            },
+        )
+        // Keep the same lease transition without constructing input callbacks or
+        // observing their send, draft and speech state. A drawer alone stays active.
+        if (!prepareForegroundActions) {
+            messageActionHost.bindCovered(actionSnapshot, renderedMessageOwner)
+            return renderedAppearance().covered(cursor.readBackgroundReply, cursor.onBackgroundTextAdvance)
+        }
         val dictationProjection = currentDictationProjection()
         val renderedOwner = controlOwner
         val renderedTextSend = pendingTextSend
@@ -4058,15 +4270,8 @@ class MainActivity : ComponentActivity() {
         val renderedSendPause = renderedMediaSend?.pauseControl ?: renderedTextSend?.ticket?.pauseControl
         val renderedPendingSendPaused = chatState.composer.pendingSendPaused
         val renderedSuccessor = currentComposerSuccessor()
-        val renderedConversation = chatState.conversationKey
-        val renderedMessageOwner = selected?.id?.takeIf { it.value == renderedConversation }
-        val renderedRegeneration = controller.regenerationPreview(renderedMessageOwner)
         val renderedRevealOwner = controller.activeForKey(renderedConversation)
         val renderedRevealAdvance = hapticsHost?.revealAdvance(renderedConversation)
-        val renderedEditorGeneration = editorGeneration
-        // Do not subscribe the retained conversation to every settings push/pop. The callbacks
-        // below still check the live page and revocation epoch, not this presentation snapshot.
-        val actionRoute = chatActionRoute
         val renderedContextEntryEpoch = actionRoute.entryEpoch
         val renderedDraftRevision = draftRevision
         val renderedInlineVisit = inlineMessageEditor?.visit
@@ -4083,16 +4288,6 @@ class MainActivity : ComponentActivity() {
             editorMatches() && currentChatControlAvailable() && renderedOwner != null && it.id == renderedOwner.id && it.runId == renderedOwner.runId && it.conversationId == renderedOwner.conversationId
         }
         fun actionUnavailable() { toast("操作未完成，请稍后再试") }
-        // The read-only window outlives the drawer. Keep its appearance until durable
-        // rows actually replace it, without enabling actions against preview rows.
-        val historyDisplayPreview = chatRouteSelected && displayWindow != null
-        val historyActionsReadyForAppearance = displayWindow == null || historyDisplayPreview
-        // A covered footer still shows the capabilities of the rendered messages, without granting input.
-        val renderedActionSnapshot = messageActionSnapshot?.takeIf {
-            chatRouteSelected && messageActionKey?.data == controller.dataRevision &&
-                it.conversationId.value == renderedConversation && messageActionKey?.matchesShown() == true
-        }
-        val actionSnapshot = renderedActionSnapshot.takeUnless { sidebarVisible }
         fun messageActionOwnerCurrent() = displayWindow == null && editorOwnerMatches() && draftRevision == renderedDraftRevision &&
             voiceForeground && retainedPage == "chat" && !sidebarVisible &&
             terminalEditor == null && !videoSending &&
@@ -4173,15 +4368,6 @@ class MainActivity : ComponentActivity() {
             } })
         fun currentChat() = editorMatches() && draftRevision == renderedDraftRevision && controller.ready &&
             !controller.dataBusy && voiceForeground && retainedPage == "chat" && !sidebarVisible
-        fun quoteAvailable(ignoreSidebar: Boolean = false): Boolean {
-            val composer = chatState.composer
-            // The drawer blocks input, not the appearance of an otherwise available quote.
-            val composerAvailable = if (ignoreSidebar && (sidebarVisible || historyDisplayPreview))
-                composerPageAvailable(ignoreSidebar = true) && composerProjectionCurrent(composer) && composerInputIdle()
-            else composer.enabled
-            return (displayWindow == null || ignoreSidebar && historyDisplayPreview) && composerAvailable && inlineMessageEditor == null &&
-                currentComposerSuccessor() == null && !videoSending && !shizukuWritesBlocked && dictationDraft == null
-        }
         fun pickMenuReference(tree: Boolean, checkContextEpoch: Boolean) {
             if (!currentChat()) referenceTrace(tree, EntryPhase.MENU_BLOCKED, chatReferenceBlocker() ?: EntryReason.STALE_EDITOR)
             else if (checkContextEpoch && renderedContextEntryEpoch != contextManagementEntryEpoch)
@@ -4247,15 +4433,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val appearance = renderedAppearance()
         val renderedSpeed = confirmedGptSpeed
         val renderedSpeedConversation = selected?.id?.value
-        val behindCompressionDialog = actionRoute.behindCompressionDialog
+        // Target matching expands the exact message sources. Never cache the
+        // result across bindings or treat background progress as a painted row.
         val replyTarget = controller.replyAdmission.displayTarget()?.takeIf { target ->
-            target.conversation.value == renderedConversation && shown.any { target.matches(it.second) }
+            target.conversation.value == renderedConversation && showsReply(target)
         }
-        val replyTurns = if (replyTarget == null) emptyList() else renderedRevealTurns.values
-            .filter { it.ownerMessageId == replyTarget.message.value }
-        val replyKeys = replyTurns.mapTo(linkedSetOf()) { it.listKey }
+        val replyTurns = if (replyTarget == null) emptyList() else
+            StreamingTurns.repliesFor(renderedRevealTurns, replyTarget.message.value)
+        val replyKeys: Set<String> = if (replyTurns.isEmpty()) emptySet() else replyTurns.mapTo(linkedSetOf()) { it.listKey }
         return ChatScreenActions(
         replyAdmissionRevision = replyTarget?.revision,
         replyAdmissionKeys = replyKeys,
@@ -4265,21 +4453,17 @@ class MainActivity : ComponentActivity() {
         onReplyAdmissionReady = { revision ->
             if (replyTarget != null && revision == replyTarget.revision &&
                 selected?.id == replyTarget.conversation && editorGeneration == renderedEditorGeneration &&
-                shown.any { replyTarget.matches(it.second) } && controller.replyAdmission.complete(revision))
+                showsReply(replyTarget) && controller.replyAdmission.complete(revision))
                 publishChat(rowsChanged = false)
         },
-        messageActionsEnabled = controller.messageMutationsAvailable(renderedMessageOwner, behindCompressionDialog),
-        historyActionsReadOnly = historyDisplayPreview,
-        // Target verification can finish after the durable rows. Keep the icon's tint,
-        // but retain an empty target set until the matching snapshot actually arrives.
-        regenerationTargetsPending = checkingActionTargets && renderedActionSnapshot == null && messageActionLoading?.let {
-            it.conversation == renderedMessageOwner && it.editor == renderedEditorGeneration && it.data == controller.dataRevision
-        } == true,
-        regenerationTargetKeys = if (historyDisplayPreview) null else renderedActionSnapshot?.regenerationTargetKeys ?: emptySet(),
-        messageBranchEnabled = controller.messageBranchAvailable(behindCompressionDialog) && historyActionsReadyForAppearance,
-        regenerationPreparing = renderedRegeneration != null && (controlOwner == null || controller.dataBusy),
-        messageSpeechEnabled = historyActionsReadyForAppearance && controller.ready,
-        messageQuoteEnabled = quoteAvailable(ignoreSidebar = true),
+        messageActionsEnabled = appearance.messageActionsEnabled,
+        historyActionsReadOnly = appearance.historyActionsReadOnly,
+        regenerationTargetsPending = appearance.regenerationTargetsPending,
+        regenerationTargetKeys = appearance.regenerationTargetKeys,
+        messageBranchEnabled = appearance.messageBranchEnabled,
+        regenerationPreparing = appearance.regenerationPreparing,
+        messageSpeechEnabled = appearance.messageSpeechEnabled,
+        messageQuoteEnabled = appearance.messageQuoteEnabled,
         messageActionsCovered = !chatRouteSelected || sidebarVisible,
         onOpenWorkspace = { if (currentChat()) openConversationWorkspace() },
         onReferenceShortcut = { trigger, expected ->
@@ -4324,22 +4508,8 @@ class MainActivity : ComponentActivity() {
                 renderedRevealAdvance?.invoke()
             } else HapticTrace.mark(HC.HOST_REJECT)
         },
-        readBackgroundReply = { key ->
-            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                controller.activeForKey(renderedConversation)?.let { controller.runState(it)?.pauseRequested } != true) {
-                (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
-                    !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
-            } else null
-        },
-        onBackgroundTextAdvance = { key, reasoning ->
-            val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
-            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                tail?.listKey == key && !tail.stopRequested && tail.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED))
-                hapticsHost?.backgroundAdvance(renderedConversation, reasoning) ?: HapticTrace.mark(HC.BINDING_GONE)
-            else HapticTrace.mark(HC.BACKGROUND_HOST_REJECTED)
-        },
+        readBackgroundReply = cursor.readBackgroundReply,
+        onBackgroundTextAdvance = cursor.onBackgroundTextAdvance,
         onInteractiveModeChange = { enabled -> if (currentChat()) controller.interactiveMode.setEnabled(enabled) },
         onMore = { if (currentChat()) {
             refreshAutomaticCompression()
@@ -4519,9 +4689,7 @@ class MainActivity : ComponentActivity() {
                 if (!admitted) toast("暂时不能读取分支来源，请稍后再试")
             }
         }, onEditUser = messageCallbacks.onEditUser,
-        editingMessageKey = inlineMessageEditor?.key?.takeUnless {
-            renderedRegeneration?.let { it.editedText != null && it.target == inlineMessageEditor?.target } == true
-        },
+        editingMessageKey = appearance.editingMessageKey,
         onCancelMessageEdit = { if (currentChat() && editorMatches() && renderedInlineVisit != null &&
             inlineMessageEditor?.visit === renderedInlineVisit) {
             clearInlineMessageEditor(); publishChat(rowsChanged = false)
@@ -4983,26 +5151,49 @@ class MainActivity : ComponentActivity() {
         val revision = controller.dataRevision
         val id = selected?.id
         val readable = id != null && completionPageReadable()
-        val completed = if (!readable) emptySet() else shown.mapNotNull { (_, message) ->
-            if (message.conversationId == id && message.role == Message.ASSISTANT_ROLE && message.status == RunStatus.COMPLETED)
-                message.id.value to message.runId.value else null
-        }.toSet()
+        val window = if (readable) currentShownWindow() else null
+        // Covering the page retires the read below, not the immutable membership
+        // of this physical window. Reopening still requests a fresh receipt.
+        val completed = if (window != null && id != null) window.owners.completedIn(id) else emptySet()
         val owner = if (id != null && completed.isNotEmpty())
             app.daiyu.android.ui.screens.chat.conversation.CompletionReadOwner(id, generation, revision, completed) else null
         // Capture the exact event off the UI thread, before the measured-frame callback.
         val receiptState = app.daiyu.android.ui.screens.chat.conversation.rememberCompletionReceipt(owner) { conversation ->
             app.daiyu.android.storage.ConversationCompletionMarkers.read(controller.database.readableDatabase, conversation)
         }
-        val receipt = receiptState.value?.takeIf(::completionShown)
+        // Only a display candidate. acknowledgeCompletion rechecks the actual rows and page.
+        val receipt = receiptState.value?.takeIf {
+            id?.value == it.conversationId && (it.messageId to it.runId) in completed
+        }
         // An earlier segment of the same physical owner is not its newly completed final segment.
-        val finalKey = receipt?.let { expected -> chatState.turns.filterIsInstance<ChatTurnUi.Assistant>()
-            .lastOrNull { it.ownerMessageId == expected.messageId && it.status == RunStatus.COMPLETED }?.listKey }
+        val finalKey = receipt?.let { expected ->
+            // A validated run cut cannot split an owner. Search the immutable
+            // earlier list once, not the entire chat on every new live token.
+            val published = chatState.turns
+            val turns = when {
+                published !is StreamingTurns -> published
+                published.runOwner.conversationId == expected.conversationId &&
+                    published.runOwner.runId == expected.runId -> published.runRows
+                else -> published.earlierRows
+            }
+            remember(TurnSnapshotKey(turns), expected) {
+                turns.lastOrNull {
+                    it is ChatTurnUi.Assistant && it.ownerMessageId == expected.messageId && it.status == RunStatus.COMPLETED &&
+                        it.listKey == app.daiyu.android.timeline.TimelineAnchor(expected.conversationId,
+                            expected.runId, it.id, it.segmentIndex).listKey
+                }?.listKey
+            }
+        }
         if (receipt == null || finalKey == null) return noCompletionToRead
-        return { visibleKeys ->
-            if (finalKey in visibleKeys && receiptState.value == receipt) {
-                acknowledgeCompletion(receipt, generation, revision)?.let { pending ->
-                    lifecycleScope.launch {
-                        if (pending.await() && receiptState.value == receipt) receiptState.value = null
+        // Keep the callback identity stable across text deltas, but never redirect
+        // an observation in flight to a different token, editor or final segment.
+        return remember(receiptState, receipt, finalKey, generation, revision) {
+            CompletionReadAction { visibleKeys ->
+                if (finalKey in visibleKeys && receiptState.value == receipt) {
+                    acknowledgeCompletion(receipt, generation, revision)?.let { pending ->
+                        lifecycleScope.launch {
+                            if (pending.await() && receiptState.value == receipt) receiptState.value = null
+                        }
                     }
                 }
             }
@@ -6688,8 +6879,8 @@ class MainActivity : ComponentActivity() {
         checkActive()
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MAPPED, display, display.rows.size.toLong())
-        val anchors = app.daiyu.android.timeline.displayTimelineAnchors(display)
-        val timeline = app.daiyu.android.timeline.withStoppedDisplayRows(display, controller.archivedTimelineHistory(id, anchors))
+        val displayRows = DisplayTimelineRows(display)
+        val timeline = displayRows.withStoppedRuns(controller.archivedTimelineHistory(id, displayRows))
         val cache = if (headersOnly) ToolPresentationCache(ToolCardPresentations::presentArchiveHeader) else ToolPresentationCache()
         val presentations = prepareHistoryPresentations(id.value, emptyList(), display, cache, checkActive)
         val reconnects = timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
@@ -6699,7 +6890,7 @@ class MainActivity : ComponentActivity() {
         checkActive()
         val receipt = storedReceipts.displayRowReader(key, key, liveState = { null }, stopping = { false })
         val turns = ChatTurnMapper.mapDisplay(display, toolReceipt = receipt, presentations = presentations,
-            timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps, zone) }, reconnects = reconnects,
+            displayRows = displayRows, timestamp = { time -> MessageTimestampFormatter.timestamp(time, timestamps, zone) }, reconnects = reconnects,
             boundariesAfter = app.daiyu.android.timeline.workflowBoundaries(timeline), childTaskNames = storedReceipts.childAgentNames)
             .map { turn ->
                 if (turn is ChatTurnUi.Assistant && turn.status != RunStatus.RUNNING)
@@ -6845,7 +7036,9 @@ class MainActivity : ComponentActivity() {
     private data class RefreshReceipts(val key: ToolReceiptKey,
         val snapshot: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot)
 
-    private data class RefreshTimeline(val revision: Long, val anchors: Set<String>,
+    // The read's version, exact lookup keys and result travel together. No expanded rows
+    // or live capabilities are shared with the next main-thread publication.
+    internal data class RefreshTimeline(val revision: Long, val anchors: Set<String>,
         val entries: List<app.daiyu.android.timeline.ChatTimelineEntry>)
 
     private data class RefreshedWindow(val rows: List<Pair<Long, Message>>, val presentations: ToolPresentationCache?,
@@ -6863,7 +7056,7 @@ class MainActivity : ComponentActivity() {
         val acceptedRequest = historyRequestSerial
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_READ,
             count = request, size = shown.size.toLong())
-        val capturedWindow = shown.toList()
+        val capturedWindow = shown
         val capturedDisplay = displayWindow
         val content = chatState.contentRevision
         val data = controller.dataRevision
@@ -6874,8 +7067,8 @@ class MainActivity : ComponentActivity() {
         val count = capturedDisplay?.let { it.rows.size + it.deferredRows } ?: shown.size
         val reloadTail = refreshHistoryTailConversation == id ||
             controller.regenerationPreview(id) != null
-        val newOwner = owner != null && shown.none {
-            Triple(it.second.conversationId, it.second.id, it.second.runId) == owner
+        val newOwner = owner != null && shown.none { (_, message) ->
+            message.conversationId == owner.first && message.id == owner.second && message.runId == owner.third
         }
         val read = loadedWindowReader
         val readReceipts = toolReceiptReader
@@ -6897,8 +7090,10 @@ class MainActivity : ComponentActivity() {
                         // Admission below re-reads the latest live reply. Never mutate the stored rows.
                         val live = controller.activeFor(id)
                         val messages = rows.map { it.second.forHistoryPresentation(live) }
+                        // This worker's expansion never crosses the suspension back to the UI.
+                        val workerRows = ChatTimelineRows(messages)
                         val presentations = try {
-                            prepareHistoryPresentations(id.value, messages,
+                            prepareHistoryPresentations(id.value, workerRows,
                                 presentations = presentationSeed, checkActive = { context.ensureActive() })
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
@@ -6920,7 +7115,7 @@ class MainActivity : ComponentActivity() {
                         // Do not replace it with an unsplit copy while refreshTimeline reads the wider window.
                         val timeline = if (capturedDisplay != null) {
                             val revision = controller.timelineVersion(id)
-                            val anchors = app.daiyu.android.timeline.TimelineAnchor.keys(messages)
+                            val anchors = workerRows.anchorKeys()
                             if (revision == previousTimelineRevision && anchors == previousAnchors) null
                             else try {
                                 val entries = runInterruptible { controller.timelineHistory(id, anchors) }
@@ -6938,10 +7133,9 @@ class MainActivity : ComponentActivity() {
                     editorGeneration != generation || request != refreshHistoryRequestSerial ||
                     acceptedRequest != historyRequestSerial) return@launch
                 val active = controller.activeFor(id)
-                val liveOnlyChange = app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
-                if (refreshHistoryPending || (capturedDisplay == null && content != chatState.contentRevision && !liveOnlyChange) ||
-                    capturedDisplay !== displayWindow || data != controller.dataRevision ||
-                    owner != loadedHistoryOwner(id)) {
+                if (refreshHistoryPending || capturedDisplay !== displayWindow || data != controller.dataRevision ||
+                    owner != loadedHistoryOwner(id) || (capturedDisplay == null && content != chatState.contentRevision &&
+                        !app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active))) {
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_STALE,
                         count = request, size = controller.dataRevision)
                     if (owner != loadedHistoryOwner(id)) {
@@ -6960,12 +7154,10 @@ class MainActivity : ComponentActivity() {
                 val cutPreview = controller.regenerationPreview(id)?.takeIf { reloadTail && it.cutWithoutReply }
                 if (reloadTail) refreshHistoryTailConversation = null
                 cutPreview?.let(controller::acknowledgeRegenerationPreview)
-                val currentOwner = loadedHistoryOwner(id)
-                val refreshed = rows.map { entry ->
-                    if (active != null && Triple(entry.second.conversationId, entry.second.id, entry.second.runId) == currentOwner)
-                        entry.first to active else entry
-                }
+                val overlaid = overlayLiveRows(rows, active)
+                val refreshed = overlaid ?: rows
                 val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null
+                val admitted = TimelinePublication()
                 if (changed) {
                     displayWindow = null
                     if (presentations != null) {
@@ -6973,10 +7165,10 @@ class MainActivity : ComponentActivity() {
                         toolPresentations.adoptPrepared(presentations)
                     }
                     historyWindowReady = true
-                    shown = refreshed.toMutableList()
+                    shown = overlaid ?: rows.toMutableList()
                     // The live overlay may have changed segments without changing the run owner.
                     if (timeline != null && timelineConversation == id && timeline.revision == controller.timelineVersion(id) &&
-                        timeline.anchors == currentTimelineAnchors()) {
+                        timeline.anchors == admitted.currentTimelineAnchors()) {
                         timelineRead?.cancel(); timelineRead = null
                         timelineEntries = timeline.entries
                         timelineReadRevision = timeline.revision
@@ -6995,7 +7187,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // The durable window has settled, including an unchanged reload after explicit retry.
                 prepareMessageActionSnapshot()
-                if (changed) publishChat()
+                if (changed) publishChat(rowsChanged = true, projection = admitted)
                 else ensureHistoryIndex()
             } finally {
                 refreshHistoryLoading = false
@@ -7009,7 +7201,7 @@ class MainActivity : ComponentActivity() {
         val generation = editorGeneration
         val request = ++historyRequestSerial
         val content = chatState.contentRevision
-        val capturedWindow = shown.toList()
+        val capturedWindow = shown
         val capturedDisplay = displayWindow
         val first = shown.firstOrNull()?.first
         val data = controller.dataRevision
@@ -7055,9 +7247,10 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             val active = controller.activeFor(conversation.id)
-            val sameWindow = capturedWindow == shown ||
-                app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)
-            if (capturedDisplay !== displayWindow || chatState.contentRevision != content && !sameWindow) {
+            // canOverlayLiveHistory already checks every non-live row for exact equality.
+            if (capturedDisplay !== displayWindow || (chatState.contentRevision != content && capturedWindow !== shown &&
+                    !(if (active == null) capturedWindow == shown else
+                        app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active)))) {
                 if (mediaRevision != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MEDIA_SEND_HISTORY_APPLY,
                     RuntimeDiagnostics.Code.CHAT_HISTORY_STALE, count = mediaRevision, size = 2L)
                 loadAcceptedHistory(conversation, animateUserMessage, mediaRevision, positionedAtSend)
@@ -7103,12 +7296,8 @@ class MainActivity : ComponentActivity() {
         }
         if (rows == null) { toast("消息已保存，但历史加载失败"); return }
         val active = controller.activeFor(conversation.id)
-        val owner = loadedHistoryOwner(conversation.id)
         displayWindow = null
-        shown = rows.map {
-            if (active != null && Triple(it.second.conversationId, it.second.id, it.second.runId) == owner)
-                it.first to active else it
-        }.toMutableList()
+        shown = overlayLiveRows(rows, active) ?: rows.toMutableList()
         if (presentations != null) {
             toolPresentations.scope(conversation.id.value)
             toolPresentations.adoptPrepared(presentations)
@@ -8129,11 +8318,10 @@ class MainActivity : ComponentActivity() {
                         if (reuse != null) {
                             phase = "prepare"
                             switchTrace?.stage("timeline_refresh_begin", attempt)
-                            val version = controller.timelineVersion(reuse.conversation.id)
-                            val entries = readPaneTimeline(reuse)
+                            val timeline = readPaneTimeline(reuse)
                             coroutineContext.ensureActive()
                             switchTrace?.stage("timeline_refresh_ready", attempt)
-                            return@withContext reuse.copy(timeline = entries, timelineRevision = version)
+                            return@withContext reuse.copy(timeline = timeline)
                         }
                         switchTrace?.stage("recent_read_begin", attempt)
                         val readSnapshot = read(id) ?: return@withContext null
@@ -8204,7 +8392,7 @@ class MainActivity : ComponentActivity() {
                             count = lifecycleTraceId, size = 0)
                         break
                     }
-                    if (snapshot.timeline != null && snapshot.timelineRevision != controller.timelineVersion(snapshot.conversation.id)) {
+                    if (snapshot.timeline != null && snapshot.timeline.revision != controller.timelineVersion(snapshot.conversation.id)) {
                         // This conversation changed during the read. Only
                         // reuse this request's prepared window, never a search index or
                         // a snapshot whose data/title/active owners no longer match.
@@ -8318,11 +8506,13 @@ class MainActivity : ComponentActivity() {
                             controller.problem?.startsWith("会话恢复失败") != true &&
                             selected?.id == snapshot.conversation.id && editorGeneration == generation &&
                             revision == currentPaneRevision() && displayWindow === firstWindow && !refreshHistoryLoading &&
-                            (expanded.timeline == null || expanded.timelineRevision == controller.timelineVersion(snapshot.conversation.id))) {
+                            (expanded.timeline == null || expanded.timeline.revision == controller.timelineVersion(snapshot.conversation.id))) {
                             displayWindow = expanded.display?.withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
-                            expanded.timeline?.let { timelineEntries = it }
-                            expanded.timelineRevision?.takeIf { expanded.timeline != null }?.let { timelineReadRevision = it }
-                            if (expanded.timeline != null) timelineReadAnchors = currentTimelineAnchors()
+                            expanded.timeline?.let { timeline ->
+                                timelineEntries = timeline.entries
+                                timelineReadRevision = timeline.revision
+                                timelineReadAnchors = timeline.anchors
+                            }
                             expanded.presentations?.let { toolPresentations = it }
                             installPreparedToolReceipts(expanded)
                             publishChat()
@@ -8417,12 +8607,15 @@ class MainActivity : ComponentActivity() {
         return if (presented === window) this else copy(display = presented)
     }
 
-    private fun readPaneTimeline(snapshot: PaneConversationSnapshot) = try {
-        val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
-            ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
-        controller.timelineHistory(snapshot.conversation.id, anchors)
-    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-    catch (_: Exception) { null }
+    private fun readPaneTimeline(snapshot: PaneConversationSnapshot): RefreshTimeline? {
+        val revision = controller.timelineVersion(snapshot.conversation.id)
+        return try {
+            val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
+                ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
+            RefreshTimeline(revision, anchors, controller.timelineHistory(snapshot.conversation.id, anchors))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
 
     private suspend fun preparePaneSnapshot(id: String, snapshot: PaneConversationSnapshot,
         prepare: (String, PaneConversationSnapshot, () -> Unit) -> app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache,
@@ -8453,7 +8646,6 @@ class MainActivity : ComponentActivity() {
         val cardsJob = if (parallel) async(Dispatchers.Default) { toolCards() } else null
         val mediaJob = if (parallel) async(Dispatchers.IO) { thumbnails() } else null
         onStage?.invoke("timeline_begin")
-        val timelineRevision = controller.timelineVersion(snapshot.conversation.id)
         val timeline = readPaneTimeline(snapshot)
         checkActive()
         onStage?.invoke("markdown_begin")
@@ -8487,7 +8679,7 @@ class MainActivity : ComponentActivity() {
         }
         checkActive()
         onStage?.invoke("snapshot_finalize_begin")
-        snapshot.copy(presentations = presentations, timeline = timeline, timelineRevision = timelineRevision,
+        snapshot.copy(presentations = presentations, timeline = timeline,
             preparedThumbnails = preparedThumbnails,
             modelSelection = modelSelection, toolReceipts = toolReceipts,
             receiptKey = toolReceipts?.let { ToolReceiptKey(snapshot.conversation.id, receiptData, 0L,
@@ -8925,12 +9117,11 @@ class MainActivity : ComponentActivity() {
         historyWindowReady = conversation == null || prepared != null
         timelineRead?.cancel(); timelineRead = null
         timelineConversation = conversation?.id
-        timelineEntries = prepared?.timeline.orEmpty()
-        timelineReadRevision = if (prepared?.timeline != null) prepared.timelineRevision ?: -1L else -1L
-        timelineReadAnchors = prepared?.takeIf { it.timeline != null }?.let { snapshot ->
-            snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
-                ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
-        }
+        // Remember what IO actually queried. refreshTimeline compares it with the current
+        // window after the live overlay, sharing that one expansion with the mapper.
+        timelineEntries = prepared?.timeline?.entries.orEmpty()
+        timelineReadRevision = prepared?.timeline?.revision ?: -1L
+        timelineReadAnchors = prepared?.timeline?.anchors
         prepared?.presentations?.let { toolPresentations = it }
         if (refreshHistoryLoading) refreshHistoryPending = true
         shown = prepared?.messages.orEmpty().toMutableList()
@@ -9070,7 +9261,7 @@ class MainActivity : ComponentActivity() {
                         pending.ticket.previewKey, pending.text, settledAssistantId = assistant.id.value, settledUserId = result.userId)
                 }
                 editorGeneration++; draftRevision++
-                if (selected?.id != saved.id) shown = mutableListOf()
+                if (selected?.id != saved.id) shown = emptyList()
                 selected = saved; selectionReady = true
                 controlOwner = controller.activeFor(saved.id)?.takeIf { it.status == RunStatus.RUNNING }
                 finishComposerSuccessor(successor, saved, pending.owner.conversationId)
@@ -9415,7 +9606,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun currentControlOwner(): Message? =
         (if (controlTouchActive) controlTouchOwner else controlOwner)?.takeIf { it.conversationId == selected?.id }
-    private fun refresh() { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.refresh") {
+    private fun refresh() { refresh(null) }
+    private fun refresh(stream: DeferredStream?) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.refresh") {
         if (!activityUsable()) return
         resumeContextManagementPage(contextManagementPage, contextManagementEntryEpoch)
         childStopChoice = controller.childStopChoice()
@@ -9515,17 +9707,28 @@ class MainActivity : ComponentActivity() {
             deferredStream = null
             // Keep the already-loaded streaming owner live while the single IO reader is outstanding.
             val active = controller.activeFor(selected?.id)
-            if (active != null) {
-                val owner = Triple(active.conversationId, active.id, active.runId)
-                shown = shown.map { entry ->
-                    if (Triple(entry.second.conversationId, entry.second.id, entry.second.runId) == owner)
-                        entry.first to active else entry
-                }.toMutableList()
+            // Only this synchronous, scoped overlay can transfer a prefix. An IO result,
+            // navigation, full notification or unchanged owner always maps normally.
+            val scoped = if (stream != null && stream.owner == selected?.id && stream.editor == editorGeneration &&
+                displayWindow == null && active != null && active === controlOwner) currentShownWindow() else null
+            val replacement = if (scoped != null && active != null) scoped.replace(active) else null
+            if (replacement == null) {
+                overlayLiveRows(shown, active)?.let { shown = it }
+            } else if (replacement !== scoped) {
+                shown = replacement.rows
+                shownWindow = replacement
             }
-            publishChat()
+            // Never grant the run cut on a fallback (including duplicate physical owners).
+            val overlay = if (scoped == null || replacement == null || replacement === scoped) null else
+                scoped.mappedRun?.takeIf { it.inputs.window === scoped.token }?.let { old ->
+                    StreamOverlay(old, replacement.token)
+                }
+            if (overlay == null) publishChat()
+            else publishChat(rowsChanged = true, projection = TimelinePublication(overlay))
             selected?.let { conversation ->
                 refreshDrawerTerminalDisplay(conversation.id, active)
-                val loaded = displayWindow == null && (active == null || shown.any { (_, message) ->
+                val loaded = displayWindow == null && (active == null ||
+                    (shown as? StreamingMessageRows)?.containsLive(active) == true || shown.any { (_, message) ->
                     message.conversationId == active.conversationId && message.id == active.id && message.runId == active.runId
                 })
                 if (!(displayWindow != null && (sidebarVisible || refreshHistoryLoading || paneDisplayPreparationPending(conversation.id)))) {
@@ -9619,10 +9822,45 @@ class MainActivity : ComponentActivity() {
     private var timelineRead: kotlinx.coroutines.Job? = null
     private var timelineReadRevision = -1L
     private var timelineReadAnchors: Set<String>? = null
-    private fun currentTimelineAnchors(): Set<String> = displayWindow?.let {
-        app.daiyu.android.timeline.displayTimelineAnchors(it)
-    } ?: app.daiyu.android.timeline.TimelineAnchor.keys(shown.map { it.second })
-    private fun refreshTimeline() {
+
+    // Positions drive the cuts; failed reconnects also own the error notice for their
+    // exact reply. Elapsed time and reason changes only update the divider itself.
+    private fun sameReconnectPositions(current: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>,
+        previous: List<app.daiyu.android.timeline.ChatTimelineEntry>): Boolean {
+        var index = 0
+        for (entry in previous) {
+            if (entry !is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect) continue
+            val next = current.getOrNull(index++) ?: return false
+            if (entry.id != next.id || entry.anchor != next.anchor || entry.position != next.position ||
+                (entry.status == "failed") != (next.status == "failed")) return false
+        }
+        return index == current.size
+    }
+
+    // One synchronous admission + publication, never retained on the Activity or sent to IO.
+    // Re-read the window every time: reentrant selection or an overlay invalidates the order.
+    private inner class TimelinePublication(val overlay: StreamOverlay? = null) {
+        private var batch: ChatTimelineRows? = null
+        private var displayBatch: DisplayTimelineRows? = null
+
+        fun timelineRows(): ChatTimelineRows {
+            val window = currentShownWindow()
+            val messages = window.messages
+            return batch?.takeIf { it.messages === messages }
+                ?: ChatTimelineRows(messages, window.timelinePrefix).also { batch = it }
+        }
+
+        fun displayRows(window: app.daiyu.android.storage.MessageDisplayWindow): DisplayTimelineRows =
+            displayBatch?.takeIf { it.window === window } ?: DisplayTimelineRows(window).also { displayBatch = it }
+
+        fun currentTimelineAnchors(): Set<String> = displayWindow?.let { displayRows(it).anchorKeys() }
+            ?: timelineRows().anchorKeys()
+    }
+
+    // A standalone invalidation has no admitted row order from the previous editor.
+    private fun refreshTimeline() = refreshTimeline(TimelinePublication())
+
+    private fun refreshTimeline(projection: TimelinePublication) {
         val id = selected?.id
         if (timelineConversation != id) {
             timelineRead?.cancel(); timelineRead = null
@@ -9630,30 +9868,37 @@ class MainActivity : ComponentActivity() {
         }
         if (id == null || timelineRead?.isActive == true) return
         val revision = controller.timelineVersion(id)
-        val anchors = currentTimelineAnchors()
+        // Only the keys reach the reader. Never capture the calling publication in the job.
+        val anchors = projection.currentTimelineAnchors()
         if (timelineReadRevision == revision && timelineReadAnchors == anchors) return
         val generation = editorGeneration
-        timelineRead = lifecycleScope.launch {
+        val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            // Start empty. The first access occurs on the main thread after the IO boundary.
+            val admitted = TimelinePublication()
             var readFailed = false
             try {
                 val entries = try { withContext(Dispatchers.IO) { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PREPARE) { controller.timelineHistory(id, anchors) } } }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { readFailed = true; return@launch }
-                if (!activityUsable() || selected?.id != id || editorGeneration != generation || revision != controller.timelineVersion(id) || currentTimelineAnchors() != anchors) return@launch
+                if (!activityUsable() || selected?.id != id || editorGeneration != generation || revision != controller.timelineVersion(id) || admitted.currentTimelineAnchors() != anchors) return@launch
                 timelineEntries = entries; timelineReadRevision = revision; timelineReadAnchors = anchors
-                publishChat(rowsChanged = false)
+                publishChat(rowsChanged = false, projection = admitted)
             } finally {
                 if (timelineRead === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
                     timelineRead = null
                     if (activityUsable() && selected?.id == id) {
-                        if (controller.timelineVersion(id) != revision || editorGeneration != generation || currentTimelineAnchors() != anchors)
+                        if (controller.timelineVersion(id) != revision || editorGeneration != generation)
                             refreshTimeline()
+                        else if (admitted.currentTimelineAnchors() != anchors)
+                            refreshTimeline(admitted)
                         else if (readFailed && chatState.compressionActivities.isNotEmpty())
-                            publishChat(rowsChanged = false, timelineReadFailed = true)
+                            publishChat(rowsChanged = false, timelineReadFailed = true, projection = admitted)
                     }
                 }
             }
         }
+        timelineRead = task
+        task.start()
     }
     private var messageMediaCommitRevision = 0L
     private data class MessageMediaKey(val conversation: ConversationId?, val data: Long, val generation: Long,
@@ -9664,7 +9909,7 @@ class MainActivity : ComponentActivity() {
     private var messageMediaRequested: MessageMediaKey? = null
     private var messageMediaPreparedLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null
     private var messageMediaRequestedLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null
-    private fun currentMessageMediaKey() = MessageMediaKey(selected?.id, controller.dataRevision, editorGeneration, messageMediaCommitRevision, shown.map { it.second.id })
+    private fun currentMessageMediaKey() = MessageMediaKey(selected?.id, controller.dataRevision, editorGeneration, messageMediaCommitRevision, currentShownWindow().owners.media)
 
     // Display windows own their gallery. Detach the previous request before
     // cancellation so a late completion cannot clear a new, equal-key visit.
@@ -9739,7 +9984,8 @@ class MainActivity : ComponentActivity() {
     private var toolReceiptRequested: ToolReceiptKey? = null
     private var toolReceiptRequest: Any? = null
     private fun currentToolReceiptKey() = ToolReceiptKey(selected?.id, controller.dataRevision, editorGeneration,
-        app.daiyu.android.ui.RetainedToolOutcomes.sources(shown.map { it.second }, displayWindow),
+        displayWindow?.let { app.daiyu.android.ui.RetainedToolOutcomes.sources(emptyList(), it) }
+            ?: currentShownWindow().receiptSources,
         controller.activeFor(selected?.id)?.let(controller::runState))
 
     internal var toolReceiptReader: (List<Message>, app.daiyu.android.storage.MessageDisplayWindow?) ->
@@ -9768,7 +10014,7 @@ class MainActivity : ComponentActivity() {
         toolReceiptRequested = key
         val request = Any()
         toolReceiptRequest = request
-        val rows = shown.map { it.second }
+        val rows = currentShownWindow().messages
         val display = displayWindow
         val read = toolReceiptReader
         val task = lifecycleScope.launch(start = CoroutineStart.LAZY) {
@@ -9843,11 +10089,16 @@ class MainActivity : ComponentActivity() {
     private fun publishChat() = publishChat(rowsChanged = true)
 
     private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest,
-        timelineReadFailed: Boolean = false) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
+        timelineReadFailed: Boolean = false, projection: TimelinePublication) {
+        app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.publish") {
         val deletion = ComposerDeleteTrace.current
         val publishStart = if (deletion == null) 0L else System.nanoTime()
+        val serial = ++chatPublishSerial
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH) {
-            if (rowsChanged) { refreshTimeline(); ensureHistoryIndex() }
+            if (rowsChanged) {
+                refreshTimeline(projection)
+                ensureHistoryIndex()
+            }
             contextReceiptRevision = controller.contextUsageRevision
             conversationUsageRevision = controller.usageRevision
             taskLocationVisit?.takeIf { !taskLocationCurrent(it) }?.let(::cancelTaskLocation)
@@ -9856,17 +10107,21 @@ class MainActivity : ComponentActivity() {
                 else if (!entry.submitted && !guiOwnerCurrent(entry)) cancelGuiEditor(entry)
             }
             refreshUniversalAdmission()
-            cascadeVoice.update(controller.activeFor(selected?.id), shown.map { it.second }, selected?.id?.value)
+            cascadeVoice.update(controller.activeFor(selected?.id), currentShownWindow().messages, selected?.id?.value)
             syncHaptics()
             // Also catches new-chat -> persisted conversation after sending, without auto-playing.
             speechHost.syncConversation(selected?.id?.value)
             imageHost.syncConversation(selected?.id?.value)
             if (videoHost.state.conversation != selected?.id?.value) videoHost.enter(selected?.id?.value)
             if (rowsChanged) refreshReplyIdentities()
-            if (rowsChanged) questionRows = shown.mapNotNull { (_, message) ->
-                val retryCleanup = controller.canRetryQuestionCleanup(message)
-                if (!retryCleanup) null else message.id.value to QuestionRowUi(message, retryCleanup)
-            }.toMap()
+            if (rowsChanged) questionRows = if (!controller.hasQuestionCleanupRetry()) emptyMap() else buildMap {
+                // Failed cleanup can outlive the visible stream. Only the current
+                // controller's exact owner may offer a retry, never the row status.
+                for ((_, message) in shown) {
+                    if (message.role == Message.ASSISTANT_ROLE && controller.canRetryQuestionCleanup(message))
+                        put(message.id.value, QuestionRowUi(message, retryCleanup = true))
+                }
+            }
             val state = controlOwner?.let { controller.runState(it) }
             val phase = composerPhaseForRun(state?.pauseRequested)
             if (RuntimeDiagnostics.enabled) {
@@ -9899,22 +10154,27 @@ class MainActivity : ComponentActivity() {
             }
             val savedTimeline = timelineEntries.takeIf { timelineConversation == selected?.id }.orEmpty()
             val visibleTimeline = displayWindow?.let {
-                app.daiyu.android.timeline.withStoppedDisplayRows(it, savedTimeline)
-            } ?: app.daiyu.android.timeline.withStoppedRuns(shown.map { it.second }, savedTimeline)
+                projection.displayRows(it).withStoppedRuns(savedTimeline)
+            } ?: projection.timelineRows().withStoppedRuns(savedTimeline)
             val activeCompressions = controller.compressionActivities.filter { it.conversationId == selected?.id?.value }
             val previousNotices = chatState.compressionActivities
             val visibleCompressions = if (previousNotices.isEmpty() || previousNotices == activeCompressions ||
                 chatState.conversationKey != selected?.id?.value || timelineReadFailed) activeCompressions else {
                 // A composer-only publish may observe the commit before the controller notification.
-                if (!rowsChanged && timelineReadRevision != controller.timelineVersion(selected?.id)) refreshTimeline()
+                if (!rowsChanged && timelineReadRevision != controller.timelineVersion(selected?.id))
+                    refreshTimeline(projection)
                 app.daiyu.android.timeline.compressionNoticesForDisplay(activeCompressions, previousNotices,
                     selected?.id?.value, controller.completedMainCompression(selected?.id),
                     timelineRead?.isActive == true && timelineReadRevision != controller.timelineVersion(selected?.id), visibleTimeline)
             }
             // A temporary notice decorates the existing workflow. Only durable timeline entries
             // can establish a new workflow boundary.
-            val workflowBoundaries = app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)
-            val oldBoundaries = app.daiyu.android.timeline.workflowBoundaries(chatState.timeline)
+            val timelineMapping = if (displayWindow != null || visibleTimeline.isEmpty()) null else
+                projection.timelineRows().prefix?.mappingFor(visibleTimeline)
+            val workflowBoundaries = timelineMapping?.boundaries
+                ?: app.daiyu.android.timeline.workflowBoundaries(visibleTimeline)
+            val oldBoundaries = if (visibleTimeline === chatState.timeline) workflowBoundaries else
+                app.daiyu.android.timeline.workflowBoundaries(chatState.timeline)
             val sendPreview = pendingTextSend?.takeIf {
                 it.editorOwner == ChatController.TextSendOwner(selected?.id, editorGeneration, draftRevision)
             }?.takeUnless { pending -> controller.textSendState()?.let {
@@ -9977,74 +10237,142 @@ class MainActivity : ComponentActivity() {
             val currentReceipts = currentToolReceiptKey()
             val receiptsReady = prepareToolReceipts(currentReceipts)
             prepareMessageMedia()
-            val publication = if (displayWindow == null && receiptsReady)
-                ChatTurnMapper.Publication(shown.map { it.second }) else null
+            // Every row change maps. Share this validated publication between question
+            // binding and run admission; chrome-only changes still defer it until needed.
+            val publication = if (displayWindow == null && receiptsReady &&
+                (rowsChanged || toolReceiptSnapshot?.hasQuestionEvidence == true))
+                ChatTurnMapper.Publication(projection.timelineRows()) else null
             if (receiptsReady) questionCards = buildMap {
+                // No matching evidence means questionProjection cannot admit even a read-only card.
+                if (toolReceiptSnapshot?.hasQuestionEvidence != true) return@buildMap
                 fun collect(conversation: ConversationId, run: RunId, message: MessageId, role: String,
                     blocks: List<MessageBlock>) {
-                    if (blocks.none { it is MessageBlock.Tool }) return
+                    if (role != Message.ASSISTANT_ROLE) return
+                    val evidence = toolReceiptSnapshot?.questionEvidence(conversation.value, run.value, message.value) ?: return
                     val owner = WorkStepOwnerUi(conversation.value, run.value, message.value)
-                    val evidence = toolReceiptSnapshot?.questionEvidence(conversation.value, run.value, message.value)
                     for (block in blocks) {
-                        if (block !is MessageBlock.Tool) continue
+                        if (block !is MessageBlock.Tool || block.invocation.name != ASK_USER_TOOL_NAME) continue
                         controller.questionProjection(conversation, run, message, role, block.invocation, evidence)?.let { question ->
                             put(owner to block.invocation, question.confirmed(questionCards[owner to block.invocation]))
                         }
                     }
                 }
                 val display = displayWindow
-                if (display == null) checkNotNull(publication).history.forEach { message ->
+                if (display == null) currentShownWindow().questionRows(checkNotNull(publication).history).forEach { message ->
                     collect(message.conversationId, message.runId, message.id, message.role, message.blocks)
-                } else display.rows.forEach { (_, row) ->
-                    if (row.segments.isEmpty()) collect(row.conversationId, row.runId, row.id, row.role, row.blocks)
-                    else row.segments.forEach { segment ->
-                        collect(row.conversationId, row.runId, segment.messageId, segment.role, segment.blocks)
-                    }
+                } else for (entry in projection.displayRows(display).ordered) {
+                    val row = display.rows[entry.sourcePhysicalIndex].second
+                    val part = entry.part
+                    if (part == null) collect(row.conversationId, row.runId, row.id, row.role, row.blocks)
+                    else collect(row.conversationId, row.runId, part.messageId, part.role, part.blocks)
                 }
             }
             else questionCards = if (toolReceiptKey?.conversation != selected?.id) emptyMap()
                 else questionCards.mapValues { (_, question) -> question.readOnly() }
-            val reconnects = visibleTimeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-            val oldReconnects = chatState.timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-            val committedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.committedReader(
-                controller.activeFor(selected?.id)?.let(controller::committedToolReceipts),
-                currentReceipts.sources)
-            val retainedReceipts = if (displayWindow != null) null else toolReceiptKey?.let { loaded ->
-                toolReceiptSnapshot?.displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)
-            }
-            fun displayLiveOwner(owner: WorkStepOwnerUi) = controller.activeForKey(owner.conversationId)?.takeIf {
-                it.conversationId.value == owner.conversationId && it.runId.value == owner.runId && it.id.value == owner.messageId
-            }
-            val visibleToolReceipts = { message: Message, block: MessageBlock.Tool ->
-                committedReceipts(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)
-                    ?: retainedReceipts?.invoke(message, block) ?: if (receiptsReady && block.result != null) null else {
-                    val live = displayLiveOwner(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value))
-                    app.daiyu.android.ui.RetainedToolOutcomes.pendingProjection(message, block,
-                        liveState = live?.let(controller::runState), stopping = live?.let(controller::runStopping) == true)
+            val reconnects = if (!rowsChanged && visibleTimeline === chatState.timeline &&
+                chatState.conversationKey == selected?.id?.value) emptyList() else
+                timelineMapping?.reconnects ?: visibleTimeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
+            // IO preparation and question binding above still run on every publication.
+            // Build the per-tool position indexes only when the mapper will consume them.
+            var mappedInputs: MappingInputs? = null
+            var projectedTurns: List<ChatTurnUi>? = null
+            fun mapPublishedTurns(): List<ChatTurnUi> {
+                val committed = controller.activeFor(selected?.id)?.let(controller::committedToolReceipts)
+                val zone = if (appearance.messageTimestampsEnabled) java.time.ZoneId.systemDefault() else null
+                val window = if (publication == null) null else currentShownWindow()
+                val loaded = toolReceiptKey
+                val compatible = loaded?.canDisplayFor(currentReceipts) == true
+                val live = controlOwner
+                val inputs = if (rowsChanged && serial == chatPublishSerial && selectionReady && historyWindowReady &&
+                    !controller.dataBusy && live != null && live.conversationId == selected?.id &&
+                    live === controller.activeFor(selected?.id) && currentReceipts.execution != null &&
+                    (committed == null || committed.message.let { it.conversationId == live.conversationId &&
+                        it.runId == live.runId && it.id == live.id }) && displayWindow == null && window != null &&
+                    publication != null && publication.messages === window.messages &&
+                    currentReceipts.sources === window.receiptSources && receiptsReady && compatible && loaded != null &&
+                    (currentReceipts.sources.isEmpty() || toolReceiptSnapshot != null) &&
+                    loaded.data == controller.dataRevision && loaded.generation == editorGeneration &&
+                    loaded.conversation == live.conversationId) {
+                    StreamingTurnPartition.from(publication, live)?.let { partition ->
+                        MappingInputs(partition, window.token, loaded.data, loaded.generation, zone, loaded,
+                            toolReceiptSnapshot, messageMediaSnapshot, replyIdentities, questionCards)
+                    }
+                } else null
+                mappedInputs = inputs
+                val overlay = projection.overlay
+                val prefix = if (inputs != null && overlay != null && overlay.target === inputs.window &&
+                    chatState.conversationKey == selected?.id?.value && overlay.previous.published.get() === chatState.turns &&
+                    inputs.matches(overlay.previous.inputs) && workflowBoundaries == oldBoundaries &&
+                    (visibleTimeline === chatState.timeline || sameReconnectPositions(reconnects, chatState.timeline))) {
+                    inputs.partition.prefixFrom(overlay.previous.inputs.partition, chatState.turns)
+                } else null
+                // Narrow only the mapper's position lookup, never the read key or the
+                // receipt evidence. The cut is between runs: every occurrence of every
+                // queried owner, including repeated call ids, is in this publication's run.
+                val scopedSources = if (prefix == null) null else window?.runSources
+                val committedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.committedReader(
+                    committed, scopedSources ?: currentReceipts.sources)
+                val retainedReceipts = if (displayWindow != null) null else loaded?.let { loaded ->
+                    if (scopedSources != null) toolReceiptSnapshot?.projectionReader(
+                        controller::runState, controller::runStopping, currentSources = scopedSources)
+                    else toolReceiptSnapshot?.displayReader(loaded, currentReceipts, controller::runState, controller::runStopping)
                 }
-            }
-            val retainedDisplayReceipts = if (displayWindow == null) null else toolReceiptKey?.let { loaded ->
-                toolReceiptSnapshot?.displayRowReader(loaded, currentReceipts,
-                    liveState = { owner -> displayLiveOwner(owner)?.let(controller::runState) },
-                    stopping = { owner -> displayLiveOwner(owner)?.let(controller::runStopping) == true })
-            }
-            val displayReceiptSources = if (displayWindow == null) emptyMap() else currentReceipts.sources.associateBy {
-                WorkStepOwnerUi(it.conversation, it.run, it.message)
-            }
-            val visibleDisplayReceipts = { owner: WorkStepOwnerUi, block: MessageBlock.Tool ->
-                committedReceipts(owner, block) ?: retainedDisplayReceipts?.invoke(owner, block) ?: if (receiptsReady && block.result != null) null else {
-                    val live = displayLiveOwner(owner)
-                    displayReceiptSources[owner]?.let { source ->
-                        app.daiyu.android.ui.RetainedToolOutcomes.pendingProjection(source.status, block,
+                fun displayLiveOwner(owner: WorkStepOwnerUi) = controller.activeForKey(owner.conversationId)?.takeIf {
+                    it.conversationId.value == owner.conversationId && it.runId.value == owner.runId && it.id.value == owner.messageId
+                }
+                val visibleToolReceipts = { message: Message, block: MessageBlock.Tool ->
+                    committedReceipts(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value), block)
+                        ?: retainedReceipts?.invoke(message, block) ?: if (receiptsReady && block.result != null) null else {
+                        val live = displayLiveOwner(WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value))
+                        app.daiyu.android.ui.RetainedToolOutcomes.pendingProjection(message, block,
                             liveState = live?.let(controller::runState), stopping = live?.let(controller::runStopping) == true)
                     }
                 }
+                val retainedDisplayReceipts = if (displayWindow == null) null else toolReceiptKey?.let { loaded ->
+                    toolReceiptSnapshot?.displayRowReader(loaded, currentReceipts,
+                        liveState = { owner -> displayLiveOwner(owner)?.let(controller::runState) },
+                        stopping = { owner -> displayLiveOwner(owner)?.let(controller::runStopping) == true })
+                }
+                val displayReceiptSources = if (displayWindow == null) emptyMap() else currentReceipts.sources.associateBy {
+                    WorkStepOwnerUi(it.conversation, it.run, it.message)
+                }
+                val visibleDisplayReceipts = { owner: WorkStepOwnerUi, block: MessageBlock.Tool ->
+                    committedReceipts(owner, block) ?: retainedDisplayReceipts?.invoke(owner, block) ?: if (receiptsReady && block.result != null) null else {
+                        val live = displayLiveOwner(owner)
+                        displayReceiptSources[owner]?.let { source ->
+                            app.daiyu.android.ui.RetainedToolOutcomes.pendingProjection(source.status, block,
+                                liveState = live?.let(controller::runState), stopping = live?.let(controller::runStopping) == true)
+                        }
+                    }
+                }
+                val visibleChildNames = if (compatible) toolReceiptSnapshot?.childAgentNames.orEmpty() else emptyMap()
+                // Only the local mapper can omit earlier owner offsets and failures.
+                // The UI and invalidation checks always receive the complete timeline.
+                val mappedReconnects = if (prefix != null && live != null && timelineMapping != null)
+                    timelineMapping.forRun(live) else reconnects
+                return displayWindow?.let { window -> ChatTurnMapper.mapDisplay(window,
+                    toolReceipt = visibleDisplayReceipts, presentations = toolPresentations,
+                    displayRows = projection.displayRows(window),
+                    dedicatedTool = { owner, block -> if (block.invocation.name != ASK_USER_TOOL_NAME) null else
+                        questionCards[owner to block.invocation]?.identity?.storageKey },
+                    timestamp = { time -> if (zone == null) "" else MessageTimestampFormatter.timestamp(time, true, zone) },
+                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) } ?: ChatTurnMapper.map(publication ?: ChatTurnMapper.Publication(
+                    projection.timelineRows(), validateFlat = receiptsReady), prefix = prefix,
+                    messageVideos = { message -> messageMediaSnapshot?.videos(message).orEmpty() },
+                    reconnects = mappedReconnects, boundariesAfter = workflowBoundaries,
+                    assistantIdentity = { _, owner -> replyIdentities[owner] }, dedicatedTool = { message, block ->
+                        if (block.invocation.name != ASK_USER_TOOL_NAME) null else {
+                            val owner = WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value)
+                            questionCards[owner to block.invocation]?.identity?.storageKey
+                        }
+                    }, timestamp = { message ->
+                        if (zone == null) "" else MessageTimestampFormatter.timestamp(message, enabled = true, zone = zone)
+                    }, presentations = toolPresentations, toolReceipt = visibleToolReceipts,
+                    childTaskNames = visibleChildNames)
             }
-            val visibleChildNames = toolReceiptKey?.takeIf { loaded -> loaded.canDisplayFor(currentReceipts) }
-                ?.let { toolReceiptSnapshot?.childAgentNames }.orEmpty()
             val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||
                 workflowBoundaries != oldBoundaries ||
-                reconnects.map { it.id to it.position } != oldReconnects.map { it.id to it.position }
+                (visibleTimeline !== chatState.timeline && !sameReconnectPositions(reconnects, chatState.timeline))
             val traceProjection = app.daiyu.android.diagnostics.ChatGeometryTrace.active
             if (traceProjection && (visibleCompressions != chatState.compressionActivities || workflowBoundaries != oldBoundaries)) {
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("workflow_boundary_projection",
@@ -10074,25 +10402,14 @@ class MainActivity : ComponentActivity() {
                 timeline = visibleTimeline,
                 compressionActivity = null,
                 compressionActivities = visibleCompressions,
-                turns = ChatTurnMapper.withStreamingOwner(if (!remapTurns) chatState.turns.takeIf { chatState.conversationKey == selected?.id?.value }.orEmpty() else displayWindow?.let { window -> ChatTurnMapper.mapDisplay(window,
-                    toolReceipt = visibleDisplayReceipts, presentations = toolPresentations,
-                    dedicatedTool = { owner, block -> questionCards[owner to block.invocation]?.identity?.storageKey },
-                    timestamp = { time -> MessageTimestampFormatter.timestamp(time, appearance.messageTimestampsEnabled) },
-                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) } ?: ChatTurnMapper.map(publication ?: ChatTurnMapper.Publication(shown.map { it.second }, validateFlat = false),
-                    messageVideos = { message -> messageMediaSnapshot?.videos(message).orEmpty() },
-                    reconnects = reconnects, boundariesAfter = workflowBoundaries, assistantIdentity = { _, owner -> replyIdentities[owner] }, dedicatedTool = { message, block ->
-                    val owner = WorkStepOwnerUi(message.conversationId.value, message.runId.value, message.id.value)
-                    questionCards[owner to block.invocation]?.identity?.storageKey
-                }, timestamp = { message ->
-                    MessageTimestampFormatter.timestamp(message, enabled = appearance.messageTimestampsEnabled)
-                }, presentations = toolPresentations, toolReceipt = visibleToolReceipts,
-                    childTaskNames = visibleChildNames),
+                turns = ChatTurnMapper.withStreamingOwner(if (!remapTurns) chatState.turns.takeIf { chatState.conversationKey == selected?.id?.value }.orEmpty() else mapPublishedTurns(),
                     controlOwner, phase = state?.phase ?: ExecutionPhase.IDLE, pauseRequested = state?.pauseRequested == true,
                     stopRequested = controlOwner?.let(controller::runStopping) == true,
                     waitTimings = state?.waitTimings.orEmpty(),
                     terminalTargets = state?.terminalTargets.orEmpty(),
                     cleanupWarning = controller.completedCleanupWarning(selected?.id),
                     previousTurns = chatState.turns.takeIf { chatState.conversationKey == selected?.id?.value }.orEmpty()).also { projected ->
+                    projectedTurns = projected
                     // Transfer the selected cover before the first publication of the matching saved row.
                     acceptedVideoCovers?.let { (id, covers) ->
                         projected.filterIsInstance<ChatTurnUi.User>().firstOrNull { it.id == id && !it.pending }?.let { row ->
@@ -10192,6 +10509,15 @@ class MainActivity : ComponentActivity() {
                         supplementDraft.pending != null,
                     executionPhase = state?.phase,
                 ).let(::withComposerAdmission))
+            // Authorize only what was actually assigned. A nested publication, equal
+            // state suppressed by Compose, or a non-mapping update cannot retag old UI.
+            val installed = shownWindow
+            if (installed != null && (remapTurns || serial != chatPublishSerial)) {
+                val mapped = mappedInputs
+                installed.mappedRun = if (mapped != null && serial == chatPublishSerial &&
+                    installed.token === mapped.window && installed.rows === shown && displayWindow == null &&
+                    chatState.turns === projectedTurns) MappedRun(mapped, chatState.turns) else null
+            }
             compressionChange?.let { (old, oldReceipts, receipts) ->
                 val before = old.turns
                 val after = chatState.turns
@@ -10264,6 +10590,14 @@ class MainActivity : ComponentActivity() {
             deletion.publishes++
         }
     } }
+
+    // Keep the ordinary three-argument host entry point. Only synchronous callers that
+    // already checked anchors supply a publication; other events always start fresh.
+    private fun publishChat(rowsChanged: Boolean, scrollRequest: ChatScrollRequest? = chatState.scrollRequest,
+        timelineReadFailed: Boolean = false) {
+        publishChat(rowsChanged, scrollRequest, timelineReadFailed, TimelinePublication())
+    }
+
     private fun requestScroll(id: String? = null, follow: Boolean = true, segmentIndex: Int? = null) {
         chatState = chatState.copy(scrollRequest = ChatScrollRequest(++scrollSerial, id, follow, segmentIndex))
     }
@@ -10280,7 +10614,7 @@ class MainActivity : ComponentActivity() {
         requestScroll(id.value, false)
     }
     private fun chooseUserMessage() {
-        val tail = shown.map { it.second }.filter { it.role == Message.USER_ROLE }
+        val tail = currentShownWindow().messages.filter { it.role == Message.USER_ROLE }
         val snippets = tail.associate { row -> row.id.value to row.blocks.filterIsInstance<MessageBlock.Text>()
             .joinToString(" ") { it.text }.take(100) }
         val ids = (chatState.indexedHistory?.index?.rows.orEmpty().filter { it.role == Message.USER_ROLE }.map { it.id } +

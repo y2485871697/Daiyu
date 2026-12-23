@@ -934,21 +934,33 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 fun checkText(itemId: String, text: String, final: Boolean, reasoning: Boolean = false): Boolean {
                     val texts = if (reasoning) reasoningText else responseText
                     val previous = texts[itemId].orEmpty()
-                    val next = if (final) text else previous + text
+                    val next = when {
+                        final || previous.isEmpty() -> text
+                        text.isEmpty() -> previous
+                        else -> previous + text
+                    }
                     fun uncounted(id: String, value: String): String {
                         val baseline = if (reasoning) reasoningBaseline[id].orEmpty() else ""
+                        if (baseline.isEmpty()) return value
+                        if (value === baseline) return ""
                         return value.substring(value.commonPrefixWith(baseline).length)
                     }
-                    val before = uncounted(itemId, previous)
-                    val after = uncounted(itemId, next)
                     val guard = if (reasoning) reasoningRepetition else repetition
-                    val repetitive = if (after.startsWith(before)) {
-                        guard.append(after.substring(before.length))
+                    // With no excluded baseline an append contributes exactly its delta,
+                    // even when item ids interleave. A corrected snapshot, or reasoning
+                    // regrowing across a body reset, still needs the exact prefix check.
+                    val repetitive = if (!final && (!reasoning || reasoningBaseline[itemId].isNullOrEmpty())) {
+                        guard.append(text)
                     } else {
-                        guard.reset()
-                        val corrected = LinkedHashMap(texts)
-                        corrected[itemId] = next
-                        corrected.any { (id, value) -> guard.append(uncounted(id, value)) }
+                        val before = uncounted(itemId, previous)
+                        val after = uncounted(itemId, next)
+                        if (after.startsWith(before)) guard.append(after.substring(before.length))
+                        else {
+                            guard.reset()
+                            val corrected = LinkedHashMap(texts)
+                            corrected[itemId] = next
+                            corrected.any { (id, value) -> guard.append(uncounted(id, value)) }
+                        }
                     }
                     if (repetitive) {
                         val surface = if (reasoning) "思考摘要" else "正文"
@@ -957,7 +969,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         throw RepetitiveOutputException(surface)
                     }
                     texts[itemId] = next
-                    return next.substring(next.commonPrefixWith(previous).length).isNotBlank()
+                    return if (final) next.substring(next.commonPrefixWith(previous).length).isNotBlank()
+                        else text.isNotBlank()
                 }
                 fun bodyProgress(changed: Boolean) {
                     if (changed) {
@@ -982,7 +995,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     val (itemId, raw) = continuationText.pendingBefore(nextItem) ?: return
                     val text = continuationText.suffix(itemId, raw, final = true)
                     val blocks = current.blocks.toMutableList()
-                    val at = blocks.indices.firstOrNull { it >= textFloor && blocks[it] is MessageBlock.Text &&
+                    val at = (textFloor until blocks.size).firstOrNull { blocks[it] is MessageBlock.Text &&
                         (blocks[it] as MessageBlock.Text).itemId == itemId } ?: -1
                     val previous = if (at < 0) "" else (blocks[at] as MessageBlock.Text).text
                     if (text != previous) {
@@ -1076,9 +1089,14 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             try { if (!stagingTransportBatch) options.onUsage(event) } catch (_: Exception) { /* Observer failure cannot invalidate committed usage. */ }
                         }
                         is ModelEvent.ReasoningDelta -> {
+                            val id = reasoningScope + event.itemId
+                            // History can span multiple requests using the same item id.
+                            // Share the new immutable string only for the identical base.
+                            val share = !event.cumulative && segmentHistory.sameReasoningBase(id, reasoningText[event.itemId])
                             val changed = checkText(event.itemId, event.text, final = event.cumulative, reasoning = true)
-                            segmentHistory.acceptReasoning(reasoningScope + event.itemId, event.text, final = false,
-                                blockOffset = current.blocks.size, replace = event.cumulative)
+                            val accepted = if (share) reasoningText.getValue(event.itemId) else event.text
+                            segmentHistory.acceptReasoning(id, accepted, final = false,
+                                blockOffset = current.blocks.size, replace = event.cumulative || share)
                             apply(current) {
                                 effectiveOutput = effectiveOutput || changed
                                 recovered()
@@ -1108,12 +1126,17 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         is ModelEvent.TextDelta -> {
                             flushContinuation(event.itemId)
                             segmentHistory.finishReasoning()
-                            checkText(event.itemId, event.text, final = false)
-                            val text = continuationText.suffix(event.itemId, responseText.getValue(event.itemId))
+                            val before = responseText[event.itemId].orEmpty()
+                            val advanced = checkText(event.itemId, event.text, final = false)
+                            val raw = responseText.getValue(event.itemId)
+                            val text = continuationText.suffix(event.itemId, raw)
                             val blocks = current.blocks.toMutableList()
-                            val at = blocks.indices.firstOrNull { it >= textFloor && blocks[it] is MessageBlock.Text && (blocks[it] as MessageBlock.Text).itemId == event.itemId } ?: -1
+                            val at = (textFloor until blocks.size).firstOrNull { blocks[it] is MessageBlock.Text && (blocks[it] as MessageBlock.Text).itemId == event.itemId } ?: -1
                             val previous = if (at < 0) "" else (blocks[at] as MessageBlock.Text).text
-                            val changed = text.substring(text.commonPrefixWith(previous).length).isNotBlank()
+                            // Both endpoints must be the exact raw strings. On overlap,
+                            // withheld prefixes and tool boundaries only visible progress counts.
+                            val changed = if (previous === before && text === raw) advanced
+                                else text.substring(text.commonPrefixWith(previous).length).isNotBlank()
                             bodyProgress(changed)
                             if (at < 0) { if (text.isNotEmpty()) blocks.add(MessageBlock.Text(event.itemId, text)) }
                             else blocks[at] = MessageBlock.Text(event.itemId, text)
@@ -1128,7 +1151,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             checkText(event.itemId, event.text, final = true)
                             val suffix = continuationText.suffix(event.itemId, responseText.getValue(event.itemId))
                             val blocks = current.blocks.toMutableList()
-                            val at = blocks.indices.firstOrNull { it >= textFloor && blocks[it] is MessageBlock.Text && (blocks[it] as MessageBlock.Text).itemId == event.itemId } ?: -1
+                            val at = (textFloor until blocks.size).firstOrNull { blocks[it] is MessageBlock.Text && (blocks[it] as MessageBlock.Text).itemId == event.itemId } ?: -1
                             val previous = if (at < 0) "" else (blocks[at] as MessageBlock.Text).text
                             val changed = suffix.substring(suffix.commonPrefixWith(previous).length).isNotBlank()
                             bodyProgress(changed)

@@ -17,16 +17,23 @@ data class CompressionActivity(val id: String, val conversationId: String,
 
 data class TimelineAnchor(val conversationId: String, val runId: String,
     val messageId: String, val segment: Int) {
-    val listKey: String get() = listOf(conversationId, runId, messageId, segment.toString())
-        .joinToString("", prefix = "turn:") { "${it.length}:$it" }
+    val listKey: String get() = app.daiyu.android.references.MessageQuote.turnKey(conversationId, runId, messageId, segment)
     companion object {
         fun keys(history: List<Message>): Set<String> {
+            val keys = hashSetOf<String>()
+            forEachExpandedKey(MessageHistory.expand(history)) { _, key -> keys.add(key) }
+            return keys
+        }
+
+        // Callers supply validated logical history, never the unexpanded physical rows.
+        internal inline fun forEachExpandedKey(history: List<Message>, emit: (Int, String) -> Unit) {
             val counts = hashMapOf<Triple<ConversationId, RunId, MessageId>, Int>()
-            return MessageHistory.expand(history).mapTo(hashSetOf()) { message ->
+            for (message in history) {
                 val owner = Triple(message.conversationId, message.runId, message.id)
                 val segment = counts[owner] ?: 0
                 counts[owner] = segment + 1
-                TimelineAnchor(message.conversationId.value, message.runId.value, message.id.value, segment).listKey
+                emit(segment, app.daiyu.android.references.MessageQuote.turnKey(
+                    message.conversationId.value, message.runId.value, message.id.value, segment))
             }
         }
         fun at(history: List<Message>, index: Int): TimelineAnchor {
@@ -90,6 +97,11 @@ internal object ChatTimelineStore {
         db.execSQL("CREATE TABLE IF NOT EXISTS chat_timeline_events(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,message_id TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS chat_timeline_owner ON chat_timeline_events(conversation_id,created,id)")
     }
+    // Installed on open for existing databases as well as new ones. The full conversation
+    // reader still uses chat_timeline_owner; archive rows look up their own message IDs.
+    fun installArchiveIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS chat_timeline_by_message ON chat_timeline_events(conversation_id,message_id,created,id)")
+    }
     fun write(db: SQLiteDatabase, entry: ChatTimelineEntry) {
         val kind = kind(entry)
         if (entry !is ChatTimelineEntry.Reconnect && db.rawQuery("SELECT 1 FROM chat_timeline_events WHERE id=?", arrayOf(entry.id)).use { it.moveToFirst() }) return
@@ -112,10 +124,28 @@ internal object ChatTimelineStore {
         db.insertWithOnConflict("chat_timeline_events", null, values, SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
         changed(saved.anchor.conversationId)
     }
-    fun read(db: SQLiteDatabase, conversationId: String): List<ChatTimelineEntry> =
-        db.rawQuery("SELECT id,created,payload FROM chat_timeline_events WHERE conversation_id=? ORDER BY created,id", arrayOf(conversationId)).use { c ->
+
+    private const val READ_EVENTS = "SELECT id,created,payload FROM chat_timeline_events WHERE conversation_id=?"
+    private const val EVENT_ORDER = " ORDER BY created,id"
+
+    fun read(db: SQLiteDatabase, conversationId: String, archiveMessageIds: Set<String>? = null): List<ChatTimelineEntry> {
+        // Only restrict candidates. The caller still checks the full anchor. A single
+        // stored reply can exceed the bind budget: fall back, never truncate.
+        val cursor = when {
+            archiveMessageIds == null || archiveMessageIds.size > app.daiyu.android.storage.ChatHistoryPayload.MAX_ROWS ->
+                db.rawQuery(READ_EVENTS + EVENT_ORDER, arrayOf(conversationId))
+            archiveMessageIds.isEmpty() -> return emptyList()
+            archiveMessageIds.size == 1 -> db.rawQuery(READ_EVENTS + " AND message_id=?" + EVENT_ORDER,
+                arrayOf(conversationId, archiveMessageIds.first()))
+            else -> {
+                val clause = archiveMessageIds.joinToString(",", prefix = " AND message_id IN (", postfix = ")") { "?" }
+                db.rawQuery(READ_EVENTS + clause + EVENT_ORDER, arrayOf(conversationId) + archiveMessageIds)
+            }
+        }
+        return cursor.use { c ->
             buildList { while (c.moveToNext()) add(decode(c.getString(0), c.getLong(1), JSONObject(c.getString(2)))) }
         }
+    }
     fun encode(entry: ChatTimelineEntry): JSONObject = JSONObject().put("conversation", entry.anchor.conversationId)
         .put("run", entry.anchor.runId).put("message", entry.anchor.messageId).put("segment", entry.anchor.segment)
         .apply { when (entry) {

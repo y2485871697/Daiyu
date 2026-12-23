@@ -29,7 +29,14 @@ class StreamRefreshCostContract(unittest.TestCase):
     def test_live_owner_updates_before_history_gate(self):
         text = (SOURCE / "MainActivity.kt").read_text()
         body = text.split("private fun refresh()", 1)[1].split("private fun consumeOpenedAttachments", 1)[0]
-        self.assertLess(body.index("entry.first to active"), body.index("streamingHistoryRefresh.needsRead"))
+        overlay = text.split("private fun overlayLiveRows(", 1)[1].split("return changed", 1)[0]
+        for condition in ("if (active == null) return null", "message !== active", "message.conversationId == active.conversationId",
+                          "message.id == active.id", "message.runId == active.runId", "changed ?: rows.toMutableList()"):
+            self.assertLess(overlay.index(condition), overlay.index("result[index] = sequence to active"))
+        self.assertIn("private var shown: List<Pair<Long, Message>>", text)
+        self.assertIn("shownWindow?.takeIf { it.rows === shown }", text)
+        self.assertIn("val messages: List<Message> = rows.map { it.second }", text)
+        self.assertLess(body.index("overlayLiveRows(shown, active)?.let { shown = it }"), body.index("streamingHistoryRefresh.needsRead"))
         self.assertIn("controller.dataRevision, editorGeneration", body)
         self.assertIn("force = refreshHistoryTailConversation == conversation.id", body)
 
@@ -41,14 +48,18 @@ class StreamRefreshCostContract(unittest.TestCase):
         self.assertNotIn("capturedDisplay == null", worker)
         self.assertLess(worker.index("runInterruptible"), worker.index("val live = controller.activeFor(id)"))
         self.assertIn("val messages = rows.map { it.second.forHistoryPresentation(live) }", worker)
-        self.assertIn("prepareHistoryPresentations(id.value, messages,", worker)
-        self.assertLess(admission.index("val active = controller.activeFor(id)"), admission.index("entry.first to active"))
+        self.assertIn("val workerRows = ChatTimelineRows(messages)", worker)
+        self.assertIn("prepareHistoryPresentations(id.value, workerRows,", worker)
+        overlay = admission.index("val overlaid = overlayLiveRows(rows, active)")
+        self.assertLess(admission.index("val active = controller.activeFor(id)"), overlay)
+        self.assertLess(admission.index("owner != loadedHistoryOwner(id)"), overlay)
+        self.assertLess(overlay, admission.index("val refreshed = overlaid ?: rows"))
         self.assertIn("presentations = presentationSeed, checkActive = { context.ensureActive() }", worker)
         self.assertNotIn("toolPresentations.", worker)
         adopt = admission.index("toolPresentations.adoptPrepared(presentations)")
         for guard in ("owner != loadedHistoryOwner(id)", "capturedDisplay !== displayWindow", "if (changed)", "toolPresentations.scope(id.value)"):
             self.assertLess(admission.index(guard), adopt)
-        self.assertLess(adopt, admission.index("if (changed) publishChat()"))
+        self.assertLess(adopt, admission.index("if (changed) publishChat(rowsChanged = true, projection = admitted)"))
 
     def test_sidebar_hydration_publishes_delivery_receipts_with_the_rows(self):
         body = (SOURCE / "MainActivity.kt").read_text().split("private fun loadRefreshedHistory", 1)[1].split("private fun loadAcceptedHistory", 1)[0]
@@ -67,11 +78,11 @@ class StreamRefreshCostContract(unittest.TestCase):
         install = admission.index("toolReceiptKey = receipts.key")
         for guard in ("selected?.id != id", "editorGeneration != generation", "data != controller.dataRevision",
                       "capturedDisplay !== displayWindow", "owner != loadedHistoryOwner(id)", "if (changed)",
-                      "shown = refreshed.toMutableList()", "if (receipts != null)", "toolReceiptRequest = null"):
+                      "shown = overlaid ?: rows.toMutableList()", "if (receipts != null)", "toolReceiptRequest = null"):
             self.assertLess(admission.index(guard), install)
         snapshot = admission.index("toolReceiptSnapshot = receipts.snapshot")
         self.assertLess(install, snapshot)
-        self.assertLess(snapshot, admission.index("if (changed) publishChat()"))
+        self.assertLess(snapshot, admission.index("if (changed) publishChat(rowsChanged = true, projection = admitted)"))
 
     def test_wider_sidebar_window_has_its_reconnect_and_compression_timeline_before_first_publish(self):
         source = (SOURCE / "MainActivity.kt").read_text()
@@ -81,23 +92,23 @@ class StreamRefreshCostContract(unittest.TestCase):
         self.assertIn("timelineReadAnchors.takeIf { timelineConversation == id }", setup)
         timeline = worker.split("val timeline = if (capturedDisplay != null)", 1)[1]
         read = timeline.index("runInterruptible { controller.timelineHistory(id, anchors) }")
-        for guard in ("val revision = controller.timelineVersion", "TimelineAnchor.keys(messages)",
+        for guard in ("val revision = controller.timelineVersion", "workerRows.anchorKeys()",
                       "revision == previousTimelineRevision && anchors == previousAnchors"):
             self.assertLess(timeline.index(guard), read)
         self.assertIn("RefreshTimeline(revision, anchors, entries)", timeline[read:])
         self.assertIn("catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }", timeline[read:])
         self.assertIn("catch (_: Exception) { null }", timeline[read:])
         self.assertNotIn("controller.timelineHistory(", admission)
-        restored = admission.index("shown = refreshed.toMutableList()")
+        restored = admission.index("shown = overlaid ?: rows.toMutableList()")
         install = admission.index("timelineEntries = timeline.entries")
         for guard in ("selected?.id != id", "editorGeneration != generation", "acceptedRequest != historyRequestSerial",
                       "capturedDisplay !== displayWindow", "data != controller.dataRevision", "owner != loadedHistoryOwner(id)"):
             self.assertLess(admission.index(guard), restored)
         for guard in ("timelineConversation == id", "timeline.revision == controller.timelineVersion",
-                      "timeline.anchors == currentTimelineAnchors()", "timelineRead?.cancel()"):
+                      "timeline.anchors == admitted.currentTimelineAnchors()", "timelineRead?.cancel()"):
             self.assertLess(restored, admission.index(guard))
             self.assertLess(admission.index(guard), install)
-        publish = admission.index("if (changed) publishChat()")
+        publish = admission.index("if (changed) publishChat(rowsChanged = true, projection = admitted)")
         for marker in ("timelineReadRevision = timeline.revision", "timelineReadAnchors = timeline.anchors"):
             self.assertLess(install, admission.index(marker))
             self.assertLess(admission.index(marker), publish)

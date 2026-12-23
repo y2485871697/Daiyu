@@ -112,7 +112,7 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_initial_alignment_waits_for_measured_ready_content_and_snaps(self):
         chat = CHAT.read_text()
-        initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
+        initial = chat.split('if (initialPositionPending || currentEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
         for token in ('withFrameNanos', 'layout.viewportSize.height', 'layout.visibleItemsInfo',
                       '!projectionReady(row)', 'layout.visibleItemsInfo.any { item ->', 'row.status != RunStatus.RUNNING',
                       'layout.afterContentPadding - layout.viewportEndOffset', 'listState.canScrollForward',
@@ -125,7 +125,7 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_cold_sidebar_terminal_is_history_before_the_first_workflow_section(self):
         screen = (CHAT.parent / 'ChatScreen.kt').read_text()
-        mount = screen.split('val enteringWithHistory =', 1)[1].split('Triple(control, retained != null, reopening)', 1)[0]
+        mount = screen.split('val enteringWithHistory =', 1)[1].split('Triple(control, retained?.let', 1)[0]
         for guard in ('retained == null && !presentationActive && !hasPresentedPage',
                       'state.historyReady && state.conversationKey != null && state.submissionPreview == null',
                       'val coldTerminal = enteringWithHistory && reply != null && !reply.isStreaming',
@@ -146,7 +146,7 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_failed_history_skips_retained_playback_and_releases_body_on_first_layout(self):
         screen = (CHAT.parent / 'ChatScreen.kt').read_text()
         mount = ' '.join(screen.split('val retained = presentationRetention?.find', 1)[1]
-                         .split('Triple(control, retained != null, reopening)', 1)[0].split())
+                         .split('Triple(control, retained?.let', 1)[0].split())
         self.assertIn('retained != null && !retained.stopped && !retained.pauseRequested', mount)
         self.assertIn('val failedHistory = reply?.status == app.daiyu.android.domain.RunStatus.FAILED && '
                       '!reply.isStreaming && !reply.stopRequested && (enteringWithHistory || canRestoreSnapshot)', mount)
@@ -193,7 +193,7 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()
-        initial = chat.split('if (initialPositionPending || userMessageEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
+        initial = chat.split('if (initialPositionPending || currentEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
         self.assertIn('if (!allowPendingProjection) {', initial)
         gate = initial.split('if (!allowPendingProjection) {', 1)[1].split('aligned = true', 1)[0]
         self.assertIn('val replies = currentAssistants', gate)
@@ -321,7 +321,11 @@ class ChatInitialPositionContract(unittest.TestCase):
     def test_later_navigation_and_stream_motion_are_preserved(self):
         chat = CHAT.read_text()
         request = chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
-        self.assertIn('turns.size, tailIndex, touchEpoch, scrollResumed, pageActive, retainingRows,', request)
+        self.assertIn('requestedIndex, requestSlot, turns.size, tailIndex, placementTail, placementViewport,', request)
+        self.assertIn('touchEpoch, scrollResumed, pageActive, retainingRows, viewportRestore == null || historyReady', request)
+        self.assertIn('currentRequestSlot == requestSlot', request)
+        self.assertIn('currentNestedTail === placementViewport', request)
+        self.assertIn('val currentEntrance by rememberUpdatedState(userMessageEntrance)', chat)
         self.assertGreaterEqual(request.count('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect'), 2)
         self.assertIn('listState.animateScrollToItem(liveTarget)', request)
         self.assertIn('listState.scrollToItem(requestedIndex, restoreOffset)', request)

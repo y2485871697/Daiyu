@@ -32,6 +32,19 @@ internal object RunningTerminalTargets {
         }
     }
 
+    // All non-wait rewrites and both occurrence lookups require the live owner.
+    // A previous wait clock is the exception: clearing it is owner-independent.
+    // Inspect the same three sources as projection, including reconnect coordinates.
+    internal fun independentOf(rows: List<ChatTurnUi>, owner: WorkStepOwnerUi): Boolean {
+        rows.visitSteps { step ->
+            if (step.owner == owner || step.waitStartedAtNanos != null || step.liveWaitElapsedMillis != null) return false
+        }
+        return true
+    }
+
+    private fun List<ChatTurnUi>.candidates(scope: WorkStepOwnerUi?) =
+        if (this is StreamingTurns) stepRows(scope) else this
+
     fun project(turns: List<ChatTurnUi>, owner: Message?, targets: Map<ToolInvocation, TerminalExecutionTarget>,
         waitTimings: Map<ToolInvocation, WaitTiming> = emptyMap(),
         previousTurns: List<ChatTurnUi> = emptyList()): List<ChatTurnUi> {
@@ -43,7 +56,7 @@ internal object RunningTerminalTargets {
         val renderedKeys = mutableMapOf<String, MutableSet<String>>()
         // A finished batch needs no occurrence lookup, but stale wait clocks still need clearing below.
         if (scope != null && (hasPending || previousTurns.isNotEmpty() && trace.active)) {
-            turns.visitSteps { value ->
+            turns.candidates(scope).visitSteps { value ->
                 if (value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
             }
         }
@@ -75,7 +88,7 @@ internal object RunningTerminalTargets {
         // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
         val admitted = mutableSetOf<String>()
         if (pending.isNotEmpty() || dispatchOnly.isNotEmpty()) {
-            previousTurns.visitSteps { step ->
+            previousTurns.candidates(scope).visitSteps { step ->
                 if (step.owner == scope && (pending[step.id]?.first ?: dispatchOnly[step.id]) == step.toolName &&
                     step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
             }
@@ -122,8 +135,8 @@ internal object RunningTerminalTargets {
                 if (value === item.step) item else item.copy(step = value)
             }
         }
-        val projected = turns.mapChanges { turn ->
-            if (turn !is ChatTurnUi.Assistant) return@mapChanges turn
+        val projected = turns.projectTurns(stepScope = scope) { _, turn ->
+            if (turn !is ChatTurnUi.Assistant) return@projectTurns turn
             val work = turn.workProcess?.let { process ->
                 val segments = process.segments.mapChanges { segment ->
                     val steps = segment.steps.mapChanges(::step)

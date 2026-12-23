@@ -313,7 +313,9 @@ class SettingsChromeActivityTest : WiredActivityTestCase() {
         node("$rowTag:toggle").assertIsOn().performTouchInput { click() }
         node("$rowTag:toggle").assertIsOff()
         node(positionTag).assertDoesNotExist()
-        node("appearance-message-navigation-chevron").performTouchInput { click() }
+        // The clickable row merges this icon. Touch the icon itself, not the independent switch.
+        ui.onNodeWithTag("appearance-message-navigation-chevron", useUnmergedTree = true)
+            .assertIsDisplayed().performTouchInput { click() }
         reveal(positionTag, "外观与主题").assertTextContains("右侧").performClick()
         node("appearance-message-navigation-right").assertIsSelected()
         node("appearance-message-navigation-left").performClick()
@@ -509,8 +511,11 @@ class SettingsChromeActivityTest : WiredActivityTestCase() {
         val registry = fixture.controller.providers.snapshot()
         openModels()
         selectProviderTab("模型")
-        reveal("model-catalog-fetch").assertHasNoClickAction()
-        ui.onNodeWithText("请先在配置页保存 Base URL 和 API Key，再添加或拉取模型。").assertExists()
+        // A missing catalog renders the connection prompt, not a disabled management card.
+        ui.onNodeWithText("先完成连接配置").assertIsDisplayed()
+        ui.onNodeWithText("请先在配置页保存 Base URL 和 API Key，再添加或拉取模型。").assertIsDisplayed()
+        ui.onNodeWithTag("model-catalog-fetch", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("返回配置").assertIsEnabled().assertHasClickAction()
         assertNull(fixture.controller.providers.withEditor(editor) { it.localModelCatalogSnapshot() })
         assertEquals(registry, fixture.controller.providers.snapshot())
         assertEquals(before, fixture.settings.load())

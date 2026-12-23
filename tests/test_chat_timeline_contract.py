@@ -233,9 +233,22 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('ChatFailureDivider(turn.listKey, turn.error)', listing)
         self.assertNotIn('Text(turn.error', listing)
         mapper = source('ui/screens/chat/conversation/ChatTurnMapper.kt')
-        self.assertIn('entry.status == "failed"', mapper)
-        for identity in ('conversationId', 'runId', 'messageId'):
-            self.assertIn(f'entry.anchor.{identity} == owner.{identity}', mapper)
+        index = mapper.split('for (entry in reconnects) {', 1)[1].split('val nextSegment =', 1)[0]
+        self.assertIn('val anchor = entry.anchor', index)
+        self.assertIn('val owner = TurnOwner(anchor.conversationId, anchor.runId, anchor.messageId)', index)
+        self.assertIn('if (entry.status == "failed") failedReconnects.add(owner)', index)
+        self.assertIn('error = message.error?.takeUnless { owner in failedReconnects }', mapper)
+
+    def test_timeline_only_publication_rechecks_reconnect_error_ownership(self):
+        activity = source('MainActivity.kt')
+        compare = activity.split('private fun sameReconnectPositions(', 1)[1].split('return index == current.size', 1)[0]
+        for token in ('entry.id != next.id', 'entry.anchor != next.anchor', 'entry.position != next.position',
+                      '(entry.status == "failed") != (next.status == "failed")'):
+            self.assertIn(token, compare)
+        self.assertNotIn('entry.elapsedMs', compare)
+        self.assertNotIn('entry.reason', compare)
+        remap = activity.split('val remapTurns =', 1)[1].split('val traceProjection', 1)[0]
+        self.assertIn('visibleTimeline !== chatState.timeline && !sameReconnectPositions(reconnects, chatState.timeline)', remap)
 
     def test_backup_v7_validates_display_payload_and_authoritative_anchor(self):
         backup = source('backup/NeutralBackupService.kt')
@@ -249,10 +262,15 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('require(it in 0..50000)', codec)
 
     def test_async_reader_rechecks_revision_after_its_own_completion(self):
-        activity = source('MainActivity.kt').split('private fun refreshTimeline()', 1)[1].split('private fun publishChat()', 1)[0]
+        activity = source('MainActivity.kt').split('private fun refreshTimeline(projection: TimelinePublication)', 1)[1].split('private fun publishChat()', 1)[0]
         self.assertIn('timelineRead === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]', activity)
         self.assertIn('controller.timelineVersion(id) != revision || editorGeneration != generation', activity)
-        self.assertLess(activity.index('timelineRead = null', activity.index('finally')), activity.index('refreshTimeline()', activity.index('finally')))
+        self.assertIn('val anchors = projection.currentTimelineAnchors()', activity)
+        self.assertIn('val admitted = TimelinePublication()', activity)
+        self.assertEqual(2, activity.count('admitted.currentTimelineAnchors() != anchors'))
+        self.assertIn('publishChat(rowsChanged = false, projection = admitted)', activity)
+        self.assertLess(activity.index('timelineRead = null', activity.index('finally')), activity.index('refreshTimeline(admitted)', activity.index('finally')))
+        self.assertLess(activity.index('timelineRead = task'), activity.index('task.start()'))
 
     def test_dialog_native_frame_reads_captured_nodes_without_main_thread_test_synchronization(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatTimelineDividerTest.kt').read_text()

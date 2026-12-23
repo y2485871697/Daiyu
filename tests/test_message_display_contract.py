@@ -22,10 +22,12 @@ class MessageDisplayContract(unittest.TestCase):
         self.assertIn('dataRevision = revision.data', host)
         self.assertIn('titleRevision = revision.title', host)
         self.assertIn('displayWindow?.let { window -> ChatTurnMapper.mapDisplay(window,', host)
-        self.assertNotIn('if (displayWindow != null) return', host.split('private fun refreshTimeline()', 1)[1].split('private var messageMediaCommitRevision', 1)[0])
+        self.assertNotIn('if (displayWindow != null) return', host.split('private fun refreshTimeline(projection: TimelinePublication)', 1)[1].split('private var messageMediaCommitRevision', 1)[0])
         self.assertIn('controller.timelineHistory(snapshot.conversation.id, anchors)', host)
-        self.assertIn('timelineEntries = prepared?.timeline.orEmpty()', host)
-        self.assertIn('withStoppedDisplayRows(it, savedTimeline)', host)
+        self.assertIn('timelineEntries = prepared?.timeline?.entries.orEmpty()', host)
+        self.assertIn('timelineReadRevision = prepared?.timeline?.revision ?: -1L', host)
+        self.assertIn('timelineReadAnchors = prepared?.timeline?.anchors', host)
+        self.assertIn('projection.displayRows(it).withStoppedRuns(savedTimeline)', host)
         self.assertIn('timelineReadAnchors == anchors', host)
         self.assertIn('currentTimelineAnchors() != anchors', host)
 
@@ -51,7 +53,15 @@ class MessageDisplayContract(unittest.TestCase):
         self.assertNotIn('MessageHistory.expand', display)
         self.assertIn('originals[Triple(', display)
         self.assertIn('owners[TurnOwner(', display)
-        self.assertIn('supplements', display)
+        self.assertIn('require(displayRows.window === window)', display)
+        self.assertIn('val ordered = displayRows.ordered', display)
+        self.assertIn('window.rows[entry.sourcePhysicalIndex].second', display)
+        self.assertIn('reconnects, childTaskNames, ordered)', display)
+        order = (APP / 'timeline/StoppedTimeline.kt').read_text().split('internal class DisplayTimelineRows', 1)[1]
+        self.assertIn('part.role == Message.USER_ROLE', order)
+        self.assertIn('add(Triple(row.conversationId, row.runId, part.messageId))', order)
+        self.assertIn('Triple(row.conversationId, row.runId, row.id) !in supplements', order)
+        self.assertNotIn('MessageHistory.expand', order)
 
     def test_cache_invalidates_in_transaction_and_hit_never_reads_protocol(self):
         store = (APP / 'storage/MessageDisplayStore.kt').read_text()

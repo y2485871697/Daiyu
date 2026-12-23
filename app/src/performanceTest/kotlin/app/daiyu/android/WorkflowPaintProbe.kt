@@ -6,6 +6,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ChatGeometryTrace.PaintBinding
+import app.daiyu.android.diagnostics.ChatGeometryTrace.PaintStage
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
@@ -50,7 +52,34 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var roundStart = 0
     // Slots never slide with completed: a later round's draw cannot fill an earlier gap.
     // Six batches cover the two preceding rounds plus this 15 s visit (96 + 32 ticks/round).
+    private class PaintPath {
+        var retained = 0
+        var attached = 0
+        var detached = 0
+        var placed = 0
+        var unlocated = 0
+        var empty = 0
+        var clipped = 0
+        var noInk = 0
+
+        // Masks describe observations, not mutually exclusive states. An earlier
+        // clipped draw can coexist with a later qualifying draw of the same item.
+        fun report(qualified: Int) = JSONObject(mapOf(
+            "at_start" to retained, "attached" to attached, "detached" to detached, "placed" to placed,
+            "draw_attempt" to (unlocated or empty or clipped or noInk or qualified),
+            "unlocated" to unlocated, "empty_size" to empty, "clipped" to clipped,
+            "no_ink" to noInk, "qualified" to qualified))
+    }
     private class Preparing(val first: Int) {
+        var focusedAtStart = false
+        var overflowStart = 0L
+        var untrackedAtStart = 0
+        val headerPath = PaintPath()
+        val thoughtPath = PaintPath()
+        var thoughtOpen = 0
+        var thoughtBlocked = 0
+        var thoughtInk = 0
+        fun thoughtBit(round: Int) = if (round - first in 0..5) 1 shl (round - first) else 0
         // Slot (round relative to first, tool index) never moves during a visit.
         // First observations in ms, not receipts. A zero denotes no observation.
         private val times = Array(30) { LongArray(6) }
@@ -184,6 +213,59 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "bg_interlude" to detachedMiddle, "bg_restored_parts" to restoredParts, "bg_restored_chars" to restoredCharsTotal)).toString())
     }
     private var prep = Preparing(0)
+    // Reference identity distinguishes render occurrences of the same fixture slot.
+    // The lease rejects late events without keeping a probe alive in a modifier.
+    private class Mount(val lease: Any, val lane: Int, val round: Int, val tool: Int?) : PaintBinding {
+        var references = 0
+    }
+    private val mountLease = Any()
+    private val mounts = HashSet<Mount>()
+    private var mountOverflow = 0L
+    private var untracked = 0
+    private val number = "(0|[1-9][0-9]{0,9})"
+    private val thoughtKey = Regex("wf-thought-$number-$number")
+    private val headerKey = Regex("wf-$number-$number-([0-4])")
+
+    override fun bindPaint(key: String, thought: Boolean): PaintBinding? {
+        val fields = (if (thought) thoughtKey else headerKey).matchEntire(key)?.groupValues ?: return null
+        val owner = fields[1].toIntOrNull() ?: return null
+        if (owner !in sessions.indices) return null
+        val round = fields[2].toIntOrNull() ?: return null
+        return Mount(mountLease, owner, round, if (thought) null else fields[3].toInt())
+    }
+
+    private fun slot(mount: Mount, pass: Int): Int {
+        if (mount.lane != lane || mount.round !in maxOf(0, pass - 2)..pass) return 0
+        return if (mount.tool == null) prep.thoughtBit(mount.round) else prep.bit(mount.round, mount.tool)
+    }
+
+    override fun paintStage(binding: PaintBinding, stage: PaintStage) {
+        if (binding !is Mount || binding.lease !== mountLease) return
+        // Attachments span visits. Count even a dropped binding until its last node
+        // detaches, without retaining it or displacing a known mount.
+        if (stage == PaintStage.ATTACH) {
+            if (binding.references++ == 0) {
+                if (mounts.size < 128) mounts.add(binding)
+                else { mountOverflow++; untracked++ }
+            }
+        } else if (stage == PaintStage.DETACH) {
+            if (binding.references == 0) return
+            if (--binding.references == 0 && !mounts.remove(binding)) untracked--
+        }
+        val focused = foreground ?: return
+        val bit = slot(binding, checkNotNull(sessions[lane].stream).completed.get())
+        if (bit == 0 || !focused()) return
+        val path = if (binding.tool == null) prep.thoughtPath else prep.headerPath
+        when (stage) {
+            PaintStage.ATTACH -> path.attached = path.attached or bit
+            PaintStage.DETACH -> path.detached = path.detached or bit
+            PaintStage.PLACED -> path.placed = path.placed or bit
+            PaintStage.UNLOCATED -> path.unlocated = path.unlocated or bit
+            PaintStage.EMPTY -> path.empty = path.empty or bit
+            PaintStage.CLIPPED -> path.clipped = path.clipped or bit
+            PaintStage.NO_INK -> path.noInk = path.noInk or bit
+        }
+    }
     private var publicationTap: ObserverHandle? = null
     private var thoughtStart = 0
     private var bodyStart = 0
@@ -262,6 +344,15 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         prep = Preparing(maxOf(0, roundStart - 2))
         flingRow = null; flingFocus = focused
         foreground = focused
+        prep.overflowStart = mountOverflow
+        prep.untrackedAtStart = untracked
+        prep.focusedAtStart = focused()
+        if (prep.focusedAtStart) for (mount in mounts) {
+            val bit = slot(mount, roundStart)
+            if (bit == 0) continue
+            val path = if (mount.tool == null) prep.thoughtPath else prep.headerPath
+            path.retained = path.retained or bit
+        }
         observePublication()
     }
     // Ordered replies apply withResolvedTerminalCards *before* WorkProcessCard. Sample the
@@ -414,6 +505,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (admitted && prep.gateOpen == 0) prep.firstOpenMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
         if (!admitted && prep.gateBlocked == 0) prep.firstBlockedMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
         if (admitted) prep.gateOpen++ else prep.gateBlocked++
+        if (admitted) prep.thoughtOpen = prep.thoughtOpen or prep.thoughtBit(pass)
+        else prep.thoughtBlocked = prep.thoughtBlocked or prep.thoughtBit(pass)
         if (waitingBody) {
             prep.priorBodyUnsettled++
             // Correlate only the preceding section's latest composition in this
@@ -454,6 +547,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         for (round in maxOf(0, pass - 2)..pass) {
             if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {
                 if (prep.thoughtDraws++ == 0) prep.firstInkMs = (System.nanoTime() - windowStart) / 1_000_000L + 1
+                prep.thoughtInk = prep.thoughtInk or prep.thoughtBit(round)
                 val previous = ink[id] ?: 0
                 if (previous > 0 && chars > previous) visibleAdvances++
                 if (chars > previous) ink[id] = chars
@@ -568,6 +662,18 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         rows.put(row)
         android.util.Log.i("DaiyuDbReplay", row.toString())
         // Independent diagnostics, not workflow_paint fields or scorecard input.
+        // One bit per thought round, five per tool round. Keep this out of both
+        // the scorecard and the already long workflow_wait log line.
+        val completeAtStart = prep.focusedAtStart && prep.untrackedAtStart == 0
+        val overflowInWindow = mountOverflow - prep.overflowStart
+        android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_visibility",
+            "lane" to lane, "visit" to visit, "first_round" to prep.first, "mount_overflow_total" to mountOverflow,
+            "focused_at_start" to prep.focusedAtStart, "at_start_complete" to completeAtStart,
+            "mount_untracked_at_start" to prep.untrackedAtStart, "mount_overflow_window" to overflowInWindow,
+            "mount_incomplete" to (!completeAtStart || overflowInWindow > 0),
+            "thought_open" to prep.thoughtOpen, "thought_blocked" to prep.thoughtBlocked,
+            "thought" to prep.thoughtPath.report(prep.thoughtInk),
+            "preparing" to prep.headerPath.report(prep.drawn))).toString())
         val waits = prep.textWait
         android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_wait", "lane" to lane, "visit" to visit,
             "source_mismatch" to waits[0], "cursor_pending" to waits[1], "ink_incomplete" to waits[2],
@@ -594,6 +700,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         flingFocus = null; flingRow = null; fling = null
         resendFocus = null
         ChatGeometryTrace.replayWorkflow = null
+        mounts.clear()
         observer.close()
         reportReuse()
     }

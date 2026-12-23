@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
+import app.daiyu.android.ui.screens.chat.conversation.StreamingTurns
 import app.daiyu.android.ui.screens.chat.conversation.MessageContentUi
 import app.daiyu.android.ui.screens.chat.conversation.messageImagePreviewKey
 import app.daiyu.android.ui.screens.chat.conversation.messageVideoPreviewKey
@@ -52,21 +53,16 @@ internal class MessageMediaOriginals : Closeable {
 }
 
 /** Display order, not physical row order or image-only offsets, defines viewer navigation. */
-internal fun messageMediaSequence(turns: List<ChatTurnUi>): List<MessageContentUi> = buildList {
-    for (turn in turns) {
-        val blocks = when (turn) {
-            is ChatTurnUi.User -> turn.content
-            is ChatTurnUi.Assistant -> turn.content
-        }
-        for (block in blocks) if (block is MessageContentUi.Image || block is MessageContentUi.Video) add(block)
-    }
-}
+internal fun messageMediaSequence(turns: List<ChatTurnUi>): List<MessageContentUi> = StreamingTurns.media(turns)
 
 internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLease?,
     snapshot: ControllerMessageMediaSnapshot?,
-    displayLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null): List<ChatMediaPreviewItem> {
+    displayLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null,
+    archived: List<ChatTurnUi> = emptyList()): List<ChatMediaPreviewItem> {
     if (lease == null || !lease.isOpen()) return emptyList()
-    return messageMediaSequence(turns).mapNotNull { item ->
+    val current = messageMediaSequence(turns)
+    val visible = if (archived.isEmpty()) current else messageMediaSequence(archived) + current
+    return visible.mapNotNull { item ->
         when (item) {
             is MessageContentUi.Image -> {
                 val image = item.image

@@ -25,6 +25,8 @@ import kotlinx.coroutines.withContext
 internal class PageBackPreviewLayers(private val context: GraphicsContext, private val scope: CoroutineScope,
     private val contextChangeReason: Int = 0,
     private val snapshot: suspend (Frame) -> ImageBitmap = { frame -> frame.layer.toImageBitmap() }) {
+    internal class GestureRedraw(val generation: Long, val recorded: () -> Unit)
+
     internal class Frame(val key: Any, createLayer: () -> GraphicsLayer, var sourceKey: Any = key, var contentKey: Any = key) {
         // A returning visit can draw inherited pixels without recording a new layer yet.
         private val recordingLayer = lazy(LazyThreadSafetyMode.NONE) {
@@ -51,6 +53,10 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         var ready: ImageBitmap? = null
         var inheritedImage: ImageBitmap? = null
         var image by mutableStateOf<ImageBitmap?>(null)
+        // Read in draw, not composition. A takeover must invalidate even if the
+        // cancelled owner's bitmap was still pending (image was already null).
+        var gestureRedraw by mutableStateOf<GestureRedraw?>(null)
+        val imageForGesture get() = if (gestureRedraw == null) image else null
         var capture: Job? = null
         // Each launched job is registered at most once. Only suspended reads need storage.
         val captures = ArrayList<Job>()
@@ -62,6 +68,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             // last copy. Keep the generation for diagnostics; frozen owners are independent.
             if (!frozen && ready != null) ready = null
             inheritedImage = null
+            gestureRedraw?.let { if (generation == it.generation + 1L) it.recorded() }
         }
     }
     internal class Departure(val frame: Frame, val target: Any, val progress: Float,
@@ -183,6 +190,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             }
             // Ancestors cannot redraw while covered. Keep their immutable target pixels.
             frames[currentKey]?.let { frame ->
+                frame.gestureRedraw = null
                 frame.image = null
                 frame.ready = null
                 frame.inheritedImage = null
@@ -230,7 +238,39 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             BackPerformance.mark(BackPerformanceRecorder.Event.PREVIEW_TARGET_STALE, token,
                 (target.generation - target.readyGeneration).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
+        // Only this overload represents a newly claimed pointer/prediction. If the
+        // cancel spring still owns the outgoing surface, a second gesture must not
+        // borrow its pixels. Never thaw a departure, a retained parent or an
+        // inherited visit which hasn't recorded its own content yet.
+        if (active && !closed && frames[currentKey] === frame && frame.frozen &&
+            pending == null && !frame.holdingForChild && frame.childChangeCaptured == null &&
+            frame.generation > 0L && !frame.releaseRequested && !frame.layerReleased &&
+            frame.size != IntSize.Zero && frame.size == target.size) {
+            retakeAfterDraw(frame)
+        }
         return beginGesture(frame)
+    }
+
+    private fun retakeAfterDraw(frame: Frame) {
+        val epoch = ++frame.captureEpoch
+        frame.captures.toList().forEach { it.cancel() }
+        frame.frozen = false
+        frame.navigationFrozen = false
+        frame.image = null
+        frame.ready = null
+        frame.readyGeneration = -1L
+        frame.readySize = IntSize.Zero
+        val size = frame.size
+        frame.gestureRedraw = GestureRedraw(frame.generation) {
+            // Never start a GPU read inside the recording pass. A synchronous pop
+            // after that pass can take the same recording first via freeze().
+            scope.launch {
+                if (active && !closed && frames[currentKey] === frame && !frame.releaseRequested &&
+                    frame.captureEpoch == epoch && frame.gestureRedraw != null && frame.size == size) {
+                    freeze(frame)
+                }
+            }
+        }
     }
 
     fun beginGesture(frame: Frame): Boolean {
@@ -250,7 +290,9 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
     }
 
     fun resume(frame: Frame) {
-        if (frames[currentKey] !== frame || !frame.frozen || frame.holdingForChild || pending?.frame === frame) return
+        if (frames[currentKey] !== frame || frame.holdingForChild || pending?.frame === frame) return
+        frame.gestureRedraw = null
+        if (!frame.frozen) return
         frame.frozen = false
         frame.navigationFrozen = false
         frame.image = null
@@ -265,6 +307,11 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
 
     private fun freezeForNavigation(frame: Frame) {
         if (frame.navigationFrozen) return
+        frame.gestureRedraw?.let { request ->
+            // Release before the next draw cannot make stale content current.
+            if (frame.generation == request.generation) return
+            frame.gestureRedraw = null
+        }
         frame.navigationFrozen = true
         frame.frozen = true
         // Descendant layers can move without recording the outer layer again. A warm bitmap
@@ -369,6 +416,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
     private fun release(frame: Frame) {
         if (frame.releaseRequested) return
         frame.releaseRequested = true
+        frame.gestureRedraw = null
         frame.image = null
         frame.ready = null
         frame.inheritedImage = null
@@ -456,6 +504,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         pending = null
         frames.values.forEach {
             it.captures.toList().forEach { capture -> capture.cancel() }
+            it.gestureRedraw = null
             it.image = null
             it.ready = null
             it.inheritedImage = null

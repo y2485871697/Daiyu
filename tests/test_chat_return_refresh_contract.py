@@ -183,7 +183,8 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('if (titleRevision != controller.titleRevision)', refresh)
         self.assertIn('private fun publishChat() = publishChat(rowsChanged = true)', self.main)
         self.assertIn('RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.UI_PUBLISH)', publish)
-        self.assertIn('if (rowsChanged) { refreshTimeline(); ensureHistoryIndex() }', publish)
+        self.assertIn('if (rowsChanged) { refreshTimeline(projection) ensureHistoryIndex() }',
+                      ' '.join(publish.split()))
         for block in (refresh, publish):
             self.assertNotIn('@Composable', block)
             self.assertNotIn('withContext(', block)
@@ -191,7 +192,7 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
 
     def test_rendered_revision_is_single_entry_deep_list_projection_not_authority(self):
         prepare = body(self.main, 'private fun prepareMessageActionSnapshot()')
-        lookup = 'messageActionRenderedRevision.rows(owner, shown.map { it.second })'
+        lookup = 'messageActionRenderedRevision.rows(owner, currentShownWindow().messages)'
         self.assertIn('private val messageActionRenderedRevision = MessageActionRenderedRevision(', self.main)
         self.assertIn(lookup, prepare)
         self.assertLess(prepare.index(lookup), prepare.index('if (messageActionKey == key'))

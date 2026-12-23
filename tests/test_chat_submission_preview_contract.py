@@ -194,7 +194,7 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
                       'lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)',
                       'composerBottomInset + tailClearance + pendingReplyGap',
                       'Arrangement.spacedBy(ChatTurnSpacing)',
-                      'initialPositionPending || userMessageEntrance?.request?.claimed == false',
+                      'initialPositionPending || currentEntrance?.request?.claimed == false',
                       'followBottom && listState.canScrollForward -> "tail_not_aligned"',
                       'item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"',
                       'entrance.updatePlacement(listState, positioned)'):

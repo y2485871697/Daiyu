@@ -30,11 +30,13 @@ internal fun canOverlayLiveHistory(
     active: Message?,
 ): Boolean {
     if (active == null || before.size != after.size) return false
+    if (before === after) return true
     fun isOwner(message: Message) = message.id == active.id && message.runId == active.runId &&
         message.conversationId == active.conversationId
     return before.indices.all { index ->
         val old = before[index]
         val current = after[index]
-        old.first == current.first && (old.second == current.second || isOwner(old.second) && isOwner(current.second))
+        old === current || old.first == current.first &&
+            (old.second === current.second || isOwner(old.second) && isOwner(current.second) || old.second == current.second)
     }
 }

@@ -258,4 +258,52 @@ class ChatRunnerRepetitionTest {
         }
         assertEquals(RunStatus.COMPLETED, result.status)
     }
+
+    @Test fun whitespaceAndEmptyDeltasDoNotGrantAnotherReasoningWindow() {
+        val result = run { _, sink ->
+            sink(ModelEvent.TextDelta("answer", "prefix"))
+            sink(ModelEvent.ReasoningDelta("r", "OK.\n".repeat(800)))
+            sink(ModelEvent.TextDelta("answer", ""))
+            sink(ModelEvent.TextDelta("answer", " \r\n"))
+            sink(ModelEvent.ReasoningDelta("r", "OK.\n".repeat(800)))
+        }
+        assertEquals(RunStatus.FAILED, result.status)
+        assertTrue(result.error!!.contains("思考摘要"))
+        assertEquals("prefix \r\n", (result.blocks.single() as MessageBlock.Text).text)
+    }
+
+    @Test fun correctionsAndInterleavedDeltasKeepEveryPublishedPrefixAndSplitSurrogate() {
+        val result = run { _, sink ->
+            sink(ModelEvent.TextDelta("a", "old"))
+            sink(ModelEvent.TextDelta("b", "second"))
+            sink(ModelEvent.TextFinal("a", "corrected"))
+            sink(ModelEvent.TextDelta("a", "\uD83D"))
+            sink(ModelEvent.TextDelta("b", "!"))
+            sink(ModelEvent.TextDelta("a", "\uDE00"))
+            sink(ModelEvent.TextDelta("a", " "))
+        }
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(listOf("corrected😀 ", "second!"), result.blocks.filterIsInstance<MessageBlock.Text>().map { it.text })
+        val prefixes = saved.mapNotNull { row -> row.blocks.filterIsInstance<MessageBlock.Text>().firstOrNull()?.text }
+        assertTrue(prefixes.containsAll(listOf("old", "corrected", "corrected\uD83D", "corrected😀", "corrected😀 ")))
+    }
+
+    @Test fun reusedReasoningIdInNextToolRoundCannotReplaceAlreadyAcceptedHistory() {
+        val result = run { round, sink ->
+            if (round == 1) {
+                sink(ModelEvent.ReasoningDelta("r", "old"))
+                sink(ModelEvent.ReasoningDelta("r", "-round"))
+                sink(ModelEvent.ToolReady(call))
+            } else {
+                sink(ModelEvent.ReasoningDelta("r", "-new"))
+                sink(ModelEvent.ReasoningDelta("r", "-round"))
+                sink(ModelEvent.TextFinal("a", "answer"))
+            }
+        }
+        assertEquals(RunStatus.COMPLETED, result.status)
+        assertEquals(1, executions)
+        val item = result.historySegments.flatMap { it.reportedReasoning }.single()
+        assertEquals("old-round-new-round", item.text)
+        assertNull(item.activeSinceNanos)
+    }
 }

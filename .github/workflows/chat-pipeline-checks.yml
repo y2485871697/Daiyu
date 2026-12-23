@@ -43,7 +43,7 @@ jobs:
         id: contracts
         continue-on-error: true
         run: |
-          PYTHONPATH=tests python3 -B -m unittest -v test_message_generation_actions_contract.MessageGenerationActionsContract.test_switching_under_drawer_keeps_inert_display_buttons_undimmed test_message_generation_actions_contract.MessageGenerationActionsContract.test_drawer_preserves_regenerate_target_appearance_without_admitting_actions test_streaming_follow_contract.StreamingFollowContract.test_short_live_body_defers_layout_scroll_to_the_existing_frame_follower test_streaming_occlusion_contract.StreamingOcclusionContract.test_plain_text_reserves_height_without_lowering_the_original_safety_edge test_tool_card_paint_receipts_contract.ToolCardPaintReceiptsContract.test_restored_baselines_seed_existing_cards_once_outside_lazy_rows test_mixed_pressure test_replay_coverage test_smoke_method.SmokeMethodTests.test_unrecognized_diagnostic_does_not_hide_behind_a_matching_pass test_smoke_method.SmokeMethodTests.test_zero_extra_tests_failure_and_skip_never_pass test_smoke_method.SmokeMethodTests.test_same_count_wrong_class_or_method_does_not_pass test_run_binding_cleanup_contract test_reply_memory_ownership_contract test_workflow_visibility_funnel test_stream_refresh_cost_contract.StreamRefreshCostContract.test_control_notifications_coalesce_without_waiting_for_display_vsync test_sidebar_landing_work_contract test_short_geometry_contract test_background_reply_cursor_contract test_sidebar_switch_diagnostics_contract test_chat_initial_position_contract test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract test_media_presentation_handoff_contract test_gui_temporary_screenshot_cleanup_contract test_tool_receipt_pause_contract test_tool_receipt_snapshot_contract test_media_send_contract test_streaming_preparation_contract test_markdown_typing_contract test_markdown_stream_optimization_contract test_current_ink_fixture_contract test_reasoning_stream_cost_contract test_page_frame_logging_contract test_checkpoint_encoding_hotpath_contract test_large_history_storage_contract.LargeHistoryStorageContractTest.test_reader_rejects_over_budget_and_invalid_utf8_without_fallback test_runtime_checkpoint_reuse_contract test_message_display_contract test_streaming_freeze_contract test_page_back_gesture_contract test_navigation_transition_work_contract test_chat_menu_scroll_isolation_contract.ChatMenuScrollIsolationContract.test_real_chat_drawer_visual_state_does_not_follow_lifecycle_activation test_chat_submission_preview_contract.ChatSubmissionPreviewContractTest.test_unconsumed_receipt_has_real_activity_and_palette_regressions test_chat_return_refresh_contract test_chat_ime_lifecycle_contract test_chat_resume_scroll_contract test_compose_scroll_schedule_contract test_workflow_narration_contract.WorkflowNarrationContract.test_pending_never_enters_either_reveal_owner test_workflow_body_scope.WorkflowBodySmokeScopeTests.test_leading_body_is_rendered_before_the_workflow_and_reconnect_preserves_its_role
+          PYTHONPATH=tests python3 -B -m unittest -v test_message_generation_actions_contract.MessageGenerationActionsContract.test_switching_under_drawer_keeps_inert_display_buttons_undimmed test_message_generation_actions_contract.MessageGenerationActionsContract.test_drawer_preserves_regenerate_target_appearance_without_admitting_actions test_streaming_follow_contract.StreamingFollowContract.test_short_live_body_defers_layout_scroll_to_the_existing_frame_follower test_streaming_occlusion_contract test_tool_card_paint_receipts_contract.ToolCardPaintReceiptsContract.test_restored_baselines_seed_existing_cards_once_outside_lazy_rows test_mixed_pressure test_replay_coverage test_smoke_method.SmokeMethodTests.test_unrecognized_diagnostic_does_not_hide_behind_a_matching_pass test_smoke_method.SmokeMethodTests.test_zero_extra_tests_failure_and_skip_never_pass test_smoke_method.SmokeMethodTests.test_same_count_wrong_class_or_method_does_not_pass test_run_binding_cleanup_contract test_reply_memory_ownership_contract test_workflow_visibility_funnel test_stream_refresh_cost_contract test_sidebar_landing_work_contract test_short_geometry_contract test_background_reply_cursor_contract test_sidebar_switch_diagnostics_contract test_chat_initial_position_contract test_chat_timeline_contract test_markdown_entry_contract test_sidebar_selection_contract test_provider_capability_visibility_contract test_background_page_retention_contract test_media_presentation_handoff_contract test_gui_temporary_screenshot_cleanup_contract test_tool_receipt_pause_contract test_tool_receipt_snapshot_contract test_media_send_contract test_streaming_preparation_contract test_markdown_typing_contract test_markdown_stream_optimization_contract test_current_ink_fixture_contract test_reasoning_stream_cost_contract test_page_frame_logging_contract test_checkpoint_encoding_hotpath_contract test_large_history_storage_contract.LargeHistoryStorageContractTest.test_reader_rejects_over_budget_and_invalid_utf8_without_fallback test_runtime_checkpoint_reuse_contract test_message_display_contract test_streaming_freeze_contract test_page_back_gesture_contract test_navigation_transition_work_contract test_chat_menu_scroll_isolation_contract.ChatMenuScrollIsolationContract.test_real_chat_drawer_visual_state_does_not_follow_lifecycle_activation test_chat_submission_preview_contract test_chat_return_refresh_contract test_chat_ime_lifecycle_contract test_chat_resume_scroll_contract test_compose_scroll_schedule_contract test_workflow_narration_contract test_workflow_body_scope.WorkflowBodySmokeScopeTests.test_leading_body_is_rendered_before_the_workflow_and_reconnect_preserves_its_role test_chat_message_navigation_contract test_child_task_card_contract test_message_action_snapshot_admission_contract test_page_performance_contract test_preview_dialog_status_bar_contract test_reasoning_flow_stability_contract test_reasoning_progress_contract test_reasoning_workflow_contract test_stop_disclosure_contract test_stream_question_projection_contract test_typewriter_haptics_contract test_workflow_disclosure_coverage_contract
       - name: 运行器、协议、检查点及历史窗口定向单测
         run: |
           ./gradlew --no-daemon -I scripts/cooperation/checks_only.init.gradle :app:prepareOfflineSpeechRuntime
@@ -54,6 +54,8 @@ jobs:
             --tests app.daiyu.android.domain.ModelHistoryTest \
             --tests app.daiyu.android.domain.ChatRunnerRequestRetryTest \
             --tests app.daiyu.android.domain.ReasoningRepetitionGuardTest \
+            --tests app.daiyu.android.domain.ContinuationTextTest \
+            --tests app.daiyu.android.domain.RunnerHistorySegmentsTest \
             --tests app.daiyu.android.domain.ChatRunnerRepetitionTest \
             --tests app.daiyu.android.domain.ChatRunnerBatchTransactionTest \
             :app:testDebugUnitTest --tests app.daiyu.android.model.SessionTranscriptTest \
@@ -65,6 +67,9 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealHapticsTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealInvalidationTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.StreamingWindowTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownProjectionTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.ReconnectPartsTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownProjectionCacheTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ReconnectMarkdownProjectionAcceptanceTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ReconnectMarkdownRestoreAcceptanceTest \
@@ -118,7 +123,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           from collections import Counter
           writers = {}
           for path in Path('.').glob('*/build/test-results/*/TEST-*.xml'):
@@ -128,6 +133,37 @@ jobs:
                   print(name, root.get('tests'), 'tests', flush=True)
                   assert int(root.get('tests')) > 0 and all(int(root.get(k, '0')) == 0 for k in ('skipped','failures','errors'))
                   methods = Counter(t.get('name').split('[')[0] for t in root.findall('testcase'))
+                  if name == 'ContinuationTextTest':
+                      assert methods['boundedOverlapMatchesLiteralSuffixesIncludingAmbiguousForksAndSplitUtf16'] == 1, (name, methods)
+                  if name == 'RunnerHistorySegmentsTest':
+                      assert methods['timerAndLengthBelongToTheAcceptedBranchAcrossCorrectionsAndSeals'] == 1, (name, methods)
+                      assert methods['discardedCallsRebaseAllAnchorsAndKeepProtocolBoundaryOwnership'] == 1, (name, methods)
+                      assert methods['checkpointKeepsEveryAnchorButInterruptedSealingExcludesPendingCallsBeforeIt'] == 1, (name, methods)
+                      assert methods['sharedReasoningBaseIsIdentityExactAndBatchForkCannotMutateEarlierSnapshots'] == 1, (name, methods)
+                  if name == 'StreamingWindowTest':
+                      assert methods['samePhysicalSlotOnlyReusesOrderingNotLiveContentOrCompletion'] == 1, (name, methods)
+                      assert methods['incrementalMapperMatchesFullMappingAndRefusesAmbiguousOwnership'] == 1, (name, methods)
+                      assert methods['equalKeyReplacementRebindsCurrentCellsAndChangedRoleGetsFreshMembership'] == 1, (name, methods)
+                      assert methods['footersDependOnAliasesAndAConsumedIdCannotCrossTheStreamBoundary'] == 1, (name, methods)
+                  if name == 'MarkdownProjectionTest':
+                      assert methods['unchangedSourcesReuseThePreviousAstEvenWhenTheWholeProjectionExceedsTheCacheBudget'] == 1, (name, methods)
+                  if name == 'ReconnectPartsTest':
+                      assert methods['mappedThoughtCutsStayInRawCoordinatesAndDoNotConsumeTheFollowingAnswer'] == 1, (name, methods)
+                      assert methods['appendedTextStaysAfterTheOriginalBreakpoint'] == 1, (name, methods)
+                      assert methods['twoDisconnectsKeepTheirIndependentPositions'] == 1, (name, methods)
+                  if name == 'MessageMediaPreviewBridgeTest':
+                      assert methods['streamingGalleryOmitsOnlyTextAndRetainsCompleteOrderedMediaIdentity'] == 1, (name, methods)
+                  if name == 'MarkdownRevealTest':
+                      assert methods['terminalHandoffDropsOnlyTheControllerReferenceAfterAnExactForegroundDraw'] == 1, (name, methods)
+                      assert methods['committedColdHistoryRetiresOnlyItsUnpausedPredecessorAndNeverClaimsADraw'] == 1, (name, methods)
+                  if name == 'ToolPresentationCacheTest':
+                      assert methods['streamingMountPrunesOnlyRemovedIdentitiesEvenWithEqualCopiesAndAnAliasedPrefix'] == 1, (name, methods)
+                      assert methods['streamPrefixHashCollisionCannotPreserveAnUnrelatedLruSource'] == 1, (name, methods)
+                      assert methods['workerSeedDoesNotPublishAnUnpreparedSlotBackToItsHost'] == 1, (name, methods)
+                  if name == 'ChatRunnerRepetitionTest':
+                      assert methods['whitespaceAndEmptyDeltasDoNotGrantAnotherReasoningWindow'] == 1, (name, methods)
+                      assert methods['correctionsAndInterleavedDeltasKeepEveryPublishedPrefixAndSplitSurrogate'] == 1, (name, methods)
+                      assert methods['reusedReasoningIdInNextToolRoundCannotReplaceAlreadyAcceptedHistory'] == 1, (name, methods)
                   if name == 'PageBackMotionTest':
                       assert methods['dragPublishesOnlyTheVisiblePositionAfterClaimAndChecksPreviewOncePerOwner'] == 1
                   if name == 'SettingsPresentationTest':

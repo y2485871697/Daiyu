@@ -38,7 +38,7 @@ class ChildTaskCardContractTest(unittest.TestCase):
         mapped = display.split('return mapRows(history, owners,', 1)[1]
         self.assertIn('window.videosByOwner[message.runId to message.id]', mapped)
         self.assertIn('filter { it.owner == owner }', mapped)
-        self.assertIn('}, reconnects, childTaskNames)', mapped)
+        self.assertIn('}, reconnects, childTaskNames, ordered)', mapped)
         activity = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         self.assertIn('Snapshot.read(controller.database, rows, display)', activity)
         self.assertIn('childTaskNames = visibleChildNames', activity)

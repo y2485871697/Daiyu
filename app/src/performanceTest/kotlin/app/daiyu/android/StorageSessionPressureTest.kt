@@ -525,8 +525,52 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 log("${label}_line=${line.coerceAtLeast(0)}")
                 failure
             }
+            fun reportProgress() {
+                RuntimeDiagnostics.checkpointPressure?.let { pressure ->
+                    val counters = JSONObject().also { pressure.appendTo(it) }
+                    log("row_proof_before=${pressure.compactBefore.get()}")
+                    log("row_proof_after=${pressure.compactAfter.get()}")
+                    log("prior_no_entry=${pressure.priorNoEntry.get()}")
+                    log("prior_ineligible=${pressure.priorIneligible.get()}")
+                    log("prior_byte_range=${pressure.priorByteRange.get()}")
+                    log("prior_sql_changed=${pressure.priorSqlChanged.get()}")
+                    log("row_byte_hits=${pressure.compactByteHits.get()}")
+                    log("bound_rows=${pressure.compactBound.get()}")
+                    log("bound_unchanged_body=${pressure.compactUnchangedBody.get()}")
+                    log("bound_proof_bytes=${pressure.compactBoundBytes.get()}")
+                    log("columns_fresh_bytes=${pressure.freshColumnBytes.get()}")
+                    log("columns_reused_bytes=${pressure.reusedColumnBytes.get()}")
+                    log("row_body_tree=${pressure.bodyTree.get()}")
+                    log("row_history_tree=${pressure.historyTree.get()}")
+                    val keys = listOf("payload", "second", "columns", "update", "verify")
+                    pressure.writeIntervals().forEachIndexed { index, us -> log("write_${keys[index]}_us=$us") }
+                    for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
+                        "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
+                        "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",
+                        "cp_index_charge_high", "cp_link_cold", "cp_link_writes", "cp_frame_reads", "cp_frame_bytes", "cp_packed", "cp_small",
+                        "cp_medium", "cp_large", "cp_four",
+                        "cp_new_payload_b", "cp_reuse_payload_b", "cp_before_rows_us", "cp_finish_us", "cp_publish_us")) {
+                        if (counters.has(key)) log("$key=${counters.getLong(key)}")
+                    }
+                }
+                sessions.forEachIndexed { lane, session ->
+                    session.stream?.let { stream ->
+                        log("progress_lane=$lane")
+                        log("reason_ticks=${stream.thinking.get()}")
+                        log("body_ticks=${stream.bodyTicks}")
+                        log("dispatches=${stream.dispatched.get()}")
+                        log("receipts=${stream.produced.get()}")
+                        log("sink_ms=${TimeUnit.NANOSECONDS.toMillis(stream.sinkNs())}")
+                    }
+                }
+                sessions.forEach { session ->
+                    log("sent_events=${session.emitted.get()}")
+                    log("completed_flows=${session.stream?.completed?.get() ?: 0}")
+                }
+            }
             var sendPeak = 0L
             var visitPeak = 0L
+            var progressReported = false
             live.start()
             try {
                 log("cap=${Runtime.getRuntime().maxMemory()}")
@@ -550,11 +594,18 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         log("send_rows=${window.rows.get()}")
                         log("send_decode_peak=${window.peak.get()}")
                         log("send_window_peak=${maxOf(window.peak.get(), interval.getLong("max_bytes"))}")
-                        for (step in CheckpointPressure.SendWindow.Step.entries)
-                            log("send_${step.name.lowercase()}=${phases.getLong(step.name)}")
+                        // observe() records phase samples independently of sample().
+                        // A short spike between two sampler ticks still counts.
+                        for (step in CheckpointPressure.SendWindow.Step.entries) {
+                            val phasePeak = phases.getLong(step.name)
+                            sendPeak = maxOf(sendPeak, phasePeak)
+                            log("send_${step.name.lowercase()}=$phasePeak")
+                        }
                         log("admit_low=${interval.getLong("min_bytes")}")
                         log("admit_high=${interval.getLong("max_bytes")}")
-                        log("admit_heap=${Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }}")
+                        val admitted = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+                        sendPeak = maxOf(sendPeak, admitted)
+                        log("admit_heap=$admitted")
                         log("flow_total=${sessions.sumOf { it.stream?.completed?.get()?.toLong() ?: 0L }}")
                     }
                     log("entered=${owners.size}")
@@ -672,59 +723,24 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         drawError != null || !collectorOK || sweep + 1 == sweeps) break
                     collector = SyntheticFrameCollector(instrumentation, activity.window)
                 }
+                progressReported = true
+                reportProgress()
+                phase = "drain"
+                owners.forEach { owner -> main { check(ctl.stop(owner)) } }
+                until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
+                check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
+                log("frames_drained=1")
             } finally {
-                collector.close()
-                live.end(evidence, "live"); log("peak=${evidence.getLong("live_peak")}")
-                RuntimeDiagnostics.checkpointPressure?.let { pressure ->
-                    val counters = JSONObject().also { pressure.appendTo(it) }
-                    log("row_proof_before=${pressure.compactBefore.get()}")
-                    log("row_proof_after=${pressure.compactAfter.get()}")
-                    log("prior_no_entry=${pressure.priorNoEntry.get()}")
-                    log("prior_ineligible=${pressure.priorIneligible.get()}")
-                    log("prior_byte_range=${pressure.priorByteRange.get()}")
-                    log("prior_sql_changed=${pressure.priorSqlChanged.get()}")
-                    log("row_byte_hits=${pressure.compactByteHits.get()}")
-                    log("bound_rows=${pressure.compactBound.get()}")
-                    log("bound_unchanged_body=${pressure.compactUnchangedBody.get()}")
-                    log("bound_proof_bytes=${pressure.compactBoundBytes.get()}")
-                    log("columns_fresh_bytes=${pressure.freshColumnBytes.get()}")
-                    log("columns_reused_bytes=${pressure.reusedColumnBytes.get()}")
-                    log("row_body_tree=${pressure.bodyTree.get()}")
-                    log("row_history_tree=${pressure.historyTree.get()}")
-                    val keys = listOf("payload", "second", "columns", "update", "verify")
-                    pressure.writeIntervals().forEachIndexed { index, us -> log("write_${keys[index]}_us=$us") }
-                    for (key in listOf("cp_pending", "cp_admitted_total", "cp_proven_total", "cp_absent_total",
-                        "cp_mismatch_total", "cp_wait_us_total", "cp_held_us_total", "cp_encode_us_total",
-                        "cp_prior_us_total", "cp_row_us_total", "cp_write_us_total", "cp_projected",
-                        "cp_index_charge_high", "cp_link_cold", "cp_link_writes", "cp_frame_reads", "cp_frame_bytes", "cp_packed", "cp_small",
-                        "cp_medium", "cp_large", "cp_four",
-                        "cp_new_payload_b", "cp_reuse_payload_b", "cp_before_rows_us", "cp_finish_us", "cp_publish_us")) {
-                        if (counters.has(key)) log("$key=${counters.getLong(key)}")
-                    }
-                }
-                sessions.forEachIndexed { lane, session ->
-                    session.stream?.let { stream ->
-                        log("progress_lane=$lane")
-                        log("reason_ticks=${stream.thinking.get()}")
-                        log("body_ticks=${stream.bodyTicks}")
-                        log("dispatches=${stream.dispatched.get()}")
-                        log("receipts=${stream.produced.get()}")
-                        log("sink_ms=${TimeUnit.NANOSECONDS.toMillis(stream.sinkNs())}")
-                    }
-                }
-                sessions.forEach { session ->
-                    log("sent_events=${session.emitted.get()}")
-                    log("completed_flows=${session.stream?.completed?.get() ?: 0}")
+                try { collector.close() } finally {
+                    live.end(evidence, "live")
+                    log("peak=${evidence.getLong("live_peak")}")
+                    if (!progressReported) reportProgress()
                 }
             }
-            phase = "drain"
-            owners.forEach { owner -> main { check(ctl.stop(owner)) } }
-            until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
-            check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
-            log("frames_drained=1")
             phase = "budget"
-            check(evidence.getLong("live_peak") <= 350L * 1024 * 1024)
-            check(maxOf(sendPeak, visitPeak) <= 350L * 1024 * 1024)
+            val wholePeak = maxOf(evidence.getLong("live_peak"), sendPeak, visitPeak)
+            log("whole_sampled_peak=$wholePeak")
+            check(wholePeak in 1L..(350L * 1024 * 1024))
             phase = "draw"
             drawError?.let { throw it }
             phase = "coverage"

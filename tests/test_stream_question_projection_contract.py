@@ -26,8 +26,11 @@ class StreamQuestionProjectionContract(unittest.TestCase):
         host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
         collect = host.split('if (receiptsReady) questionCards = buildMap {', 1)[1].split('else questionCards =', 1)[0]
         self.assertIn('val display = displayWindow', collect)
-        self.assertIn('else display.rows.forEach', collect)
-        self.assertIn('collect(row.conversationId, row.runId, segment.messageId, segment.role, segment.blocks)', collect)
+        self.assertIn('for (entry in projection.displayRows(display).ordered)', collect)
+        self.assertIn('val row = display.rows[entry.sourcePhysicalIndex].second', collect)
+        self.assertIn('val part = entry.part', collect)
+        self.assertIn('if (part == null) collect(row.conversationId, row.runId, row.id, row.role, row.blocks)', collect)
+        self.assertIn('else collect(row.conversationId, row.runId, part.messageId, part.role, part.blocks)', collect)
         self.assertIn('controller.questionProjection(conversation, run, message, role, block.invocation, evidence)', collect)
         self.assertIn('put(owner to block.invocation, question.confirmed(questionCards[owner to block.invocation]))', collect)
         self.assertNotIn('database.', collect)

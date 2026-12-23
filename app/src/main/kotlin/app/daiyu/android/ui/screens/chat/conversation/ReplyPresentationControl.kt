@@ -279,7 +279,9 @@ internal data class TerminalReplyGates(
 internal class ChatReplyPresentationRetention(private val capacity: Int = 8) {
     init { require(capacity > 0) }
 
-    private data class Entry(val row: String, val control: ReplyPresentationControl)
+    // A null control remembers that this exact row may reopen as idle history. It is
+    // NOT evidence of layout, foreground draw, delivered tools or a running cursor.
+    private data class Entry(val row: String, val control: ReplyPresentationControl?)
     // One recent reply per conversation; older same-chat replies render as history, not from live cursors.
     private val entries = linkedMapOf<String, Entry>()
 
@@ -299,11 +301,39 @@ internal class ChatReplyPresentationRetention(private val capacity: Int = 8) {
             "result" to when {
                 conversation == null || row == null -> "missing_key"
                 retained != null -> "hit"
+                entry?.row == row -> "history"
                 entry != null -> "other_row"
                 entries.isEmpty() -> "empty"
                 else -> "other_conversation"
             })
         return retained
+    }
+
+    fun historyHint(conversation: String?, row: String?): Boolean {
+        val entry = entries[conversation ?: return false] ?: return false
+        return entry.row == row && entry.control == null
+    }
+
+    // Only the committed page may surrender the controller's strong reference.
+    // A mounted row can still need its actual ink, workflow or exact draw receipt:
+    // do not clear lanes, synthesize receipts, call finish, or change eviction order.
+    fun releaseToHistory(conversation: String, turn: ChatTurnUi.Assistant, showing: ReplyPresentationControl,
+        restoredFrom: ReplyPresentationControl? = null) {
+        val entry = entries[conversation] ?: return
+        val retained = entry.control ?: return
+        if (entry.row != turn.listKey || !retained.matches(turn) || !showing.matches(turn) ||
+            turn.isStreaming || turn.reasoningStopped || turn.workflowPrefixSealed ||
+            retained.stopped || retained.pauseRequested || showing.stopped || showing.pauseRequested) return
+        if (retained === showing) {
+            // In particular, a detached composer release is not a draw receipt.
+            if (turn.status != RunStatus.COMPLETED || !showing.hasTerminalDrawReceipt(turn)) return
+        } else {
+            // The page selected a fresh, finished history baseline at mount. Never
+            // retire a different cursor installed while that page was speculative.
+            if (retained !== restoredFrom || !showing.finished || showing.hasObservedLive() ||
+                (turn.status != RunStatus.COMPLETED && turn.status != RunStatus.FAILED)) return
+        }
+        entries[conversation] = Entry(entry.row, null)
     }
 
     fun retain(conversation: String, row: String, presentation: ReplyPresentationControl) {

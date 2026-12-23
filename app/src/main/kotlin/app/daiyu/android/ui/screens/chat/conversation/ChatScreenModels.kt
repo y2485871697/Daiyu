@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.domain.RunStatus
 
@@ -13,21 +16,96 @@ internal class TurnSnapshotKey(val turns: List<ChatTurnUi>) {
     override fun hashCode() = System.identityHashCode(turns)
 }
 
-/** Index only one immutable publication. Keep the actual row instances (not equal
- * rows from a previous edit); the list order also includes non-assistant rows. */
-internal class ChatWindowRows(turns: List<ChatTurnUi>) {
-    val keys: List<String>
-    val assistants: Map<String, ChatTurnUi.Assistant>
+/** The order and assistant membership belong to the final displayed window, not to a
+ * database slice. Only this small index is reusable across immutable publications. */
+internal class ChatWindowRows(private val turns: List<ChatTurnUi>, previous: Basis? = null) {
+    // This is the only part retained by the visit. It contains no row references.
+    class Basis(val structure: Structure, val prefix: StreamingTurns.Stamp?)
 
-    init {
-        val ordered = ArrayList<String>(turns.size)
-        val replies = linkedMapOf<String, ChatTurnUi.Assistant>()
-        for (turn in turns) {
-            ordered.add(turn.listKey)
-            if (turn is ChatTurnUi.Assistant) replies[turn.listKey] = turn
+    class Structure(turns: List<ChatTurnUi>) {
+        private val assistant = BooleanArray(turns.size)
+        val keys: List<String>
+        val positions: Map<String, Int>
+
+        init {
+            val order = ArrayList<String>(turns.size)
+            val replies = linkedMapOf<String, Int>()
+            turns.forEachIndexed { index, turn ->
+                order.add(turn.listKey)
+                if (turn is ChatTurnUi.Assistant) {
+                    assistant[index] = true
+                    replies[turn.listKey] = index
+                }
+            }
+            keys = order
+            positions = replies
         }
-        keys = ordered
-        assistants = replies
+
+        fun isAssistant(index: Int) = assistant[index]
+
+        fun matches(turns: List<ChatTurnUi>, start: Int): Boolean {
+            if (turns.size != keys.size) return false
+            for (index in start until turns.size) {
+                val turn = turns[index]
+                if (keys[index] != turn.listKey || assistant[index] != (turn is ChatTurnUi.Assistant)) return false
+            }
+            return true
+        }
+    }
+
+    private class Replies(private val positions: Map<String, Int>, private val read: (Int) -> ChatTurnUi.Assistant) :
+        AbstractMap<String, ChatTurnUi.Assistant>() {
+        override val keys get() = positions.keys
+        override val size get() = positions.size
+        override fun containsKey(key: String) = positions.containsKey(key)
+        override fun get(key: String) = positions[key]?.let(read)
+        // Bulk callers get a snapshot in source order. Key lookups never materialize it.
+        override val entries get() = positions.mapValues { read(it.value) }.entries
+    }
+
+    // A shared stamp proves the *same immutable row objects*, including aliases.
+    // Equal sizes/keys or two ordinary (unstamped) lists do not prove that.
+    private val prefix = (turns as? StreamingTurns)?.stamp
+    private val unchanged = if (prefix != null && previous?.prefix === prefix) prefix.size else 0
+    val structure = previous?.structure?.takeIf { it.matches(turns, unchanged) } ?: Structure(turns)
+    val basis = previous?.takeIf { it.structure === structure && it.prefix === prefix } ?: Basis(structure, prefix)
+    val keys get() = structure.keys
+    val assistants: Map<String, ChatTurnUi.Assistant> = Replies(structure.positions, ::reply)
+    private fun reply(index: Int) = turns[index] as ChatTurnUi.Assistant
+    fun forEachAssistant(from: Int = 0, visit: (ChatTurnUi.Assistant) -> Unit) {
+        if (from == 0) {
+            for (index in structure.positions.values) visit(reply(index))
+            return
+        }
+        // Iterate the actual suffix, not positions.values.dropWhile(...). Keep
+        // the same last-wins membership as the full assistant lookup.
+        for (index in from until turns.size) {
+            val turn = turns[index]
+            if (turn is ChatTurnUi.Assistant && structure.positions[turn.listKey] == index) visit(turn)
+        }
+    }
+
+    /** Lazy items, media and measured-key observers read only the cells they need.
+     * A new structure always gets all its cells, even when it shares a prefix. Only
+     * snapshot writes touch a reused cell, so abandoned compositions cannot advance it. */
+    class Observed(private val structure: Structure) {
+        private val slots = arrayOfNulls<MutableState<ChatTurnUi>>(structure.keys.size)
+        val assistants: Map<String, ChatTurnUi.Assistant> = Replies(structure.positions) { get(it) as ChatTurnUi.Assistant }
+        operator fun get(index: Int): ChatTurnUi = checkNotNull(slots[index]).value
+        fun getOrNull(index: Int) = slots.getOrNull(index)?.value
+        fun keyAt(index: Int) = structure.keys.getOrNull(index)
+
+        fun publish(rows: ChatWindowRows): Observed {
+            require(structure === rows.structure)
+            val start = if (slots.firstOrNull() == null) 0 else rows.unchanged
+            for (index in start until slots.size) {
+                val row = rows.turns[index]
+                val slot = slots[index]
+                if (slot == null) slots[index] = mutableStateOf(row, referentialEqualityPolicy())
+                else slot.value = row
+            }
+            return this
+        }
     }
 }
 

@@ -7,15 +7,22 @@ import app.daiyu.android.domain.MessageHistory
 import app.daiyu.android.domain.MessageImageOwner
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.timeline.ChatTimelineRows
+import app.daiyu.android.timeline.DisplayTimelineRows
 import java.util.IdentityHashMap
 
 /** No clock or Android APIs. Timestamp formatting and optional presentation reuse belong to the caller. */
 object ChatTurnMapper {
     // Scoped to a single synchronous publication. Physical owners still supply
     // database identities; cards and turns share one validated logical order.
-    internal class Publication(val messages: List<Message>, validateFlat: Boolean = true) {
-        val hasSegments = messages.any { it.historySegments.isNotEmpty() }
-        val history = if (hasSegments || validateFlat) MessageHistory.expand(messages) else messages
+    internal class Publication private constructor(val messages: List<Message>, validateFlat: Boolean,
+        timeline: ChatTimelineRows?) {
+        constructor(messages: List<Message>, validateFlat: Boolean = true) : this(messages, validateFlat, null)
+        constructor(rows: ChatTimelineRows, validateFlat: Boolean = true) : this(rows.messages, validateFlat, rows)
+
+        val hasSegments = timeline?.hasSegments ?: messages.any { it.historySegments.isNotEmpty() }
+        val history = if (hasSegments || validateFlat) timeline?.history ?: MessageHistory.expand(messages) else messages
+        val rowKeys = timeline?.preparedKeys
     }
 
     fun map(
@@ -48,11 +55,16 @@ object ChatTurnMapper {
         messageVideos: (Message) -> List<MessageVideoUi> = { emptyList() },
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect> = emptyList(),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
+        prefix: StreamingTurnPartition.Prefix? = null,
     ): List<ChatTurnUi> {
-        val messages = publication.messages
-        val hasSegments = publication.hasSegments
         val history = publication.history
+        // Always retain the full mounted window. Only the work below this point is local
+        // to the live run; validation, evidence and timeline anchors remain window-wide.
         presentations?.retain(history)
+        val messages = publication.messages.let { if (prefix == null) it else it.subList(prefix.physicalStart, it.size) }
+        val hasSegments = publication.hasSegments
+        val localHistory = if (prefix == null) history else history.subList(prefix.logicalStart, history.size)
+        val rowKeys = publication.rowKeys?.let { if (prefix == null) it else it.subList(prefix.logicalStart, it.size) }
         // Invocation ids are only unique within one provider response in practice. A restored
         // reply can contain several history segments with the same id, so an id-only map lets
         // the last segment steal every receipt. Keep a complete, owner-scoped occurrence index.
@@ -60,7 +72,7 @@ object ChatTurnMapper {
         val sourceMessages = IdentityHashMap<MessageBlock, Message>()
         val occurrenceByCall = mutableMapOf<ToolSourceKey, Int>()
         val toolSources = mutableMapOf<ToolSourceKey, Message>()
-        history.forEach { source ->
+        localHistory.forEach { source ->
             val owner = TurnOwner(source.conversationId.value, source.runId.value, source.id.value)
             for (block in source.blocks) {
                 if (block !is MessageBlock.Tool) continue
@@ -93,14 +105,15 @@ object ChatTurnMapper {
                 put(TurnOwner(owner.conversationId.value, owner.runId.value, segment.messageId.value), owner.id.value)
             }
         }
-        return mapRows(history.map { renderMessage(it, sourcePositions) }, databaseOwners,
+        val mapped = mapRows(localHistory.map { renderMessage(it, sourcePositions) }, databaseOwners,
             errors,
             states,
             dedicated,
             activity,
             { timestamp(requireNotNull(it.authoritative)) }, boundariesAfter,
             { message, owner -> assistantIdentity(requireNotNull(message.authoritative), owner) }, presentations,
-            { messageVideos(requireNotNull(it.authoritative)) }, reconnects, childTaskNames)
+            { messageVideos(requireNotNull(it.authoritative)) }, reconnects, childTaskNames, rowKeys)
+        return prefix?.join(mapped) ?: mapped
     }
 
     internal fun mapDisplay(window: app.daiyu.android.storage.MessageDisplayWindow,
@@ -110,25 +123,25 @@ object ChatTurnMapper {
         boundariesAfter: Set<String> = emptySet(),
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect> = emptyList(),
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
+        displayRows: DisplayTimelineRows = DisplayTimelineRows(window),
         dedicatedTool: (WorkStepOwnerUi, MessageBlock.Tool) -> String? = { _, _ -> null },
     ): List<ChatTurnUi> {
-        val rows = window.rows.map { it.second }
-        val supplements = rows.flatMap { owner -> owner.segments.filter { it.role == Message.USER_ROLE }.map {
-            Triple(owner.conversationId, owner.runId, it.messageId)
-        } }.toSet()
-        val originals = rows.associateBy { Triple(it.conversationId, it.runId, it.id) }
+        require(displayRows.window === window)
+        val originals = window.rows.associate { (_, row) -> Triple(row.conversationId, row.runId, row.id) to row }
         val owners = mutableMapOf<TurnOwner, String>()
-        val history = rows.flatMap { row ->
-            if (row.segments.isNotEmpty()) row.segments.map { segment ->
+        val ordered = displayRows.ordered
+        val history = ordered.map { entry ->
+            val row = window.rows[entry.sourcePhysicalIndex].second
+            val segment = entry.part
+            if (segment != null) {
                 owners[TurnOwner(row.conversationId.value, row.runId.value, segment.messageId.value)] = row.id.value
                 RenderMessage(segment.messageId, row.conversationId, row.runId, segment.role, segment.blocks,
                     if (segment.role == Message.USER_ROLE) RunStatus.COMPLETED else row.status,
                     if (segment.role == Message.USER_ROLE) null else row.error,
                     segment.createdAt ?: originals[Triple(row.conversationId, row.runId, segment.messageId)]?.createdAt,
                     segment.reportedReasoning, coordinateBlocks = segment.coordinateBlocks)
-            } else if (Triple(row.conversationId, row.runId, row.id) in supplements) emptyList()
-            else listOf(RenderMessage(row.id, row.conversationId, row.runId, row.role, row.blocks, row.status,
-                row.error, row.createdAt, emptyList(), coordinateBlocks = row.coordinateBlocks))
+            } else RenderMessage(row.id, row.conversationId, row.runId, row.role, row.blocks, row.status,
+                row.error, row.createdAt, emptyList(), coordinateBlocks = row.coordinateBlocks)
         }
         presentations?.retainBlocks(history.asSequence().flatMap { it.blocks.asSequence() })
         fun receipt(message: RenderMessage, block: MessageBlock.Tool) = toolReceipt(
@@ -141,7 +154,7 @@ object ChatTurnMapper {
             { message ->
                 val owner = app.daiyu.android.media.video.MessageVideoOwner(message.conversationId.value, message.id.value)
                 window.videosByOwner[message.runId to message.id].orEmpty().filter { it.owner == owner }.map { MessageVideoUi(owner, it) }
-            }, reconnects, childTaskNames)
+            }, reconnects, childTaskNames, ordered)
     }
 
     private data class RenderMessage(val id: app.daiyu.android.domain.MessageId,
@@ -191,6 +204,7 @@ object ChatTurnMapper {
         presentations: ToolPresentationCache?, messageVideos: (RenderMessage) -> List<MessageVideoUi>,
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>,
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
+        rowKeys: List<ChatTimelineRows.RowKey>? = null,
     ): List<ChatTurnUi> {
         // A later read receipt may settle a stored waiting snapshot for presentation only.
         val pendingJobs = mutableMapOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record, MessageBlock.Tool>()
@@ -211,60 +225,58 @@ object ChatTurnMapper {
             val code = commandExits[block] ?: return receiptActivity(message, block)
             return ToolReceiptUi(if (code == 0) WorkStepState.OK else WorkStepState.FAILED, terminalExitCode = code)
         }
-        val nextSegment = mutableMapOf<TurnOwner, Int>()
+        // Both flags are owner-wide, not segment-wide. A positioned stop still needs
+        // its original coordinates even when its reconnect notice has been hidden.
         val nextOffset = mutableMapOf<TurnOwner, Long>()
+        val failedReconnects = mutableSetOf<TurnOwner>()
+        for (entry in reconnects) {
+            if (entry.position == null && entry.status != "failed") continue
+            val anchor = entry.anchor
+            val owner = TurnOwner(anchor.conversationId, anchor.runId, anchor.messageId)
+            if (entry.position != null) nextOffset[owner] = 0L
+            if (entry.status == "failed") failedReconnects.add(owner)
+        }
+        val nextSegment = if (rowKeys == null) mutableMapOf<TurnOwner, Int>() else null
         val display = mutableListOf<DisplayMessage>()
-        history.forEach { original ->
-            val positionedReconnect = reconnects.any { it.position != null &&
-                it.anchor.conversationId == original.conversationId.value && it.anchor.runId == original.runId.value &&
-                it.anchor.messageId == original.id.value }
+        history.forEachIndexed { index, original ->
+            val owner = TurnOwner(original.conversationId.value, original.runId.value, original.id.value)
+            val start = nextOffset[owner]
+            if (start != null) {
+                nextOffset[owner] = start + original.coordinateBlocks.sumOf { block -> when (block) {
+                    is MessageBlock.Text -> block.text.length.toLong()
+                    is MessageBlock.Tool -> 1L
+                    is MessageBlock.Video, is MessageBlock.Image -> 1L
+                } } + original.reportedReasoning.sumOf { it.text.length.toLong() }
+            }
             val authoritative = original.authoritative
-            val normalized = if (positionedReconnect || authoritative == null) null else normalizeCompletedReasoning(authoritative)
+            val normalized = if (start != null || authoritative == null) null else normalizeCompletedReasoning(authoritative)
             // Compatibility changes only reasoning, not block identities, positions or receipts.
             val message = if (normalized == null || normalized === authoritative) original else
                 original.copy(reportedReasoning = normalized.reportedReasoning, authoritative = normalized)
-            val owner = TurnOwner(message.conversationId.value, message.runId.value, message.id.value)
-            val segment = nextSegment[owner] ?: 0
-            nextSegment[owner] = segment + 1
-            val start = nextOffset[owner] ?: 0L
-            nextOffset[owner] = start + original.coordinateBlocks.sumOf { block -> when (block) {
-                is MessageBlock.Text -> block.text.length.toLong()
-                is MessageBlock.Tool -> 1L
-                is MessageBlock.Video, is MessageBlock.Image -> 1L
-            } } + original.reportedReasoning.sumOf { it.text.length.toLong() }
+            val prepared = rowKeys?.get(index)
+            val segment = prepared?.segment ?: nextSegment?.get(owner) ?: 0
+            if (nextSegment != null) nextSegment[owner] = segment + 1
+            val key = prepared?.listKey ?: owner.listKey(segment)
             val previous = display.lastOrNull()
             // Protocol snapshots and their raw-free live tail are one visual workflow, not
             // separate model replies. Keep durable history/action targets unchanged.
             val joins = previous != null && message.role == Message.ASSISTANT_ROLE &&
                 previous.message.status == message.status &&
                 previous.message.role == message.role && previous.owner == owner &&
-                previous.keys.last() !in boundariesAfter && owner.listKey(segment) !in boundariesAfter
-            if (joins) {
-                val prior = checkNotNull(previous)
-                val offset = prior.message.blocks.size
-                display[display.lastIndex] = prior.copy(
-                    message = prior.message.copy(blocks = prior.message.blocks + message.blocks,
-                        coordinateBlocks = prior.message.coordinateBlocks + message.coordinateBlocks,
-                        reportedReasoning = prior.message.reportedReasoning + message.reportedReasoning.map {
-                            it.copy(blockOffset = (it.blockOffset ?: 0) + offset)
-                        }, authoritative = prior.message.authoritative?.let { original -> original.copy(
-                            blocks = original.blocks + message.authoritative?.blocks.orEmpty(),
-                            reportedReasoning = original.reportedReasoning + message.authoritative?.reportedReasoning.orEmpty().map {
-                                it.copy(blockOffset = (it.blockOffset ?: 0) + original.blocks.size)
-                            }) }),
-                    segments = prior.segments + segment, keys = prior.keys + owner.listKey(segment))
-            } else display += DisplayMessage(message, owner, listOf(segment), listOf(owner.listKey(segment)), start)
+                previous.lastKey !in boundariesAfter && key !in boundariesAfter
+            if (joins) checkNotNull(previous).append(message, segment, key)
+            else display += DisplayMessage(message, owner, segment, key, start)
         }
         return display.mapIndexedNotNull { index, source ->
-            val message = source.message
+            val message = source.combined()
             val successor = display.getOrNull(index + 1)
-            val closedWorkflow = source.keys.last() in boundariesAfter ||
+            val closedWorkflow = source.lastKey in boundariesAfter ||
                 (message.status == RunStatus.RUNNING && successor != null && ((successor.message.role == Message.USER_ROLE && successor.owner.runId == source.owner.runId &&
                     successor.owner.conversationId == source.owner.conversationId) || successor.owner == source.owner))
             if (message.role != Message.USER_ROLE && message.role != Message.ASSISTANT_ROLE) return@mapIndexedNotNull null
             val owner = source.owner
-            val segment = source.segments.first()
-            val listKey = source.keys.first()
+            val segment = source.segment
+            val listKey = source.key
             when (message.role) {
                 Message.USER_ROLE -> {
                     val queuedVideo = message.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" }
@@ -301,17 +313,15 @@ object ChatTurnMapper {
                             listKey = listKey,
                             ownerMessageId = databaseOwners[owner] ?: message.id.value,
                             segmentIndex = segment,
-                            error = message.error?.takeUnless { reconnects.any { entry -> entry.status == "failed" &&
-                                entry.anchor.conversationId == owner.conversationId && entry.anchor.runId == owner.runId &&
-                                entry.anchor.messageId == owner.messageId } },
+                            error = message.error?.takeUnless { owner in failedReconnects },
                             assistantIdentity = assistantIdentity(message, databaseOwners[owner] ?: message.id.value),
                             sourceListKeys = source.keys, sourceSegmentIndices = source.segments,
-                            reconnectSource = if (reconnects.any { it.position != null &&
-                                it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
-                                it.anchor.messageId == owner.messageId }) ReconnectSourceUi(
-                                app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
-                                source.start, mixedContent(message.atCoordinates(), errors, states, dedicated, ::activity,
-                                    integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true)) else null,
+                            reconnectSource = source.start?.let { start ->
+                                ReconnectSourceUi(
+                                    app.daiyu.android.timeline.TimelineAnchor(owner.conversationId, owner.runId, owner.messageId, segment),
+                                    start, mixedContent(message.atCoordinates(), errors, states, dedicated, ::activity,
+                                        integrateReasoning = true, presentations = presentations, childTaskNames = childTaskNames, forceOrdered = true))
+                            },
                         )
                     }
                 else -> null
@@ -362,12 +372,7 @@ object ChatTurnMapper {
             stopRequested && live != null && turn.ownerMessageId == live.id.value &&
                 turn.listKey == TurnOwner(live.conversationId.value, live.runId.value, turn.id).listKey(turn.segmentIndex) ||
                 turn.stopRequested && turn.status == RunStatus.RUNNING && live == null
-        if (displayed.withIndex().none { (index, turn) ->
-                turn is ChatTurnUi.Assistant && (turn.isStreaming != (index == streaming) || turn.stopRequested != stopping(turn) ||
-                    turn.cleanupUnconfirmed != (index == warningIndex) ||
-                    turn.workProcess?.controlActivity != controlActivity.takeIf { index == last && turn.workProcess != null })
-            }) return displayed
-        return displayed.mapIndexed { index, turn ->
+        val controls = TurnChange { index, turn ->
             if (turn is ChatTurnUi.Assistant) {
                 val activity = controlActivity.takeIf { index == last }
                 val work = turn.workProcess?.let { if (it.controlActivity == activity) it else it.copy(controlActivity = activity) }
@@ -379,10 +384,47 @@ object ChatTurnMapper {
                     cleanupUnconfirmed = warn)
             } else turn
         }
+        // A stop can target multiple segments. A cleanup warning can target any
+        // completed owner. Neither may be inferred from the latest live index.
+        return if (displayed is StreamingTurns && live != null && !stopRequested && warning == null)
+            displayed.projectLiveControls(last, controls) else displayed.projectTurns(change = controls)
     }
 
-    private data class DisplayMessage(val message: RenderMessage, val owner: TurnOwner,
-        val segments: List<Int>, val keys: List<String>, val start: Long)
+    /** Mutated only during grouping. Single rows never allocate a join buffer; a long
+     * assistant run appends each segment once instead of copying its growing prefix. */
+    private class DisplayMessage(val message: RenderMessage, val owner: TurnOwner,
+        val segment: Int, val key: String, val start: Long?) {
+        private class Join(first: DisplayMessage) {
+            val segments = arrayListOf(first.segment)
+            val keys = arrayListOf(first.key)
+            val blocks = first.message.blocks.toMutableList()
+            val coordinates = first.message.coordinateBlocks.toMutableList()
+            val reasoning = first.message.reportedReasoning.toMutableList()
+        }
+        private var join: Join? = null
+        val lastKey: String get() = join?.keys?.last() ?: key
+        val segments: List<Int> get() = join?.segments ?: listOf(segment)
+        val keys: List<String> get() = join?.keys ?: listOf(key)
+
+        fun append(next: RenderMessage, segment: Int, key: String) {
+            val target = join ?: Join(this).also { join = it }
+            val offset = target.blocks.size
+            next.reportedReasoning.mapTo(target.reasoning) { it.copy(blockOffset = (it.blockOffset ?: 0) + offset) }
+            target.blocks.addAll(next.blocks)
+            target.coordinates.addAll(next.coordinateBlocks)
+            target.segments.add(segment)
+            target.keys.add(key)
+        }
+
+        fun combined(): RenderMessage {
+            val target = join ?: return message
+            // renderMessage maps each raw block to one display block. Raw coordinates
+            // retain the authoritative blocks; never write legacy display text back.
+            return message.copy(blocks = target.blocks, coordinateBlocks = target.coordinates,
+                reportedReasoning = target.reasoning, authoritative = message.authoritative?.copy(
+                    blocks = target.coordinates, reportedReasoning = target.reasoning))
+        }
+    }
 
     /**
      * Count segments within their conversation/run/message identity, never within the loaded

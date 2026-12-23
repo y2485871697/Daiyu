@@ -9,9 +9,14 @@ MAIN = ROOT / 'app/src/main/kotlin/app/daiyu/android'
 class PagePerformanceContract(unittest.TestCase):
     def test_streaming_reuses_mounted_projections_independently_of_the_small_lru(self):
         source = (MAIN / 'ui/screens/chat/conversation/ToolPresentationCache.kt').read_text()
-        self.assertIn('IdentityHashMap<MessageBlock.Tool, ToolCardPresentations.Presentation?>()', source)
-        self.assertLess(source.index('mounted[block]?.let { return it }'), source.index('val key = key(block)'))
-        self.assertIn('mounted.keys.retainAll(sources.keys)', source)
+        self.assertIn('class Slot(block: MessageBlock.Tool) : WeakReference<MessageBlock.Tool>(block)', source)
+        self.assertIn('buckets[System.identityHashCode(block)]?.firstOrNull { it.get() === block }', source)
+        self.assertLess(source.index('slot?.presentation?.let { return it }'), source.index('val key = key(block)'))
+        self.assertIn('mounted.retain { sources.containsKey(it) }', source)
+        self.assertIn('val fixed: Map<Int, List<Slot>>, val live: List<Slot>', source)
+        self.assertIn('slot.get()?.let { candidate.matches(it) } == true', source)
+        self.assertIn('if (block == null || (block !in earlier && !live.containsKey(block))) mounted.remove(slot)', source)
+        self.assertNotIn('private val mounted = IdentityHashMap', source)
         self.assertIn('mounted.clear()', source)
         mapper = (MAIN / 'ui/screens/chat/conversation/ChatTurnMapper.kt').read_text()
         self.assertIn('presentations?.retain(history)', mapper)

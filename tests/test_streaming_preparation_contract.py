@@ -53,10 +53,11 @@ class StreamingPreparationContract(unittest.TestCase):
         source = (CHAT / "ToolPresentationCache.kt").read_text()
         for token in ["class Key(val name: String, val arguments: String, val result: String?, val large: Boolean)",
                       "maxEntries: Int = 64", "maxSourceChars: Int = 262_144", "0.75f, true",
-                      "if (large) arguments === other.arguments && result === other.result",
-                      "else arguments == other.arguments && result == other.result", "largeEntries > maxLargeEntries",
-                      "key.sourceChars > app.daiyu.android.media.NativeScreenImage.MAX_RESULT_CHARS", "mounted.keys.retainAll(sources.keys)", "entries.size > maxEntries || sourceChars > maxSourceChars",
-                      "entry.key !in retained", "this.conversation == conversation", "entries.clear()"]:
+                      "large == other.large &&", "matches(other.name, other.arguments, other.result)",
+                      "if (large) arguments === args && result === output",
+                      "else arguments == args && result == output", "largeEntries > maxLargeEntries",
+                      "key.sourceChars > app.daiyu.android.media.NativeScreenImage.MAX_RESULT_CHARS", "mounted.retain { sources.containsKey(it) }", "entries.size > maxEntries || sourceChars > maxSourceChars",
+                      "retainEntries { it in retained }", "if (!keep(entry.key))", "release(entry.key)", "this.conversation == conversation", "entries.clear()"]:
             self.assertIn(token, source)
         for forbidden in ["WorkStepState", "ToolReceiptUi", "ExecutionState", "JSONObject", "mutableStateOf"]:
             self.assertNotIn(forbidden, source)

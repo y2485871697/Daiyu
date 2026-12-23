@@ -115,11 +115,28 @@ class ContextService internal constructor(private val store: ConversationDatabas
                     c.getString(1), null, cut, null, null, countIsPerCompression = false))
             } }
         }
-        (saved + legacy).filter { it.anchor.listKey in anchors }.map { entry ->
+        displayTimeline(saved + legacy, anchors)
+    }
+
+    // Indexed rows never synthesize legacy events. The candidate read shares the
+    // enclosing row transaction when present; never keep results across rows.
+    internal fun archivedTimeline(id: ConversationId, rows: app.daiyu.android.timeline.DisplayTimelineRows):
+        List<app.daiyu.android.timeline.ChatTimelineEntry> {
+        val ids = rows.archiveMessageIds()
+        if (ids.isEmpty()) return emptyList()
+        val events = transactions.run { db ->
+            app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.TIMELINE)
+            app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value, ids)
+        }
+        // Only candidates need an exact conversation/run/message/segment lookup.
+        return if (events.isEmpty()) events else displayTimeline(events, rows.anchorKeys())
+    }
+
+    private fun displayTimeline(events: List<app.daiyu.android.timeline.ChatTimelineEntry>, anchors: Set<String>) =
+        events.filter { it.anchor.listKey in anchors }.map { entry ->
             if (entry is app.daiyu.android.timeline.ChatTimelineEntry.Compression)
                 entry.copy(summary = SummaryCheckpoint.display(entry.summary)) else entry
         }.sortedWith(compareBy({ it.created }, { it.id }))
-    }
 
     fun displayHistory(id: ConversationId): List<Message> = read(transactions.database(), id)
 

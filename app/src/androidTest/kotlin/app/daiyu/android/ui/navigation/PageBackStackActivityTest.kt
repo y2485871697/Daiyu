@@ -793,6 +793,46 @@ class PageBackStackActivityTest : WiredActivityTestCase() {
             assertNull("pause rejects the final copy from its old epoch", frame.image)
             assertEquals(4, copies.size)
         }
+        withFrozenCopies { layers, scheduler, copies ->
+            val size = IntSize(2, 2)
+            layers.setActive(true)
+            layers.enter("target")
+            val target = layers.frame("target")
+            target.recorded(size)
+            layers.enter("source")
+            val underneath = ImageBitmap(2, 2)
+            copies.single().complete(underneath); scheduler.runCurrent()
+            val source = layers.frame("source")
+            source.recorded(size)
+            assertTrue(layers.beginGesture(source, target))
+            val cancelled = ImageBitmap(2, 2)
+            copies[1].complete(cancelled); scheduler.runCurrent()
+            assertSame(cancelled, source.imageForGesture)
+            // No resume: the next pointer takes over while the old spring is active.
+            assertTrue(layers.beginGesture(source, target))
+            scheduler.runCurrent()
+            assertNull(source.imageForGesture)
+            assertFalse(source.frozen)
+            assertEquals("must wait for a real recording", 2, copies.size)
+            source.recorded(size); scheduler.runCurrent()
+            assertEquals(3, copies.size)
+            assertTrue(source.frozen)
+            assertNull(source.imageForGesture)
+            // Interrupt an in-flight takeover as well. Only the newest read can win.
+            assertTrue(layers.beginGesture(source, target))
+            source.recorded(size); scheduler.runCurrent()
+            copies[2].complete(cancelled); scheduler.runCurrent()
+            assertNull(source.imageForGesture)
+            val fresh = ImageBitmap(2, 2)
+            copies[3].complete(fresh); scheduler.runCurrent()
+            assertSame(fresh, source.imageForGesture)
+            assertSame(underneath, target.image)
+            assertTrue(layers.beginGesture(source, target))
+            source.recorded(size)
+            layers.resume(source); scheduler.runCurrent()
+            assertNull(source.imageForGesture)
+            assertEquals("a cancelled queued read stays cancelled", 4, copies.size)
+        }
     }
 
     private fun assertUncoordinatedReturnDoesNotWaitForCopy(withPreparedImage: Boolean) {

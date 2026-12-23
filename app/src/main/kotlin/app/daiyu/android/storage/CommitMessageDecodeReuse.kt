@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageHistorySegment
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import java.io.Closeable
 import java.util.Collections
@@ -813,25 +814,10 @@ internal class CommitMessageDecodeReuse(
 
     // The domain leaves list implementations up to callers. Copy EVERY list level
     // before retaining/exposing a graph; leaf blocks, references and reasoning are values.
-    private fun snapshot(message: Message): Message {
-        // Compare only the independently decoded SQL values, never the input to a write.
-        // Preserve the raw columns and their full charge. No aliasing of mutable lists.
-        val owner = message.historySegments.singleOrNull()?.takeIf {
-            it.role == Message.ASSISTANT_ROLE && it.role == message.role && it.messageId == message.id
-        }
-        val blocks = if (owner != null && owner.blocks.size == message.blocks.size &&
-            owner.blocks.any { when (it) {
-                is MessageBlock.Text -> it.text.length >= 64 * 1024
-                is MessageBlock.Tool -> (it.result?.length ?: 0) >= 64 * 1024
-                else -> false
-            } } && owner.blocks.all { it is MessageBlock.Text || it is MessageBlock.Tool } &&
-            owner.blocks == message.blocks) owner.blocks else message.blocks
-        val protocol = if (owner != null && owner.protocolItems.size == message.protocolItems.size &&
-            owner.protocolItems.any { it.length >= 64 * 1024 } && owner.protocolItems == message.protocolItems)
-            owner.protocolItems else message.protocolItems
-        return message.copy(
-            blocks = frozen(blocks),
-            protocolItems = frozen(protocol),
+    private fun snapshot(message: Message): Message = withMatchingLargeLeaves(message) { blocks, protocol ->
+        message.copy(
+            blocks = frozen(blocks ?: message.blocks),
+            protocolItems = frozen(protocol ?: message.protocolItems),
             reportedReasoning = frozen(message.reportedReasoning),
             historySegments = frozen(message.historySegments.map { segment -> segment.copy(
                 blocks = frozen(segment.blocks),
@@ -839,5 +825,49 @@ internal class CommitMessageDecodeReuse(
                 reportedReasoning = frozen(segment.reportedReasoning),
             ) }),
         )
+    }
+}
+
+private const val LARGE_LEAF_CHARS = 64 * 1024
+
+private fun MessageBlock.largeBody(): String? = when (this) {
+    is MessageBlock.Text -> text
+    is MessageBlock.Tool -> result
+    else -> null
+}?.takeIf { it.length >= LARGE_LEAF_CHARS }
+
+// Compare independently decoded SQL values, never the input to a write. Each list
+// must match in full; neither match proves the other or reduces the row's charge.
+private inline fun withMatchingLargeLeaves(message: Message,
+    build: (List<MessageBlock>?, List<String>?) -> Message): Message {
+    val owner = message.historySegments.singleOrNull()?.takeIf {
+        it.role == Message.ASSISTANT_ROLE && it.role == message.role && it.messageId == message.id
+    }
+    val blocks = owner?.blocks?.takeIf { values ->
+        values.size == message.blocks.size && values.any { it.largeBody() != null } &&
+            values.all { it is MessageBlock.Text || it is MessageBlock.Tool } && values == message.blocks
+    }
+    val protocol = owner?.protocolItems?.takeIf { values ->
+        values.size == message.protocolItems.size && values.any { it.length >= LARGE_LEAF_CHARS } &&
+            values == message.protocolItems
+    }
+    return build(blocks, protocol)
+}
+
+// Only for a freshly validated history row. LegacySearchDisplay keys projections
+// by block identity, and equal bodies can have different protocol witnesses.
+internal fun shareTerminalHistoryLeaves(message: Message): Message {
+    if (message.status == RunStatus.RUNNING) return message
+    return withMatchingLargeLeaves(message) { blocks, protocol ->
+        if (blocks == null && protocol == null) return message
+        val body = if (blocks == null) message.blocks else message.blocks.mapIndexed { index, block ->
+            val shared = blocks[index].largeBody() ?: return@mapIndexed block
+            when (block) {
+                is MessageBlock.Text -> block.copy(text = shared)
+                is MessageBlock.Tool -> block.copy(result = shared)
+                else -> block
+            }
+        }
+        message.copy(blocks = body, protocolItems = protocol?.let { ArrayList(it) } ?: message.protocolItems)
     }
 }

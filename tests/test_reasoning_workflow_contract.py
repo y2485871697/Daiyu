@@ -147,7 +147,11 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertEqual(2, runner.count('blockOffset = current.blocks.size'))
         history = (DOMAIN / 'RunnerHistorySegments.kt').read_text()
         self.assertIn('if (previous == null) blockOffset else previous.blockOffset', history)
-        self.assertIn('blocks.take(offset - start).count(::keep)', history)
+        self.assertIn('retainedOffsets(blocks, reportedToolsOnly && reasoning.isNotEmpty(), ::keep)', history)
+        self.assertIn('ranks[index + 1] = ranks[index] + if (keep(blocks[index])) 1 else 0', history)
+        self.assertIn('retained?.get(it - start) ?: (it - start)', history)
+        self.assertIn('assigned?.add(value.itemId) == false', history)
+        self.assertNotIn('blocks.take(offset - start)', history)
         self.assertIn('it.protocolReasoning = protocolReasoning', history)
 
     def test_codec_preserves_legacy_shape_and_validates_new_metadata(self):

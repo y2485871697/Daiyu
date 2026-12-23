@@ -188,18 +188,52 @@ data class ChatScreenActions(
     val onBackgroundTextAdvance: (String, Boolean) -> Unit = { _, _ -> },
 )
 
-// A covered page can still receive background progress, never editor or message input.
-private fun coveredChatActions(suppliedActions: ChatScreenActions) = ChatScreenActions(
+// The footer can still be seen under another surface. Its appearance is not
+// authority to handle input, observe completion or report a foreground draw.
+internal data class ChatActionAppearance(
+    val editingMessageKey: String?,
+    val messageActionsEnabled: Boolean,
+    val messageBranchEnabled: Boolean,
+    val regenerationPreparing: Boolean,
+    val messageSpeechEnabled: Boolean,
+    val messageQuoteEnabled: Boolean,
+    val historyActionsReadOnly: Boolean,
+    val regenerationTargetsPending: Boolean,
+    val regenerationTargetKeys: Set<String>?,
+) {
+    fun covered(
+        readBackgroundReply: (String) -> ChatTurnUi.Assistant?,
+        onBackgroundTextAdvance: (String, Boolean) -> Unit,
+    ) = ChatScreenActions(
+        editingMessageKey = editingMessageKey,
+        messageActionsEnabled = messageActionsEnabled,
+        messageBranchEnabled = messageBranchEnabled,
+        regenerationPreparing = regenerationPreparing,
+        messageSpeechEnabled = messageSpeechEnabled,
+        messageQuoteEnabled = messageQuoteEnabled,
+        messageActionsCovered = true,
+        historyActionsReadOnly = historyActionsReadOnly,
+        regenerationTargetsPending = regenerationTargetsPending,
+        regenerationTargetKeys = regenerationTargetKeys,
+        hasCompletionToRead = false,
+        readBackgroundReply = readBackgroundReply,
+        onBackgroundTextAdvance = onBackgroundTextAdvance,
+    )
+}
+
+private fun actionAppearance(suppliedActions: ChatScreenActions) = ChatActionAppearance(
     editingMessageKey = suppliedActions.editingMessageKey,
     messageActionsEnabled = suppliedActions.messageActionsEnabled,
     messageBranchEnabled = suppliedActions.messageBranchEnabled,
     regenerationPreparing = suppliedActions.regenerationPreparing,
     messageSpeechEnabled = suppliedActions.messageSpeechEnabled,
     messageQuoteEnabled = suppliedActions.messageQuoteEnabled,
-    messageActionsCovered = true,
     historyActionsReadOnly = suppliedActions.historyActionsReadOnly,
     regenerationTargetsPending = suppliedActions.regenerationTargetsPending,
     regenerationTargetKeys = suppliedActions.regenerationTargetKeys,
+)
+
+private fun coveredChatActions(suppliedActions: ChatScreenActions) = actionAppearance(suppliedActions).covered(
     readBackgroundReply = suppliedActions.readBackgroundReply,
     onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance,
 )
@@ -211,7 +245,17 @@ internal fun rememberRetainedPageActions(active: Boolean, owner: String?, genera
     supplied: ChatScreenActions): ChatScreenActions {
     if (active) return supplied
     return androidx.compose.runtime.key(owner, generation) {
-        rememberStableChatActions(coveredChatActions(supplied))
+        // Never retain or forward the original bundle. Only these two callbacks
+        // can change during a covered visit without changing the page content.
+        val read = rememberUpdatedState(supplied.readBackgroundReply)
+        val advance = rememberUpdatedState(supplied.onBackgroundTextAdvance)
+        val appearance = actionAppearance(supplied)
+        remember(appearance) {
+            appearance.covered(
+                readBackgroundReply = { key -> read.value(key) },
+                onBackgroundTextAdvance = { key, reasoning -> advance.value(key, reasoning) },
+            )
+        }
     }
 }
 
@@ -361,9 +405,12 @@ internal fun DaiyuChatScreen(
     val runtimePhase = state.composer.phase
     var hasPresentedPage by remember(state.conversationKey) { mutableStateOf(false) }
     SideEffect { if (presentationActive) hasPresentedPage = true }
-    val (presentation, reusedPresentation, mountedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
+    val (presentation, priorPresentation, mountedRunningReply) = remember(state.conversationKey, reply?.listKey, presentationRetention) {
         val retained = presentationRetention?.find(state.conversationKey, reply?.listKey)
-        val canRestoreSnapshot = retained != null && !retained.stopped && !retained.pauseRequested &&
+        // A retired row may seed idle history, never a live cursor or a draw receipt.
+        val idleHistory = retained == null && runtimePhase == ComposerPhase.IDLE && state.historyReady &&
+            state.submissionPreview == null && presentationRetention?.historyHint(state.conversationKey, reply?.listKey) == true
+        val canRestoreSnapshot = (retained != null && !retained.stopped && !retained.pauseRequested || idleHistory) &&
             reply != null && !reply.stopRequested && !reply.reasoningStopped
         // The cache holds one row per conversation. A replacement reply can start offscreen,
         // so a committed candidate with history may already contain ink even on a cache miss.
@@ -385,8 +432,10 @@ internal fun DaiyuChatScreen(
         val reopening = reply?.takeIf { (canRestoreSnapshot || enteringWithHistory) &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !it.stopRequested && !it.reasoningStopped }
-        Triple(control, retained != null, reopening)
+        // Do not pin the displaced controller through the remembered mount itself.
+        Triple(control, retained?.let { java.lang.ref.WeakReference(it) }, reopening)
     }
+    val reusedPresentation = priorPresentation != null
     // A covering route takes both input and content. Activity pauses retain input;
     // sidebar candidates lose authorization without leaving the chat route.
     val ownsInput = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
@@ -405,11 +454,20 @@ internal fun DaiyuChatScreen(
             visit.covered = false
         } else if (!routeActive && !ownsInput && hasPresentedPage) visit.covered = true
     }
+    // Read the exact receipt in composition: the final draw can be the only
+    // change after an idle, detached reply comes back to the viewport.
+    val releaseHistory = presentationActive && ownsInput && state.historyReady && runtimePhase == ComposerPhase.IDLE &&
+        state.submissionPreview == null && revisionExit == null && reply != null &&
+        reply.status != app.daiyu.android.domain.RunStatus.RUNNING &&
+        (presentation.finished || presentation.hasTerminalDrawReceipt(reply))
     SideEffect {
         val conversation = state.conversationKey
-        if (presentationActive && conversation != null && reply != null &&
-            reply.status == app.daiyu.android.domain.RunStatus.RUNNING)
-            presentationRetention?.retain(conversation, reply.listKey, presentation)
+        if (presentationActive && conversation != null && reply != null) {
+            if (reply.status == app.daiyu.android.domain.RunStatus.RUNNING)
+                presentationRetention?.retain(conversation, reply.listKey, presentation)
+            else if (releaseHistory)
+                presentationRetention?.releaseToHistory(conversation, reply, presentation, priorPresentation?.get())
+        }
     }
     val conversationKey = state.conversationKey
     val previousKey = reply?.listKey
@@ -547,15 +605,21 @@ internal fun DaiyuChatScreen(
     }
     DisposableEffect(view, presentationActive, callCoordinates) {
         callCoordinates.reported = null
-        val observer = view.viewTreeObserver
-        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+        if (presentationActive) {
+            val observer = view.viewTreeObserver
+            val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+                traceDrawerIme(drawerImeTrace)
+                true
+            }
+            observer.addOnPreDrawListener(listener)
+            onDispose {
+                if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+                else view.viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+        } else {
+            // Reset once at cover time; a retained hidden page must not keep a pre-draw callback.
             traceDrawerIme(drawerImeTrace)
-            true
-        }
-        observer.addOnPreDrawListener(listener)
-        onDispose {
-            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
-            else view.viewTreeObserver.removeOnPreDrawListener(listener)
+            onDispose { }
         }
     }
     val statusBars = WindowInsets.statusBarsIgnoringVisibility

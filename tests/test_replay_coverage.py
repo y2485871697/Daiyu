@@ -64,6 +64,44 @@ class ReplayCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing_or_duplicate_before_report'):
             self.check()
 
+    def test_all_sampled_heap_stages_count_even_after_the_live_sampler_stops(self):
+        budget = 350 * 1024 * 1024
+        for stage in self.boundary:
+            with self.subTest(stage=stage):
+                row = next(s for s in self.stages if s['stage'] == stage)
+                row.update(used=budget, committed=budget * 2, native_allocated=budget * 2)
+                self.check()
+                row['used'] += 1
+                with self.assertRaisesRegex(ValueError, 'stage_heap_over_budget'):
+                    self.check()
+                row['used'] = 80
+
+    def test_non_boundary_heap_readings_cannot_be_skipped(self):
+        row = next(s for s in self.stages if s['stage'] == 'switch')
+        row['used'] = 351 * 1024 * 1024
+        with self.assertRaisesRegex(ValueError, 'stage_heap_over_budget'):
+            self.check()
+        row['used'] = True
+        with self.assertRaisesRegex(ValueError, 'invalid_stage_heap'):
+            self.check()
+
+    def test_private_snapshot_needs_all_owners_and_heap_through_drain(self):
+        source = (ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android/StorageSessionPressureTest.kt').read_text()
+        body = source.split('private fun runPrivate(', 1)[1]
+        for token in ('val sweeps = if (plan == null) 20 else 1',
+                      'expected.size == 20 && ctl.activeRunOwners() == expected',
+                      'sendPeak = maxOf(sendPeak, phasePeak)', 'sendPeak = maxOf(sendPeak, admitted)',
+                      'visits.size == 20 && visits.all { it == 20 }'):
+            self.assertIn(token, body)
+        phases = ('live.start()', 'for (sweep in 0 until sweeps)', 'until("stop_drain")',
+                  'live.end(evidence, "live")', 'maxOf(evidence.getLong("live_peak"), sendPeak, visitPeak)',
+                  'check(wholePeak in 1L..(350L * 1024 * 1024))', 'log("verified_visits=',
+                  'if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")')
+        indexes = [body.index(token) for token in phases]
+        self.assertEqual(sorted(indexes), indexes)
+        self.assertEqual(1, body.count('live.start()'))
+        self.assertEqual(1, body.count('live.end('))
+
     def test_collection_samples_must_belong_to_a_real_window(self):
         row = next(s for s in self.stages if s['stage'] == 'visit_heap')
         row.update(gc_low_bytes=90, gc_last_bytes=100, gc_last_committed=150)

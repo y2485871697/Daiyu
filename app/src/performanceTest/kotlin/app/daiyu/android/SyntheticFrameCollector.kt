@@ -8,6 +8,7 @@ import android.view.Window
 import app.daiyu.android.diagnostics.NavigationFrameBand
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedWriter
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
@@ -76,6 +77,40 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 }
             }
         }
+        // Called after drain. Read the same primitive columns in metric_names order;
+        // do not allocate a Frame, a metric array, boxed lists or JSON trees per row.
+        fun writeRows(output: BufferedWriter) {
+            val row = StringBuilder(512)
+            var buffer = CharArray(512)
+            var previousLabel: String? = null
+            var quotedLabel = ""
+            for (index in 0 until size) {
+                val page = pages[index / 512]
+                val slot = index % 512
+                val start = slot * width
+                val label = checkNotNull(page.labels[slot])
+                if (label != previousLabel) {
+                    quotedLabel = JSONObject.quote(label)
+                    previousLabel = label
+                }
+                row.setLength(0)
+                row.append("""{"type":"frame","index":""").append(index)
+                    .append(""","callback_ns":""").append(page.data[start])
+                    .append(""","scenario_hint":""").append(quotedLabel)
+                    .append(""","framework_drop_count":""").append(page.data[start + 1])
+                    .append(""","metrics":[""")
+                for (i in ids.indices) {
+                    if (i != 0) row.append(',')
+                    row.append(page.data[start + 2 + i])
+                }
+                row.append("]}")
+                if (row.length > buffer.size) buffer = CharArray(row.length)
+                row.toCharArray(buffer, 0, 0, row.length)
+                output.write(buffer, 0, row.length)
+                output.newLine()
+            }
+        }
+        // Only selected navigation or popup intervals need materialized samples.
         operator fun get(index: Int): Frame {
             val page = pages[index / 512]
             val start = index % 512 * width
@@ -83,7 +118,50 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 page.data.copyOfRange(start + 2, start + width))
         }
     }
+    // One writer (the metrics looper); serialize only after join. Retain the first
+    // 16 loss notifications and at most four preceding callbacks for each. A notice
+    // belongs to the receiving callback, not to a known missing VSYNC or UI phase.
+    private class DropTrace {
+        private val recent = Array(5) { LongArray(5) { -1L } }
+        private val windows = Array(16) { Array(recent.size) { LongArray(5) } }
+        private var next = 0
+        private var calls = 0L
+        private var notices = 0L
+
+        fun record(entered: Long, acquired: Long, finished: Long, dropped: Int, beforeLock: Long) {
+            val row = recent[next]
+            row[0] = calls++
+            row[1] = entered
+            row[2] = acquired - beforeLock
+            row[3] = finished - acquired
+            row[4] = dropped.toLong()
+            next = (next + 1) % recent.size
+            if (dropped <= 0) return
+            val notice = notices++
+            if (notice >= windows.size) return
+            val window = windows[notice.toInt()]
+            for (i in window.indices) recent[(next + i) % recent.size].copyInto(window[i])
+        }
+
+        fun appendTo(meta: JSONObject, retained: Int) {
+            if (notices == 0L) return
+            val samples = JSONArray()
+            for (i in 0 until minOf(notices, windows.size.toLong()).toInt()) {
+                val callbacks = JSONArray()
+                for (row in windows[i]) {
+                    if (row[0] < 0L) continue
+                    callbacks.put(JSONObject().put("callback_index", row[0])
+                        .put("frame_index", if (row[0] < retained) row[0] else -1L)
+                        .put("callback_ns", row[1]).put("lock_wait_ns", row[2])
+                        .put("record_ns", row[3]).put("framework_drop_count", row[4]))
+                }
+                samples.put(callbacks)
+            }
+            meta.put("framework_drop_notices", notices).put("framework_drop_windows", samples)
+        }
+    }
     private val frames = ActivityFrames(ids)
+    private val dropTrace = DropTrace()
     private val label = AtomicReference("setup")
     private var closed = false
     private var listenerDetached = false
@@ -96,10 +174,14 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         // Android reuses frame: copy every metric before returning from this callback.
         val callbackNs = System.nanoTime()
         val hint = label.get()
+        val beforeLock = System.nanoTime()
+        val acquired: Long
         synchronized(lock) {
+            acquired = System.nanoTime()
             droppedReports += dropped
             if (frames.size < 160_000) frames.append(frame, callbackNs, hint, dropped) else overflow++
         }
+        dropTrace.record(callbackNs, acquired, System.nanoTime(), dropped, beforeLock)
     }
     init {
         try { syntheticMain(instrumentation) { window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper)) } }
@@ -169,8 +251,12 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                     .put("dialog", windowStats(dialog)).put("activity", windowStats(activity))
                     .put("metric_names", JSONArray(metrics.keys.toList()))
                 val raw = JSONArray()
-                for (sample in dialog) raw.put(JSONObject().put("callback_ns", sample.callbackNs)
-                    .put("framework_drop_count", sample.dropped).put("metrics", JSONArray(sample.values.toList())))
+                for (sample in dialog) {
+                    val values = JSONArray()
+                    for (metric in sample.values) values.put(metric)
+                    raw.put(JSONObject().put("callback_ns", sample.callbackNs)
+                        .put("framework_drop_count", sample.dropped).put("metrics", values))
+                }
                 row.put("dialog_frames", raw)
             }
             update()
@@ -304,7 +390,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
         file.bufferedWriter(Charsets.UTF_8).use { output ->
             fun line(value: JSONObject) { output.write(value.toString()); output.newLine() }
-            line(JSONObject().put("type", "metadata").put("schema", "daiyu.synthetic.performance.raw.v1")
+            val meta = JSONObject().put("type", "metadata").put("schema", "daiyu.synthetic.performance.raw.v1")
                 .put("synthetic_data", true).put("production_delivery", false).put("business_acceptance", false)
                 .put("collection_authenticated", false).put("measurement_kind", "release_instrumented_synthetic")
                 .put("clock", "System.nanoTime").put("started_ns", startedNs).put("ended_ns", endedNs)
@@ -313,13 +399,10 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 .put("scenario_label_kind", "hint_at_callback_delivery").put("environment", environment)
                 .put("metric_names", JSONArray(metrics.keys.toList()))
                 .put("measurement_scope", "raw_frames_and_instrumented_synthetic_workloads")
-                .put("not_measured_by_this_report", JSONArray(listOf("cold_start", "migration_ui_progress", "backend_migration", "stop_first_visible_feedback", "real_provider_streaming", "system_ime_round_trip", "anr_count", "memory_growth"))))
-            for (index in 0 until count) {
-                val raw = frames[index]
-                line(JSONObject().put("type", "frame").put("index", index).put("callback_ns", raw.callbackNs)
-                    .put("scenario_hint", raw.label).put("framework_drop_count", raw.dropped)
-                    .put("metrics", JSONArray(raw.values.toList())))
-            }
+                .put("not_measured_by_this_report", JSONArray(listOf("cold_start", "migration_ui_progress", "backend_migration", "stop_first_visible_feedback", "real_provider_streaming", "system_ime_round_trip", "anr_count", "memory_growth")))
+            dropTrace.appendTo(meta, count)
+            line(meta)
+            frames.writeRows(output)
             inputs.forEach(::line)
         }
     }

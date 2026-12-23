@@ -35,11 +35,20 @@ internal class ControllerMessageActionHost(private val controller: ChatControlle
     private var ownerEpoch: Any = Any()
     fun invalidate() { lease = null; ownerEpoch = Any() }
 
+    private fun replaceBinding(snapshot: MessageActionSnapshot?, owner: ConversationId?) =
+        Binding(snapshot, owner).also { lease = it }
+
+    // Fence gestures just as bind would, including on a same-snapshot pause.
+    // Do not revoke admitted results or change the exact confirmation identity.
+    fun bindCovered(snapshot: MessageActionSnapshot?, owner: ConversationId?) {
+        replaceBinding(snapshot, owner)
+    }
+
     // An admitted mutation changes history revision, not the originating editor owner.
     fun bind(snapshot: MessageActionSnapshot?, isCurrent: () -> Boolean,
         isResultCurrent: () -> Boolean = isCurrent, owner: ConversationId? = snapshot?.conversationId,
         result: (MessageActionResult) -> Unit): Callbacks {
-        val token = Binding(snapshot, owner).also { lease = it }
+        val token = replaceBinding(snapshot, owner)
         val admittedOwner = ownerEpoch
         fun invoke(action: MessageAction, id: String, text: String? = null,
             images: List<app.daiyu.android.media.ImageAttachment> = emptyList(),

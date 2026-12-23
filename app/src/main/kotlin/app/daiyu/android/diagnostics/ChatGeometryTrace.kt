@@ -13,8 +13,14 @@ internal object ChatGeometryTrace {
     @Volatile internal var replayIconEntry: (((() -> Unit)?) -> Unit)? = null
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
+    // Synthetic observation only. None of these stages is a successful draw.
+    internal enum class PaintStage { ATTACH, DETACH, PLACED, UNLOCATED, EMPTY, CLIPPED, NO_INK }
+    // One opaque identity per binding. Never retain the input key or use the scoring owner cache.
+    internal interface PaintBinding
     internal interface WorkflowPaint {
         val expandCards: Boolean get() = false
+        fun bindPaint(key: String, thought: Boolean): PaintBinding? = null
+        fun paintStage(binding: PaintBinding, stage: PaintStage) {}
         fun content(id: Long, part: Int, chars: Int) {}
         fun clippedContent(id: Long, part: Int) {}
         fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int, priorKey: Long?) {}

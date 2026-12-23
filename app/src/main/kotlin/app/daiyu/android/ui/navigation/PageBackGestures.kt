@@ -903,7 +903,7 @@ internal fun PageBackGestureHost(
                         departure != null && showDeparture && !departure.forward ->
                             if (retainedRootContent != null && retainedRootVisible) null else departure.targetImage
                         pendingReturn != null -> pendingReturn
-                        state.previewAllowed && (state.active || state.gestureVisualActive) -> frame.image
+                        state.previewAllowed && (state.active || state.gestureVisualActive) -> frame.imageForGesture
                         frame.holdingForChild && frame.childChangeCaptured == true && state.previewAllowed -> frame.image
                         else -> null
                     }

@@ -160,15 +160,16 @@ internal class ActivityCascadeVoiceHost(
         val expected = bound ?: return
         if (!admission() || conversation != expected.conversationId.value ||
             (active != null && (active.id != expected.id || active.runId != expected.runId))) { close(); return }
-        val value = (listOfNotNull(active) + messages).firstOrNull {
-            it.id == expected.id && it.runId == expected.runId && it.conversationId == expected.conversationId &&
-                it.role == Message.ASSISTANT_ROLE
-        } ?: run { close(); return }
+        fun matches(message: Message) = message.id == expected.id && message.runId == expected.runId &&
+            message.conversationId == expected.conversationId && message.role == Message.ASSISTANT_ROLE
+        val value = active?.takeIf(::matches) ?: messages.firstOrNull(::matches) ?: run { close(); return }
         val session = personalSession
         if (session != null && runtime.personalBinding(session.frozen) != session.offer.binding) { close(); return }
         val identity = owner ?: return
         val output = chain ?: return
-        val snapshot = value.blocks.filterIsInstance<MessageBlock.Text>().joinToString("") { it.text }
+        val snapshot = (value.blocks.singleOrNull() as? MessageBlock.Text)?.text ?: buildString {
+            for (block in value.blocks) if (block is MessageBlock.Text) append(block.text)
+        }
         try {
             when (value.status) {
                 RunStatus.RUNNING -> {

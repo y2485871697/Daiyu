@@ -75,6 +75,17 @@ private class ChatPageVisit(val owner: Any?, var content: PageContent) {
 private class PageFrame {
     var recorded = false
     var imeBottom = Int.MIN_VALUE
+
+    // RECORD and DRAW sample independently. Reuse only the immutable numbers,
+    // never the decision to record the layer or report a presented draw.
+    private var lastSample: ChatPresentationSnapshot? = null
+    fun sample(flags: Long, width: Int, height: Int, parent: Long, epoch: Int): ChatPresentationSnapshot {
+        val previous = lastSample
+        if (previous != null && previous.flags == flags && previous.width == width &&
+            previous.height == height && previous.parent == parent && previous.epoch == epoch) return previous
+        return ChatPresentationSnapshot(flags, width = width, height = height, parent = parent, epoch = epoch)
+            .also { lastSample = it }
+    }
 }
 
 // A retained page is activated before its LifecycleOwner resumes. Keep that second
@@ -219,9 +230,8 @@ internal fun ChatPageHost(
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
-                                    ChatPresentationSnapshot(drawFlags or 1024L,
-                                        width = size.width.toInt(), height = size.height.toInt(),
-                                        parent = activityVisit, epoch = presentationTrace.epoch))
+                                    frame.sample(drawFlags or 1024L, size.width.toInt(), size.height.toInt(),
+                                        activityVisit, presentationTrace.epoch))
                             }
                             if (frame.recorded) {
                                 drawLayer(layer)
@@ -232,8 +242,8 @@ internal fun ChatPageHost(
                             }
                         }
                         presentationTrace.record(ChatPresentationPhase.DRAW,
-                            ChatPresentationSnapshot(drawFlags or (if (frame.recorded) 1024L else 0L),
-                                width = size.width.toInt(), height = size.height.toInt(), parent = activityVisit, epoch = presentationTrace.epoch))
+                            frame.sample(drawFlags or (if (frame.recorded) 1024L else 0L),
+                                size.width.toInt(), size.height.toInt(), activityVisit, presentationTrace.epoch))
                     }) { body(authorized, report) }
             }
         } }
@@ -242,13 +252,22 @@ internal fun ChatPageHost(
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val measureWork = timing?.begin(NavigationStage.MEASURE)
-        val pages = traceReturnPage("daiyu.chat.page-measure") {
-            measurables.map { it.measure(Constraints.fixed(width, height)) }
-        }
-        measureWork?.finish()
-        layout(width, height) {
-            pages.indices.filter { visits[it] !== front }.forEach { pages[it].placeRelative(0, 0) }
-            pages.indices.filter { visits[it] === front }.forEach { pages[it].placeRelative(0, 0) }
+        if (measurables.size == 1) {
+            val page = traceReturnPage("daiyu.chat.page-measure") {
+                measurables.single().measure(Constraints.fixed(width, height))
+            }
+            measureWork?.finish()
+            layout(width, height) { page.placeRelative(0, 0) }
+        } else {
+            // During handoff visits are [front, wanted]. Measure in composition
+            // order and place the front last, without retaining either visit here.
+            val pages = traceReturnPage("daiyu.chat.page-measure") {
+                measurables.map { it.measure(Constraints.fixed(width, height)) }
+            }
+            measureWork?.finish()
+            layout(width, height) {
+                for (it in pages.lastIndex downTo 0) pages[it].placeRelative(0, 0)
+            }
         }
     }
 }

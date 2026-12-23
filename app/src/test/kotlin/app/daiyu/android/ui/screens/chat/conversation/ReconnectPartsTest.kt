@@ -100,6 +100,7 @@ class ReconnectPartsTest {
             assertEquals(setOf(event.id), parts.placedIds)
             assertEquals("old", body(parts.parts.first().turn))
             assertEquals(suffix, body(parts.parts.last().turn))
+            assertEquals(parts.parts.last(), reconnectTailPart(turn, listOf(event)))
             assertEquals(listOf(event), parts.parts.first().after)
         }
     }
@@ -119,6 +120,10 @@ class ReconnectPartsTest {
         val turn = mapped(listOf(message("oldnewtail")), lines).single()
         val parts = reconnectParts(turn, lines)
         assertEquals(listOf("old", "new", "tail"), parts.parts.map { body(it.turn) })
+        val mixed = listOf(lines.last(), line(6, "duplicate"), line(999, "later"), lines.first())
+        val full = reconnectParts(turn, mixed)
+        assertEquals(full.parts.last(), reconnectTailPart(turn, mixed))
+        assertEquals(setOf("one", "two", "duplicate"), full.placedIds)
         assertEquals(lines, parts.parts.flatMap { it.after })
         assertEquals(setOf("one", "two"), parts.placedIds)
     }
@@ -304,6 +309,25 @@ class ReconnectPartsTest {
             assertNull(parts.first().turn.reportedReasoning.single().activeSinceNanos)
             assertEquals(listOf(event), parts.flatMap { it.after })
         }
+    }
+
+    @Test fun mappedThoughtCutsStayInRawCoordinatesAndDoNotConsumeTheFollowingAnswer() {
+        val event = line(4)
+        val raw = message("tail").copy(reportedReasoning = listOf(
+            ReportedReasoning("thought", "abcd", elapsedMillis = 0L, activeSinceNanos = 1L, blockOffset = 0)))
+        val turn = mapped(listOf(raw), listOf(event)).single()
+        val origin = requireNotNull(turn.reconnectSource)
+        val source = app.daiyu.android.MarkdownSourceWindow("_abcd!", 1, 7, coordinates =
+            app.daiyu.android.MarkdownSourceCoordinates.from(listOf(0, 1, 2, 3, 3, 3, 4, 5, 6), 6))
+        val windowed = turn.copy(reconnectSource = origin.copy(content = origin.content.map {
+            if (it is MessageContentUi.Reasoning) it.copy(markdownWindow = source) else it
+        }))
+        val parts = reconnectParts(windowed, listOf(event)).parts
+        assertEquals(listOf("ab", "cd"), parts.map { it.turn.reportedReasoning.single().text })
+        assertEquals("tail", body(parts.last().turn))
+        assertNull(parts.first().turn.reportedReasoning.single().activeSinceNanos)
+        assertEquals(1L, parts.last().turn.reportedReasoning.single().activeSinceNanos)
+        assertEquals(parts.last(), reconnectTailPart(windowed, listOf(event)))
     }
 
     @Test fun onlyNewToolEntersTheNewWorkflowAndProseStaysInTheBody() {

@@ -59,6 +59,27 @@ class MarkdownProjectionTest {
         assertEquals(1, calls.count { it == "AAAA" })
         assertSame(first.blocks["AAAA"], next.blocks["AAAA"])
         assertEquals(MarkdownParser.parse("BBBx"), next.blocks["BBBx"])
+        val unmapped = projectMarkdown(listOf("AAAA", "BBBxy"), parser, cache, next, listOf(null, null))
+        assertSame(next.blocks["AAAA"], unmapped.blocks["AAAA"])
+        assertEquals(1, calls.count { it == "AAAA" })
+
+        val window = app.daiyu.android.MarkdownSourceWindow("**fixed**", 0, 9)
+        val a = projectMarkdown(listOf(window.source, "tail"), parser, cache, windows = listOf(window, null))
+        val b = projectMarkdown(listOf(window.source, "tail extended"), parser, cache, a, listOf(window, null))
+        assertSame(a.blocksAt(0), b.blocksAt(0))
+        assertSame(a.displayTextAt(0), b.displayTextAt(0))
+        val changed = window.copy(source = window.source + " changed")
+        projectMarkdown(listOf(window.source, "tail extended"), parser, cache, b, listOf(changed, null))
+        assertTrue("same visible range, different source must reparse", changed.source in calls)
+
+        val background = BackgroundMarkdown()
+        val input = listOf(MarkdownTypingSource("part", "A".repeat(100)))
+        val one = background.project("a", input, parser)
+        assertSame(one, background.project("a", input, parser))
+        val terminal = background.project("a", input, defaultMarkdownParser)
+        assertNotSame(one, terminal)
+        assertSame(defaultMarkdownParser, terminal.parser)
+        assertSame(one, background.project("a", input, parser))
     }
 
     @Test fun newMixedSourcesDoNotCancelAnAcceptedSnapshot() = runBlocking {

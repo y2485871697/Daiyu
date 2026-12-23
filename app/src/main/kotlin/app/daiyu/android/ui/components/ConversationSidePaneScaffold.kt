@@ -404,6 +404,14 @@ private fun ObserveSidebarListMotion(list: LazyListState) {
     }
 }
 
+// Batch actions follow the complete history order, not the search results or
+// click order. Keep only ids; an idle drawer needs no selection index at all.
+private class DrawerSelection(state: ConversationPaneUiState, val selectedIds: Set<String>) {
+    val selectedConversationIds = state.historyConversations.filter { it.id in selectedIds }.map { it.id }
+
+    fun retainedIds() = selectedIds.intersect(selectedConversationIds.toSet())
+}
+
 @Composable
 private fun ConversationPanePanel(
     dataProgress: String?,
@@ -446,10 +454,19 @@ private fun ConversationPanePanel(
     modifier: Modifier = Modifier,
 ) {
     var selectedIds by remember(managing) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(state.historyConversations) {
-        selectedIds = selectedIds.intersect(state.historyConversations.map { it.id }.toSet())
+    val selection = if (selectedIds.isEmpty()) null else remember(state.historyConversations, selectedIds) {
+        DrawerSelection(state, selectedIds)
     }
-    val selectedConversationIds = state.historyConversations.filter { it.id in selectedIds }.map { it.id }
+    LaunchedEffect(state.historyConversations) {
+        // A click may have changed the selection since composition. Never prune
+        // that newer selection against a projection of the previous one.
+        val current = selectedIds
+        if (current.isNotEmpty()) {
+            val snapshot = selection?.takeIf { it.selectedIds === current } ?: DrawerSelection(state, current)
+            selectedIds = snapshot.retainedIds()
+        }
+    }
+    val selectedConversationIds = selection?.selectedConversationIds.orEmpty()
     val batchExport = managing && selectedConversationIds.size > 1
     val query = state.searchQuery.trim()
     val filterRunning = controlsState.filterRunning

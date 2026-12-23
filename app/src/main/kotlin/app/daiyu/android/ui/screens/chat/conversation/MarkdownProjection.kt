@@ -91,10 +91,16 @@ internal suspend fun projectMarkdown(
     val windowed = windows.any { it != null }
     require(!windowed || windows.size == sources.size)
     val cached = cache.get(sources, parser, windows) ?: if (windowed) null else cache.getPrepared(sources, parser)
-    val predecessor = previous?.takeIf { it.parser === parser && it.windows == windows && isMarkdownAppend(it.sources, sources) }
+    val mappedWindows = if (windowed) windows else emptyList()
+    val predecessor = previous?.takeIf {
+        it.parser === parser && markdownWindowsAppend(it.windows, mappedWindows) && isMarkdownAppend(it.sources, sources)
+    }
     if (predecessor == null) cached?.let { return it }
-    val dispatcher = if (sources.sumOf { it.length.toLong() } <= INTERACTIVE_MARKDOWN_CHARS)
-        interactiveMarkdownDispatcher else markdownDispatcher
+    // A tiny reconnect suffix can still require parsing a very large document.
+    // Don't put that parse in front of unrelated interactive replies.
+    val interactive = sources.sumOf { it.length.toLong() } <= INTERACTIVE_MARKDOWN_CHARS &&
+        (!windowed || windows.sumOf { it?.source?.length?.toLong() ?: 0L } <= INTERACTIVE_MARKDOWN_CHARS)
+    val dispatcher = if (interactive) interactiveMarkdownDispatcher else markdownDispatcher
     val queuedAt = if (RuntimeDiagnostics.enabled) System.nanoTime() else 0L
     val projection = withContext(dispatcher) {
         val startedAt = if (queuedAt != 0L) System.nanoTime() else 0L
@@ -106,8 +112,10 @@ internal suspend fun projectMarkdown(
             currentCoroutineContext().ensureActive()
             val window = windows.getOrNull(index)
             if (window != null) {
-                if (window !in windowBlocks) windowBlocks[window] = cached?.windowBlocks?.get(window)
-                    ?: windowMarkdownBlocks(window, parser)
+                // Append compatibility alone is NOT enough for a slice. Only the exact
+                // document, coordinates, stream mode and both bounds may reuse an AST.
+                if (window !in windowBlocks) windowBlocks[window] = predecessor?.windowBlocks?.get(window)
+                    ?: cached?.windowBlocks?.get(window) ?: windowMarkdownBlocks(window, parser)
             } else if (source !in blocks) {
                 val parsed = predecessor?.blocks?.get(source) ?: cached?.blocks?.get(source) ?: cache.getBlocks(source, parser) ?: if (parser === defaultMarkdownParser) {
                     MarkdownParser.parse(source) { context.ensureActive() }
@@ -121,8 +129,12 @@ internal suspend fun projectMarkdown(
         val display = blocks.mapValues { (source, ast) ->
             cached?.displayText?.get(source) ?: predecessor?.displayText?.get(source) ?: markdownBlocksDisplayText(ast)
         }
+        val windowText = windowBlocks.mapValues { (window, ast) ->
+            predecessor?.windowDisplayText?.get(window) ?: cached?.windowDisplayText?.get(window)
+                ?: markdownBlocksDisplayText(ast)
+        }
         MarkdownProjection(sources.toList(), blocks, parser, display,
-            windows = if (windowed) windows.toList() else emptyList(), windowBlocks = windowBlocks).also {
+            windows = mappedWindows.toList(), windowBlocks = windowBlocks, windowDisplayText = windowText).also {
             if (startedAt != 0L) RuntimeDiagnostics.slow(Stage.REPLY_PARSE, startedAt, 100)
         }
     }

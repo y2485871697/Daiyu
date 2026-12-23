@@ -123,10 +123,15 @@ internal class RegenerationTailSpace {
         }
         if (previewKey?.let(::editReleased) == true) extent = 0
         if (touchEpoch != gesture || scrollSerial != navigation) { extent = 0; clearAnchor() }
-        if (preview == null && replacedKey?.let { key -> turns.any { it.matchesKey(key) } } == true) extent = 0
-        val anchor = turns.indexOfLast { it.id == anchorId }
+        // With no replacement there is no anchor to seek. In particular a null
+        // anchorId used to search the entire list for an impossible null row id.
+        if (extent != 0 && preview == null && replacedKey?.let { key -> turns.any { it.matchesKey(key) } } == true) extent = 0
+        val anchor = if (extent == 0 || anchorId == null) -1 else turns.indexOfLast { it.id == anchorId }
         if (anchor < 0 && anchorId != null) extent = 0
-        val filled = if (extent == 0) 0 else turns.drop(anchor + 1).sumOf { (heights[it.listKey] ?: 0) + spacing }
+        var filled = 0
+        if (extent != 0) for (index in anchor + 1 until turns.size) {
+            filled += (heights[turns[index].listKey] ?: 0) + spacing
+        }
         val remaining = (extent - filled - pendingGap).coerceAtLeast(0)
         holding = remaining > 0
         placeholderKey = replacedKey?.takeIf { holding && turns.none { row -> row.listKey == it } }

@@ -50,4 +50,30 @@ class ContinuationTextTest {
         assertNull(text.fork().pendingBefore())
     }
 
+    @Test fun boundedOverlapMatchesLiteralSuffixesIncludingAmbiguousForksAndSplitUtf16() {
+        for (prefix in listOf("xyxyx", " \r\n \r\n", "ab😀ab😀", "prefix".repeat(600) + "aaaab")) {
+            for (limit in listOf(0, 1, 3, 9)) {
+                val tail = prefix.takeLast(limit)
+                for (start in 0..tail.length) {
+                    val input = tail.drop(start) + "!"
+                    val text = ContinuationText(prefix, limit)
+                    var fixed: Int? = null
+                    for (length in 1..input.length) {
+                        val value = input.take(length)
+                        val candidates = (1..tail.length).map { tail.takeLast(it) }
+                        val ambiguous = fixed == null && candidates.any { it.length > value.length && it.startsWith(value) }
+                        val overlap = candidates.lastOrNull { value.startsWith(it) }?.length ?: 0
+                        if (!ambiguous && fixed == null) fixed = overlap
+                        val actual = text.suffix("a", value)
+                        assertEquals(if (ambiguous) "" else value.drop(checkNotNull(fixed)), actual)
+                        val fork = text.fork()
+                        assertEquals(if (ambiguous) "a" to value else null, fork.pendingBefore("b"))
+                        assertEquals(value.drop(fixed ?: overlap), fork.suffix("a", value, final = true))
+                        assertNull(fork.pendingBefore())
+                        assertEquals(value, fork.suffix("b", value))
+                    }
+                }
+            }
+        }
+    }
 }

@@ -385,8 +385,8 @@ class ChatController internal constructor(private val application:Application,
                 entry.copy(status = "stopped") else entry
         } + live).sortedWith(compareBy({ it.created }, { it.id }))
     }
-    internal fun archivedTimelineHistory(id: ConversationId, anchors: Set<String>) =
-        contextService.timeline(id, anchors, includeLegacy = false).map { entry ->
+    internal fun archivedTimelineHistory(id: ConversationId, rows: app.daiyu.android.timeline.DisplayTimelineRows) =
+        contextService.archivedTimeline(id, rows).map { entry ->
             if (entry is app.daiyu.android.timeline.ChatTimelineEntry.Reconnect && entry.status == "running")
                 entry.copy(status = "stopped") else entry
         }
@@ -6253,10 +6253,14 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     @Synchronized internal fun canRetryQuestionCleanup(message:Message):Boolean = runFor(message)?.let {
-        it.initial.id==message.id && it.initial.runId==message.runId &&
-            it.initial.conversationId==message.conversationId &&
-            ((it.cleanupFailed && !it.cleaning) || (it.screenImagesCleanupFailed && !it.screenImagesCleaning))
-    }==true
+        it.initial.conversationId == message.conversationId && retryableCleanup(it)
+    } == true
+    private fun retryableCleanup(it: RunResources) = (it.cleanupFailed && !it.cleaning) ||
+        (it.screenImagesCleanupFailed && !it.screenImagesCleaning)
+
+    // One monitor entry for the normal publication, not one per historical reply.
+    // This is just a negative display fast path. A hit still needs runFor(message).
+    @Synchronized internal fun hasQuestionCleanupRetry(): Boolean = mainRuns.values.any(::retryableCleanup)
     private fun closeStorageWhenIdle() {
         browserChildren.removeAll { it.drained }
         if (browserChildren.isNotEmpty()) return // Child workers/UNKNOWN still own the DB and ledger.

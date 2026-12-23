@@ -127,8 +127,12 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
 
     def test_terminal_handoff_waits_for_geometric_offsets_not_catchup_flag(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
-        migration = source.split('// Unwrap only after terminal', 1)[1].split('val requestedIndex', 1)[0]
-        self.assertEqual(2, migration.count('abs(nestedTail.scrollOffset - nestedTail.viewportOffset) > 1f'))
+        migration = source.split('// Unwrap only after terminal', 1)[1].split('var placedRegeneration', 1)[0]
+        self.assertIn('abs(nestedTail.scrollOffset - nestedTail.viewportOffset) <= 1f', migration)
+        wait = 'if (!awaitSettled()) return@LaunchedEffect'
+        self.assertEqual(2, migration.count(wait))
+        self.assertLess(migration.index(wait), migration.index('stopScroll('))
+        self.assertGreater(migration.rindex(wait), migration.rindex('stopScroll('))
         self.assertNotIn('|| nestedTail.followCatchup', migration)
 
     def test_disclosure_scroll_moves_the_window_not_only_its_clipped_contents(self):
@@ -291,7 +295,8 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         follow = source.split('fun canFollowBottom(): Boolean =', 1)[1].split('SideEffect {', 1)[0]
         self.assertIn('followBottom && !currentDragging', follow)
         self.assertIn('!currentNestedTail.migrating && disclosureViewport.active == null', follow)
-        self.assertEqual(2, source.count('while (followBottom && (disclosureViewport.active != null ||'))
+        self.assertIn('if (ready && (!followBottom || disclosureViewport.active == null &&', source)
+        self.assertEqual(2, source.count('if (!awaitSettled()) return@LaunchedEffect'))
         self.assertIn('val protect = protectClearance()', source)
         self.assertIn('if (!protect) state.followCatchup = false', source)
         self.assertNotIn('16.dp.roundToPx()', source)

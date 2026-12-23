@@ -271,7 +271,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_idle_viewport_cleanup_does_not_subscribe_to_each_scroll_layout(self):
         source = CHAT.read_text()
-        cleanup = source.split('LaunchedEffect(listState, turnKeys, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
+        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
         cache = cleanup.index('val cleanupCandidates = derivedStateOf')
         scan = cleanup.index('nestedStates.filter', cache)
         flow = cleanup.index('snapshotFlow {', scan)
@@ -387,8 +387,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("BottomFollowMotion()", viewport)
         self.assertNotIn("listState.layoutInfo", viewport)
         self.assertIn("bodyDocumentOwner != null -> 28.dp", source)
-        migration = source.split("// Unwrap only after terminal", 1)[1].split("val requestedIndex", 1)[0]
-        for token in ("!revealSettled(tail)", "while (followBottom && (disclosureViewport.active != null ||",
+        migration = source.split("// Unwrap only after terminal", 1)[1].split("var placedRegeneration", 1)[0]
+        for token in ("projectionReady(row) && revealSettled(row)", "while (ownsMigration())",
+                      "if (ready && (!followBottom || disclosureViewport.active == null &&",
                       "stopScroll(MutatePriority.PreventUserInput)",
                       "nestedTail.scrollOffset.roundToInt() - nestedTail.viewportOffset",
                       "listState.scrollToItem(index, offset + delta)"):
@@ -493,7 +494,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_passive_restore_has_one_anchor_even_if_the_live_window_arrived_first(self):
         chat = CHAT.read_text()
-        init = chat.split("nestedStates.getOrPut(key)", 1)[1].split("if (initialQuestionContent)", 1)[0]
+        init = chat.split("appliedRows.prepareViewports(windowRows)", 1)[1].split("if (initialQuestionContent)", 1)[0]
         self.assertIn("viewportRestore != null && scrollRequest?.serial != consumedScrollSerial", init)
         self.assertIn("StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)", init)
         restore = chat.split("if (passive != null)", 1)[1].split("request = passive.copy", 1)[0]
@@ -611,25 +612,28 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("val contentHeight = state.contentHeight", source)
         self.assertNotIn("StreamingTailContentHeight", source)
         self.assertIn("layout(viewport.width, contentHeight)", source)
-        migration = source.split("// Unwrap only after terminal", 1)[1].split("val requestedIndex", 1)[0]
-        self.assertIn("&& !exactNavigationOwnsScroll", migration)
-        self.assertIn("currentTailKey == tail.listKey", migration)
-        self.assertIn("if (!ownsMigration() || !nestedTail.bounded", migration)
-        self.assertIn("val requestTouchEpoch = remember(scrollRequest?.serial) { touchEpoch }", source)
+        migration = source.split("// Unwrap only after terminal", 1)[1].split("var placedRegeneration", 1)[0]
+        self.assertIn("!currentRetainingRows &&\n            !exactNavigationOwnsScroll", migration)
+        self.assertIn("currentTailKey == key", migration)
+        self.assertIn("nestedStates[key] === nestedTail && nestedTail.bounded", migration)
+        self.assertEqual(2, migration.count("if (!ownsMigration()) return@LaunchedEffect"))
+        self.assertEqual(2, migration.count("if (!awaitSettled()) return@LaunchedEffect"))
+        self.assertIn("val requestTouchEpoch by rememberUpdatedState(remember(scrollRequest?.serial) { touchEpoch })", source)
         self.assertIn("touchEpoch == requestTouchEpoch", source)
         self.assertIn("currentScrollSerial == consumedScrollSerial", migration)
 
     def test_assistant_identity_retains_viewports_when_physical_tail_changes(self):
         source = CHAT.read_text()
-        for token in ("val nestedStates = remember { mutableMapOf<String, StreamingTailViewport>() }",
-                      "nestedStates.getOrPut(key)", "nestedStates[tailAssistant?.listKey]",
-                      "LaunchedEffect(nestedTail, currentTailKey, turnKeys, tailAssistant",
-                      "currentNestedTail === nestedTail", "nestedStates[tail.listKey] === nestedTail",
+        for token in ("val rowViewports = remember(rowStructure)", "appliedRows.prepareViewports(windowRows)",
+                      "mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy())",
+                      "put(turn.listKey, viewports[turn.listKey] ?: create(turn))", "rowViewports[tailOwner]",
+                      "LaunchedEffect(nestedTail, currentTailKey, rowStructure, terminalOwner",
+                      "currentNestedTail === nestedTail", "nestedStates[key] === nestedTail",
                       "if (!ownsMigration()) return@LaunchedEffect",
                       "if (unwrapped && !committed) nestedTail.bounded = true",
                       "val viewportState = nestedStates[turn.listKey]",
                       "turn.listKey == assistantOwnerKey && followBottom",
-                      "nestedStates[targetTurn.listKey]?.let"):
+                      "if (key != requestSlot?.key)", "nestedStates[key]?.let", "nestedStates[key] !== nestedTail"):
             self.assertIn(token, source)
         self.assertNotIn("val nestedTail = remember(currentTailKey)", source)
         device = DEVICE.read_text()
@@ -700,7 +704,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_nonfollowing_running_owner_unwraps_after_leaving_the_viewport(self):
         source = CHAT.read_text()
-        cleanup = source.split('LaunchedEffect(listState, turnKeys, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
+        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
         self.assertIn('key == assistantOwnerKey && followBottom', cleanup)
         self.assertIn('(key != assistantOwnerKey || !followBottom)', cleanup)
         self.assertIn('bottom <= visibleTop(layout) || top >= layout.viewportEndOffset', cleanup)

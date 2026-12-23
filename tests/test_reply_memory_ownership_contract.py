@@ -27,6 +27,23 @@ class ReplyMemoryOwnershipContractTest(unittest.TestCase):
             self.assertIn(f'private var {field} by mutableStateOf<ChatTurnUi.Assistant?>(null, revision)', control)
             self.assertIn(f'revision.equivalent({field}, turn)', control)
 
+    def test_retirement_is_committed_history_only_and_cannot_mutate_mounted_playback(self):
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        gate = screen.split('val releaseHistory = ', 1)[1].split('val conversationKey =', 1)[0]
+        for guard in ('presentationActive && ownsInput && state.historyReady', 'runtimePhase == ComposerPhase.IDLE',
+                      'state.submissionPreview == null && revisionExit == null', 'presentation.hasTerminalDrawReceipt(reply)',
+                      'else if (releaseHistory)', 'priorPresentation?.get()'):
+            self.assertIn(guard, gate)
+        self.assertLess(gate.index('SideEffect {'), gate.index('presentationRetention?.releaseToHistory('))
+        self.assertIn('retained?.let { java.lang.ref.WeakReference(it) }', screen)
+        control = (CHAT / 'ReplyPresentationControl.kt').read_text()
+        handoff = control.split('fun releaseToHistory(', 1)[1].split('fun retain(conversation:', 1)[0]
+        for guard in ('!showing.hasTerminalDrawReceipt(turn)', 'retained !== restoredFrom', 'retained.stopped',
+                      'retained.pauseRequested', '!showing.finished', 'showing.hasObservedLive()', 'Entry(entry.row, null)'):
+            self.assertIn(guard, handoff)
+        for mutation in ('finish()', 'lanes.clear()', 'confirmTerminalDraw(', 'reportPending(', 'setSettled('):
+            self.assertNotIn(mutation, handoff)
+
     def test_binding_projects_metadata_before_the_remembered_effect(self):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         before, effect = screen.split('DisposableEffect(presentation) {', 1)

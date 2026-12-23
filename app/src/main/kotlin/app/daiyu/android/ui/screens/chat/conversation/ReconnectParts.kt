@@ -19,99 +19,153 @@ private fun MessageContentUi.units(): Long = when (this) {
     else -> 1L
 }
 
+// Materialize only a final slice. Use the original source window for every cut:
+// omissions and surrogate boundaries can change display length, never the cursor.
+private fun ReconnectContent.slice(from: Int, until: Int?): ReconnectContent {
+    fun part(window: app.daiyu.android.MarkdownSourceWindow) = if (from == 0 && until == null) window
+        else window.copy(start = window.start + from, end = if (until == null) window.end else window.start + until)
+    return when (val value = item) {
+        is MessageContentUi.Text -> {
+            val window = part(checkNotNull(value.markdownWindow))
+            val text = window.displaySource()
+            if (window === value.markdownWindow && text === value.text) this
+            else copy(item = value.copy(text = text, markdownWindow = window))
+        }
+        is MessageContentUi.Reasoning -> {
+            if (from == 0 && until == null) return this
+            val window = part(checkNotNull(value.markdownWindow))
+            copy(item = value.copy(reported = value.reported.copy(text = window.displaySource()), markdownWindow = window))
+        }
+        else -> this // An indivisible one-unit tool or media slot.
+    }
+}
+
 /** Out-of-range coordinates are deliberately not consumed: the list renders their fallback. */
 internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelineEntry.Reconnect>): ReconnectParts {
-    if (events.isEmpty()) return ReconnectParts(emptyList(), emptySet())
-    val source = turn.reconnectSource ?: return ReconnectParts(emptyList(), emptySet())
+    val parts = mutableListOf<ReconnectPart>()
+    val tail = partitionReconnect(turn, events, parts) ?: return ReconnectParts(emptyList(), emptySet())
+    parts.add(tail)
+    val placed = hashSetOf<String>()
+    for (part in parts) for (line in part.after) placed.add(line.id)
+    return ReconnectParts(parts, placed)
+}
+
+/** A restore/background snapshot needs the live suffix, not the historical cards or receipts. */
+internal fun reconnectTailPart(turn: ChatTurnUi.Assistant, events: List<ChatTimelineEntry.Reconnect>): ReconnectPart? =
+    partitionReconnect(turn, events, history = null)
+
+private fun partitionReconnect(turn: ChatTurnUi.Assistant, events: List<ChatTimelineEntry.Reconnect>,
+    history: MutableList<ReconnectPart>?): ReconnectPart? {
+    if (events.isEmpty()) return null
+    val source = turn.reconnectSource ?: return null
     val end = source.start + source.content.sumOf { it.units() }
     val cuts = events.filter {
         it.anchor.conversationId == source.owner.conversationId && it.anchor.runId == source.owner.runId &&
             it.anchor.messageId == source.owner.messageId && it.position?.offset?.let { offset ->
                 offset <= end && (offset > source.start || source.start == 0L && offset == 0L)
             } == true
-    }.sortedWith(compareBy({ it.position!!.offset }, { it.created }, { it.id }))
-    if (cuts.isEmpty()) return ReconnectParts(emptyList(), emptySet())
+    }
+    if (cuts.isEmpty()) return null
     // Classify before cutting: freezing a slice cannot turn an answer into process narration.
     val streamRunning = turn.status == RunStatus.RUNNING
     val running = turn.workProcess?.running ?: streamRunning
     val roles = source.content.assistantContentRoles(running)
-    val pending = source.content.mapIndexed { index, item ->
+    // A detached reader walks the original coordinates to the last cut, but never
+    // needs cards or Markdown windows for the skipped items. Even on a full split,
+    // keep just the current item when several cuts land in the same document.
+    var materializedIndex = -1
+    var materialized: ReconnectContent? = null
+    fun at(index: Int): ReconnectContent {
+        if (index == materializedIndex) return checkNotNull(materialized)
+        val item = source.content[index]
         val windowed = when (item) {
             is MessageContentUi.Text -> {
                 val window = (item.markdownWindow ?: app.daiyu.android.MarkdownSourceWindow(item.text, 0, item.text.length))
                     .copy(streaming = false)
-                item.copy(text = window.displaySource(), markdownWindow = window)
+                item.copy(markdownWindow = window)
             }
-            is MessageContentUi.Reasoning -> item.copy(markdownWindow = app.daiyu.android.MarkdownSourceWindow(item.reported.text, 0, item.reported.text.length, streamRunning))
+            is MessageContentUi.Reasoning -> {
+                // Raw offsets may span hidden text or a window starting mid-document.
+                // Keep this same coordinate system for eligibility, walking and slicing.
+                val window = item.markdownWindow?.copy(streaming = streamRunning)
+                    ?: app.daiyu.android.MarkdownSourceWindow(item.reported.text, 0, item.reported.text.length, streamRunning)
+                item.copy(markdownWindow = window)
+            }
             else -> item
         }
-        ReconnectContent(windowed, roles[index])
-    }.toMutableList()
-    var headIndex = 0
-    var consumed = source.start
-    val parts = mutableListOf<Pair<List<ReconnectContent>, List<ChatTimelineEntry.Reconnect>>>()
-    for ((offset, lines) in cuts.groupBy { it.position!!.offset }) {
-        val head = mutableListOf<ReconnectContent>()
-        while (headIndex < pending.size) {
-            val tagged = pending[headIndex]
-            val item = tagged.item
-            val length = item.units()
-            if (consumed + length <= offset) {
-                head += tagged
-                headIndex++
-                consumed += length
-            } else {
-                val count = (offset - consumed).coerceAtLeast(0L).toInt()
-                // Keep the exact persisted UTF-16 window; the mapped parser owns indivisible glyphs.
-                val safe = count
-                if (safe > 0) {
-                    when (item) {
-                        is MessageContentUi.Text -> {
-                            val window = checkNotNull(item.markdownWindow)
-                            val before = window.copy(end = window.start + safe)
-                            val after = window.copy(start = window.start + safe)
-                            head += tagged.copy(item = item.copy(text = before.displaySource(), markdownWindow = before))
-                            pending[headIndex] = tagged.copy(item = item.copy(text = after.displaySource(), markdownWindow = after))
-                        }
-                        is MessageContentUi.Reasoning -> {
-                            val window = checkNotNull(item.markdownWindow)
-                            val before = window.copy(end = window.start + safe)
-                            val after = window.copy(start = window.start + safe)
-                            head += tagged.copy(item = item.copy(reported = item.reported.copy(text = before.displaySource(), activeSinceNanos = null), markdownWindow = before))
-                            pending[headIndex] = tagged.copy(item = item.copy(reported = item.reported.copy(text = after.displaySource()), markdownWindow = after))
-                        }
-                        else -> Unit
-                    }
-                    consumed += safe
-                }
-                break
-            }
+        return ReconnectContent(windowed, roles[index]).also {
+            materializedIndex = index
+            materialized = it
         }
-        parts += head to lines
     }
-    // Even an empty live tail owns control state and the original reply's bottom actions.
-    parts += pending.subList(headIndex, pending.size).toList() to emptyList()
-    return ReconnectParts(parts.mapIndexed { index, (content, lines) ->
-        val live = index == parts.lastIndex
-        val displayed = content.map { tagged ->
+
+    fun part(index: Int, content: List<ReconnectContent>, lines: List<ChatTimelineEntry.Reconnect>): ReconnectPart {
+        val live = lines.isEmpty()
+        val displayed = if (live) content else content.map { tagged ->
             val item = tagged.item
-            if (!live && item is MessageContentUi.Reasoning)
+            if (item is MessageContentUi.Reasoning && item.reported.activeSinceNanos != null)
                 tagged.copy(item = item.copy(reported = item.reported.copy(activeSinceNanos = null))) else tagged
         }
         val items = displayed.map { it.item }
         val template = if (live) turn.workProcess else turn.workProcess?.copy(summary = "已完成", controlActivity = null)
         val workflow = orderedWorkflowContent(items, displayed.map { it.role }, template, running = live && running)
-        val work = workflow.work
-        val reasoning = displayed.map { it.item }.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported }
-        ReconnectPart(turn.copy(
+        val reasoning = items.mapNotNull { (it as? MessageContentUi.Reasoning)?.reported }
+        return ReconnectPart(turn.copy(
             listKey = "${turn.listKey}:reconnect-part:$index", finalText = "", finalContent = emptyList(), leadingContent = emptyList(), content = items,
             status = if (live) turn.status else RunStatus.COMPLETED,
             sourceListKeys = turn.sourceListKeys.ifEmpty { listOf(turn.listKey) },
-            workProcess = work, reportedReasoning = reasoning,
+            workProcess = workflow.work, reportedReasoning = reasoning,
             error = turn.error.takeIf { live }, isStreaming = live && turn.isStreaming,
             reconnectSource = null,
         ), lines, workflow)
-    }, cuts.mapTo(hashSetOf()) { it.id })
+    }
+
+    // Advance in original UTF-16 units, including zero-length items at the cut.
+    // A null output skips old content without ever materializing the skipped strings.
+    var headIndex = 0
+    var withinItem = 0
+    var consumed = source.start
+    fun advanceTo(offset: Long, output: MutableList<ReconnectContent>?) {
+        while (headIndex < source.content.size) {
+            val remaining = source.content[headIndex].units() - withinItem
+            if (consumed + remaining <= offset) {
+                output?.add(at(headIndex).slice(withinItem, null))
+                headIndex++
+                withinItem = 0
+                consumed += remaining
+            } else {
+                val count = (offset - consumed).toInt()
+                if (count > 0) {
+                    output?.add(at(headIndex).slice(withinItem, withinItem + count))
+                    withinItem += count
+                    consumed = offset
+                }
+                break
+            }
+        }
+    }
+    val tailIndex = if (history == null) {
+        // Equal positions share a divider. Keep the same key as a full split, even
+        // for non-monotonic arrivals or a last cut exactly at the end of the reply.
+        val offsets = cuts.mapTo(hashSetOf()) { it.position!!.offset }
+        advanceTo(offsets.max(), null)
+        offsets.size
+    } else {
+        val ordered = cuts.sortedWith(compareBy({ it.position!!.offset }, { it.created }, { it.id }))
+        for ((offset, lines) in ordered.groupBy { it.position!!.offset }) {
+            val head = mutableListOf<ReconnectContent>()
+            advanceTo(offset, head)
+            history.add(part(history.size, head, lines))
+        }
+        history.size
+    }
+    // Even an empty live tail owns control state and the original reply's bottom actions.
+    val tail = ArrayList<ReconnectContent>(source.content.size - headIndex)
+    while (headIndex < source.content.size) {
+        tail.add(at(headIndex++).slice(withinItem, null))
+        withinItem = 0
+    }
+    return part(tailIndex, tail, emptyList())
 }
 
 private fun TimelineAnchor.reconnectOwnerKey(): Triple<String, String, String> =
@@ -137,6 +191,60 @@ internal class ReconnectProjection {
     }
 
     private val emptyParts = ReconnectParts(emptyList(), emptySet())
+}
+
+/** Only the mounted stream has a proven cut between runs. Archive rows, previews
+ * and ordinary publications keep the whole-window placement rules below. */
+internal class TimelinePlacement private constructor(
+    val parts: Map<String, ReconnectParts>,
+    val after: Map<String, List<ChatTimelineEntry>>,
+) {
+    // Consumers only look up a measured row. Do not flatten the earlier map on
+    // each token. An empty list on a present key is a value, not a missing key.
+    class Lookup<T : Any>(private val earlier: Map<String, T>?, private val current: Map<String, T>) {
+        operator fun get(key: String): T? = current[key] ?: earlier?.get(key)
+    }
+
+    class Split(val earlier: TimelinePlacement, val current: List<ChatTimelineEntry>) {
+        val reconnects = current.filterIsInstance<ChatTimelineEntry.Reconnect>()
+    }
+
+    companion object {
+        val Empty = TimelinePlacement(emptyMap(), emptyMap())
+
+        // A footer with no reconnect events depends only on the exact list key
+        // and its ordered aliases. Never use this key for position/owner cuts.
+        fun footerKeys(rows: List<ChatTurnUi>) = rows.map { row ->
+            row.listKey to (row as? ChatTurnUi.Assistant)?.sourceListKeys.orEmpty()
+        }
+
+        // List keys, joined aliases and reconnect fallback owners all include
+        // conversation and run. The only global coupling is a consumed event id:
+        // even an unrelated footer with that id must observe the same suppression.
+        fun split(stream: StreamingTurns, timeline: List<ChatTimelineEntry>): Split? {
+            val owner = stream.runOwner
+            val (current, earlier) = timeline.partition { entry ->
+                entry.anchor.conversationId == owner.conversationId && entry.anchor.runId == owner.runId
+            }
+            if (current.isNotEmpty() && earlier.isNotEmpty()) {
+                val ids = current.mapTo(hashSetOf()) { it.id }
+                if (earlier.any { it.id in ids }) return null
+            }
+            val fixed = project(stream.earlierRows, earlier, earlier.filterIsInstance<ChatTimelineEntry.Reconnect>())
+            return Split(fixed, current)
+        }
+
+        fun project(rows: List<ChatTurnUi>, timeline: List<ChatTimelineEntry>,
+            reconnects: List<ChatTimelineEntry.Reconnect>, projection: ReconnectProjection? = null): TimelinePlacement {
+            if (timeline.isEmpty()) return Empty
+            val parts = if (reconnects.isEmpty()) emptyMap() else
+                (projection ?: ReconnectProjection()).project(rows, reconnects)
+            val placed = if (parts.isEmpty()) emptySet() else parts.values.flatMapTo(hashSetOf()) { it.placedIds }
+            val after = if (timeline.all { it.id in placed }) emptyMap() else
+                reconnectFallbackEntriesForTurns(rows, timeline, placed)
+            return TimelinePlacement(parts, after)
+        }
+    }
 }
 
 internal fun reconnectPartsForTurns(

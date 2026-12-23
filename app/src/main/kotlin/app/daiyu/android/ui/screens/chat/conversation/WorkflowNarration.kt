@@ -13,9 +13,20 @@ internal class WorkflowNarration(val projection: MarkdownProjection?, val reveal
     val entryVisible: (String) -> Boolean = { true })
 
 /** Kept outside lazy items: an already admitted tool never disappears after remount. */
-internal class WorkflowVisualAdmissions(initialOwners: Set<String>, sentReplyKey: String? = null) {
-    private val historicalOwners = initialOwners.filterTo(mutableSetOf()) { it != sentReplyKey }
-    private val scopes = initialOwners.associateWith { WorkflowVisualScope(it in historicalOwners) }.toMutableMap()
+internal class WorkflowVisualAdmissions private constructor(
+    private val historicalOwners: Set<String>,
+    private val scopes: MutableMap<String, WorkflowVisualScope>,
+) {
+    constructor(initialOwners: Set<String>, sentReplyKey: String? = null) : this(
+        initialOwners.filterTo(mutableSetOf()) { it != sentReplyKey },
+        initialOwners.associateWithTo(linkedMapOf()) { WorkflowVisualScope(it != sentReplyKey) })
+
+    // Never attach a control, insert an owner or retire a row in the table still
+    // serving the committed list. Only scopes already admitted for surviving keys
+    // are shared; each new historical row seeds its own, as yet private, scope.
+    fun forWindow(owners: Set<String>): WorkflowVisualAdmissions =
+        WorkflowVisualAdmissions(historicalOwners, scopes.toMutableMap()).also { it.retain(owners) }
+
     fun scope(owner: String, baseline: Boolean, live: Boolean = true) =
         scopes.getOrPut(owner) { WorkflowVisualScope(baseline || !live) }
     fun attach(owner: String, scope: WorkflowVisualScope) {
@@ -208,7 +219,9 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     fun rememberReleasedBody(key: String) { detachedAnswers[key] = true }
     fun bodyWasReleased(key: String) = detachedAnswers[key] == true
     private val presentedBodies = mutableMapOf<String, List<MarkdownTypingSource>>()
-    private val historicalBodies = mutableMapOf<String, Boolean>()
+    // A retained control can be attached while composing a candidate window.
+    // Keep its first-live vs historical decision in that same Compose snapshot.
+    private val historicalBodies by lazy(LazyThreadSafetyMode.NONE) { mutableStateMapOf<String, Boolean>() }
     fun seedHistoricalBody(key: String) {
         // Once read (also by the background lane), the live/historical choice is fixed.
         historicalBodies.putIfAbsent(key, true)

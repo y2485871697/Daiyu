@@ -76,7 +76,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
         self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listState.requestScrollToItem\(index\)\s+\} else')
         self.assertLess(nav.index('navigationAnchor ='), nav.index('listState.animateScrollToItem(index)'))
-        self.assertIn('navigationKey(index) == destination', nav)
+        self.assertIn('navigationAnchor == destination && navigationSlot(index) == destination', nav)
         self.assertIn('navigationStepJob === coroutineContext[Job]', nav)
         pre_scroll = listing.split('override fun onPreScroll(available: Offset, source: NestedScrollSource)', 1)[1]
         self.assertIn('cancelNavigationStep()\n                    navigationAnchor = null', pre_scroll)

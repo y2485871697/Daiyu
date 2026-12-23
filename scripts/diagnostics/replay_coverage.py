@@ -68,6 +68,17 @@ def check(stages, motion, meta, lanes, workflow):
     edges = [once(name) for name in ('begin', 'end', 'before_report', 'after_report', 'owners_drained', 'persisted', 'fixture_closed')]
     require(all(a['ns'] < b['ns'] for a, b in zip(edges, edges[1:])), 'heap_phase_order')
     require(all(r['used'] > 0 and r['committed'] > 0 and r['native_allocated'] >= 0 for r in edges), 'heap_phase_missing')
+    # The report is frozen before drain. A declared trace must arrive independently,
+    # exactly once, including the final verification of every stopped owner.
+    if env.get('drain_trace') is True:
+        stop, wait, read, whole = [once(s) for s in ('stop_requests', 'drain_wait', 'persist_read', 'stop_through_read_heap')]
+        require(once('after_report')['ns'] < stop['ns'] <= once('owners_drained')['ns'] <= wait['ns'] <
+                once('persisted')['ns'] <= read['ns'] < once('fixture_closed')['ns'], 'drain_phase_order')
+        require([r['verified_rows'] for r in (stop, wait, read)] == [0, 0, lanes], 'drain_row_coverage')
+        require(all(r['samples'] >= 2 and 0 < r['min_bytes'] <= r['max_bytes'] == r['used']
+                    for r in (stop, wait, read)), 'drain_phase_missing')
+        require(whole['drain_samples'] >= 2 and whole['drain_peak'] > 0 and
+                whole['used'] == max(whole['drain_peak'], stop['used'], wait['used'], read['used']), 'drain_heap_mismatch')
     # The live sampler stops before serialization, owner drain and persistence.
     # Include every observed Java-heap sample, not just the mandatory boundaries.
     # Committed heap, native allocations and cumulative allocations are not usage.

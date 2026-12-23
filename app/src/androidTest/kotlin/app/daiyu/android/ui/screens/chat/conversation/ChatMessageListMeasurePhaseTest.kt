@@ -687,8 +687,27 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
         ui.waitForIdle()
         ui.onNodeWithText("measured tail").assertIsDisplayed()
     }
-    fun testTouchStopsHeightGrowthFollowAndExplicitBottomRequestRestoresIt() {
+    fun testIdleGutterTapKeepsMeasuredTailFollowingAcrossOverflow() {
         var extraHeight by mutableStateOf(40.dp)
+        mount {
+            ChatMessageList(listOf(ChatTurnUi.Assistant("a", finalText = "answer")),
+                ChatScreenActions(), scrollRequest = ChatScrollRequest(1), turnExtras = {
+                    Box(Modifier.height(extraHeight))
+                    Text("idle tap tail")
+                })
+        }
+        ui.onNodeWithText("idle tap tail").assertIsDisplayed()
+        ui.onNodeWithTag("chat-messages").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(2f, center.y))
+        }
+        ui.waitForIdle()
+        mainThread { extraHeight = 900.dp }
+        ui.waitForIdle()
+        ui.onNodeWithText("idle tap tail").assertIsDisplayed()
+    }
+
+    fun testTouchStopsHeightGrowthFollowAndExplicitBottomRequestRestoresIt() {
+        var extraHeight by mutableStateOf(480.dp)
         var request by mutableStateOf(ChatScrollRequest(1))
         mount {
             ChatMessageList(listOf(ChatTurnUi.Assistant("a", finalText = "answer")),
@@ -698,7 +717,10 @@ class ChatMessageListMeasurePhaseTest : WiredActivityTestCase() {
                 })
         }
         ui.onNodeWithText("touch controlled tail").assertIsDisplayed()
-        ui.onNodeWithTag("chat-messages").performTouchInput { click() }
+        ui.onNodeWithTag("chat-messages").performTouchInput { swipeDown() }
+        ui.waitForIdle()
+        // Establish that a real scroll left the bottom before testing further growth.
+        ui.onNodeWithText("touch controlled tail").assertIsNotDisplayed()
         mainThread { extraHeight = 900.dp }
         ui.waitForIdle()
         ui.onNodeWithText("touch controlled tail").assertIsNotDisplayed()

@@ -85,6 +85,35 @@ class ReplayCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid_stage_heap'):
             self.check()
 
+    def test_heap_during_stop_and_full_persisted_read_is_not_a_live_frame(self):
+        for stage in ('stop_requests', 'drain_wait', 'persist_read', 'stop_through_read_heap'):
+            with self.subTest(stage=stage):
+                self.stages.append(dict(stage=stage, used=350 * 1024 * 1024))
+                self.check()
+                self.stages[-1]['used'] += 1
+                with self.assertRaisesRegex(ValueError, 'stage_heap_over_budget'):
+                    self.check()
+                self.stages.pop()
+
+    def test_declared_drain_requires_complete_phases_and_verified_rows(self):
+        self.env['drain_trace'] = True
+        for s in self.stages:
+            if 'ns' in s:
+                s['ns'] *= 10
+        for stage, ns, rows in (('stop_requests', 45, 0), ('drain_wait', 55, 0), ('persist_read', 65, 20)):
+            self.stages.append(dict(stage=stage, ns=ns, verified_rows=rows, samples=2, min_bytes=70, max_bytes=90, used=90))
+        with self.assertRaisesRegex(ValueError, 'missing_or_duplicate_stop_through_read_heap'):
+            self.check()
+        self.stages.append(dict(stage='stop_through_read_heap', drain_peak=85, drain_samples=5, used=90))
+        self.check()
+        self.stages[-1]['used'] = 85
+        with self.assertRaisesRegex(ValueError, 'drain_heap_mismatch'):
+            self.check()
+        self.stages[-1]['used'] = 90
+        self.stages[-2]['verified_rows'] = 19
+        with self.assertRaisesRegex(ValueError, 'drain_row_coverage'):
+            self.check()
+
     def test_private_snapshot_needs_all_owners_and_heap_through_drain(self):
         source = (ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android/StorageSessionPressureTest.kt').read_text()
         body = source.split('private fun runPrivate(', 1)[1]

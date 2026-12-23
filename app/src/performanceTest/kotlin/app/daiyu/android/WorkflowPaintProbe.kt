@@ -97,6 +97,30 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
                 }
             }
         }
+        // Same fixed slots as call_phase_ms. Zero = not observed during focus.
+        // These observations deliberately never touch the qualified draw masks.
+        private val entrance = Array(30) { LongArray(5) }
+        fun entrance(bit: Int, stage: PaintStage, startNs: Long) {
+            val index = when (stage) {
+                PaintStage.PLACED -> 0
+                PaintStage.PARENT_CONNECTING -> 1
+                PaintStage.PARENT_ZERO_ALPHA -> 2
+                PaintStage.PARENT_POSITIVE_ALPHA -> 3
+                PaintStage.DETACH -> 4
+                else -> return
+            }
+            val row = entrance[Integer.numberOfTrailingZeros(bit)]
+            if (row[index] == 0L) row[index] = 1L + (System.nanoTime() - startNs) / 1_000_000L
+        }
+        fun entranceRows() = JSONArray().apply {
+            entrance.forEachIndexed { slot, row ->
+                if (row.any { it != 0L }) {
+                    val values = JSONArray().put(first + slot / 5).put(slot % 5)
+                    for (ms in row) values.put(ms)
+                    put(values)
+                }
+            }
+        }
         var firstBlockedMs = 0L
         var firstOpenMs = 0L
         var firstTickMs = 0L
@@ -255,6 +279,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val focused = foreground ?: return
         val bit = slot(binding, checkNotNull(sessions[lane].stream).completed.get())
         if (bit == 0 || !focused()) return
+        if (binding.tool != null) prep.entrance(bit, stage, windowStart)
         val path = if (binding.tool == null) prep.thoughtPath else prep.headerPath
         when (stage) {
             PaintStage.ATTACH -> path.attached = path.attached or bit
@@ -264,6 +289,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             PaintStage.EMPTY -> path.empty = path.empty or bit
             PaintStage.CLIPPED -> path.clipped = path.clipped or bit
             PaintStage.NO_INK -> path.noInk = path.noInk or bit
+            PaintStage.PARENT_CONNECTING, PaintStage.PARENT_ZERO_ALPHA, PaintStage.PARENT_POSITIVE_ALPHA -> Unit
         }
     }
     private var publicationTap: ObserverHandle? = null
@@ -672,6 +698,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "mount_untracked_at_start" to prep.untrackedAtStart, "mount_overflow_window" to overflowInWindow,
             "mount_incomplete" to (!completeAtStart || overflowInWindow > 0),
             "thought_open" to prep.thoughtOpen, "thought_blocked" to prep.thoughtBlocked,
+            // [round, tool, placed, connecting, zero alpha, positive alpha, detached]
+            "entry_phase_ms" to prep.entranceRows(),
             "thought" to prep.thoughtPath.report(prep.thoughtInk),
             "preparing" to prep.headerPath.report(prep.drawn))).toString())
         val waits = prep.textWait

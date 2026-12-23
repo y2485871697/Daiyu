@@ -387,17 +387,11 @@ internal val LocalArchivedToolDetail = staticCompositionLocalOf<ArchivedToolDeta
 private class ToolCardPaintFrame(var coordinates: LayoutCoordinates? = null)
 
 @Composable
-private fun Modifier.replayStepPaint(step: WorkStepUi): Modifier {
+private fun Modifier.replayStepPaint(step: WorkStepUi, mount: ReplayMount?): Modifier {
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
     val frame = remember(step.renderKey) { ToolCardPaintFrame() }
     val preparing = step.displayActivity == ToolActivityUi.PREPARING
-    val mount = if (preparing && app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
-        // A new render occurrence gets a fresh binding even when its invocation id repeats.
-        remember(step.renderKey, step.toolCallId) {
-            trace.replayWorkflow?.bindPaint(step.toolCallId, thought = false)?.let(::ReplayMount)
-        }
-    } else null
     if (preparing) androidx.compose.runtime.SideEffect {
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = false)
@@ -449,6 +443,14 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
     visibility.targetState = expanded
     val disclosure = rememberWorkflowDisclosureMotion(step.renderKey, visibility)
     val activity = step.displayActivity
+    // Both observations belong to the same render occurrence. Parent paint can
+    // precede a nonzero appearance alpha; it is never a header draw receipt.
+    val preparingMount = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
+        activity == ToolActivityUi.PREPARING && LocalChatPresentationActive.current) {
+        remember(step.renderKey, step.toolCallId) {
+            ChatGeometryTrace.replayWorkflow?.bindPaint(step.toolCallId, thought = false)?.let(::ReplayMount)
+        }
+    } else null
     if (RuntimeDiagnostics.enabled && LocalChatPresentationActive.current) {
         LocalWorkflowVisualScope.current?.let { scope ->
             val mount = remember(scope, step.renderKey) { Any() }
@@ -486,6 +488,13 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
         ReplySegment.Tool(step.name, stateLabel, step.category == "terminal" || step.category == "background_job") else null
     ReplySegmentSlot(segment) {
     Row(Modifier.fillMaxWidth().testTag("tool-step:${step.toolCallId}").then(disclosure.containerModifier).drawBehind {
+        if (preparingMount != null) androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            preparingMount.observe(when {
+                appearance == null || appearance.progress.value > 0f -> ChatGeometryTrace.PaintStage.PARENT_POSITIVE_ALPHA
+                !appearance.arrived && (lineMotion.incoming?.fraction() ?: 1f) < 1f -> ChatGeometryTrace.PaintStage.PARENT_CONNECTING
+                else -> ChatGeometryTrace.PaintStage.PARENT_ZERO_ALPHA
+            })
+        }
         if (showConnector) drawLine(colors.line,
             Offset(5.dp.toPx(), 27.dp.toPx()), Offset(5.dp.toPx(), minOf(size.height,
                 27.dp.toPx() + (size.height + lineMotion.spacingAfter.toPx() - 27.dp.toPx()) * (lineMotion.outgoing?.fraction() ?: 1f))), 1.dp.toPx())
@@ -514,7 +523,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
                     .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
-                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step), verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step, preparingMount), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation(step.operationGlyph), null, Modifier.size(18.dp).testTag("tool-operation-icon:${step.toolCallId}"), tint = colors.accent)
                     Column(Modifier.weight(1f)) {

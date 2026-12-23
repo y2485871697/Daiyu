@@ -147,6 +147,22 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         for token in ('advance(', 'acknowledgeDraw', 'withFrameNanos', 'prep.drawn', 'transitions', 'activities =', 'cards.getOrPut'):
             self.assertNotIn(token, sample + observer)
 
+    def test_preparing_parent_draw_is_only_an_observation(self):
+        row = CARD.split('internal fun WorkStepRow(', 1)[1]
+        parent = row.split('if (preparingMount != null)', 1)[1].split('if (showConnector)', 1)[0]
+        self.assertIn('activity == ToolActivityUi.PREPARING && LocalChatPresentationActive.current', row)
+        self.assertIn('Snapshot.withoutReadObservation', parent)
+        self.assertIn('appearance.progress.value > 0f', parent)
+        self.assertIn('.replayStepPaint(step, preparingMount)', row)
+        path = PROBE.split('override fun paintStage(', 1)[1].split('private var publicationTap', 1)[0]
+        self.assertLess(path.index('if (bit == 0 || !focused()) return'), path.index('prep.entrance(bit,'))
+        for stage in ('PARENT_CONNECTING', 'PARENT_ZERO_ALPHA', 'PARENT_POSITIVE_ALPHA'):
+            self.assertIn(stage, parent)
+            self.assertIn(stage, path)
+        for forbidden in ('?.step(', 'drawContent()', 'prep.drawn', 'requestLayout(', 'animateTo(', 'snapTo('):
+            self.assertNotIn(forbidden, parent + path)
+        self.assertIn('"entry_phase_ms" to prep.entranceRows()', PROBE)
+
     def test_bounded_numeric_additions_and_unchanged_scorecard(self):
         trace = (MAIN / 'diagnostics/ChatGeometryTrace.kt').read_text()
         callback = trace.split('fun preparing(', 1)[1].split(') {}', 1)[0]

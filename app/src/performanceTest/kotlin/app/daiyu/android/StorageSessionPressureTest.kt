@@ -219,6 +219,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val timeline = if (expanded) seed(f.database, lanes, f.context.filesDir, timelineOnly = true) else null
             val resend = if (sendPressure) seed(f.database, lanes + 1, f.context.filesDir, resend = true) else null
             val sendEvidence = JSONObject()
+            val traceDrain = rich && motion && !expanded && !sendPressure
             // The same sampler and whole-run peak as resend. Never start a second
             // thread for visit lows; these are samples, not a post-GC live set.
             val liveHeap = if (sendPressure || rich && motion)
@@ -381,7 +382,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 frames?.write(File(checkNotNull(target.getExternalFilesDir("db-replay")), "$id.jsonl"),
                     JSONObject().put("lanes", lanes).put("rates", org.json.JSONArray(rates.toList()))
                         .put("workflow", workflow).put("workflow_paint", probe?.rows).put("expanded", expanded)
-                        .put("send_pressure", sendPressure).put("resend", sendEvidence)
+                        .put("send_pressure", sendPressure).put("resend", sendEvidence).put("drain_trace", traceDrain)
                         .put("original_flow", flow).put("archive_load", archiveLoad)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
@@ -391,17 +392,26 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             if (liveHeap != null) sample("after_report", lanes)
             markFlow("before_drain")
             val stop = extra?.let { owners.dropLast(1) + it.first } ?: owners
-            stop.forEach { owner -> main { check(controller.stop(owner)) } }
-            until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } &&
-                (extra?.second?.drained?.count ?: 0L) == 0L }
-            if (liveHeap != null) sample("owners_drained", lanes)
-            lifetime?.sample("drained")
-            (owners + listOfNotNull(extra?.first)).forEach { owner ->
-                val saved = f.database.messages(owner.conversationId, limit = 1).last().second
-                check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
-            }
-            markFlow("final")
-            sample("persisted", owners.size)
+            // Separate from live/frame evidence. No waits between individual stops or reads.
+            val drain = if (traceDrain)
+                ReplayDrainTrace(checkNotNull(RuntimeDiagnostics.checkpointPressure)) else null
+            try {
+                stop.forEach { owner -> main { check(controller.stop(owner)) } }
+                drain?.boundary("stop_requests")
+                until("stop_drain") { controller.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } &&
+                    (extra?.second?.drained?.count ?: 0L) == 0L }
+                if (liveHeap != null) sample("owners_drained", lanes)
+                lifetime?.sample("drained")
+                drain?.boundary("drain_wait")
+                (owners + listOfNotNull(extra?.first)).forEach { owner ->
+                    val saved = f.database.messages(owner.conversationId, limit = 1).last().second
+                    check(saved.id == owner.id && saved.runId == owner.runId && saved.status == RunStatus.STOPPED)
+                    drain?.row()
+                }
+                markFlow("final")
+                sample("persisted", owners.size)
+                drain?.boundary("persist_read")
+            } finally { drain?.close() }
             if (flow.length() > 0) {
                 // The frame file closes before stop/drain. Preserve the final two
                 // snapshots separately in bounded log rows, never by reopening it.

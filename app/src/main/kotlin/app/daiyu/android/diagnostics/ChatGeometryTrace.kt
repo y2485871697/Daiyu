@@ -14,7 +14,10 @@ internal object ChatGeometryTrace {
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
     // Synthetic observation only. None of these stages is a successful draw.
-    internal enum class PaintStage { ATTACH, DETACH, PLACED, UNLOCATED, EMPTY, CLIPPED, NO_INK }
+    internal enum class PaintStage {
+        ATTACH, DETACH, PLACED, UNLOCATED, EMPTY, CLIPPED, NO_INK,
+        PARENT_CONNECTING, PARENT_ZERO_ALPHA, PARENT_POSITIVE_ALPHA
+    }
     // One opaque identity per binding. Never retain the input key or use the scoring owner cache.
     internal interface PaintBinding
     internal interface WorkflowPaint {

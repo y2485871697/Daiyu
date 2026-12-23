@@ -82,6 +82,50 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         } finally { screen.recycle() }
     }
 
+    fun testCompletedToolReplyOver32MiBAtTailOpensWithoutDroppingHistory() {
+        val db = fixture.database
+        val id = db.create(db.selectedAssistantId()).id
+        val question = Message(MessageId("large-question"), id, RunId("large-run"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("ask", "保留全部工具结果")), RunStatus.COMPLETED)
+        val reply = question.copy(id = MessageId("large-reply"), role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING)
+        db.send(question, reply)
+        val result = "x".repeat(24_500)
+        val blocks = List(444) { MessageBlock.Tool(ToolInvocation(ToolCallId("tool-$it"), "inspect", "{}"), result) } +
+            MessageBlock.Text("done", "检查完成。")
+        val protocol = "p".repeat(960_000)
+        val segments = blocks.chunked(89).map { MessageHistorySegment(reply.id, reply.role, it, List(3) { protocol }) }
+        val sql = db.writableDatabase
+        sql.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,history_segments=?,protocol=? WHERE id=?",
+            arrayOf(db.encodeStoredBlocks(blocks).toString(), MessageHistoryCodec.encode(segments).toString(),
+                org.json.JSONArray(listOf(protocol)).toString(), reply.id.value))
+        fun sizes() = sql.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(history_segments AS BLOB))," +
+            "length(CAST(protocol AS BLOB)) FROM messages WHERE id=?", arrayOf(reply.id.value)).use {
+            check(it.moveToFirst()); List(3) { column -> it.getLong(column) }
+        }
+        val before = sizes()
+        assertTrue("encoded sizes=$before", before[0] + before[1] > 34L * 1024 * 1024)
+        val expected = listOf(question.id, reply.id)
+        val page = db.initialChatDisplay(id)
+        assertEquals(expected, page.rows.map { it.second.id })
+        val visible = page.rows.last().second
+        assertEquals(blocks, visible.blocks)
+        assertEquals(blocks, visible.segments.flatMap { it.blocks })
+        assertSame(visible.coordinateBlocks.first(), visible.segments.first().coordinateBlocks.first())
+        val raw = db.chatMessages(id)
+        assertEquals(expected, raw.map { it.second.id })
+        assertEquals(segments, raw.last().second.historySegments)
+        assertEquals(listOf(protocol), raw.last().second.protocolItems)
+        assertEquals(before, sizes())
+        sql.rawQuery("SELECT count(*) FROM message_display WHERE message_id=?", arrayOf(reply.id.value)).use {
+            check(it.moveToFirst()); assertEquals(0, it.getInt(0))
+        }
+        // The streamed allowance must not admit an oversized non-streamed column.
+        sql.execSQL("UPDATE messages SET error=zeroblob(6291456) WHERE id=?", arrayOf(reply.id.value))
+        val failure = runCatching { db.initialChatDisplay(id) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure.message == "单条消息超出历史页面读取上限")
+    }
+
     fun testLargeStoppedReplyDoesNotStrandIndexOrDuplicateTrailingSupplement() {
         // This fixture has its own onboarding preferences. A chat state behind
         // the guide is not proof that the user can see or scroll that chat.

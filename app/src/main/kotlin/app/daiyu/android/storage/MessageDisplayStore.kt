@@ -85,7 +85,17 @@ internal object MessageDisplayStore {
                 val projections = value.getJSONArray("projections")
                 val encodedBlocks = value.get("blocks")
                 val blocks = when (encodedBlocks) {
-                    is JSONArray -> decodeBlocks(encodedBlocks)
+                    is JSONArray -> {
+                        val decoded = decodeBlocks(encodedBlocks)
+                        // Oversized replies bypass compactBlocks and the disk cache. Share
+                        // the validated history objects only for an exact ordered match;
+                        // legacy projections may have separate coordinates for each copy.
+                        if (row.bytes > ChatHistoryPayload.pageBudget && row.role == Message.ASSISTANT_ROLE &&
+                            projections.length() == 0 && segments.isNotEmpty()) {
+                            val ordered = segments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
+                            if (ordered == decoded) ordered else decoded
+                        } else decoded
+                    }
                     is String -> {
                         require(version == 4 && encodedBlocks == "assistant-history" && projections.length() == 0 &&
                             row.role == Message.ASSISTANT_ROLE && segments.any { it.role == Message.ASSISTANT_ROLE })

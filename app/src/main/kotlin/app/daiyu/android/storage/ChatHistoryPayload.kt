@@ -24,21 +24,24 @@ internal object ChatHistoryPayload {
      * strand the index behind a trailing supplement. No extra budget for ordinary
      * pages, arbitrary protocols, or a second run; charge the real wire size. */
     fun <T> page(db: SQLiteDatabase, nearest: List<T>, id: (T) -> String, size: (T) -> Long): List<T> {
-        val ordinary = pageBudget
+        val budget = HistoryMemoryBudget.current()
+        val ordinary = budget.pageBytes
         var used = 0L
         for ((index, row) in nearest.withIndex()) {
             val bytes = size(row)
             if (used + bytes <= ordinary) { used += bytes; continue }
             val normal = nearest.take(index)
             val siblingLimit = 256L * 1024
-            val ceiling = minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)
+            val ceiling = budget.segmentedWindowBytes
             if (bytes <= ordinary || used > siblingLimit || used + bytes > ceiling) return normal
             // The exceptional row must use the existing chunked history decoder.
             // Its non-streamed columns must still fit the ordinary page by themselves.
             val run = db.rawQuery("SELECT run_id,length(CAST(history_segments AS BLOB)) FROM messages " +
                 "WHERE id=? AND role=?", arrayOf(id(row), Message.ASSISTANT_ROLE)).use { c ->
-                if (!c.moveToFirst() || c.getLong(1) < SQLiteText.CHUNK_BYTES || bytes - c.getLong(1) > ordinary)
-                    return normal
+                if (!c.moveToFirst()) return normal
+                val history = c.getLong(1)
+                if (history !in SQLiteText.CHUNK_BYTES.toLong()..budget.streamedHistoryBytes ||
+                    bytes - history > ordinary) return normal
                 c.getString(0)
             }
             // Only tiny same-run user rows can accompany it. Never cross a gap,

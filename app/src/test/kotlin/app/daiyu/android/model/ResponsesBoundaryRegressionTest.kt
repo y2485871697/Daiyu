@@ -85,6 +85,45 @@ class ResponsesBoundaryRegressionTest {
         try {session.next(listOf(ToolOutput(ToolCallId("orphan"),"result"))) {}} catch(_:Exception) {}
         assertEquals("unmatched result cannot be posted",0,connections)
     }
+    @Test fun syntheticOutputMarkerIsNotSentAfterToolOrWhenReopeningHistory() {
+        val user = Message(MessageId("u"), ConversationId("c"), RunId("r"), "user",
+            listOf(MessageBlock.Text("u", "hello")), RunStatus.COMPLETED)
+        val payload = """{"synthetic":true}"""
+        val reasoning = JSONObject("""{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"opaque"}""")
+        val message = JSONObject("""{"type":"message","id":"msg","role":"assistant","status":"completed","synthetic":true,
+            "content":[{"type":"output_text","text":"synthetic","annotations":[],"logprobs":[]}]}""")
+        val call = JSONObject("""{"type":"function_call","id":"fc","call_id":"ref","name":"conversation_reference_read","status":"completed"}""")
+            .put("arguments", payload)
+        val terminal = JSONObject().put("type", "response.completed").put("response", JSONObject().put("status", "completed")
+            .put("output", org.json.JSONArray().put(reasoning).put(message).put(call)))
+        val first = Connection(stream = sse(terminal))
+        val next = Connection()
+        var posts = 0
+        val session = ResponsesModel(config) { listOf(first, next)[posts++] }.open(listOf(user))
+        val events = mutableListOf<ModelEvent>()
+        session.next(emptyList()) { events.add(it) }
+        session.next(listOf(ToolOutput(ToolCallId("ref"), payload))) { events.add(it) }
+        assertEquals(2, posts)
+        assertEquals(1, events.filterIsInstance<ModelEvent.ToolReady>().size)
+        val saved = events.filterIsInstance<ModelEvent.ProtocolOutput>().last().items
+        assertTrue(JSONObject(saved[1]).getBoolean("synthetic"))
+        val assistant = user.copy(id = MessageId("a"), role = "assistant", blocks = emptyList(), protocolItems = saved)
+        val reopened = Connection()
+        ResponsesModel(config) { reopened }.open(listOf(user, assistant)).next(emptyList()) {}
+        for (request in listOf(next, reopened)) {
+            val rows = JSONObject(request.body.toString("UTF-8")).getJSONArray("input")
+            assertEquals(5, rows.length())
+            assertEquals("opaque", rows.getJSONObject(1).getString("encrypted_content"))
+            val replay = rows.getJSONObject(2)
+            assertFalse(replay.has("synthetic"))
+            assertEquals("msg", replay.getString("id"))
+            assertEquals("synthetic", replay.getJSONArray("content").getJSONObject(0).getString("text"))
+            assertEquals(payload, rows.getJSONObject(3).getString("arguments"))
+            assertEquals("ref", rows.getJSONObject(4).getString("call_id"))
+            assertEquals(payload, rows.getJSONObject(4).getString("output"))
+        }
+    }
+
     @Test fun allPendingResultsMustMatchExactlyBeforeNextConnection() {
         fun item(id:String)=JSONObject().put("type","function_call").put("id","fc-$id")
             .put("call_id",id).put("name","lookup").put("arguments","{}").put("status","completed")

@@ -470,6 +470,11 @@ class ResponsesModel internal constructor(
             val projectedRequest = ResponsesEncryptedReasoningRecovery.omit(
                 TerminalToolResultProjection.request(request, settings.protocol), excludedReasoning)
             val wireRequest = JSONObject(projectedRequest.toString())
+            // Some relays emit synthetic on output items but reject it on input. Strip only
+            // the item-level marker on the detached wire copy, never text or tool payloads.
+            wireRequest.optJSONArray("input")?.let { rows ->
+                for (i in 0 until rows.length()) rows.optJSONObject(i)?.remove("synthetic")
+            }
             val originals = direct
             val inline = originals?.inlineMedia.orEmpty()
             val requestBytes = try {

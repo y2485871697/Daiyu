@@ -77,7 +77,6 @@ jobs:
             --tests app.daiyu.android.storage.TerminalHistorySealTest \
             --tests app.daiyu.android.storage.MessageDisplayStoreTest \
             --tests app.daiyu.android.ui.ConversationPreviewTest \
-            --tests app.daiyu.android.ui.screens.chat.conversation.RetainedArchivePlacementTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.coldArchiveSectionsAndBodiesMountTogetherAndStillDeferAtEitherEnd \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps \
@@ -130,13 +129,17 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ArchiveWindowTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionPolicyTest
+          mv app/build/test-results/testDebugUnitTest app/build/test-results/testDebugUnitTest-no-resources
+          ./gradlew --no-daemon --console=plain -I scripts/cooperation/checks_only.init.gradle \
+            -PdaiyuIncludeAndroidTestResources=true :app:testDebugUnitTest --rerun \
+            --tests app.daiyu.android.ui.screens.chat.conversation.RetainedArchivePlacementTest
       - name: 打印定向单测完整失败堆栈
-        if: failure()
+        if: always()
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          reports = sorted(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
+          reports = sorted(Path('app/build/test-results').glob('testDebugUnitTest*/TEST-*.xml'))
           found = 0
           for report in reports:
               try:

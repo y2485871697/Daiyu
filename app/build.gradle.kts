@@ -21,6 +21,7 @@ val prepareOfflineSpeechRuntime=tasks.register<PrepareOfflineSpeechRuntime>("pre
     if(archive != null) args.addAll(listOf("--archive",file(archive).absolutePath))
     commandLine(args)
 }
+val includeAndroidTestResources = providers.gradleProperty("daiyuIncludeAndroidTestResources").orNull == "true"
 val browserRoot=rootProject.layout.projectDirectory.dir("components/openminis-browser")
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareOfflineSpeechRuntime,PrepareOfflineSpeechRuntime::outputDirectory)
@@ -110,10 +111,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    // Robolectric UI tests exercise the merged app and AndroidX resources, not an
-    // empty manifest-only context. Keep this scoped to local unit-test resources.
+    // Keep the broad unit suite manifest-only by default. The isolated retained-page
+    // render check opts in to merged Android resources for its own test invocation.
     testOptions {
-        unitTests.isIncludeAndroidResources = true
+        unitTests.isIncludeAndroidResources = includeAndroidTestResources
     }
     sourceSets {
         getByName("main") {

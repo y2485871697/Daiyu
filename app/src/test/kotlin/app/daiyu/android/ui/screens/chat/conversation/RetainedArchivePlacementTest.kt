@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -23,6 +24,7 @@ import app.daiyu.android.ui.model.ConversationModeUi
 import app.daiyu.android.ui.model.ConversationPaneUiState
 import app.daiyu.android.ui.model.ConversationSummaryUi
 import app.daiyu.android.ui.navigation.PageRetainedContent
+import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
 import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import java.io.File
 import org.junit.Assert.*
@@ -47,8 +49,13 @@ class RetainedArchivePlacementTest {
             val mode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT
             val appearance = AppearanceSettings(themeMode = mode, blurEnabled = false)
             view.setContent {
-                AgentAppTheme(appearance, applyInterfaceScale = true) {
-                    PageRetainedContent(visible = true, active = true) { content() }
+                // Robolectric 4.16's native RuntimeShader parser does not accept the
+                // AGSL color layout qualifier used by Miuix's squircle brush. Keep the
+                // real page composition and rendering, but use its supported shape path.
+                CompositionLocalProvider(LocalSquircleEnabled provides false) {
+                    AgentAppTheme(appearance, applyInterfaceScale = true) {
+                        PageRetainedContent(visible = true, active = true) { content() }
+                    }
                 }
             }
             view.measure(View.MeasureSpec.makeMeasureSpec(bitmap.width, View.MeasureSpec.EXACTLY),

@@ -110,6 +110,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Robolectric UI tests exercise the merged app and AndroidX resources, not an
+    // empty manifest-only context. Keep this scoped to local unit-test resources.
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     sourceSets {
         getByName("main") {
             kotlin.directories.add(browserRoot.dir("adapter/src/main/kotlin").asFile.absolutePath)

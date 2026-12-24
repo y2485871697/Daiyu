@@ -60,7 +60,7 @@ class ChatRunnerLiveToolsTest {
             RunnerOptions(reconnect = ReconnectPolicy(maxAttempts = 1))) {}.run(message, emptyList())
         assertEquals(RunStatus.COMPLETED, result.status); assertEquals(1, opens); assertEquals(1, resumes); assertEquals(1, updates.size)
     }
-    @Test fun openedRequestKeepsItsToolSnapshotForNextAndInputEstimate() {
+    @Test fun openedRequestKeepsItsToolSnapshotAndIgnoresLegacyInputEstimate() {
         val catalog = Catalog()
         val original = catalog.tools
         val oversized = listOf(definition("oversized"))
@@ -104,7 +104,7 @@ class ChatRunnerLiveToolsTest {
         assertEquals(RunStatus.COMPLETED, result.status)
         assertEquals(original, openedWith)
         assertSame(openedWith, updatedWith)
-        assertSame(openedWith, measured.single())
+        assertTrue("Cloud-only metering must not estimate the prepared request locally", measured.isEmpty())
         assertEquals(1, updates)
         assertEquals(oversized, catalog.tools)
     }

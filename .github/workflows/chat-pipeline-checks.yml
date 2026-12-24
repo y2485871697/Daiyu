@@ -130,6 +130,29 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ArchiveWindowTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionPolicyTest
+      - name: 打印定向单测完整失败堆栈
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = sorted(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
+          found = 0
+          for report in reports:
+              try:
+                  root = ET.parse(report).getroot()
+              except (OSError, ET.ParseError) as error:
+                  print(f'无法读取测试报告 {report}: {error}')
+                  continue
+              for case in root.iter('testcase'):
+                  for result in (*case.findall('failure'), *case.findall('error')):
+                      found += 1
+                      print(f'\n=== {case.get("classname", "")}.{case.get("name", "")} ===')
+                      print(result.get('message', ''))
+                      print(result.text or '')
+          if not found:
+              print('No JUnit failure/error details found in the app unit-test reports.')
+          PY
       - name: 保存受控归档、抽屉与页面实际渲染图
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

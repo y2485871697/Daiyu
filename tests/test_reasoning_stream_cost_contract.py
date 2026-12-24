@@ -105,7 +105,11 @@ class ReasoningStreamCostContract(unittest.TestCase):
         render, fallback = host.split('private fun rememberMarkdownBlockSlots(', 1)
         self.assertIn('it.blocks === blocks && it.slots.isNotEmpty()', render)
         self.assertIn('val slots = fixed?.slots ?: rememberMarkdownBlockSlots(blocks)', render)
-        self.assertIn('val slots = remember(blocks)', fallback)
+        # Block-list memoization must key the immutable list by its actual
+        # publication identity; structural-equal handoffs must not retain old ASTs.
+        self.assertIn('val slots = remember(NavigationInput(blocks))', fallback)
+        identity = (SRC / 'ui/screens/chat/conversation/AssistantWorkflowContent.kt').read_text()
+        self.assertIn('value === other.value', identity.split('internal class NavigationInput', 1)[1])
         self.assertIn('val length = markdownBlockLength(block)', fallback)
         self.assertNotIn('markdownBlockLength(', render)
         self.assertIn('for ((block, offset, length) in slots)', host)

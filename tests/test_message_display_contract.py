@@ -33,12 +33,14 @@ class MessageDisplayContract(unittest.TestCase):
 
     def test_unanswered_tail_selects_the_latest_answer_before_payload_reads(self):
         store = (APP / 'storage/MessageDisplayStore.kt').read_text()
-        selection = store.split('val inScope = if (!latestRunOnly)', 1)[1].split('val rows = ids.map', 1)[0]
+        selection = store.split('val inScope = if (!latestRunOnly)', 1)[1].split('timing?.finishMetadata()', 1)[0]
         self.assertIn('metadata.indexOfLast { it.role == Message.ASSISTANT_ROLE }', selection)
         self.assertIn('if (assistant < 0) metadata', selection)
         self.assertIn('metadata[first - 1].run == run', selection)
         self.assertIn('metadata.subList(first, metadata.size)', selection)
         self.assertNotIn('payload', selection)
+        self.assertIn('fun payloadText(value: JSONObject, row: Metadata)', store)
+        self.assertIn('row.bytes < SQLiteText.CHUNK_BYTES', store)
         self.assertIn('deferredRows = metadata.size - ids.size', store)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneSwitchActivityTest.kt').read_text()
         self.assertIn('testUnansweredTailShowsLatestAnswerAndUserBeforeOlderDisplayReadCompletes', device)

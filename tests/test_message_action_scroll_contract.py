@@ -43,6 +43,10 @@ class MessageActionScrollContract(unittest.TestCase):
         self.assertLess(refresh.index('content != chatState.contentRevision'), consume)
         self.assertNotIn('jumpToBottom()', refresh)
         reader = self.source.split('private fun readAcceptedWindow(', 1)[1].split('private fun applyAcceptedHistory', 1)[0]
+        # The production DB reader applies the inclusive floor in SQL before hydration;
+        # injected readers retain their own snapshot contract and are filtered afterward.
+        self.assertIn('if (loadedWindowReader === databaseWindowReader)', reader)
+        self.assertIn('controller.database.chatMessages(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS, first = first)', reader)
         self.assertIn('loadedWindowReader(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS)', reader)
         self.assertIn('.filter { it.first >= first }', reader)
         self.assertNotIn('while', reader)

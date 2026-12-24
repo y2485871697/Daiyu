@@ -36,7 +36,7 @@ import org.robolectric.annotation.GraphicsMode
 /** Real Compose rendering of controlled inputs; no device history, endpoints or gesture timings. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(manifest = Config.NONE, sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
+@Config(application = android.app.Application::class, sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
 class RetainedArchivePlacementTest {
     private fun render(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()

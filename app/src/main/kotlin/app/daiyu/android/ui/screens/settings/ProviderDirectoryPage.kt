@@ -1,5 +1,9 @@
 package app.daiyu.android.ui.screens.settings
 
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalView
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.WindowFramePerformance
 import app.daiyu.android.ui.app.DaiyuPalette
 import app.daiyu.android.ui.app.destructiveColors
 import androidx.compose.foundation.border
@@ -115,6 +119,18 @@ internal fun ProviderDirectoryPage(
     onManage: () -> Unit = {},
     directory: ProviderDirectoryState = remember { ProviderDirectoryState() },
 ) {
+    // Fixed categories only. The directory is lazy: timing the route alone misses
+    // the real first composition of the prefix and rows inside list measurement.
+    val view = LocalView.current
+    val timing = remember(view) { WindowFramePerformance.forContext(view.context) }
+    val measureRow = remember(timing) {
+        if (timing == null || !timing.recordingPageFrames()) Modifier else Modifier.layout { child, constraints ->
+            val span = timing.navigationWork.begin(NavigationStage.PROVIDER_MEASURE)
+            val row = child.measure(constraints)
+            span?.finish()
+            layout(row.width, row.height) { row.placeRelative(0, 0) }
+        }
+    }
     val filter = directory.filter
     val order = directory.order
     var sorting by remember { mutableStateOf(false) }
@@ -196,6 +212,7 @@ internal fun ProviderDirectoryPage(
                 }
             }) {
             item("provider-hero") {
+                val itemWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_HERO)
                 androidx.compose.animation.AnimatedVisibility(visible = selectedSlots == null,
                     enter = expandVertically(tween(200)), exit = shrinkVertically(tween(180))) {
                     val card = current?.let { summaries[it.slotId] }
@@ -206,14 +223,18 @@ internal fun ProviderDirectoryPage(
                         ProviderHero(brand, current?.name.orEmpty(), card?.current)
                     }
                 }
+                itemWork?.finish()
             }
             item("provider-search") {
+                val itemWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_SEARCH)
                 Box(Modifier.padding(top = 9.dp, bottom = 3.dp)) {
                     ProviderSearch(query, onQuery, "搜索提供商或模型", "provider-search", sort = { sorting = true }, sorted = order != 0)
                 }
+                itemWork?.finish()
             }
             notice?.let { item("provider-notice") { SettingsNote(it, error = true) } }
             item("provider-filter") {
+                val itemWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_FILTER)
                 Row(Modifier.fillMaxWidth().testTag("provider-filters").padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
@@ -234,6 +255,7 @@ internal fun ProviderDirectoryPage(
                                 }.padding(horizontal = 10.dp, vertical = 12.dp))
                     }
                 }
+                itemWork?.finish()
             }
             if (empty) item("provider-no-results") {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -243,9 +265,10 @@ internal fun ProviderDirectoryPage(
                 }
             }
             itemsIndexed(rows, key = { _, registration -> registration.slotId }) { index, registration ->
+                val itemWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_ROW)
                 val info = summaries[registration.slotId]
                 val brand = remember(registration.name, info) { info?.displayBrand(registration.name) }
-                ProviderGroupItem(first = index == 0, last = index == rows.lastIndex) {
+                ProviderGroupItem(first = index == 0, last = index == rows.lastIndex, modifier = measureRow) {
                     val checked = registration.slotId in selectedSlots.orEmpty()
                     val highlight = if (dark) DaiyuPalette.selectionAccent.copy(alpha = .20f) else Color(0xfff0ecf7)
                     Row(Modifier.fillMaxWidth().background(if (checked) highlight else Color.Transparent)
@@ -307,6 +330,7 @@ internal fun ProviderDirectoryPage(
                         }
                     }
                 }
+                itemWork?.finish()
             }
         }
         if (selectedSlots != null) WidePageContent(fillHeight = false) { sidePadding ->

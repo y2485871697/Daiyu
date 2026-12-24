@@ -63,7 +63,16 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("statement.bindLong(11, prior.revision)", write)
         self.assertIn("payload=CAST(? AS TEXT)", write)
         self.assertIn("statement.bindBlob(8, encoded)", write)
-        self.assertIn("} catch (failure: Throwable) {\n            runningFrames.clear()\n            checkpointReuse.clear()\n            checkpointJsonWriter.clear()\n            messageDecodeReuse.clear()\n            throw failure", commit)
+        self.assertIn("} catch (failure: Throwable) {\n            discardRun(checkpoint.message, checkpoint.owner)\n            throw failure", commit)
+        cleanup = STORE.split("private fun discardRun(", 1)[1].split("@Synchronized override fun readCommittedCheckpoint", 1)[0]
+        for token in ("runningFrames[id]?.belongsTo(message, owner, processOwner) == true",
+                      "runningFrames.remove(id)", "checkpointReuse.discard(message, owner, processOwner)",
+                      "checkpointJsonWriter.clear()", "messageDecodeReuse.retire(message)",
+                      "messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())"):
+            self.assertIn(token, cleanup)
+        for token in ("runningFrames.clear()", "checkpointReuse.clear()", "messageDecodeReuse.clear()"):
+            self.assertNotIn(token, commit + cleanup)
+        self.assertIn("runningFrames.clear()", STORE.split('@Synchronized override fun close()', 1)[1])
         post = commit.split("publishRunArchive(db, checkpoint)", 1)[1]
         # The only work between closing the transaction/measurement and the
         # original finish marker is a timestamp on the opt-in replay event.

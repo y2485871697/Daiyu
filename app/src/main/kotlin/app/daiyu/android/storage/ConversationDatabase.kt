@@ -629,6 +629,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
             check(c.moveToFirst()) { "消息不存在" }
+            if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && c.getString(2) == RunStatus.STOPPED.name) {
+                // getLong alone silently rounds a trigger's REAL timestamp.
+                check(c.isNull(3) || c.getType(3) == android.database.Cursor.FIELD_TYPE_INTEGER) { "消息创建时间无效" }
+            }
             StoredRowMetadata(c.getString(0), c.getString(1), c.getString(2),
                 if (c.isNull(3)) null else c.getLong(3), c.getLong(4))
         }
@@ -835,10 +839,21 @@ class ConversationDatabase internal constructor(context: Context, private val af
         decodeReuse: CommitMessageDecodeReuse? = null, writtenId: String? = null, boundHistory: ByteArray? = null,
         boundBlocks: ByteArray? = null, textHint: String? = null, proofWriter: CheckpointJsonWriter? = null,
         writtenText: MessageHistorySegment? = null, written: Message? = null,
-        candidate: RuntimeRowRead.Written? = null) {
+        candidate: RuntimeRowRead.Written? = null, stoppedTrimmed: List<String>? = null) {
         val ids = db.rawQuery("SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq",
             arrayOf(id.value,run.value)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
+        val stopped = written?.takeIf { it.status == RunStatus.STOPPED }
+        if (stopped != null) check(stopped.id.value == writtenId && stopped.conversationId == id &&
+            stopped.runId == run && stopped.id.value in ids) { "停止消息不在本轮历史中" }
         MessageHistory.validate(ids.map { messageId ->
+            if (stopped != null && stopped.id.value == messageId) {
+                // A miss must not admit a terminal (or trigger-replaced) key into
+                // another run's live rotation. Read it independently instead.
+                val actual = stoppedTrimmed?.let { decodeReuse?.stoppedRow(db, stopped, it, boundHistory, candidate) }
+                    ?: storedMessage(db, id, messageId, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE)
+                check(actual == stopped) { "停止消息与检查点不一致" }
+                return@map actual
+            }
             if (written != null && written.id.value == messageId && writtenId == messageId &&
                 written.conversationId == id && written.runId == run && boundHistory != null &&
                 boundBlocks != null && proofWriter != null) {
@@ -1043,7 +1058,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
             if (running && prior.blocks != message.blocks && prior.historySegments != message.historySegments)
                 decodeReuse?.retirePair(message.id.value, writer)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
-            val candidate = if (allowUnchanged && running && decodeReuse != null && db.inTransaction())
+            val stopWithSameBody = message.status == RunStatus.STOPPED && message.error == null &&
+                prior.blocks == message.blocks && prior.protocolItems == message.protocolItems
+            val candidate = if ((allowUnchanged && running || stopWithSameBody) && decodeReuse != null && db.inTransaction())
                 RuntimeRowRead.Written(writer) else null
             if (prior.blocks != message.blocks) changed += "blocks" to column(encodeStoredBlocks(message.blocks).also {
                 candidate?.body = it
@@ -1051,8 +1068,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
             if (prior.protocolItems != message.protocolItems) changed += "protocol" to writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)
             if (prior.historySegments != message.historySegments) changed += historyColumn to column(
                 MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts).also { candidate?.history = it })
+            val trimmed = if (running) emptyList() else compactRunningColumns(db, message.id.value, changed)
             val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
-                if (running) "" else compactRunningColumns(db, message.id.value, changed)
+                trimmed.joinToString("") { ",$it=rtrim($it,' ')" }
             trace?.let {
                 it.columnMeasures = writer.measuredLargeStrings - it.columnMeasures
                 it.columnScans = writer.utf8StringQuoteCalls - it.columnScans
@@ -1073,14 +1091,17 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             pressure?.updatedRow(updateStart)
             val verifyStart = pressure?.mark() ?: 0L
-            // Transfer only fresh running columns after statement close. Nothing mutates changed after this point.
-            val writtenHistory = if (running && decodeReuse != null) changed.firstOrNull { it.first == historyColumn }?.second else null
+            // Transfer only fresh running columns after statement close. A stop
+            // can borrow the new history binding for this single check, never retain it.
+            val writtenHistory = if ((running || stopWithSameBody) && decodeReuse != null)
+                changed.firstOrNull { it.first == historyColumn }?.second else null
             val writtenBlocks = if (running && decodeReuse != null) changed.firstOrNull { it.first == "blocks" }?.second else null
             val textHint = if (writtenBlocks != null && writtenHistory != null)
                 (message.blocks.singleOrNull() as? MessageBlock.Text)?.text else null
             validateRunHistory(db, message.conversationId, message.runId, decodeReuse, message.id.value,
                 writtenHistory, writtenBlocks, textHint, writer,
-                if (textHint == null) null else message.historySegments.singleOrNull(), written = message, candidate = candidate)
+                if (textHint == null) null else message.historySegments.singleOrNull(), written = message, candidate = candidate,
+                stoppedTrimmed = if (stopWithSameBody) trimmed else null)
             trace?.let { it.checkScans = writer.utf8StringQuoteCalls - it.checkScans }
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
@@ -1091,9 +1112,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     // Finalization (including process recovery) can change just the status. Remove trailing
     // ASCII padding from retained arrays in that same UPDATE. Never rewrite untouched protocol.
-    private fun compactRunningColumns(db: SQLiteDatabase, id: String, changed: List<Pair<String, ByteArray>>): String {
+    private fun compactRunningColumns(db: SQLiteDatabase, id: String, changed: List<Pair<String, ByteArray>>): List<String> {
         val retained = listOf("blocks", historyColumn).filter { name -> changed.none { it.first == name } }
-        if (retained.isEmpty()) return ""
+        if (retained.isEmpty()) return emptyList()
         val checks = retained.joinToString(",") { name ->
             val bytes = "length(CAST($name AS BLOB))"
             "CASE WHEN $bytes >= ${CheckpointJsonWriter.COLUMN_MIN_BYTES} AND $bytes % ${CheckpointJsonWriter.COLUMN_BUCKET}=0 " +
@@ -1101,7 +1122,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
         return db.rawQuery("SELECT $checks FROM messages WHERE id=?", arrayOf(id)).use { row ->
             check(row.moveToFirst())
-            retained.filterIndexed { index, _ -> row.getInt(index) == 1 }.joinToString("") { ",$it=rtrim($it,' ')" }
+            retained.filterIndexed { index, _ -> row.getInt(index) == 1 }
         }
     }
     fun exportBackup():String = exportBackup(null)

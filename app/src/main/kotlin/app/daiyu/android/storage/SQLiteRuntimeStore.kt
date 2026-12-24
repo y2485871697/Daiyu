@@ -255,6 +255,7 @@ internal class SQLiteRuntimeStore private constructor(
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
+            messageDecodeReuse.begin(checkpoint.message)
             messageDecodeReuse.prepare(checkpoint.message.id.value, checkpointJsonWriter, checkpoint.message, checked)
             pressure?.preparedRow(encodeStart)
             var projection: ProjectedHistoryPrefix.Plan? = null
@@ -422,16 +423,23 @@ internal class SQLiteRuntimeStore private constructor(
             }
             if (checkpoint.phase == ExecutionPhase.TERMINAL) {
                 checkpointJsonWriter.clear()
-                messageDecodeReuse.clear()
+                messageDecodeReuse.retire(checkpoint.message)
             }
         } catch (failure: Throwable) {
-            runningFrames.clear()
-            checkpointReuse.clear()
-            checkpointJsonWriter.clear()
-            messageDecodeReuse.clear()
+            discardRun(checkpoint.message, checkpoint.owner)
             throw failure
         }
         if (contextChanged) contextUsageRevision++
+    }
+    // Only after the writer exits its transaction. Frame rows themselves remain
+    // governed by the SQLite triggers, including rollback of a terminal UPDATE.
+    private fun discardRun(message: Message, owner: String?) {
+        val id = message.id.value
+        if (runningFrames[id]?.belongsTo(message, owner, processOwner) == true) runningFrames.remove(id)
+        checkpointReuse.discard(message, owner, processOwner)
+        checkpointJsonWriter.clear()
+        messageDecodeReuse.retire(message)
+        messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
     }
     @Synchronized override fun readCommittedCheckpoint(checkpoint: RunCheckpoint): RunCheckpoint? {
         available(); check(recovered)
@@ -494,7 +502,7 @@ internal class SQLiteRuntimeStore private constructor(
         val initial = stop.initial
         val reason = "内存不足，回复已中断。已保留上次保存的内容，可以重新发送。"
         // OOM need not originate inside commit(). Drop disposable buffers before decoding.
-        checkpointReuse.clear(); checkpointJsonWriter.clear(); messageDecodeReuse.clear()
+        discardRun(initial, stop.ownerId)
         try {
             transactions.run { db ->
                 val prior = read(db, initial.id.value)

@@ -26,11 +26,12 @@ internal class RunningHistoryFrame private constructor(
 ) {
     fun stillCovers(history: List<Message>) = proof.matchesEntire(history)
 
+    fun belongsTo(message: Message, owner: String?, process: String) = first.belongsTo(message, owner, process)
+
     fun matches(next: RunCheckpoint, process: String): Boolean {
         val m = next.message
         return next.context == null && next.logicalTail == logical && m.status == RunStatus.RUNNING &&
-            next.phase != ExecutionPhase.TERMINAL && first.process == process && first.owner == next.owner &&
-            first.message == m.id.value && first.run == m.runId.value && first.conversation == m.conversationId.value &&
+            next.phase != ExecutionPhase.TERMINAL && belongsTo(m, next.owner, process) &&
             next.revision > 1 && proof.matchesEntire(next.history)
     }
 

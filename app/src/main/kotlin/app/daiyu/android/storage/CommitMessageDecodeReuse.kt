@@ -46,7 +46,7 @@ internal data class StoredMessageColumns(
         (compactBody?.size ?: 0) + (compactHistory?.size ?: 0)
 }
 
-/** 当前存储租约内的有界解析缓存，写入失败、终态提交或租约释放时清空。
+/** 当前存储租约内的有界解析缓存，失败与终态仅撤销本轮，租约释放时全部清空。
  * 查找使用刚从 SQL 确认的完整列值，逐项精确比较；解析图与调用方隔离。
  * 仅复用解析结果，每次仍执行完整校验，包括外部视频校验。
  */
@@ -226,6 +226,8 @@ internal class CommitMessageDecodeReuse(
     internal val retainedCharacters: Long get() = characters + extra
     internal val retainedEntries: Int get() = entries.size
 
+    internal var stoppedHits = 0L
+        private set
     internal var boundHistoryHits = 0L
         private set
     internal var blocksHits = 0L
@@ -302,18 +304,7 @@ internal class CommitMessageDecodeReuse(
         }
         if (c.characterCount > 128 * 1024) measure?.priorByteRange?.incrementAndGet()
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-        val matches = db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
-            "AND run_id=? AND role='assistant' AND status='RUNNING' AND error IS NULL " +
-            "AND typeof(created_at) IN ('integer','null') AND created_at IS ? " +
-            "AND CAST(blocks AS BLOB)=CAST(? AS BLOB) AND CAST(protocol AS BLOB)=CAST(? AS BLOB) " +
-            "AND CAST(history_segments AS BLOB)=CAST(? AS BLOB))").use { q ->
-            q.bindString(1, id); q.bindString(2, conversation); q.bindString(3, c.runId)
-            if (c.createdAt == null) q.bindNull(4) else q.bindLong(4, c.createdAt)
-            if (c.compactBody == null) q.bindString(5, c.blocks) else q.bindBlob(5, c.compactBody)
-            q.bindString(6, c.protocol)
-            if (c.compactHistory == null) q.bindString(7, c.history) else q.bindBlob(7, c.compactHistory)
-            q.simpleQueryForLong() == 1L
-        }
+        val matches = matchesAssistant(db, c)
         if (!matches) {
             measure?.priorSqlChanged?.incrementAndGet()
             return null
@@ -329,6 +320,67 @@ internal class CommitMessageDecodeReuse(
         }
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
         return entry.message
+    }
+
+    // A non-null list describes a STOPPED update. Use exactly the
+    // columns selected by compactRunningColumns, including for cursor strings
+    // (whose character count is not a byte count) and streamed witnesses.
+    // Trim only the expected value; even one extra byte in SQL must miss.
+    private fun matchesAssistant(db: SQLiteDatabase, c: StoredMessageColumns,
+        trimmed: List<String>? = null, newHistory: ByteArray? = null): Boolean {
+        val status = if (trimmed == null) "RUNNING" else "STOPPED"
+        fun expected(name: String) = if (trimmed != null && name in trimmed)
+            "CAST(rtrim(CAST(? AS TEXT),' ') AS BLOB)" else "CAST(? AS BLOB)"
+        val body = c.compactBody ?: c.blocksWitness
+        val history = newHistory ?: c.compactHistory ?: c.historyWitness
+        return db.compileStatement("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND conversation_id=? " +
+            "AND run_id=? AND role='assistant' AND status='$status' AND error IS NULL " +
+            "AND typeof(created_at) IN ('integer','null') AND created_at IS ? " +
+            "AND CAST(blocks AS BLOB)=${expected("blocks")} AND CAST(protocol AS BLOB)=CAST(? AS BLOB) " +
+            "AND CAST(history_segments AS BLOB)=${expected("history_segments")})").use { q ->
+            q.bindString(1, c.messageId); q.bindString(2, c.conversationId); q.bindString(3, c.runId)
+            if (c.createdAt == null) q.bindNull(4) else q.bindLong(4, c.createdAt)
+            if (body == null) q.bindString(5, c.blocks) else q.bindBlob(5, body)
+            q.bindString(6, c.protocol)
+            if (history == null) q.bindString(7, c.history) else q.bindBlob(7, history)
+            q.simpleQueryForLong() == 1L
+        }
+    }
+
+    // This is a lookup, not a larger admission budget. Never publish a terminal
+    // key or return the writer's proposed message. The fresh SELECT is after
+    // statement close, so even an AFTER UPDATE trigger must pass every check.
+    internal fun stoppedRow(db: SQLiteDatabase, written: Message, trimmed: List<String>,
+        newHistory: ByteArray? = null, candidate: RuntimeRowRead.Written? = null): Message? {
+        if (!packing || written.status != RunStatus.STOPPED || written.error != null ||
+            written.role != Message.ASSISTANT_ROLE || !db.inTransaction()) return null
+        check(!closed)
+        val row = entries.firstOrNull { it.columns.messageId == written.id.value } ?: return null
+        val c = row.columns
+        if (c.role != Message.ASSISTANT_ROLE || c.status != RunStatus.RUNNING.name || c.error != null ||
+            c.conversationId != written.conversationId.value || c.runId != written.runId.value ||
+            c.createdAt != written.createdAt) return null
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        if (newHistory != null && ("history_segments" in trimmed || candidate?.history == null)) return null
+        if (!matchesAssistant(db, c, trimmed, newHistory)) return null
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        // finishReasoning may have frozen a final duration. Reuse ONLY the old
+        // body and protocol in that case. Independently check the new tree's
+        // exact spelling against the just-proved binding and decode it anew.
+        val segments = if (newHistory == null) row.message.historySegments else {
+            val proof = candidate ?: return null
+            val tree = proof.history ?: return null
+            if (!proof.writer.matchesColumn(tree, newHistory)) return null
+            MessageHistoryCodec.decode(tree, historyReceipts)
+        }
+        val stopped = row.message.copy(status = RunStatus.STOPPED, historySegments = segments)
+        if (stopped != written) return null
+        MessageHistoryCodec.validate(stopped, historyReceipts)
+        app.daiyu.android.domain.MessageImages.validate(stopped)
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        stoppedHits++
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
+        return stopped
     }
 
     // Only restored, private, single-text pairs. One fresh statement per read
@@ -649,8 +701,7 @@ internal class CommitMessageDecodeReuse(
         }
         decodeCount++
         return try { snapshot(decode()).also(validate) } catch (failure: Throwable) {
-            historyReceipts.clear()
-            textReads.clear()
+            discardFailedRead()
             throw failure
         }
     }
@@ -755,8 +806,7 @@ internal class CommitMessageDecodeReuse(
             try { validate(hit.message) } catch (failure: Throwable) {
                 entries.remove(hit)
                 characters -= hit.columns.characterCount
-                historyReceipts.clear()
-                textReads.clear()
+                discardFailedRead()
                 throw failure
             }
             textReads.remember(columns)
@@ -782,8 +832,7 @@ internal class CommitMessageDecodeReuse(
                 snapshot(decode()).also(validate)
             }
         } catch (failure: Throwable) {
-            historyReceipts.clear()
-            textReads.clear()
+            discardFailedRead()
             throw failure
         } // Never retain a partially decoded or unverified database read.
         textReads.remember(columns)
@@ -794,11 +843,57 @@ internal class CommitMessageDecodeReuse(
         return message
     }
 
-    fun clear() {
-        prefix = null; bodySpan = null
-        ownedSpelling = null
-        packedRows.clear(); packedCost = 0L; packer = null; credit = 0L
+    // Scope the secondary validation indexes too. They may outlive a primary
+    // entry evicted by the byte budget. Never keep the caller's message graph.
+    private var conversation: String? = null
+    private var run: String? = null
+    internal fun begin(message: Message) {
+        check(!closed)
+        conversation = message.conversationId.value
+        run = message.runId.value
+        historyReceipts.bind(message.conversationId.value, message.runId.value)
+    }
+
+    private fun discardFailedRead() {
+        val c = conversation
+        val r = run
+        if (c != null && r != null) {
+            historyReceipts.retire(c, r)
+            textReads.retire(c, r)
+        } else {
+            historyReceipts.clear()
+            textReads.clear()
+        }
+    }
+
+    private fun releaseScratch() {
+        prefix = null; bodySpan = null; ownedSpelling = null
         recycleHistory = null; recycleBody = null; ownedHistory = null; ownedBody = null
+        packer = null
+    }
+
+    internal fun retire(message: Message) {
+        val c = message.conversationId.value
+        val r = message.runId.value
+        // Includes user/supplement rows of this run, not the next run in this conversation.
+        for (i in entries.lastIndex downTo 0) {
+            val fields = entries[i].columns
+            if (fields.conversationId == c && fields.runId == r)
+                characters -= entries.removeAt(i).columns.characterCount
+        }
+        val id = message.id.value
+        val row = packedRows[id]?.fields
+        if (row != null && row.conversationId == c && row.runId == r) removePacked(id)
+        historyReceipts.retire(c, r)
+        textReads.retire(c, r)
+        if (conversation == c && run == r) { conversation = null; run = null }
+        releaseScratch()
+    }
+
+    fun clear() {
+        conversation = null; run = null
+        releaseScratch()
+        packedRows.clear(); packedCost = 0L; credit = 0L
         textReads.clear()
         historyReceipts.clear()
         entries.clear()

@@ -66,7 +66,13 @@ class ProviderBrandCardsTest(unittest.TestCase):
         self.assertIn('models.all { (id, label) -> infer(id, label) == brand }', source)
         self.assertIn('ProviderHero(brand, current?.name.orEmpty(), card?.current)', page)
         self.assertNotIn('providerCardExamples', page)
-        self.assertIn('ProviderGroupItem(first = index == 0, last = index == rows.lastIndex)', page)
+        self.assertIn('ProviderGroupItem(first = index == 0, last = index == rows.lastIndex, modifier = measureRow)', page)
+        self.assertIn('if (timing == null || !timing.recordingPageFrames()) Modifier else Modifier.layout', page)
+        measure = page.split('val measureRow =', 1)[1].split('val filter = directory.filter', 1)[0]
+        self.assertEqual(1, measure.count('child.measure(constraints)'))
+        self.assertIn('layout(row.width, row.height) { row.placeRelative(0, 0) }', measure)
+        for stage in ('HERO', 'SEARCH', 'FILTER', 'ROW', 'MEASURE'):
+            self.assertIn(f'begin(NavigationStage.PROVIDER_{stage})', page)
         self.assertNotIn('providerCardExamples', source)
         self.assertNotIn('provider-gallery', page)
         self.assertIn('size(48.dp).testTag("provider-library-add")', page)

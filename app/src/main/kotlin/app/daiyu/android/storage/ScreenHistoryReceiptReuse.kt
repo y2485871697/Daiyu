@@ -10,8 +10,27 @@ internal class ScreenHistoryReceiptReuse(
     private val maxIndices: Int = 128,
 ) {
     init { require(maxCharacters >= 0 && maxEntries >= 0 && maxIndices >= 0) }
+    // Only the serialized commit writer binds a run. Context reads still use an
+    // independent, unbound proof. Never retain a Message or an execution handle.
+    private data class Scope(val conversation: String, val run: String)
+    private var scope: Scope? = null
+    internal fun bind(conversation: String, run: String) {
+        forgetPrefix()
+        scope = Scope(conversation, run)
+    }
+    internal fun retire(conversation: String, run: String) {
+        for (i in entries.lastIndex downTo 0) {
+            val owner = entries[i].scope ?: continue
+            if (owner.conversation == conversation && owner.run == run)
+                retainedCharacters -= entries.removeAt(i).characters
+        }
+        if (scope?.conversation == conversation && scope?.run == run) {
+            scope = null
+            forgetPrefix()
+        }
+    }
     private data class Entry(val items: List<String>, val tools: List<MessageBlock.Tool>,
-        val indices: MutableSet<Int>, val characters: Long)
+        val indices: MutableSet<Int>, val characters: Long, val scope: Scope? = null)
     private val entries = ArrayList<Entry>()
     internal var retainedCharacters = 0L
         private set
@@ -23,7 +42,7 @@ internal class ScreenHistoryReceiptReuse(
 
     fun validate(items: List<String>, blocks: List<MessageBlock>, index: Int, proof: () -> Boolean): Boolean {
         val tools = blocks.filterIsInstance<MessageBlock.Tool>()
-        val context = entries.firstOrNull { it.items == items && it.tools == tools }
+        val context = entries.firstOrNull { it.scope == scope && it.items == items && it.tools == tools }
         if (context != null && index in context.indices) {
             hits++
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CACHE_HIT)
@@ -45,7 +64,7 @@ internal class ScreenHistoryReceiptReuse(
                 retainedCharacters -= entries.removeAt(0).characters
             }
             // Domain leaves list implementations to callers. Retain copies, never their mutable lists.
-            entries += Entry(ArrayList(items), ArrayList(tools), mutableSetOf(index), size)
+            entries += Entry(ArrayList(items), ArrayList(tools), mutableSetOf(index), size, scope)
             retainedCharacters += size
         }
         return true
@@ -56,7 +75,7 @@ internal class ScreenHistoryReceiptReuse(
     internal fun compactCopy(segment: app.daiyu.android.domain.MessageHistorySegment): ScreenHistoryReceiptReuse? {
         val items = segment.protocolItems as? app.daiyu.android.context.SharedReceiptProtocol ?: return null
         val tools = segment.blocks as? app.daiyu.android.context.SharedReceiptProtocol.ToolList ?: return null
-        val known = entries.singleOrNull { it.items == items && it.tools == tools } ?: return null
+        val known = entries.singleOrNull { it.scope == scope && it.items == items && it.tools == tools } ?: return null
         if (known.indices.isEmpty()) return null
         val copy = ScreenHistoryReceiptReuse(maxEntries = 1)
         copy.entries.add(Entry(items, tools, known.indices.toMutableSet(), known.characters))
@@ -70,7 +89,7 @@ internal class ScreenHistoryReceiptReuse(
         val tools = segment.blocks as? app.daiyu.android.context.SharedReceiptProtocol.ToolList ?: return false
         if (items.outputLength !in 1_000_001..(4 * 1024 * 1024 / 3) || items[0].length > 4096) return false
         val entry = entries.singleOrNull() ?: return false
-        if (entry.items !== items || entry.tools !== tools || 1 !in entry.indices) return false
+        if (entry.scope != scope || entry.items !== items || entry.tools !== tools || 1 !in entry.indices) return false
         hits++
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CACHE_HIT)
         return true
@@ -86,6 +105,7 @@ internal class ScreenHistoryReceiptReuse(
     internal fun checkedUnits(text: String): Int = if (text === extended) validUnits else 0
     internal fun forgetPrefix() { extended = null; validUnits = 0 }
     fun clear() {
+        scope = null
         forgetPrefix()
         entries.clear()
         retainedCharacters = 0

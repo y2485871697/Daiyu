@@ -10,7 +10,8 @@ internal class SQLiteVerifiedTextReuse(
 ) {
     init { require(maxCharacters >= 0 && minCacheCharacters >= 0) }
     private data class Key(val id: String, val column: String)
-    private val entries = LinkedHashMap<Key, String>()
+    private class Raw(val text: String, val conversation: String, val run: String)
+    private val entries = LinkedHashMap<Key, Raw>()
     internal var retainedCharacters = 0L
         private set
     internal var hits = 0L
@@ -20,7 +21,7 @@ internal class SQLiteVerifiedTextReuse(
 
     fun read(db: SQLiteDatabase, id: String, column: String): String? {
         require(column in setOf("blocks", "error", "protocol", "history_segments"))
-        val candidate = entries[Key(id, column)]
+        val candidate = entries[Key(id, column)]?.text
         if (candidate != null) {
             val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
                 proofs++
@@ -47,7 +48,7 @@ internal class SQLiteVerifiedTextReuse(
         val fields = listOf("protocol" to columns.protocol, "history_segments" to columns.history)
             .sortedByDescending { it.second.length }
         fields.forEach { (column, _) ->
-            entries.remove(Key(columns.messageId, column))?.let { retainedCharacters -= it.length }
+            entries.remove(Key(columns.messageId, column))?.let { retainedCharacters -= it.text.length }
         }
         var remaining = maxCharacters
         for ((column, value) in fields) {
@@ -59,11 +60,22 @@ internal class SQLiteVerifiedTextReuse(
             remaining -= value.length
             while (entries.isNotEmpty() && (entries.size >= 8 || retainedCharacters > maxCharacters - value.length)) {
                 val first = entries.entries.first()
-                retainedCharacters -= first.value.length
+                retainedCharacters -= first.value.text.length
                 entries.remove(first.key)
             }
-            entries[Key(columns.messageId, column)] = value
+            entries[Key(columns.messageId, column)] = Raw(value, columns.conversationId, columns.runId)
             retainedCharacters += value.length
+        }
+    }
+
+    internal fun retire(conversation: String, run: String) {
+        val iterator = entries.values.iterator()
+        while (iterator.hasNext()) {
+            val raw = iterator.next()
+            if (raw.conversation == conversation && raw.run == run) {
+                retainedCharacters -= raw.text.length
+                iterator.remove()
+            }
         }
     }
 

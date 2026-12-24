@@ -627,6 +627,102 @@ class ConversationMessageDecodeReuseSQLiteTest {
             MessageHistorySegment(row.id, row.role, blocks, createdAt = row.createdAt)))
     }
 
+    @Test fun stoppedRowProvesCompactAndStreamedBytesAfterPaddingAndCancellation() {
+        for (size in listOf(7, 160_000, SQLiteText.CHUNK_BYTES + 13)) {
+            val db = database.writableDatabase
+            val row = pairedRow(assistant, size, "Aa  ")
+            val stop = row.copy(status = RunStatus.STOPPED)
+            val writer = CheckpointJsonWriter()
+            CommitMessageDecodeReuse().use { reuse ->
+                reuse.enablePacking(rotatingRows = true)
+                reuse.begin(row)
+                db.beginTransaction()
+                try {
+                    database.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                writer.releaseColumns()
+                reuse.committed(row.id.value)
+                reuse.begin(stop)
+                reuse.prepare(row.id.value, writer, stop)
+                db.beginTransaction()
+                try {
+                    assertEquals(row, database.runtimeMessage(db, stop, reuse))
+                    database.writeRuntimeMessage(db, stop, reuse, writer)
+                    assertEquals(1L, reuse.stoppedHits)
+                    assertEquals(stop, database.storedMessage(db, row.conversationId, row.id.value))
+                    val trimmed = if (size == 7) emptyList() else listOf("blocks", "history_segments")
+                    assertNotSame(stop, checkNotNull(reuse.stoppedRow(db, stop, trimmed)))
+                    if (trimmed.isNotEmpty()) assertNull(reuse.stoppedRow(db, stop, emptyList()))
+                    val failure = try {
+                        Thread.currentThread().interrupt()
+                        runCatching { reuse.stoppedRow(db, stop, trimmed) }.exceptionOrNull()
+                    } finally { Thread.interrupted() }
+                    assertTrue(failure is java.util.concurrent.CancellationException)
+                    for (column in listOf("blocks", "history_segments", "protocol")) {
+                        db.execSQL("UPDATE messages SET $column=$column||' ' WHERE id='assistant'")
+                        assertNull(reuse.stoppedRow(db, stop, trimmed))
+                        db.execSQL("UPDATE messages SET $column=rtrim($column,' ') WHERE id='assistant'")
+                        assertEquals(stop, reuse.stoppedRow(db, stop, trimmed))
+                    }
+                } finally { db.endTransaction() } // Roll back the stop, including all padding changes.
+                reuse.retire(stop)
+                assertFalse(reuse.hasRow(row.id.value))
+                assertFalse(reuse.hasRow(user.id.value))
+                assertNull(reuse.publishedRow(row.id.value))
+                assertEquals(0L, reuse.retainedCharacters)
+                assertEquals(0L, reuse.textReads.retainedCharacters)
+                assertEquals(row, rows().last())
+            }
+        }
+    }
+
+    @Test fun stoppedHistoryRechecksItsNewDurationAndNeverReusesChangedBody() {
+        val row = pairedRow(assistant, 160_000)
+        fun timed(ms: Long) = row.copy(historySegments = listOf(row.historySegments.single().copy(
+            reportedReasoning = listOf(ReportedReasoning("why", "中🙂", elapsedMillis = ms, blockOffset = 0)))))
+        val stop = timed(321).copy(status = RunStatus.STOPPED)
+        transaction { db, reuse ->
+            reuse.enablePacking(rotatingRows = true)
+            reuse.begin(row)
+            database.writeRuntimeMessage(db, timed(13), reuse, allowUnchanged = true)
+            database.writeRuntimeMessage(db, stop, reuse)
+            assertEquals(1L, reuse.stoppedHits)
+            assertNull(reuse.stoppedRow(db, stop, listOf("blocks"))) // Old history is no longer a proof.
+            assertEquals(stop, database.storedMessage(db, row.conversationId, row.id.value))
+        }
+        assertEquals(stop, rows().last())
+    }
+
+    @Test fun stoppedTriggerChangesRollbackBothRowsAndLeaveAnotherRunReadable() {
+        val db = database.writableDatabase
+        val otherId = database.create("default").id
+        val question = user.copy(id = MessageId("other-user"), conversationId = otherId)
+        val other = assistant.copy(id = MessageId("other-assistant"), conversationId = otherId)
+        database.send(question, other)
+        val peer = checkpoint(pairedRow(other, 160_000)).copy(history = listOf(question), owner = "peer")
+        val first = checkpoint(pairedRow(assistant, 160_000))
+        val stop = first.copy(message = first.message.copy(status = RunStatus.STOPPED),
+            phase = ExecutionPhase.TERMINAL, revision = 2)
+        runtime.commitCheckpoint(first)
+        runtime.commitCheckpoint(peer)
+        for (mutation in listOf("blocks=replace(blocks,'Aa','BB')", "history_segments=replace(history_segments,'Aa','BB')",
+            "protocol='[\"extra\"]'", "created_at=12.5", "error='unexpected'", "run_id='moved'",
+            "history_segments=CAST(x'FF' AS TEXT)")) {
+            db.execSQL("CREATE TRIGGER stop_mutation AFTER UPDATE OF status ON messages " +
+                "WHEN NEW.id='assistant' AND NEW.status='STOPPED' BEGIN UPDATE messages SET $mutation WHERE id=NEW.id; END")
+            try { rejected { runtime.commitCheckpoint(stop) } } finally { db.execSQL("DROP TRIGGER stop_mutation") }
+            assertEquals(first, runtime.readCommittedCheckpoint(stop))
+            assertEquals(first.message, rows().last())
+            assertEquals(peer, runtime.readCommittedCheckpoint(peer))
+        }
+        runtime.commitCheckpoint(stop)
+        assertEquals(stop, runtime.readCommittedCheckpoint(stop))
+        val next = peer.copy(revision = 2, message = pairedRow(other, 160_000, "BB"))
+        runtime.commitCheckpoint(next)
+        assertEquals(next, runtime.readCommittedCheckpoint(next))
+    }
+
     @Test fun privatePairBoundaryChecksBothTreesAndRejectsMixedOrOversizedKeys() {
         transaction { db, reuse ->
             reuse.enablePacking(rotatingRows = true)

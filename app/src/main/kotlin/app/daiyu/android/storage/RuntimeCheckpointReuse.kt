@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import app.daiyu.android.context.CheckpointPreservation
 import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
 
@@ -9,6 +10,10 @@ internal data class RuntimeCheckpointStamp(
     val message: String, val conversation: String, val run: String, val owner: String,
     val process: String, val revision: Long, val phase: String,
 ) {
+    fun belongsTo(row: Message, owner: String?, process: String) = this.process == process &&
+        this.owner == owner && message == row.id.value && conversation == row.conversationId.value &&
+        run == row.runId.value
+
     companion object {
         fun of(checkpoint: RunCheckpoint, process: String) = RuntimeCheckpointStamp(
             checkpoint.message.id.value, checkpoint.message.conversationId.value, checkpoint.message.runId.value,
@@ -163,7 +168,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     // Called only after the prior row and running message have passed all checks.
-    // Losing an entry on rollback is safe: the store clears all caches on failure.
+    // Rollback drops this run’s proof and every scratch buffer, never another live proof.
     internal fun detachVerified(stamp: RuntimeCheckpointStamp, facts: CheckpointPreservation?, bytes: ByteArray): Boolean {
         val entry = entries[stamp.message] ?: return false
         if (entry.stamp != stamp || entry.facts !== facts || entry.encoded !== bytes ||
@@ -343,6 +348,21 @@ internal class RuntimeCheckpointReuse(
         entries[id] = Entry(RuntimeCheckpointStamp.of(checkpoint, process), encoded, CheckpointPreservation.capture(checkpoint), linked)
         retainedBytes += encoded.size
         retire(reusable, encoded, linked)
+    }
+
+    // On rollback even a detached, partly overwritten array is never reusable.
+    // Keep other immutable publications; their next read must still prove SQL equality.
+    internal fun discard(message: Message, owner: String?, process: String) {
+        val id = message.id.value
+        entries[id]?.takeIf { it.stamp.belongsTo(message, owner, process) }?.let {
+            entries.remove(id)
+            retainedBytes -= it.encoded.size
+        }
+        if (packed[id]?.stamp?.belongsTo(message, owner, process) == true) packed.remove(id)
+        discardOthers()
+        scratch = null; spare = null; restored = null; encoder = null
+        scanMisses = 0
+        retired.clear()
     }
 
     fun clear() {

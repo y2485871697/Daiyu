@@ -526,6 +526,66 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         } finally { ui.mainClock.autoAdvance = true }
     }
 
+    fun testPreparingHeaderSurvivesConnectorOnlyForSamePendingEntry() {
+        val arrival = mutableStateOf(.99f)
+        val pending = first.copy(owner = WorkStepOwnerUi("chat", "run", "message"), activity = ToolActivityUi.PREPARING)
+        val executing = pending.copy(activity = ToolActivityUi.RUNNING)
+        rows = listOf(pending)
+        ui.mainClock.autoAdvance = false
+        try {
+            show(incoming = arrival, baseline = false)
+            change(listOf(executing))
+            ui.mainClock.advanceTimeBy(500)
+            assertEquals("no ink ahead of incoming", 0f, bodyInk(heldPixels("before-preparing"), "tool-step:motion-a"), .03f)
+            instrumentation.runOnMainSync { arrival.value = 1f }
+            repeat(2) { ui.mainClock.advanceTimeByFrame() }
+            ui.mainClock.advanceTimeBy(112)
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertIsDisplayed()
+            val entry = heldPixels("preparing")
+            assertTrue("header ink must be visible", bodyInk(entry, "tool-step:motion-a") > 1f)
+            assertEquals(ToolActivityUi.RUNNING, rows.single().activity)
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(bodyInk(heldPixels("executing"), "tool-step:motion-a") > 1f)
+            change(listOf(executing.copy(state = WorkStepState.OK, activity = ToolActivityUi.SUCCESS)))
+            ui.onNodeWithText("成功", useUnmergedTree = true).assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(1_000)
+            assertTrue(bodyInk(heldPixels("success"), "tool-step:motion-a") > 1f)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testPreparingEntranceNeverHoldsControlStateOrResult() {
+        val arrival = mutableStateOf(.5f)
+        val pending = first.copy(owner = WorkStepOwnerUi("chat", "run", "message"), activity = ToolActivityUi.PREPARING)
+        rows = listOf(pending)
+        ui.mainClock.autoAdvance = false
+        try {
+            show(incoming = arrival, baseline = false)
+            change(listOf(pending.copy(activity = ToolActivityUi.RUNNING)))
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertExists()
+            change(listOf(pending.copy(activity = ToolActivityUi.PAUSING)))
+            ui.onNodeWithText("暂停中", useUnmergedTree = true).assertExists()
+            change(listOf(pending.copy(activity = ToolActivityUi.RUNNING)))
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertExists()
+            // Re-enter with the same call ID, then change only its owner while the edge is pending.
+            val next = pending.copy(owner = WorkStepOwnerUi("chat", "next", "message"))
+            change(listOf(next))
+            change(listOf(next.copy(activity = ToolActivityUi.RUNNING)))
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertExists()
+            change(listOf(pending.copy(activity = ToolActivityUi.RUNNING)))
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertExists()
+            change(listOf(next))
+            change(listOf(next.copy(state = WorkStepState.FAILED, activity = ToolActivityUi.FAILED)))
+            ui.onNodeWithText("失败", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            instrumentation.runOnMainSync { arrival.value = 1f }
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.onNodeWithText("失败", useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(bodyInk(heldPixels("failure"), "tool-step:motion-a") > 1f)
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testNewPendingToolAndFastCompletionShareActualArrival() {
         val arrival = mutableStateOf(.99f)
         ui.mainClock.autoAdvance = false

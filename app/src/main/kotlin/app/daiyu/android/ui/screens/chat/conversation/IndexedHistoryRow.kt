@@ -17,11 +17,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.navigationDetail
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
+
+// An interrupted database reply can have dozens of static sections. It is not
+// COMPLETED: only share offscreen geometry and lazy detail construction. A positive
+// archive count requires a prepared row without reconnect parts or full semantics.
+// Never promote this to a pin, a workflow handoff, a draw or an execution receipt.
+internal fun ChatTurnUi.Assistant.staticInterruptedArchive(archiveTurns: Int, section: AssistantWorkflowContent): Boolean =
+    archiveTurns > 0 && status == RunStatus.INTERRUPTED && !isStreaming && !stopRequested &&
+        !cleanupUnconfirmed && !workflowPrefixSealed && section.pending.isEmpty() &&
+        // A split section can lose the active tail's control projection. Check both.
+        (workProcess == null || workProcess.inactiveForArchive()) && section.work?.inactiveForArchive() == true
+
+private fun WorkProcessUi.inactiveForArchive() = !running &&
+    (controlActivity == null || controlActivity == ToolActivityUi.INTERRUPTED)
 
 // The lazy item key belongs to the archive, not the individual message. Never pin a
 // bundle of turns just because their combined height exceeds the viewport.
@@ -40,6 +55,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null,
     landing: SidebarLandingWork.Detail? = null, onTargetPlaced: (Long) -> Unit) {
+    val rowWork = navigationDetail(NavigationStage.INDEXED_ROW)
     val content = checkNotNull(history.content(index))
     if (landing != null) {
         landing.row(content.turns.size)
@@ -130,6 +146,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             }
         } }
     }
+    // Flags describe the lookup, not the row identity or any delivery receipt.
+    rowWork?.finish(if (plan == null) 0 else 1)
 }
 
 private val noReconnectParts = ReconnectParts(emptyList(), emptySet())

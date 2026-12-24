@@ -81,7 +81,10 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         for token in ('drawContent()', 'bounds.height >= size.height * .9f', 'bounds.width >= size.width * .5f'):
             self.assertLess(draw.index(token), draw.index('replayWorkflow?.step('))
         self.assertIn('trace.replayOwnerId(step.toolCallId)', draw)
-        self.assertIn('step.displayActivity.ordinal', draw)
+        self.assertIn('activity.ordinal, step.hasScreenScreenshot', draw)
+        self.assertIn('val preparing = activity == ToolActivityUi.PREPARING', draw)
+        self.assertIn('else -> activity.label', CARD)
+        self.assertIn('val activity = rememberToolHeaderActivity(step, flowRunning, appearance, lineMotion)', CARD)
         self.assertEqual(1, PROBE.count('prep.drawn ='))
         step = PROBE.split('override fun step(', 1)[1].split('fun finish()', 1)[0]
         self.assertIn('if (activity == ToolActivityUi.PREPARING.ordinal) prep.drawn = prep.drawn or prep.bit(round, index)', step)
@@ -147,13 +150,30 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         for token in ('advance(', 'acknowledgeDraw', 'withFrameNanos', 'prep.drawn', 'transitions', 'activities =', 'cards.getOrPut'):
             self.assertNotIn(token, sample + observer)
 
+    def test_only_the_same_visible_live_entrance_can_keep_its_label(self):
+        header = CARD.split('private fun rememberToolHeaderActivity(', 1)[1].split('private fun Modifier.replayStepPaint(', 1)[0]
+        for token in ('val current = step.displayActivity', 'appearance.settled', 'line.incoming == null',
+                      '!flowRunning', '!LocalChatPresentationActive.current', '!LocalWorkflowNodeMotionEnabled.current',
+                      'step.owner == null', 'step.awaitingDispatch', 'step.awaitingExecutionTarget',
+                      'step.state != WorkStepState.PENDING', 'WaitSecondsTool.NAME',
+                      'current != ToolActivityUi.PREPARING && current != ToolActivityUi.RUNNING',
+                      'remember(appearance, step.owner, step.renderKey, step.toolCallId, step.toolName)',
+                      '!appearance.arrived && current == ToolActivityUi.PREPARING'):
+            self.assertIn(token, header)
+        for forbidden in ('delay(', 'LaunchedEffect', 'animateTo(', 'snapTo(', '.copy(', 'replay', 'PaintStage', 'BuildConfig'):
+            self.assertNotIn(forbidden, header)
+        row = CARD.split('internal fun WorkStepRow(', 1)[1]
+        self.assertLess(row.index('if (!step.isVisibleInWorkflow) return'), row.index('rememberToolHeaderActivity('))
+        self.assertIn('Text(stateLabel,', row)
+        self.assertIn('.toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount)', row)
+
     def test_preparing_parent_draw_is_only_an_observation(self):
         row = CARD.split('internal fun WorkStepRow(', 1)[1]
         parent = row.split('if (preparingMount != null)', 1)[1].split('if (showConnector)', 1)[0]
         self.assertIn('activity == ToolActivityUi.PREPARING && LocalChatPresentationActive.current', row)
         self.assertIn('Snapshot.withoutReadObservation', parent)
         self.assertIn('appearance.progress.value > 0f', parent)
-        self.assertIn('.replayStepPaint(step, preparingMount)', row)
+        self.assertIn('.replayStepPaint(step, activity, preparingMount)', row)
         path = PROBE.split('override fun paintStage(', 1)[1].split('private var publicationTap', 1)[0]
         self.assertLess(path.index('if (bit == 0 || !focused()) return'), path.index('prep.entrance(bit,'))
         for stage in ('PARENT_CONNECTING', 'PARENT_ZERO_ALPHA', 'PARENT_POSITIVE_ALPHA'):

@@ -787,6 +787,36 @@ class FramePerformanceLogTest {
         assertEquals(2, last.changes(6, a, b, c))
     }
 
+    @Test fun retainedAndProviderWorkStayInRouteDetailAndDoNotCountAsFrames() {
+        val stages = listOf(NavigationWork.Stage.RETAINED_MEASURE, NavigationWork.Stage.INDEXED_ROW,
+            NavigationWork.Stage.PROVIDER_HERO, NavigationWork.Stage.PROVIDER_SEARCH,
+            NavigationWork.Stage.PROVIDER_FILTER, NavigationWork.Stage.PROVIDER_ROW,
+            NavigationWork.Stage.PROVIDER_MEASURE)
+        var epoch = 7L
+        var now = 0L
+        val work = NavigationWork({ epoch }, { now })
+        stages.forEach { assertNull(work.begin(it)) }
+        work.begin(NavigationWork.Stage.ROUTE)!!.finish()
+        stages.forEach { stage ->
+            now += 10L
+            val ticket = work.begin(stage)!!
+            now += 3L
+            ticket.finish()
+        }
+        val stale = work.begin(NavigationWork.Stage.PROVIDER_ROW)!!
+        now = 160_000_000L
+        stages.forEach { assertNull(work.begin(it)) }
+        epoch++
+        stale.finish()
+        val row = JSONObject()
+        work.append(row, 7L, 0L, now)
+        val details = row.getJSONArray("navigation_detail")
+        assertEquals(stages.map { it.name }, List(details.length()) { details.getJSONArray(it).getString(1) })
+        for (i in stages.indices) assertEquals(3L, details.getJSONArray(i).getLong(3))
+        assertEquals(1, row.getJSONArray("navigation_work").length())
+        assertFalse(row.has("frames"))
+    }
+
     @Test fun navigationDetailIsRouteBoundAndRejectsStaleCapture() {
         var now = 0L
         var epoch = 1L

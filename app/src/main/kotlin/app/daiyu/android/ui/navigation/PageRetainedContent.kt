@@ -1,6 +1,9 @@
 package app.daiyu.android.ui.navigation
 
 import app.daiyu.android.diagnostics.synchronousTrace
+import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.WindowFramePerformance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -81,6 +84,8 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
     SideEffect { if (visible) visited = true }
     if (!visible && !visited) return
     val gate = remember { RetainedPageGate() }
+    val hostView = LocalView.current
+    val timing = remember(hostView) { WindowFramePerformance.forContext(hostView.context)?.navigationWork }
     val parent = LocalLifecycleOwner.current
     val currentActive = rememberUpdatedState(active)
     val owner = remember(parent) { RetainedPageLifecycle().also { it.update(parent.lifecycle.currentState, active) } }
@@ -109,15 +114,19 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
             if (!visible) {
                 layout(constraints.minWidth, constraints.minHeight) {}
             } else {
+                // Inclusive of child measurements, not placement or layer capture.
+                val measurement = timing?.begin(NavigationStage.RETAINED_MEASURE)
                 // Same loose minimums and logical top-start as a fillMaxSize Box.
                 val loose = constraints.copy(minWidth = 0, minHeight = 0)
                 if (children.size == 1) {
                     val page = children.single().measure(loose)
+                    measurement?.finish(if (active) 1 else 0)
                     layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
                         page.placeRelative(0, 0)
                     }
                 } else {
                     val pages = children.map { it.measure(loose) }
+                    measurement?.finish(if (active) 1 else 0)
                     val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
                     val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
                     layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }

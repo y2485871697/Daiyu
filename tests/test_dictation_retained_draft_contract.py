@@ -40,7 +40,7 @@ class DictationRetainedDraftContractTest(unittest.TestCase):
         main = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('awaitDraftWindow = { controller.database.checkpointWrites.awaitIdle() }', main)
         store = (SRC / 'storage/SQLiteRuntimeStore.kt').read_text()
-        commit = region(store, 'private fun commit(input:', 'checkpointReuse.committed(checkpoint,')
+        commit = region(store, 'private fun commit(plan: PreparedCommit', 'checkpointReuse.committed(checkpoint,')
         self.assertLess(commit.index('database.checkpointWrites.writing {'), commit.index('transactions.run { db ->'))
 
     def test_only_recognition_owned_mutations_can_migrate_the_captured_revision(self):

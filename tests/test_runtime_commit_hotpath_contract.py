@@ -9,7 +9,9 @@ STORE = ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/SQLiteRuntimeStore
 class RuntimeCommitHotpathContract(unittest.TestCase):
     def setUp(self):
         self.source = STORE.read_text()
-        self.commit = self.source.split('private fun commit(', 1)[1].split(
+        self.prepare, commit = self.source.split('private fun prepareCommit(input:', 1)[1].split(
+            'private fun commit(plan: PreparedCommit', 1)
+        self.commit = commit.split(
             '@Synchronized override fun readCommittedCheckpoint', 1)[0]
 
     def test_lease_decode_reuse_keeps_fresh_sql_validation_and_clears_at_boundaries(self):
@@ -17,7 +19,13 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('val decodeReuse = messageDecodeReuse', self.commit)
         self.assertIn('database.runtimeMessage(db, m, decodeReuse)', self.commit)
         self.assertIn('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)', self.commit)
-        self.assertIn('messageDecodeReuse.clear()', self.commit)
+        self.assertNotIn('messageDecodeReuse.clear()', self.commit)
+        self.assertLess(self.commit.index('messageDecodeReuse.begin(checkpoint.message)'),
+                        self.commit.index('messageDecodeReuse.prepare('))
+        terminal = self.commit.split('if (checkpoint.phase == ExecutionPhase.TERMINAL) {', 1)[1].split('} catch', 1)[0]
+        self.assertIn('messageDecodeReuse.retire(checkpoint.message)', terminal)
+        self.assertIn('checkpointJsonWriter.clear()', terminal)
+        self.assertLess(self.commit.index('checkpointReuse.committed('), self.commit.index('messageDecodeReuse.retire('))
         close = self.source.split('@Synchronized override fun close()', 1)[1]
         self.assertIn('messageDecodeReuse.close()', close)
         database = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/ConversationDatabase.kt').read_text()
@@ -33,14 +41,18 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertLess(self.commit.index('try {'), self.commit.index('RunCheckpointCodec.encodeUtf8('))
         self.assertIn('if (checkpoint.phase == ExecutionPhase.TERMINAL) {', self.commit)
         failure = self.commit.split('catch (failure: Throwable)', 1)[1]
-        self.assertIn('checkpointJsonWriter.clear()', failure)
+        self.assertIn('discardRun(checkpoint.message, checkpoint.owner)', failure)
+        self.assertIn('checkpointJsonWriter.clear()', failure.split('private fun discardRun(', 1)[1])
         self.assertIn('throw failure', failure)
         close = self.source.split('@Synchronized override fun close()', 1)[1].split('companion object', 1)[0]
         self.assertIn('checkpointJsonWriter.clear()', close)
 
     def test_heap_pressure_only_abandons_optional_copies_after_output(self):
+        # Freeze the input outside the monitor. Only the serialized writer may
+        # release optional caches; do so before borrowing this run's buffers.
+        self.assertNotIn('checkpointJsonWriter.', self.prepare)
         self.assertLess(self.commit.index('checkpointJsonWriter.trimBeforeCheckpoint()'),
-                        self.commit.index('CheckpointPreservation.freeze(input)'))
+                        self.commit.index('messageDecodeReuse.prepare('))
         writer = (STORE.parent / 'CheckpointJsonWriter.kt').read_text()
         drop = writer.split('private fun dropStrings()', 1)[1].split('internal fun trimBeforeCheckpoint()', 1)[0]
         for cache in ['utf8Strings', 'utf8Lengths', 'quoted']:
@@ -57,10 +69,12 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('if (chunks != null && pressure?.paused != true) {', writer.split('bytesTotal += length', 1)[1])
 
     def test_each_event_still_encodes_and_commits_before_reuse_publication(self):
-        self.assertIn('CheckpointPreservation.freeze(input)', self.commit)
+        self.assertLess(self.prepare.index('CheckpointPreservation.freeze(input)'),
+                        self.prepare.index('return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint), frame)'))
+        self.assertLess(self.commit.index('val checkpoint = plan.value'), self.commit.index('RunCheckpointCodec.encodeUtf8('))
         self.assertIn('c.getLong(1) == checkpoint.revision - 1', self.commit)
         self.assertIn('CAST(payload AS BLOB)=CAST(? AS BLOB)', self.commit)
-        self.assertIn('writeCheckpoint(db, checkpoint, encoded, prior?.first)', self.commit)
+        self.assertIn('writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)', self.commit)
         writer = self.source.split('private fun writeCheckpoint(', 1)[1].split(
             '@Synchronized override fun close()', 1)[0]
         self.assertIn('INSERT INTO runtime_checkpoints($columns) VALUES(?,?,?,?,?,?,?,CAST(? AS TEXT))', writer)
@@ -69,11 +83,11 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('statement.bindBlob(8, encoded)', writer)
         self.assertIn('check(statement.executeInsert() != -1L)', writer)
         self.assertIn('check(statement.executeUpdateDelete() == 1)', writer)
-        self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first)'),
+        self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)'),
                         self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'))
         self.assertLess(self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'),
                         self.commit.index('checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)'))
-        self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first)'),
+        self.assertLess(self.commit.index('writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)'),
                         self.commit.index('frameWrite?.verify(db)'))
         self.assertLess(self.commit.index('frameWrite?.verify(db)'),
                         self.commit.index('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)'))
@@ -81,6 +95,31 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
                         self.commit.index('runningFrames[messageKey] = frameWrite.frame'))
         self.assertNotIn('runCatching', self.commit)
         self.assertNotIn('launch(', self.commit)
+
+    def test_stopped_proof_reads_after_the_update_and_never_admits_a_terminal_key(self):
+        database = (STORE.parent / 'ConversationDatabase.kt').read_text()
+        write = database.split('internal fun writeRuntimeMessage(', 1)[1].split('private fun compactRunningColumns(', 1)[0]
+        for token in ('message.status == RunStatus.STOPPED && message.error == null',
+                      'prior.blocks == message.blocks && prior.protocolItems == message.protocolItems',
+                      'stoppedTrimmed = if (stopWithSameBody) trimmed else null'):
+            self.assertIn(token, write)
+        self.assertLess(write.index('statement.executeUpdateDelete()'), write.index('stoppedTrimmed ='))
+        check = database.split('val stopped = written?.takeIf', 1)[1].split('return@map actual', 1)[0]
+        self.assertIn('decodeReuse?.stoppedRow(db, stopped, it, boundHistory, candidate)', check)
+        self.assertIn('?: storedMessage(db, id, messageId, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE)', check)
+        self.assertIn('check(actual == stopped)', check)
+        cache = (STORE.parent / 'CommitMessageDecodeReuse.kt').read_text()
+        proof = cache.split('private fun matchesAssistant(', 1)[1].split('internal fun runningRow(', 1)[0]
+        self.assertIn("CAST(rtrim(CAST(? AS TEXT),' ') AS BLOB)", proof)
+        for column in ('blocks', 'protocol', 'history_segments'):
+            self.assertIn('CAST(' + column + ' AS BLOB)=', proof)
+        for token in ('entries.add(', 'textReads.remember(', 'packedRows[', 'return written'):
+            self.assertNotIn(token, proof)
+        checks = ['matchesAssistant(db, c, trimmed, newHistory)', 'proof.writer.matchesColumn(tree, newHistory)',
+                  'MessageHistoryCodec.decode(tree, historyReceipts)', 'if (stopped != written) return null',
+                  'MessageHistoryCodec.validate(stopped, historyReceipts)', 'MessageImages.validate(stopped)', 'return stopped']
+        positions = [proof.index(token) for token in checks]
+        self.assertEqual(positions, sorted(positions))
 
     def test_saved_screenshot_read_does_not_queue_behind_the_run(self):
         controller = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ChatController.kt').read_text()

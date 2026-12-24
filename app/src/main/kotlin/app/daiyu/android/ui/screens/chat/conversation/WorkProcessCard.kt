@@ -386,12 +386,31 @@ internal val LocalArchivedToolDetail = staticCompositionLocalOf<ArchivedToolDeta
 
 private class ToolCardPaintFrame(var coordinates: LayoutCoordinates? = null)
 
+// The live batch can finish preparation while the incoming edge still owns
+// the rail. Keep the actual entrance label for that fade, not a second timer.
+// No new dispatch, delayed receipt or change to the tool/detail model. Losing
+// visibility, changing owner, pausing or any result immediately ends the handoff.
 @Composable
-private fun Modifier.replayStepPaint(step: WorkStepUi, mount: ReplayMount?): Modifier {
+private fun rememberToolHeaderActivity(step: WorkStepUi, flowRunning: Boolean,
+    appearance: WorkflowToolAppearance?, line: WorkflowLineMotion): ToolActivityUi {
+    val current = step.displayActivity
+    if (appearance == null || appearance.settled || line.incoming == null || !flowRunning ||
+        !LocalChatPresentationActive.current || !LocalWorkflowNodeMotionEnabled.current ||
+        step.owner == null || step.awaitingDispatch || step.awaitingExecutionTarget ||
+        step.state != WorkStepState.PENDING || step.toolName == app.daiyu.android.integration.tools.WaitSecondsTool.NAME ||
+        (current != ToolActivityUi.PREPARING && current != ToolActivityUi.RUNNING)) return current
+    val enteredPreparing = remember(appearance, step.owner, step.renderKey, step.toolCallId, step.toolName) {
+        !appearance.arrived && current == ToolActivityUi.PREPARING
+    }
+    return if (enteredPreparing) ToolActivityUi.PREPARING else current
+}
+
+@Composable
+private fun Modifier.replayStepPaint(step: WorkStepUi, activity: ToolActivityUi, mount: ReplayMount?): Modifier {
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
     val frame = remember(step.renderKey) { ToolCardPaintFrame() }
-    val preparing = step.displayActivity == ToolActivityUi.PREPARING
+    val preparing = activity == ToolActivityUi.PREPARING
     if (preparing) androidx.compose.runtime.SideEffect {
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = false)
@@ -408,7 +427,7 @@ private fun Modifier.replayStepPaint(step: WorkStepUi, mount: ReplayMount?): Mod
                 val bounds = node.boundsInWindow()
                 if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f)
                     trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
-                        step.displayActivity.ordinal, step.hasScreenScreenshot)
+                        activity.ordinal, step.hasScreenScreenshot)
                 else if (preparing) {
                     mount?.missed(located = true, sized = size.width > 0f && size.height > 0f)
                     trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = true)
@@ -442,7 +461,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
     val visibility = remember(step.renderKey) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
     val disclosure = rememberWorkflowDisclosureMotion(step.renderKey, visibility)
-    val activity = step.displayActivity
+    val activity = rememberToolHeaderActivity(step, flowRunning, appearance, lineMotion)
     // Both observations belong to the same render occurrence. Parent paint can
     // precede a nonzero appearance alpha; it is never a header draw receipt.
     val preparingMount = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
@@ -523,7 +542,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
                     .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
-                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step, preparingMount), verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation(step.operationGlyph), null, Modifier.size(18.dp).testTag("tool-operation-icon:${step.toolCallId}"), tint = colors.accent)
                     Column(Modifier.weight(1f)) {
@@ -558,6 +577,7 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                     return@WorkflowAnimatedDetail
                 }
                 val body = detail ?: step
+                // Match the title actually on screen. The underlying tool model is unchanged.
                 CompositionLocalProvider(LocalToolOutputContext provides ToolOutputContext(step.name, stateLabel),
                     LocalReplayTool provides step.toolCallId.takeIf { replayExpandedCards }) {
                     Column(Modifier.padding(bottom = 4.dp).replayContentPaint(step.toolCallId, 3) { 1 }.then(

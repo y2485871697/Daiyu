@@ -4378,7 +4378,8 @@ private fun AssistantTurnContent(
             val admitSection = if (historicalSections || index < reopenedSections || index < backgroundSections || index <= passedThrough + 1) key(sectionKey) {
                 val archiveTurns = LocalArchiveTurnCount.current
                 val eligible = archiveTurns > 0 && (sections.size > 1 || archiveTurns > 1) &&
-                    historicalSections && playbackControl == null && turn.status == RunStatus.COMPLETED &&
+                    historicalSections && playbackControl == null &&
+                    (turn.status == RunStatus.COMPLETED || turn.staticInterruptedArchive(archiveTurns, section)) &&
                     !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed &&
                     section.work?.running == false && section.pending.isEmpty() &&
                     section.leading.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
@@ -4864,9 +4865,11 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
     val work = ordered.work
     val workReasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val reasoningReady = turn.workflowPrefixSealed || turn.reasoningStopped || handoff.ready(workReasoning)
-    // A completed history row without a playback owner has baseline entries;
-    // don't enumerate them to build hidden admission, motion and disclosure state.
-    val archived = settledHistory && turn.status == RunStatus.COMPLETED && !turn.stopRequested &&
+    // Delay the owners of a closed historical detail, not its header or actual
+    // receipts. An interruption needs a settled body and the original indexed row.
+    val archived = settledHistory && (turn.status == RunStatus.COMPLETED ||
+        generationComplete && streamingPart == null && turn.status == RunStatus.INTERRUPTED &&
+            turn.staticInterruptedArchive(LocalArchiveTurnCount.current, ordered)) && !turn.stopRequested &&
         !turn.isStreaming && work?.running == false && !observedLive && !requireWorkflowClose &&
         reasoningReady && scopeForArchivedDetails() != null &&
         // A cold Markdown projection can lag the already terminal workflow. Its text still

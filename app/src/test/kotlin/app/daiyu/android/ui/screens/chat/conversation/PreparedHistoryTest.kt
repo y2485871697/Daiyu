@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.media.video.MessageVideoOwner
 import app.daiyu.android.media.video.MessageVideoReference
 import app.daiyu.android.storage.SQLiteText
@@ -45,6 +46,59 @@ class PreparedHistoryTest {
         }, detail = { _, _ -> error("no detail reads") })
         assertEquals("row-0", history.retainableReplyKey(0))
         for (i in 1..cases.size) assertNull(history.retainableReplyKey(i))
+    }
+
+    @Test fun interruptedSectionsRequireAPreparedInactiveArchiveAndKeepTheirRealStatus() {
+        val unknown = WorkStepUi("call", "tool", "no receipt", WorkStepState.UNKNOWN, activity = ToolActivityUi.INTERRUPTED)
+        val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(unknown))), "中断")
+        val reply = ChatTurnUi.Assistant("m", status = RunStatus.INTERRUPTED, workProcess = work)
+        val text = MessageContentUi.Text("body", "answer")
+        val section = AssistantWorkflowContent(work, listOf(MessageContentUi.Tool(unknown)), listOf(text))
+        assertTrue(reply.staticInterruptedArchive(15, section))
+        assertFalse(reply.staticInterruptedArchive(0, section))
+        assertTrue(reply.copy(workProcess = work.copy(controlActivity = ToolActivityUi.INTERRUPTED))
+            .staticInterruptedArchive(15, section))
+        // A closed section of a larger projection cannot hide its still-active owner.
+        assertFalse(reply.copy(workProcess = work.copy(running = true)).staticInterruptedArchive(15, section))
+        assertFalse(reply.copy(workProcess = work.copy(controlActivity = ToolActivityUi.PAUSING))
+            .staticInterruptedArchive(15, section))
+        val sizes = SegmentSizes()
+        val width = androidx.compose.ui.unit.Constraints.fixedWidth(320)
+        val height = androidx.compose.ui.unit.IntSize(320, 420)
+        fun key(turn: ChatTurnUi.Assistant, ordinal: Int) = ReplySegment.Section(ReplySegment.Prose(turn), ordinal, false, false)
+        sizes.record(key(reply, 1), width, height)
+        assertEquals(height, sizes.lookup(key(reply, 1), width))
+        assertNull(sizes.lookup(key(reply.copy(), 1), width))
+        assertNull(sizes.lookup(key(reply, 2), width))
+        assertNull(sizes.lookup(key(reply, 1), androidx.compose.ui.unit.Constraints.fixedWidth(321)))
+        listOf(reply.copy(isStreaming = true), reply.copy(stopRequested = true),
+            reply.copy(cleanupUnconfirmed = true), reply.copy(workflowPrefixSealed = true),
+            reply.copy(status = RunStatus.RUNNING), reply.copy(status = RunStatus.STOPPED),
+            reply.copy(status = RunStatus.FAILED)).forEach { assertFalse(it.staticInterruptedArchive(15, section)) }
+        listOf(section.copy(work = null), section.copy(pending = listOf(text)),
+            section.copy(work = work.copy(running = true)),
+            section.copy(work = work.copy(controlActivity = ToolActivityUi.PAUSED)),
+            section.copy(work = work.copy(controlActivity = ToolActivityUi.RUNNING))).forEach {
+            assertFalse(reply.staticInterruptedArchive(15, it))
+        }
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = { content("0").copy(turns = listOf(reply)) },
+            detail = { _, _ -> error("no tool reads") })
+        assertNull(history.retainableReplyKey(0))
+        assertSame(reply, history.content(0)!!.turns.single())
+        assertEquals(RunStatus.INTERRUPTED, reply.status)
+        assertEquals(1, work.unconfirmedStepCount)
+        assertEquals(WorkStepState.UNKNOWN, work.segments.single().steps.single().state)
+    }
+
+    @Test fun progressCountsUseTheTerminalProjectionWithoutInferringToolSuccess() {
+        for (state in WorkStepState.entries) for (activity in ToolActivityUi.entries) {
+            val step = WorkStepUi("id", "name", "", state, activity = activity)
+            val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step)), WorkSegmentUi(narration = "n")), "")
+            val expected = state in setOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.NOT_EXECUTED) ||
+                state == WorkStepState.UNKNOWN && activity in setOf(ToolActivityUi.UNKNOWN, ToolActivityUi.STOPPED,
+                    ToolActivityUi.INTERRUPTED)
+            assertEquals("$state $activity", if (expected) 1 else 0, work.completedStepCount)
+        }
     }
 
     @Test fun fullPrefixExistsBeforePublicationAndNeverReloadsInEitherDirection() {

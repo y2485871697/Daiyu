@@ -26,6 +26,61 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun discardRevokesOnlyExactOwnerAndRechecksOtherPackedOrPlainRows() {
+        val one = checkpoint()
+        val two = one.copy(message = one.message.copy(id = MessageId("peer"), conversationId = ConversationId("two")))
+        for (length in listOf(64, 700_000)) {
+            val cache = RuntimeCheckpointReuse().apply { enablePacking() }
+            cache.committed(one, "proc", ByteArray(length) { 1 })
+            cache.committed(two, "proc", ByteArray(length) { 2 })
+            cache.discard(one.message, "other", "proc")
+            cache.discard(one.message, one.owner, "other")
+            cache.discard(one.message.copy(runId = RunId("stale")), one.owner, "proc")
+            cache.discard(one.message.copy(conversationId = ConversationId("stale")), one.owner, "proc")
+            assertArrayEquals(ByteArray(length) { 1 }, cache.expectedPayload("m"))
+            assertNotNull(cache.preservation(RuntimeCheckpointStamp.of(one, "proc"), true))
+            cache.discard(one.message, one.owner, "proc")
+            assertTrue(cache.expectedPayload("m").isEmpty())
+            assertNull(cache.preservation(RuntimeCheckpointStamp.of(one, "proc"), true))
+            assertArrayEquals(ByteArray(length) { 2 }, cache.expectedPayload("peer"))
+            val stamp = RuntimeCheckpointStamp.of(two, "proc")
+            assertNull(cache.preservation(stamp, false))
+            assertNotNull(cache.preservation(stamp, true))
+            cache.clear()
+            assertTrue(cache.expectedPayload("peer").isEmpty())
+        }
+    }
+
+    @Test fun retireDropsOnlyTheMatchingConversationAndRunIncludingSecondaryIndexes() {
+        val row = checkpoint().message
+        val other = row.copy(id = MessageId("other"), conversationId = ConversationId("other"))
+        val next = row.copy(id = MessageId("next"), runId = RunId("next"))
+        val protocol = listOf("receipt")
+        CommitMessageDecodeReuse().use { reuse ->
+            for (m in listOf(row, other, next)) {
+                reuse.begin(m)
+                val columns = StoredMessageColumns(m.id.value, m.conversationId.value, m.runId.value,
+                    m.role, m.status.name, null, "[]", null, " ".repeat(1024) + "[]", "[]")
+                reuse.read(columns, { m }, {})
+                assertTrue(reuse.historyReceipts.validate(protocol, emptyList(), 0) { true })
+            }
+            assertEquals(3L, reuse.historyReceipts.validationCalls)
+            reuse.retire(row)
+            assertEquals(2, reuse.retainedEntries)
+            assertEquals(2052L, reuse.textReads.retainedCharacters)
+            for (m in listOf(other, next)) {
+                assertTrue(reuse.hasRow(m.id.value))
+                reuse.begin(m)
+                assertTrue(reuse.historyReceipts.validate(protocol, emptyList(), 0) { error("lost peer proof") })
+            }
+            reuse.begin(row)
+            assertFalse(reuse.historyReceipts.validate(protocol, emptyList(), 0) { false })
+            reuse.retire(other); reuse.retire(next)
+            assertEquals(0L, reuse.textReads.retainedCharacters)
+            assertEquals(0L, reuse.historyReceipts.retainedCharacters)
+        }
+    }
+
     @Test fun firstFrameMeasuresOnceAndPreservesExactBytesAndProofs() {
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         val cp = checkpoint().copy(context = null, usage = emptyList(), usageRequests = emptyList())

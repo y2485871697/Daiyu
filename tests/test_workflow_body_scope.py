@@ -39,11 +39,16 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         self.assertIn('var passedThrough by rememberSaveable(turn.listKey, revealResetEpoch)', chat)
         self.assertIn('workflowSectionKey(turn.listKey, index)', chat)
         self.assertIn('workflowSectionKey(rowKey, index)', background)
-        self.assertIn('if (!advanceSection(index, section)) break', background)
+        self.assertIn('val first = prefix.resume(rowKey, sections)', background)
+        self.assertIn('for (index in first..sections.lastIndex) { if (!advanceSection(index, sections[index])) break',
+                      ' '.join(background.split()))
         self.assertIn('scope?.backgroundSectionCount(turn.listKey, sections)', chat)
         self.assertIn('backgroundBodyComplete = index + 1 < backgroundSections', chat)
-        self.assertIn('if (released && content.pending.isEmpty()) { if (index < sections.lastIndex) '
-                      'visualScope.finishBackgroundSection(displayKey, section) return true', ' '.join(background.split()))
+        self.assertIn('if (released && content.pending.isEmpty()) { if (index < sections.lastIndex) { '
+                      'visualScope.finishBackgroundSection(displayKey, section) '
+                      'prefix.complete(index, section, bodyLane, sources.mapIndexedNotNull { i, item -> '
+                      'if (item.kind == DetachedLane.BODY) item.source to display[i].length else null '
+                      '}) } return true', ' '.join(background.split()))
         self.assertIn('showActions = showActions && last,', chat)
         self.assertIn('AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions,', chat)
         self.assertIn('val actionTurn = replies.owner', chat)

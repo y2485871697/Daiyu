@@ -23,6 +23,7 @@ import java.nio.charset.CodingErrorAction
 internal class RunningHistoryFrame private constructor(
     private val first: RuntimeCheckpointStamp, private val logical: Boolean,
     private val proof: ProjectedHistoryPrefix, val key: String, val size: Int,
+    private val sealIndex: TerminalHistorySeal.Index?,
 ) {
     fun stillCovers(history: List<Message>) = proof.matchesEntire(history)
 
@@ -33,6 +34,30 @@ internal class RunningHistoryFrame private constructor(
         return next.context == null && next.logicalTail == logical && m.status == RunStatus.RUNNING &&
             next.phase != ExecutionPhase.TERMINAL && belongsTo(m, next.owner, process) &&
             next.revision > 1 && proof.matchesEntire(next.history)
+    }
+
+    fun terminal(next: RunCheckpoint, process: String, writer: CheckpointJsonWriter,
+        receipts: ScreenHistoryReceiptReuse): TerminalHistorySeal? {
+        val index = sealIndex ?: return null
+        if (next.phase != ExecutionPhase.TERMINAL || next.message.status == RunStatus.RUNNING ||
+            next.context != null || next.logicalTail != logical || next.revision <= 1 ||
+            !belongsTo(next.message, next.owner, process) || !proof.matchesEntire(next.history)) return null
+        return RunCheckpointCodec.terminalSeal(next, index, size, writer, receipts)
+    }
+
+    fun fillTerminal(db: SQLiteDatabase, next: RunCheckpoint, process: String,
+        seal: TerminalHistorySeal, target: ByteArray) {
+        check(db.inTransaction() && seal.belongsTo(sealIndex, size))
+        check(next.phase == ExecutionPhase.TERMINAL && next.message.status != RunStatus.RUNNING &&
+            next.revision > 1 && next.context == null && next.logicalTail == logical &&
+            belongsTo(next.message, next.owner, process) && proof.matchesEntire(next.history))
+        requireStored(db)
+        val digest = checkNotNull(SQLiteText.withUtf8Bytes(db, "runtime_history_frames", "payload", "message_id",
+            first.message, {}) { seal.fill(it, target) })
+        check(key == (if (logical) "logical:" else "physical:") + hexDigest(digest)) { "runtime_history_frame_invalid" }
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.let {
+            it.frameReads.incrementAndGet(); it.frameReadBytes.addAndGet(size.toLong())
+        }
     }
 
     fun requireStored(db: SQLiteDatabase) {
@@ -116,7 +141,7 @@ internal class RunningHistoryFrame private constructor(
                 (if (next.logicalTail) "logical:" else "physical:") + digest(data)
             } ?: return null
             val frame = RunningHistoryFrame(RuntimeCheckpointStamp.of(next, process), next.logicalTail, proof,
-                link.key, link.data.size)
+                link.key, link.data.size, link.seal)
             return Write(frame, link.hot, link.data)
         }
 

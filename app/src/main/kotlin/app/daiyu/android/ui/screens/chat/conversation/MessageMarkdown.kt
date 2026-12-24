@@ -810,7 +810,7 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
         if (selection != null && (block is MarkdownBlock.Paragraph || block is MarkdownBlock.Heading)) {
-            ReplySegmentSlot(remember(block) { ReplySegment.Prose(block) }, force = selection.value) {
+            ReplySegmentSlot(remember(NavigationInput(block)) { ReplySegment.Prose(block) }, force = selection.value) {
                 MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
             }
         } else MarkdownBlockBody(block, openLink, budget, generationComplete, paintOffset + offset, inlineWidth)
@@ -819,7 +819,7 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
 
 @Composable
 private fun rememberMarkdownBlockSlots(blocks: List<MarkdownBlock>): List<Triple<MarkdownBlock, Int, Int>> {
-    val slots = remember(blocks) {
+    val slots = remember(NavigationInput(blocks)) {
         var offset = 0
         blocks.map { block ->
             val length = markdownBlockLength(block)
@@ -1029,7 +1029,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         }
         val outerWidth = constraints.maxWidth
         val selection = LocalTableSelection.current.takeIf { cellOffsets == null && table.rows.size >= 3 }
-        val identity = if (selection != null) remember(table) { ReplySegment.Prose(table) } else null
+        val identity = if (selection != null) remember(NavigationInput(table)) { ReplySegment.Prose(table) } else null
         val session = LocalReplySegments.current
         // A settled last reply is not an archive, even on a cold switch back to it.
         // LocalTableSelection certifies a complete, admitted projection; the ink must

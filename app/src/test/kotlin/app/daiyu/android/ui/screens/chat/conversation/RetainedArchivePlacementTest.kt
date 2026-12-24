@@ -1,0 +1,134 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.Constraints
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.components.ConversationDrawerControlsState
+import app.daiyu.android.ui.components.ConversationSidePaneScaffold
+import app.daiyu.android.ui.model.ConversationModeUi
+import app.daiyu.android.ui.model.ConversationPaneUiState
+import app.daiyu.android.ui.model.ConversationSummaryUi
+import app.daiyu.android.ui.navigation.PageRetainedContent
+import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** Real Compose rendering of controlled inputs; no device history, endpoints or gesture timings. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(manifest = Config.NONE, sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
+class RetainedArchivePlacementTest {
+    private fun render(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val view = ComposeView(activity.get())
+        activity.get().setContentView(view)
+        val bitmap = Bitmap.createBitmap(800, 1600, Bitmap.Config.ARGB_8888)
+        try {
+            val mode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT
+            val appearance = AppearanceSettings(themeMode = mode, blurEnabled = false)
+            view.setContent {
+                AgentAppTheme(appearance, applyInterfaceScale = true) {
+                    PageRetainedContent(visible = true, active = true) { content() }
+                }
+            }
+            view.measure(View.MeasureSpec.makeMeasureSpec(bitmap.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(bitmap.height, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, bitmap.width, bitmap.height)
+            bitmap.eraseColor(if (dark) Color.BLACK else Color.WHITE)
+            view.draw(Canvas(bitmap))
+            System.getenv("GITHUB_WORKSPACE")?.let {
+                val file = File(it, "archive-placements/$name.png")
+                file.parentFile?.mkdirs()
+                file.outputStream().use { out -> assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) }
+            }
+            val base = bitmap.getPixel(0, 0)
+            assertTrue("empty $name", (0 until bitmap.height step 4).count { y ->
+                (0 until bitmap.width step 4).any { x -> bitmap.getPixel(x, y) != base }
+            } > 20)
+        } finally {
+            bitmap.recycle()
+            view.disposeComposition()
+            activity.pause().stop().destroy()
+        }
+    }
+
+    @Test fun retainedDestinationMeasuresHomeInBothAppearanceModes() {
+        for (dark in listOf(false, true)) render(if (dark) "entry-dark" else "entry-light", dark) {
+            DaiyuSettingsScreen(onBack = {}, onRoute = {})
+        }
+    }
+
+    @Test fun openDrawerKeepsFullWidthUnderlayAndVisiblePanel() {
+        val pane = ConversationPaneUiState(List(4) {
+            ConversationSummaryUi("row-$it", "历史会话 ${it + 1}", "归档与滚动检查", "10:2$it", mode = ConversationModeUi.Chat, isToday = true)
+        }, "row-0", "")
+        var contentWidth = 0
+        render("drawer") {
+            ConversationSidePaneScaffold(pane, ConversationDrawerControlsState(), visible = true, backHandlerEnabled = true,
+                onOpen = {}, onDismiss = {}, onSearchChange = {}, onConversationSelected = {}, onConversationRename = {},
+                onConversationDelete = {}, onNewConversation = {}, onSelectAssistant = {}, onEditAssistant = {},
+                onOpenAssistants = {}, onOpenSettings = {}, onOpenModelProviders = {}, onOpenUsageStats = {},
+                onOpenSkills = {}, onOpenPermissions = {}) {
+                Layout(content = {}) { _, constraints ->
+                    contentWidth = constraints.maxWidth
+                    layout(contentWidth, constraints.maxHeight) {}
+                }
+            }
+        }
+        assertEquals(800, contentWidth)
+    }
+
+    @Test fun retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow() {
+        val turns = List(8) { i ->
+            val text = "### 第 ${i + 1} 组\n\n已整理本次阅读记录。\n\n项目 | 状态\n--- | ---\n历史 | 已恢复\n正文 | 已显示\n表格 | 已排版"
+            val items = listOf(MessageContentUi.Tool(WorkStepUi("call-$i", "整理记录", "完成", WorkStepState.OK)),
+                MessageContentUi.Text("body-$i", text))
+            ChatTurnUi.Assistant("turn-$i", content = items)
+        }
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        var viewport: LayoutCoordinates? = null
+        val session = ReplySegments { viewport }
+        var firstHeight = 0
+        for (pass in listOf("cold", "bottom", "return")) {
+            viewport = null
+            var height = 0
+            render(pass) {
+                Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                    IndexedHistoryRow(history, 0, ChatScreenActions(), null, {}, null, null, null, null, {}, session) {}
+                }) { children, limits ->
+                    val row = children.single().measure(Constraints(maxWidth = limits.maxWidth))
+                    height = row.height
+                    layout(limits.maxWidth, limits.maxHeight) {
+                        row.place(0, if (pass == "bottom") limits.maxHeight - row.height else 0)
+                    }
+                }
+            }
+            if (pass == "cold") { assertTrue(height > 1600); firstHeight = height }
+            else assertEquals(firstHeight, height)
+        }
+    }
+}

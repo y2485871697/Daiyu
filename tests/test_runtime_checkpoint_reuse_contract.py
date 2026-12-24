@@ -145,7 +145,11 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
                      "MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts)"]:
             self.assertIn(call, database)
-        self.assertIn('verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)', database)
+        self.assertIn('val receipts = decodeReuse?.historyReceipts ?: if (coldTerminal) ScreenHistoryReceiptReuse(maxEntries = 1) else null', database)
+        self.assertIn('MessageHistoryCodec.read(it, receipts)', database)
+        self.assertIn('verified?.segments ?: history?.value, receipts, priorWriter)', database)
+        self.assertIn('MessageHistoryCodec.validate(message, receipts)', database)
+        self.assertIn('if (!exact("blocks", body) || !exact("protocol", protocol)) return null', database)
         for call in ["buildArray(messages, historyReceipts)", "MessageHistoryCodec.validate(message, historyReceipts)",
                      "MessageHistoryCodec.encode(message.historySegments, historyReceipts)"]:
             self.assertIn(call, archive)

@@ -649,8 +649,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val bound = pair?.history ?: if (streamed && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
             decodeReuse?.readBoundHistory(db, messageId, boundHistory) else null
         val verified = if (streamed && bound == null) decodeReuse?.verifiedHistory(db, messageId) else null
+        // On a cold terminal read, decoding and owner validation both check the
+        // same oversized screen receipt. Keep that proof local to this one row.
+        val coldTerminal = streamed && decodeReuse == null && metadata.role == Message.ASSISTANT_ROLE &&
+            (metadata.status == RunStatus.STOPPED.name || metadata.status == RunStatus.COMPLETED.name)
+        val receipts = decodeReuse?.historyReceipts ?: if (coldTerminal) ScreenHistoryReceiptReuse(maxEntries = 1) else null
         val history = bound ?: if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
-            "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, decodeReuse?.historyReceipts) }) else null
+            "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, receipts) }) else null
+        if (coldTerminal && history != null) {
+            val segment = history.value.singleOrNull()
+            if (segment != null && segment.role == metadata.role && segment.messageId.value == messageId) {
+                readTerminalOwner(db, conversation, metadata, segment, strictBlocks, checkNotNull(receipts))?.let { return it }
+            }
+        }
         if (streamed && decodeReuse != null && bound == null && verified == null)
             RuntimeDiagnostics.checkpointPressure?.historyReread(metadata.historyBytes)
         fun text(column: String) = if (decodeReuse == null) SQLiteText.read(db, "messages", column, "id", messageId)
@@ -672,10 +683,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
         fun decodeColumns(): Message {
             if (runtimePoint != null) RuntimeDiagnostics.checkpointPressure?.decodingRow(runtimePoint.ordinal)
             return decodeStoredMessage(columns, strictBlocks,
-                verified?.segments ?: history?.value, decodeReuse?.historyReceipts, priorWriter)
+                verified?.segments ?: history?.value, receipts, priorWriter)
         }
         fun validateRead(message: Message) {
-            MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
+            MessageHistoryCodec.validate(message, receipts)
             MessageImages.validate(message)
         }
         return if (decodeReuse == null) decodeColumns().also(::validateRead)
@@ -754,6 +765,39 @@ class ConversationDatabase internal constructor(context: Context, private val af
             (verified?.body ?: storedBlockArray(columns, strictBlocks, segments, proofWriter)).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
             RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
             segments ?: MessageHistoryCodec.decode(verified?.history ?: JSONArray(columns.history), receipts), createdAt = columns.createdAt)
+
+    // This segment came from a complete, strict SQL read, not a proposed write.
+    // Compare BOTH physical owner columns to EOF in the same transaction. Only
+    // immutable strings may be shared. Alternate JSON spellings, extra padding,
+    // different data, or an unsuitable shape take the normal independent decoder.
+    private fun readTerminalOwner(db: SQLiteDatabase, conversation: ConversationId, metadata: StoredRowMetadata,
+        segment: MessageHistorySegment, strict: Boolean, receipts: ScreenHistoryReceiptReuse): Message? {
+        val leaf = when (val block = segment.blocks.singleOrNull()) {
+            is MessageBlock.Text -> block.text
+            is MessageBlock.Tool -> block.result
+            else -> null
+        } ?: return null
+        if (leaf.length < 64 * 1024) return null
+        val id = segment.messageId
+        val body = encodeStoredBlocks(segment.blocks)
+        val protocol = JSONArray(segment.protocolItems)
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        fun active() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        fun exact(column: String, tree: JSONArray) = SQLiteText.withUtf8Bytes(db, "messages", column, "id", id.value,
+            ::active) { writer.matchesUtf8(tree, it, ::active) } == true
+        if (!exact("blocks", body) || !exact("protocol", protocol)) return null
+        active()
+        val owner = Message(id, conversation, RunId(metadata.runId), metadata.role,
+            if (strict) ArchiveCodec.decodeBlocks(body) else decode(body), RunStatus.valueOf(metadata.status),
+            SQLiteText.read(db, "messages", "error", "id", id.value), jsonStrings(protocol), listOf(segment),
+            createdAt = metadata.createdAt)
+        MessageHistoryCodec.validate(owner, receipts)
+        MessageImages.validate(owner)
+        active()
+        return owner
+    }
 
     private data class StoredRowMetadata(val runId: String, val role: String, val status: String,
         val createdAt: Long?, val historyBytes: Long)
@@ -1604,12 +1648,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         return storedMessage(db, id, key)
     }
 
-    internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
+    internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50,
+        first: Long? = null): List<Pair<Long, Message>> =
         ChatHistoryPayload.readOne {
             val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
-            if (probe == null) readMessages(id, before, limit, bounded = true)
+            if (probe == null) readMessages(id, before, limit, bounded = true, first = first)
             else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.RECENT_READ) {
-                readMessages(id, before, limit, bounded = true)
+                readMessages(id, before, limit, bounded = true, first = first)
             }
         }
 
@@ -1623,7 +1668,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
     fun messages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50): List<Pair<Long, Message>> =
         readMessages(id, before, limit, bounded = false)
 
-    private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean, newer: Boolean = false): List<Pair<Long,Message>> {
+    private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean, newer: Boolean = false,
+        first: Long? = null): List<Pair<Long,Message>> {
+        require(first == null || bounded && !newer)
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
         val cacheable = bounded && !db.inTransaction()
@@ -1634,8 +1681,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val sizeColumn = if (bounded) ",coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
             val comparison = if (newer) ">" else "<"
             val order = if (newer) "ASC" else "DESC"
-            val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
-                arrayOf(id.value, before.toString(), limit.toString())).use { c ->
+            // The retained window has an inclusive lower edge. Apply it before sizing or
+            // decoding: an unrelated older receipt must not consume this refresh's budget.
+            val floor = if (first == null) "" else " AND seq>=?"
+            val args = if (first == null) arrayOf(id.value, before.toString(), limit.toString())
+                else arrayOf(id.value, before.toString(), first.toString(), limit.toString())
+            val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq$comparison?$floor ORDER BY seq $order LIMIT ?",
+                args).use { c ->
                 buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), if (bounded) c.getLong(2) else -1L)) }
             }
             val uncached = if (bounded) ids.filter { (_, key, revision) -> previous[key]?.revision != revision }.map { it.second }

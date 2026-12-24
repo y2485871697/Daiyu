@@ -207,6 +207,117 @@ class MarkdownRevealTest {
         assertEquals(.576, short.position, .00001)
     }
 
+    @Test fun onlyTheMountedBodyBlockingItsOwnNextSectionCanCatchUp() {
+        val owner = ChatTurnUi.Assistant(id = "reply", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val control = ReplyPresentationControl(owner.listKey, initiallyLive = true)
+        fun waiting(count: Int, passed: Int = -1, reopened: Int = 0, background: Int = 1,
+            row: ChatTurnUi.Assistant = owner, playback: ReplyPresentationControl? = control) =
+            SectionReplies(row, owner).bodyBeforeWaitingSection(playback, count, passed, reopened, background)
+
+        assertNull(waiting(1))
+        assertEquals(0, waiting(2))
+        assertNull(waiting(2, passed = 0))
+        assertNull(waiting(2, reopened = 2))
+        assertNull(waiting(2, background = 2))
+        assertEquals(2, waiting(4, passed = 0, reopened = 3))
+        assertNull(waiting(2, playback = null))
+        assertNull(waiting(2, playback = ReplyPresentationControl("another", initiallyLive = true)))
+        assertNull(waiting(2, row = owner.copy(ownerMessageId = "another")))
+        assertNull(waiting(2, row = owner.copy(workflowPrefixSealed = true)))
+        assertNull(waiting(2, row = owner.copy(stopRequested = true)))
+        control.stopAtVisible()
+        assertNull(waiting(2))
+    }
+
+    @Test fun bodyHandoffRequiresExactSealedInkAndPreservesAShortGraphemeTail() {
+        fun cutoff(text: String, exact: Boolean = true, terminal: Boolean = true): Int {
+            val target = MarkdownTypingTarget(listOf(part(text)), 0, streaming = true, terminal = terminal)
+            val reveal = MarkdownReveal(target, mutableStateOf(MarkdownTypingFrame(target, target.total)),
+                exact, inkEnabled = true)
+            return reveal.bodyHandoffEnd(MarkdownTextBoundaries(text))
+        }
+        val tail = "😀a\u0301".repeat(60)
+        val long = "前文".repeat(800) + tail
+        assertEquals(0, cutoff(long, terminal = false))
+        assertEquals(0, cutoff(long, exact = false))
+        assertEquals(0, cutoff("😀".repeat(109)))
+        assertEquals(0, cutoff(tail))
+        assertEquals(long.length - tail.length, cutoff(long))
+    }
+
+    @Test fun largeSectionBacklogDrainsInBoundedDrawStepsThenResumesNormalPacing() {
+        val text = "字".repeat(3057)
+        val bounds = MarkdownTextBoundaries(text)
+        val target = MarkdownTypingTarget(listOf(part(text)), 0, streaming = true, terminal = true)
+        val reveal = MarkdownReveal(target, mutableStateOf(MarkdownTypingFrame(target, target.total)),
+            exact = true, inkEnabled = true)
+        val end = reveal.bodyHandoffEnd(bounds)
+        val ink = reveal.inkFor("final", stopped = false)
+        fun frame(cutoff: Int) {
+            val drawn = ink.paintPosition(0, text.length, false).toInt()
+            if (drawn > 0) ink.reportDraw(0, drawn, bounds)
+            ink.advance(text, bounds, text.length, 1.0 / 60, cutoff)
+        }
+        frame(0)
+        frame(0)
+        assertEquals(8.0, ink.position, .000001)
+        frame(end)
+        assertEquals(24.0, ink.position, .000001)
+        frame(0)
+        assertEquals("Revoking the handoff restores the same cursor's normal rate", 28.0, ink.position, .000001)
+        repeat(200) {
+            if (ink.position < end) {
+                val before = ink.position
+                frame(end)
+                assertTrue(ink.position > before && ink.position <= minOf(before + 16.0, end.toDouble()))
+            }
+        }
+        assertEquals(end.toDouble(), ink.position, .000001)
+        frame(end)
+        assertEquals(end + 4.0, ink.position, .000001)
+        assertFalse(reveal.bodyInkComplete())
+        repeat(120) { if (ink.position < text.length) frame(end) }
+        assertTrue(reveal.bodyInkComplete())
+        assertFalse("Cursor completion is not a presentation receipt", reveal.wasDrawn("final", text, null))
+    }
+
+    @Test fun handoffNeverBorrowsUndrawnTimeCrossesLeavesOrPrecreditsFeedback() {
+        // The second leaf starts with a combining mark; the flattened grapheme straddles offset 60.
+        val text = "😀".repeat(29) + "ab\u0301" + "😀".repeat(1450)
+        val bounds = MarkdownTextBoundaries(text)
+        val end = bounds.tailStart(120)
+        val ink = MarkdownInk(0)
+        val ticks = mutableListOf<Int>()
+        ink.onGlyphDrawn = { ticks.add(it) }
+        ink.layoutLeaves(listOf(60, text.length))
+        fun step(seconds: Double, admitted: Int = text.length) = ink.advance(text, bounds, admitted, seconds, end)
+        step(10.0)
+        assertEquals(0.0, ink.position, 0.0)
+        ink.paintPosition(0, 1, false)
+        step(1.0 / 60)
+        assertEquals(8.0, ink.position, .000001)
+        ink.paintPosition(0, 8, false)
+        ink.reportDraw(0, 8, bounds)
+        step(10.0)
+        assertEquals("A long frame spends at most 24 graphemes", 56.0, ink.position, .000001)
+        repeat(60) { step(.016) }
+        assertEquals(56.0, ink.position, .000001)
+        assertEquals(8, ink.layoutEnd(text.length, stopped = true))
+        assertEquals(8, ink.feedbackFrontier)
+        assertEquals(listOf(ReplyCharacterTicks.BURST), ticks)
+        ink.paintPosition(0, 56, false)
+        step(.016)
+        assertEquals(60.0, ink.position, .000001)
+        step(.016)
+        assertEquals(60.0, ink.position, .000001)
+        ink.paintPosition(0, 60, false)
+        step(1.0 / 60, admitted = 800)
+        assertEquals("Partial admission uses ordinary pacing", 68.0, ink.position, .000001)
+        ink.detached = true
+        ink.advanceDetached(text, bounds, 1.0 / 60)
+        assertEquals(76.0, ink.position, .000001)
+    }
+
     @Test fun integralInkFramesDoNotAdmitAFloatingPointGhostGlyph() {
         val text = "字".repeat(1000)
         val bounds = MarkdownTextBoundaries(text)

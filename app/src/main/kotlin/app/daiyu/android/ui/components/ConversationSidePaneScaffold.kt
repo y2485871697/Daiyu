@@ -300,94 +300,98 @@ internal fun ConversationSidePaneScaffold(
     )
 
     ChatMenuLayer(modifier.fillMaxSize()) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val paneWidth = minOf(maxWidth * DrawerMetrics.PaneWidthFraction, DrawerMetrics.PaneMaxWidth)
-        val paneWidthPx = with(LocalDensity.current) { paneWidth.roundToPx() }
-        app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("drawer") {
-            app.daiyu.android.diagnostics.drawerMotionPhase(
-                drawerState.currentValue == DrawerValue.Open, drawerState.isAnimationRunning,
-                drawerState.targetValue == DrawerValue.Open, drawerState.currentOffset, paneWidthPx)
-        }
-        val drawerShape = AbsoluteRoundedCornerShape(
-            topLeft = 0.dp,
-            topRight = DrawerMetrics.DrawerCornerRadius,
-            bottomRight = DrawerMetrics.DrawerCornerRadius,
-            bottomLeft = 0.dp,
-        )
         CompositionLocalProvider(
             LocalConversationDrawerGestures provides backHandlerEnabled,
             LocalConversationDrawerBlocksIme provides drawerBlocksIme,
             LocalConversationDrawerSearchOwnsIme provides (drawerBlocksIme && searchImeClaimed),
         ) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            gesturesEnabled = backHandlerEnabled,
-            scrimColor = Color.Transparent,
-            modifier = Modifier.fillMaxSize(),
-            drawerContent = {
-                ConversationPanePanel(
-                    state = state,
-                    dataProgress = dataProgress,
-                    controlsState = controlsState,
-                    listState = if (landscape) landscapeListState else listState,
-                    scrollHeader = landscape,
-                    width = paneWidth,
-                    drawerShape = drawerShape,
-                    backdrop = backdrop,
-                    // Only the search row observes open/settle state. The panel and its
-                    // lazy item provider must stay reusable when the drawer opens.
-                    enableSearchFocus = {
-                        currentVisible && drawerState.currentValue == DrawerValue.Open &&
-                            !drawerState.isAnimationRunning
-                    },
-                    claimSearchIme = claimSearchIme,
-                    onSearchChange = onSearchChange,
-                    onConversationSelected = onConversationSelected,
-                    onConversationRename = onConversationRename,
-                    onConversationDelete = onConversationDelete,
-                    onConversationsDelete = onConversationsDelete,
-                    onMoveConversationToFolder = onMoveConversationToFolder,
-                    onNewConversation = onNewConversation,
-                    onConversationTogglePin = onConversationTogglePin,
-                    onConversationExport = onConversationExport,
-                    onConversationsExport = onConversationsExport,
-                    exportEnabled = exportEnabled,
-                    managing = managing,
-                    onManagingChange = { managing = it },
-                    onSelectFolder = onSelectFolder,
-                    onCreateFolder = onCreateFolder,
-                    onRenameFolder = onRenameFolder,
-                    onDeleteFolder = onDeleteFolder,
-                    assistants = assistants,
-                    selectedAssistantId = selectedAssistantId,
-                    onSelectAssistant = onSelectAssistant,
-                    onEditAssistant = { id -> launchAfterDrawerClosed { onEditAssistant(id) } },
-                    onOpenAssistants = { launchAfterDrawerClosed(onOpenAssistants) },
-                    onOpenSettings = { launchAfterDrawerClosed(onOpenSettings) },
-                    onOpenModelProviders = { launchAfterDrawerClosed(onOpenModelProviders) },
-                    onOpenUsageStats = { launchAfterDrawerClosed(onOpenUsageStats) },
-                    onOpenSkills = { launchAfterDrawerClosed(onOpenSkills) },
-                    onOpenPermissions = { launchAfterDrawerClosed(onOpenPermissions) },
-                    // Keep the light shadow off the chat surface once the panel has slid out.
-                    modifier = if (conversationPanePreviewPalette().dark) Modifier.fillMaxHeight() else
-                        Modifier.fillMaxHeight().drawWithCache {
-                            // Placement follows every pixel. Only crossing the measured edge changes
-                            // whether the panel and its shadow belong in the display list.
-                            val edge = -size.width
-                            val exposed = derivedStateOf(structuralEqualityPolicy()) {
-                                drawerState.currentOffset > edge
-                            }
-                            onDrawWithContent { if (exposed.value) drawContent() }
-                        },
-                )
-            },
-        ) {
-            Box(Modifier.fillMaxSize()
-                .captureForTopBar(backdrop).pageBackPreviewSource()) { content() }
-        }
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = backHandlerEnabled,
+                scrimColor = Color.Transparent,
+                modifier = Modifier.fillMaxSize(),
+                drawerContent = {
+                    // Only the drawer needs constraints. In particular the chat must
+                    // bind the new route in composition, not re-enter through the
+                    // drawer's measure pass after the retained lifecycle has changed.
+                    // Wrap to the panel width: this is also the drawer's drag range.
+                    BoxWithConstraints {
+                        val paneWidth = minOf(maxWidth * DrawerMetrics.PaneWidthFraction, DrawerMetrics.PaneMaxWidth)
+                        val paneWidthPx = with(LocalDensity.current) { paneWidth.roundToPx() }
+                        app.daiyu.android.diagnostics.ObserveDiagnosticInteraction("drawer") {
+                            app.daiyu.android.diagnostics.drawerMotionPhase(
+                                drawerState.currentValue == DrawerValue.Open, drawerState.isAnimationRunning,
+                                drawerState.targetValue == DrawerValue.Open, drawerState.currentOffset, paneWidthPx)
+                        }
+                        val drawerShape = AbsoluteRoundedCornerShape(
+                            topLeft = 0.dp,
+                            topRight = DrawerMetrics.DrawerCornerRadius,
+                            bottomRight = DrawerMetrics.DrawerCornerRadius,
+                            bottomLeft = 0.dp,
+                        )
+                        ConversationPanePanel(
+                            state = state,
+                            dataProgress = dataProgress,
+                            controlsState = controlsState,
+                            listState = if (landscape) landscapeListState else listState,
+                            scrollHeader = landscape,
+                            width = paneWidth,
+                            drawerShape = drawerShape,
+                            backdrop = backdrop,
+                            // Only the search row observes open/settle state. The panel and its
+                            // lazy item provider must stay reusable when the drawer opens.
+                            enableSearchFocus = {
+                                currentVisible && drawerState.currentValue == DrawerValue.Open &&
+                                    !drawerState.isAnimationRunning
+                            },
+                            claimSearchIme = claimSearchIme,
+                            onSearchChange = onSearchChange,
+                            onConversationSelected = onConversationSelected,
+                            onConversationRename = onConversationRename,
+                            onConversationDelete = onConversationDelete,
+                            onConversationsDelete = onConversationsDelete,
+                            onMoveConversationToFolder = onMoveConversationToFolder,
+                            onNewConversation = onNewConversation,
+                            onConversationTogglePin = onConversationTogglePin,
+                            onConversationExport = onConversationExport,
+                            onConversationsExport = onConversationsExport,
+                            exportEnabled = exportEnabled,
+                            managing = managing,
+                            onManagingChange = { managing = it },
+                            onSelectFolder = onSelectFolder,
+                            onCreateFolder = onCreateFolder,
+                            onRenameFolder = onRenameFolder,
+                            onDeleteFolder = onDeleteFolder,
+                            assistants = assistants,
+                            selectedAssistantId = selectedAssistantId,
+                            onSelectAssistant = onSelectAssistant,
+                            onEditAssistant = { id -> launchAfterDrawerClosed { onEditAssistant(id) } },
+                            onOpenAssistants = { launchAfterDrawerClosed(onOpenAssistants) },
+                            onOpenSettings = { launchAfterDrawerClosed(onOpenSettings) },
+                            onOpenModelProviders = { launchAfterDrawerClosed(onOpenModelProviders) },
+                            onOpenUsageStats = { launchAfterDrawerClosed(onOpenUsageStats) },
+                            onOpenSkills = { launchAfterDrawerClosed(onOpenSkills) },
+                            onOpenPermissions = { launchAfterDrawerClosed(onOpenPermissions) },
+                            // Keep the light shadow off the chat surface once the panel has slid out.
+                            modifier = if (conversationPanePreviewPalette().dark) Modifier.fillMaxHeight() else
+                                Modifier.fillMaxHeight().drawWithCache {
+                                    // Placement follows every pixel. Only crossing the measured edge changes
+                                    // whether the panel and its shadow belong in the display list.
+                                    val edge = -size.width
+                                    val exposed = derivedStateOf(structuralEqualityPolicy()) {
+                                        drawerState.currentOffset > edge
+                                    }
+                                    onDrawWithContent { if (exposed.value) drawContent() }
+                                },
+                        )
+                    }
+                },
+            ) {
+                Box(Modifier.fillMaxSize()
+                    .captureForTopBar(backdrop).pageBackPreviewSource()) { content() }
+            }
         }
     }
-}
 }
 
 @Composable

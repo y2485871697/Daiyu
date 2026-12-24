@@ -62,6 +62,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private class SettingsHomeVisit { var active = true }
 
+// Home has no update row. Do not install a request scope, lifecycle observer or
+// dialog subscription until the user actually enters (or restores) App info.
+private val NoReleaseCheck = SettingsReleaseUi(checking = false, check = {})
+
 private val SettingsHomeIconSlotWidth = 38.dp
 
 @Composable
@@ -187,7 +191,7 @@ internal fun DaiyuSettingsScreen(
     engineeringUi: Boolean = false,
     diagnostics: app.daiyu.android.diagnostics.DiagnosticLogStore? = null,
     scrollBehavior: ScrollBehavior = MiuixScrollBehavior(),
-    releaseChecker: ReleaseCheck = remember { GithubReleaseChecker() },
+    releaseChecker: ReleaseCheck? = null,
     onReleaseNotice: ((String) -> Unit)? = null,
     releaseDialogs: ReleaseDialogs = remember { ReleaseDialogs() },
 ) {
@@ -199,20 +203,13 @@ internal fun DaiyuSettingsScreen(
     var localPage by remember { mutableStateOf(releaseDialogs.settingsPage()) }
     val diagnosticsUi = rememberSettingsDiagnosticsSlot()
     SettingsDiagnosticsHost(diagnostics, isCurrent = { visit.active && localPage == null }, output = diagnosticsUi)
-    val release = rememberSettingsReleaseCheck(releaseChecker, BuildConfig.VERSION_NAME, releaseDialogs,
-        ownerCurrent = { visit.active && localPage == SettingsLocalPage.APP_INFO },
-        onNotice = onReleaseNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() })
+    val release = if (localPage == SettingsLocalPage.APP_INFO) {
+        rememberSettingsReleaseCheck(releaseChecker ?: remember { GithubReleaseChecker() }, BuildConfig.VERSION_NAME, releaseDialogs,
+            ownerCurrent = { visit.active && localPage == SettingsLocalPage.APP_INFO },
+            onNotice = onReleaseNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() })
+    } else NoReleaseCheck
     var showSponsor by remember { mutableStateOf(false) }
     var relayExpanded by rememberSaveable { mutableStateOf(false) }
-    val catalogGroups = remember(engineeringUi) { SettingsCatalog.visibleGroups(engineeringUi) }
-    val groups = catalogGroups
-    val darkCards = app.daiyu.android.ui.app.LocalAppearanceDark.current
-    // Preserve a single continuous gradient in dark mode. The light models
-    // group is opaque and the list has zero inter-item spacing.
-    val modelBlocks = remember(groups, darkCards) {
-        if (darkCards) null else groups.firstOrNull { it.id == "models" }?.entries
-            ?.takeIf { it.size > 4 }?.chunked(3)
-    }
     val listState = rememberLazyListState()
     val actionPage = localPage
     val open: (SettingsEntry) -> Unit = open@ { entry ->
@@ -274,6 +271,7 @@ internal fun DaiyuSettingsScreen(
             }
             return@PageBackStack
         }
+        val blocks = SettingsCatalog.homeBlocks(app.daiyu.android.ui.app.LocalAppearanceDark.current)
         MiuixScaffoldPage(title = "设置", onBack = {
             if (visit.active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onBack()
         }, modifier = modifier, listState = listState,
@@ -282,21 +280,13 @@ internal fun DaiyuSettingsScreen(
             listModifier = Modifier.background(settingsPageBackground())
                 .then(if (engineeringUi) Modifier.semantics { this[RetainedSettingsEntryAction] = open } else Modifier),
         ) {
-            groups.forEach { group ->
-                item(key = "settings_group_${group.id}") { SettingsHomeSection(group.title, "settings-section:${group.id}") }
-                if (group.id == "models" && modelBlocks != null) {
-                    modelBlocks.forEachIndexed { index, block ->
-                        val first = index == 0
-                        val id = if (first) group.id else "${group.id}:${block.first().id}"
-                        item(key = "settings_entries_$id") {
-                            SettingsHomeCard(id, first, index == modelBlocks.lastIndex) {
-                                SettingsHomeRows(block, diagnosticsUi, release, relayExpanded, open)
-                            }
-                        }
-                    }
-                } else item(key = "settings_entries_${group.id}") {
-                    SettingsHomeCard(group.id) {
-                        SettingsHomeRows(group.entries, diagnosticsUi, release, relayExpanded, open)
+            blocks.forEach { block ->
+                if (block.first) item(key = block.sectionKey, contentType = "section") {
+                    SettingsHomeSection(block.title, block.sectionTag)
+                }
+                item(key = block.itemKey, contentType = "card") {
+                    SettingsHomeCard(block.id, block.first, block.last) {
+                        SettingsHomeRows(block.entries, diagnosticsUi, release, relayExpanded, open)
                     }
                 }
             }

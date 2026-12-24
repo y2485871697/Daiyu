@@ -4318,6 +4318,8 @@ private fun AssistantTurnContent(
     val playbackControl = LocalReplyPlayback.current?.control
     val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
     val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
+    val handoffBody = if (observedLive && sections.size > 1) replies.bodyBeforeWaitingSection(
+        playbackControl, sections.size, passedThrough, reopenedSections, backgroundSections) else null
     val laidOutSections = remember(turn.listKey, revealResetEpoch) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     // A saved stop has no moving frontier. Never open a live or retained stop-at-visible cursor.
     val savedStop = turn.status == RunStatus.STOPPED && !turn.isStreaming && scope?.historicalBaseline == true &&
@@ -4424,7 +4426,7 @@ private fun AssistantTurnContent(
                             settledHistory = historicalSections && (turn.status == RunStatus.COMPLETED || savedStop ||
                                 turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && !turn.isStreaming && !turn.stopRequested ||
                                 (turn.status == RunStatus.FAILED || turn.status == RunStatus.INTERRUPTED) && !turn.isStreaming),
-                            backgroundBodyComplete = index + 1 < backgroundSections)
+                            backgroundBodyComplete = index + 1 < backgroundSections, successorWaiting = index == handoffBody)
                     }
                 }
                 true
@@ -4461,6 +4463,18 @@ internal class SectionReplies(val section: ChatTurnUi.Assistant, val owner: Chat
     override fun hashCode() = 31 * System.identityHashCode(section) + System.identityHashCode(owner)
 }
 
+// The first section not already mounted through ordinary, reopen or background admission
+// is the only one waiting for a handoff. This hint never changes any of those gates.
+internal fun SectionReplies.bodyBeforeWaitingSection(control: ReplyPresentationControl?, sectionCount: Int,
+    passedThrough: Int, reopenedSections: Int, backgroundSections: Int): Int? {
+    if (section.ownerMessageId != owner.ownerMessageId || section.workflowPrefixSealed ||
+        section.reasoningStopped || owner.reasoningStopped ||
+        (section.status != RunStatus.RUNNING && section.status != RunStatus.COMPLETED) ||
+        control == null || !control.matches(owner) || control.finished) return null
+    val lastMounted = maxOf(passedThrough + 1, reopenedSections - 1, backgroundSections - 1)
+    return lastMounted.takeIf { it < sectionCount - 1 }
+}
+
 @Composable
 private fun AssistantTurnSection(
     replies: SectionReplies,
@@ -4484,6 +4498,7 @@ private fun AssistantTurnSection(
     imageOffset: Int,
     settledHistory: Boolean,
     backgroundBodyComplete: Boolean,
+    successorWaiting: Boolean,
 ) = key(replies.section.listKey) {
     val sectionWork = navigationDetail(NavigationStage.SECTION)
     val onVisibleAdvance = actions.onVisibleAdvance
@@ -4799,7 +4814,7 @@ private fun AssistantTurnSection(
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
             observedLive = observedLive, imageOffset = imageOffset, settledHistory = showSettledHistory,
-            awaitingInterlude = awaitingInterlude)
+            awaitingInterlude = awaitingInterlude, successorWaiting = successorWaiting)
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -4859,7 +4874,7 @@ private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, s
 private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownPresentation, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean,
-    awaitingInterlude: Boolean) {
+    awaitingInterlude: Boolean, successorWaiting: Boolean) {
     val turn = snapshot.reply
     val ordered = workflow.value
     val work = ordered.work
@@ -4941,14 +4956,18 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
         val stepImages = remember(NavigationInput(ordered.steps)) {
             ordered.steps.count { it is MessageContentUi.Image }
         }
-        MessageContent(ordered.body, imageLoader, markdown = true,
-            imageOffset = imageOffset + leadingImages + stepImages,
-            entryBody = { key, body ->
-                // Text already reveals through its glyph cursor. A second height animation can
-                // uncover fully spent background text line by line when the foreground mounts it.
-                WorkflowEntry(key, bodyEntrances, animate = observedLive && key !in bodyTextEntries,
-                    stopped = turn.reasoningStopped, content = body)
-            }, textBody = textBody)
+        // Only this mounted body can spend the extra frame budget, never leading text or cards.
+        val handoffBody = if (successorWaiting && generationComplete && reasoningReady) reveal else null
+        CompositionLocalProvider(LocalBodyHandoff provides handoffBody) {
+            MessageContent(ordered.body, imageLoader, markdown = true,
+                imageOffset = imageOffset + leadingImages + stepImages,
+                entryBody = { key, body ->
+                    // Text already reveals through its glyph cursor. A second height animation can
+                    // uncover fully spent background text line by line when the foreground mounts it.
+                    WorkflowEntry(key, bodyEntrances, animate = observedLive && key !in bodyTextEntries,
+                        stopped = turn.reasoningStopped, content = body)
+                }, textBody = textBody)
+        }
     }
 }
 

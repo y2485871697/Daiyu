@@ -18,6 +18,22 @@ class SettingsPresentationTest {
         assertTrue(filtered.size < first.size)
         assertSame(first, filterSettingsGroups(""))
         for (group in first) for (entry in group.entries) assertSame(entry, SettingsCatalog.entry(entry.id))
+        for (dark in listOf(true, false)) {
+            val blocks = SettingsCatalog.homeBlocks(dark)
+            assertSame(blocks, SettingsCatalog.homeBlocks(dark))
+            assertEquals(first.map { "settings_group_${it.id}" }, blocks.filter { it.first }.map { it.sectionKey })
+            val expected = first.flatMap { group ->
+                val key = "settings_entries_${group.id}"
+                if (!dark && group.id == "models") listOf(key, "$key:subagents") else listOf(key)
+            }
+            assertEquals(expected, blocks.map { it.itemKey })
+            assertEquals(first.size, blocks.count { it.last })
+            val models = blocks.filter { it.sectionTag == "settings-section:models" }
+            assertEquals(if (dark) listOf(6) else listOf(3, 3), models.map { it.entries.size })
+            assertTrue(models.first().first && models.last().last)
+            assertEquals(first.flatMap { it.entries }, blocks.flatMap { it.entries })
+            for (block in blocks) for (entry in block.entries) assertSame(entry, SettingsCatalog.entry(entry.id))
+        }
     }
 
     @Test

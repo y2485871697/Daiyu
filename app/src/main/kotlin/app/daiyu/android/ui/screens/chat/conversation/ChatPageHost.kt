@@ -157,7 +157,9 @@ internal fun ChatPageHost(
         if (direct) committed = wanted
         if (front === wanted && active && parentAuthorized) ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
     }
-    if (!direct) LaunchedEffect(wanted, allowed, wanted.placed, active) {
+    // A retained front is already committed. Cover/resume changes its gates,
+    // not its identity; only a first mount or an actual switch needs a handoff.
+    if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active) {
         if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect
         withFrameNanos { }
         if (currentWanted === wanted && wanted.ready && wanted.placed &&

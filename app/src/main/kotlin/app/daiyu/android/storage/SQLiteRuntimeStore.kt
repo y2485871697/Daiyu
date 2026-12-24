@@ -269,7 +269,14 @@ internal class SQLiteRuntimeStore private constructor(
                     RunningHistoryFrame.prepare(checkpoint, processOwner, previous, checkpointJsonWriter)
                 }
             }
+            val terminalFrame = if (supplement == null && checkpoint.phase == ExecutionPhase.TERMINAL)
+                runningFrames[messageKey] else null
+            var seal: TerminalHistorySeal? = null
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
+                terminalFrame?.terminal(checkpoint, processOwner, checkpointJsonWriter, messageDecodeReuse.historyReceipts)?.let {
+                    seal = it
+                    return@measure it.payload
+                }
                 if (frameWrite != null) return@measure CheckpointPayload(frameWrite.hot)
                 val previous = if (supplement == null) checkpointReuse.appendCandidate(checkpoint, processOwner) else null
                 if (previous != null) RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,
@@ -352,6 +359,9 @@ internal class SQLiteRuntimeStore private constructor(
                 val writeStart = pressure?.mark() ?: 0L
                 // Cursor closed; payload equality, preservation and the live row were checked above.
                 encoded = output.finish(checkpointReuse, prior)
+                // No frame byte enters the CAS before the complete immutable row
+                // has been checked. Terminal UPDATE retires it in this transaction.
+                seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
                 writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
                 frameWrite?.verify(db)

@@ -40,17 +40,26 @@ internal object RunCheckpointCodec {
         return writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)
     }
 
-    internal class InitialLink(val key: String, val data: ByteArray, val hot: ByteArray)
+    internal class InitialLink(val key: String, val data: ByteArray, val hot: ByteArray,
+        val seal: TerminalHistorySeal.Index?)
 
     // Build and validate the frozen checkpoint exactly once. Replace the array in
     // its original field position before packing, so the hot scan never sees rows.
     internal fun initialLinked(value: RunCheckpoint, writer: CheckpointJsonWriter, window: IntRange,
         keyFor: (ByteArray) -> String): InitialLink? {
         val root = buildRoot(value, null)
-        val data = writer.writeFrameUtf8(root.getJSONArray("history"), window) ?: return null
+        val recorder = TerminalHistorySeal.Recorder()
+        val rows = root.getJSONArray("history")
+        val data = writer.writeFrameUtf8(rows, window, recorder) ?: return null
         val key = keyFor(data)
         val hot = encodeLink(root, writer, key, data.size) ?: return null
-        return InitialLink(key, data, hot)
+        return InitialLink(key, data, hot, recorder.finish(rows))
+    }
+
+    internal fun terminalSeal(value: RunCheckpoint, index: TerminalHistorySeal.Index,
+        size: Int, writer: CheckpointJsonWriter, receipts: ScreenHistoryReceiptReuse): TerminalHistorySeal? {
+        require(value.phase == ExecutionPhase.TERMINAL && value.context == null)
+        return index.prepare(buildRoot(value.copy(history = emptyList()), receipts), size, writer)
     }
 
     internal fun linked(value: RunCheckpoint, writer: CheckpointJsonWriter, frame: RunningHistoryFrame): ByteArray? =

@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.navigation
 
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -14,6 +16,57 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PageBackMotionTest {
+    @Test fun registeringAnEmptyHomeStackDoesNotRestartTheRouteButRealChildrenDo() {
+        val stack = PageBackStackRegistry()
+        val home = PageBackStackRegistry.Entry(null)
+        val child = PageBackStackRegistry.Entry(home)
+        val observer = SnapshotStateObserver { it() }
+        var changes = 0
+        val changed: (Any) -> Unit = { changes++ }
+        fun observe(route: Any, target: Any) = observer.observeReads(stack, changed) {
+            val entry = stack.current
+            assertEquals(route, stack.routeKey("settings", entry))
+            assertEquals(target, stack.targetKey("settings", "chat", entry))
+        }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observe("settings", "chat")
+            stack.entries.add(home)
+            Snapshot.sendApplyNotifications()
+            assertEquals(0, changes)
+            home.path = listOf("access")
+            home.child = true
+            Snapshot.sendApplyNotifications()
+            assertEquals(1, changes)
+            val access = PageBackRouteKey("settings", home.path)
+            observe(access, "settings")
+            child.parentPath = home.path
+            child.target = home.path
+            child.path = home.path + "detail"
+            child.child = true
+            stack.entries.add(child)
+            Snapshot.sendApplyNotifications()
+            assertEquals(2, changes)
+            observe(PageBackRouteKey("settings", child.path), access)
+            // Same winner, new return target: must still update the gesture.
+            child.target = emptyList()
+            Snapshot.sendApplyNotifications()
+            assertEquals(3, changes)
+            observe(PageBackRouteKey("settings", child.path), "settings")
+            stack.entries.remove(home)
+            Snapshot.sendApplyNotifications()
+            assertEquals(4, changes)
+            observe("settings", "chat")
+            stack.entries.remove(child)
+            Snapshot.sendApplyNotifications()
+            assertEquals(4, changes)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
+    }
+
     @Test fun liveReturnRasterTracksQuarterParallaxToHalfAPixelInBothDirections() {
         for (width in listOf(321f, 720f, 1081f, 1440f)) {
             var previous = Float.POSITIVE_INFINITY

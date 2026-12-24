@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -59,6 +60,22 @@ internal class SegmentSizes(private val capacity: Int = 512) {
     // collisions share a count; a positive hint still requires the exact key below.
     private val proseCounts = HashMap<Int, Int>()
     fun coldProse(segment: ReplySegment?) = segment is ReplySegment.Prose && segment.hashCode() !in proseCounts
+    // A body or archive section with no measured width must compose anyway. Do not
+    // create a subcomposition just to discover that fact. Keep this index separate
+    // from paragraphs; it holds no blocks and never supplies geometry.
+    private val groupCounts = HashMap<Int, Int>()
+    fun coldGroup(segment: ReplySegment?) = (segment is ReplySegment.RestoredBody || segment is ReplySegment.Section) &&
+        segment.hashCode() !in groupCounts
+    // Settled, folded leaves and rows of a partially evicted table have the same
+    // cold path. Hash collisions can only cost an extra exact lookup, never a skip.
+    private val leafCounts = HashMap<Int, Int>()
+    fun coldLeaf(segment: ReplySegment?) = segment != null && counts(segment) === leafCounts &&
+        segment.hashCode() !in leafCounts
+    private fun counts(segment: ReplySegment) = when (segment) {
+        is ReplySegment.Prose -> proseCounts
+        is ReplySegment.RestoredBody, is ReplySegment.Section -> groupCounts
+        else -> leafCounts
+    }
     fun lookup(segment: ReplySegment, constraints: Constraints) = measured[Key(segment, constraints)]
     // Once per table mount, not per row. A hit only enables the normal exact lookup;
     // even a partial eviction must never let one row borrow another row's size.
@@ -72,17 +89,17 @@ internal class SegmentSizes(private val capacity: Int = 512) {
         val previous = measured[key]
         if (previous == size) return
         measured[key] = size
-        if (previous == null && segment is ReplySegment.Prose) {
+        if (previous == null) counts(segment).let { index ->
             val hash = segment.hashCode()
-            proseCounts[hash] = (proseCounts[hash] ?: 0) + 1
+            index[hash] = (index[hash] ?: 0) + 1
         }
         if (measured.size > capacity) {
             val oldest = measured.keys.first()
             measured.remove(oldest)
-            if (oldest.segment is ReplySegment.Prose) {
+            counts(oldest.segment).let { index ->
                 val hash = oldest.segment.hashCode()
-                val count = proseCounts.getValue(hash)
-                if (count == 1) proseCounts.remove(hash) else proseCounts[hash] = count - 1
+                val count = index.getValue(hash)
+                if (count == 1) index.remove(hash) else index[hash] = count - 1
             }
         }
     }
@@ -126,7 +143,8 @@ private class SegmentMount {
  * Once built, leave the slot alone until the parent is disposed (selection, disclosure, focus).
  */
 @Composable
-internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, content: @Composable () -> Unit) {
+internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false,
+    sectionDirect: Boolean? = null, content: @Composable () -> Unit) {
     val session = LocalReplySegments.current
     // Never change the slot boundary when a header is expanded or a live step completes.
     val eligible = remember(session) { segment != null }
@@ -134,14 +152,17 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false, co
         content()
         return
     }
-    // A fully visible static Markdown paragraph/heading with no known size must be
-    // built anyway. Compose it with the body, not in a separate subcomposition per
-    // paragraph during measurement. Keep the chosen tree through selection/resize.
-    // The enclosing body (including its paint receipt) stays behind its own slot.
-    if (remember(session) { session.sizes.coldProse(segment) }) {
+    // A cold static subtree needs a complete measurement anyway. Keep this
+    // choice for the whole mount: selection, disclosure and resize cannot move
+    // an active child between a parent composition and a deferred slot.
+    val direct = remember(session) {
+        sectionDirect ?: (session.sizes.coldProse(segment) || session.sizes.coldGroup(segment) ||
+            session.sizes.coldLeaf(segment))
+    }
+    if (direct) {
         Layout(content = content) { children, constraints ->
             val child = children.single().measure(constraints)
-            if (segment != null && !isLookingAhead) {
+            if (segment != null && !isLookingAhead && !(force && segment is ReplySegment.Section)) {
                 session.sizes.record(segment, constraints, IntSize(child.width, child.height))
             }
             layout(child.width, child.height) { child.placeRelative(0, 0) }
@@ -214,6 +235,24 @@ internal fun Modifier.prepareSegmentSelection(all: MutableState<Boolean>?): Modi
         }
     }
 
+// A saved disclosure lives *inside* the section. When interaction occurred,
+// restore the same composition boundary as well as bypassing deferred placement;
+// otherwise a cold -> warm remount changes the descendant saveable keys. An
+// untouched row carries no such constraint and can use the now-warm size.
+private class SectionVisit(val direct: Boolean, interacted: Boolean = false) {
+    val touched = mutableStateOf(interacted)
+    companion object {
+        val saver = Saver<SectionVisit, Any>(
+            save = { if (!it.touched.value) null else if (it.direct) 1 else 2 },
+            restore = { when (it) {
+                1 -> SectionVisit(true, true)
+                2, true -> SectionVisit(false, true) // old boolean guards used a subcomposition
+                else -> null
+            } },
+        )
+    }
+}
+
 // Keep the saveable guard outside the deferred subtree. A manually opened section
 // must recover its own height, never publish the expanded size as a collapsed one.
 @Composable
@@ -222,8 +261,12 @@ internal fun ArchiveSectionSlot(segment: ReplySegment.Section?, force: Boolean, 
         content(Modifier)
         return
     }
-    val touched = rememberSaveable { mutableStateOf(false) }
-    ReplySegmentSlot(segment, force = force || touched.value) {
+    val session = LocalReplySegments.current
+    val visit = rememberSaveable(saver = SectionVisit.saver) {
+        SectionVisit(session?.sizes?.coldGroup(segment) != false)
+    }
+    val touched = visit.touched
+    ReplySegmentSlot(segment, force = force || touched.value, sectionDirect = visit.direct) {
         CompositionLocalProvider(LocalSectionInteraction provides touched) {
             content(Modifier.keepSectionAfterInteraction(touched))
         }

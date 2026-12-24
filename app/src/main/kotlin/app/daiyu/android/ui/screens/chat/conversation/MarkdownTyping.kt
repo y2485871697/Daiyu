@@ -61,6 +61,11 @@ internal class MarkdownReveal(
 ) : MarkdownPresentation {
     override fun existingInk(id: String) = publication.inks[id]
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
+    // Only the exact sealed projection can lend its backlog to a section handoff. Leave
+    // half a second at the ordinary peak rate, including the original easing at the end.
+    fun bodyHandoffEnd(bounds: MarkdownTextBoundaries): Int =
+        if (inkEnabled && exact && target?.terminal == true) bounds.tailStart(120) else 0
+
     // A zero-length display is resolved; a missing mapping is not. Only a
     // confirmed interlude needs this rendezvous before its first text mount.
     fun interludeReady(received: List<MarkdownTypingSource>): Boolean =

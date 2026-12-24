@@ -3143,8 +3143,13 @@ class MainActivity : ComponentActivity() {
                                                 if (hasVideos) !canSendMedia else emptyVideoBlocked),
                                             supplementAvailable = if (canSendMedia) currentControlOwner()?.let(controller::canSupplement) == true
                                                 else chatState.composer.supplementAvailable))
-                            val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
-                                automaticCompression, automaticCompressionPending)
+                            // A return reload toggles pending even if the setting is unchanged.
+                            // Only the menu reads the value. Never redirect the previous frozen
+                            // visit's reader when the requested conversation/editor changes.
+                            val pageCompression = remember(pageState.conversationKey, editorGeneration, routeActive) {
+                                mutableStateOf(ChatAutomaticCompressionState(enabled = null, pending = true))
+                            }
+                            BindPageCompression(pageCompression)
                             val mediaParameters = rememberMediaParameters(confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty(),
                                 active = routeActive && selectionReady && pageState.conversationKey == chatState.conversationKey)
@@ -3299,7 +3304,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         menuAvailable = chatRouteSelected && retainedPage == "chat" && !sidebarVisible,
-                                        readAutomaticCompression = { pageCompression },
+                                        readAutomaticCompression = { pageCompression.value },
                                         dedicatedTool = { step -> DedicatedQuestion(step, routeActive && pageCurrent && presented) },
                                         toolContent = { step -> ToolTrustedContent(step, routeActive && pageCurrent && presented) },
                                         imageLoader = pageImageLoader,
@@ -4149,6 +4154,15 @@ class MainActivity : ComponentActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBars
         controller.isAppearanceLightNavigationBars = lightBars
+    }
+
+    // Restart just this publisher, not chatActions / ChatPageHost. Like
+    // rememberUpdatedState, publish in the same snapshot before composing readers.
+    @Composable
+    private fun BindPageCompression(output: MutableState<ChatAutomaticCompressionState>) {
+        val pageCompression = app.daiyu.android.ui.screens.chat.conversation.ChatAutomaticCompressionState(
+            automaticCompression, automaticCompressionPending)
+        output.value = pageCompression
     }
 
     @Composable private fun chatActions(onVisibleCompleted: (Set<String>) -> Unit, mediaParameters: MediaParameterState?): ChatScreenActions {
@@ -6965,7 +6979,8 @@ class MainActivity : ComponentActivity() {
     private var refreshHistoryTailConversation: ConversationId? = null
     private var lastHistoryDecisionSignature: String? = null
     private var lastReplyControlProjection: Pair<String?, Int>? = null
-    private var loadedWindowReader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = ::readLoadedWindow
+    private val databaseWindowReader: (ConversationId, Long, Int) -> List<Pair<Long, Message>> = ::readLoadedWindow
+    private var loadedWindowReader = databaseWindowReader
 
     private fun loadedHistoryOwner(id: ConversationId) = controller.activeFor(id)
         ?.let { Triple(it.conversationId, it.id, it.runId) }
@@ -7083,9 +7098,13 @@ class MainActivity : ComponentActivity() {
                 val prepared = try {
                     withContext(Dispatchers.IO) {
                         val rows = runInterruptible { if (reloadTail) readAcceptedWindow(id, first)
-                        else read(id, if (newOwner || last == null) Long.MAX_VALUE else last + 1,
-                            if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS))
-                            .filter { first == null || it.first >= first } }
+                        else {
+                            val before = if (newOwner || last == null || last == Long.MAX_VALUE) Long.MAX_VALUE else last + 1
+                            val limit = if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS)
+                            if (first != null && read === databaseWindowReader)
+                                controller.database.chatMessages(id, before, limit, first = first)
+                            else read(id, before, limit).filter { first == null || it.first >= first }
+                        } }
                         val context = coroutineContext
                         // Admission below re-reads the latest live reply. Never mutate the stored rows.
                         val live = controller.activeFor(id)
@@ -7280,6 +7299,10 @@ class MainActivity : ComponentActivity() {
 
     private fun readAcceptedWindow(id: ConversationId, first: Long?): List<Pair<Long, Message>> {
         if (first == null) return loadedWindowReader(id, Long.MAX_VALUE, 50)
+        // Custom readers own their snapshots. The production reader can apply both
+        // edges in a single transaction without hydrating discarded archive rows.
+        if (loadedWindowReader === databaseWindowReader)
+            return controller.database.chatMessages(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS, first = first)
         return loadedWindowReader(id, Long.MAX_VALUE, ChatHistoryPayload.MAX_ROWS)
             .filter { it.first >= first }
     }

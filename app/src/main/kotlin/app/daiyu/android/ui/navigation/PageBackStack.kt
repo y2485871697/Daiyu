@@ -4,9 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
@@ -26,17 +28,19 @@ internal class PageBackStackRegistry {
     private fun attached(entry: Entry): Boolean = entry.parent?.let {
         it in entries && attached(it) && it.path == entry.parentPath
     } ?: true
-    val current: Entry?
-        get() {
-            // Preserve registration order for equal depths without building a candidate list.
-            var deepest: Entry? = null
-            for (index in entries.indices) {
-                val entry = entries[index]
-                if (!entry.child || !attached(entry)) continue
-                if (deepest == null || entry.path.size > deepest.path.size) deepest = entry
-            }
-            return deepest
+    // Registering a stack at its home (notably Settings) changes entries during
+    // apply, but does not change the visual destination. Invalidate the host only
+    // for a different winner. Its path and target are still read independently.
+    val current: Entry? by derivedStateOf(referentialEqualityPolicy()) {
+        // Preserve registration order for equal depths without building a candidate list.
+        var deepest: Entry? = null
+        for (index in entries.indices) {
+            val entry = entries[index]
+            if (!entry.child || !attached(entry)) continue
+            if (deepest == null || entry.path.size > deepest.path.size) deepest = entry
         }
+        deepest
+    }
     private fun key(root: Any, path: List<Any>): Any = if (path.isEmpty()) root else PageBackRouteKey(root, path)
     fun ancestorKeys(root: Any, fallback: Any?): Set<Any> {
         val path = current?.path.orEmpty()

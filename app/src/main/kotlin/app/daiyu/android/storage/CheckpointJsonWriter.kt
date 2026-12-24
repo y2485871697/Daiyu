@@ -197,11 +197,25 @@ internal class CheckpointJsonWriter(
 
     // Keep the mutable tree and the measured size within one synchronous operation.
     // Never allocate an out-of-window frame or lend it a retired hot buffer.
-    internal fun writeFrameUtf8(rows: JSONArray, window: IntRange): ByteArray? {
+    private var frameTokens: TerminalHistorySeal.Recorder? = null
+    private var templateArrays: ((JSONArray, Int) -> Unit)? = null
+
+    internal fun writeTemplate(root: JSONObject, arrays: (JSONArray, Int) -> Unit): ByteArray {
+        check(templateArrays == null)
+        templateArrays = arrays
+        return try { writeJsonUtf8(root, RunCheckpointCodec.MAX_BYTES) }
+        finally { templateArrays = null }
+    }
+
+    internal fun writeFrameUtf8(rows: JSONArray, window: IntRange,
+        recorder: TerminalHistorySeal.Recorder? = null): ByteArray? {
         resetOutput()
         val size = measureUtf8(rows, RunCheckpointCodec.MAX_BYTES)
         if (size !in window) return null
-        return writeMeasuredUtf8(rows, size, size, running = false, runningColumn = false)
+        check(frameTokens == null)
+        frameTokens = recorder
+        return try { writeMeasuredUtf8(rows, size, size, running = false, runningColumn = false) }
+        finally { frameTokens = null }
     }
 
     // Running assistant columns are JSON arrays, never checkpoint envelopes. Do not reorder
@@ -453,14 +467,17 @@ internal class CheckpointJsonWriter(
 
     private class UnequalUtf8 : RuntimeException()
 
-    /** Only for the private, normalized arrays built by messageValues. Each column gets
+    /** Private, normalized message columns and versioned display projections. Each value gets
      * its own complete sizing and emission pass. The only shared storage is one scratch
      * array for this row, never a checkpoint buffer, SQL proof or saved fragment. */
     internal class MessageColumnText {
         private val encoder = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         private var scratch = ByteArray(0)
 
-        fun write(column: JSONArray): String {
+        fun write(column: JSONArray): String = encode(column)
+        fun writeDisplay(value: JSONObject): String = encode(value)
+
+        private fun encode(column: Any): String {
             // This is an optimization bound, not a new storage or submission limit.
             val size = try { encoder.measureUtf8(column, 4 * 1024 * 1024) }
                 catch (_: ByteLimitExceeded) { return column.toString() }
@@ -486,7 +503,7 @@ internal class CheckpointJsonWriter(
 
     fun measureUtf8(root: Any, maxBytes: Int): Int = measureUtf8(root, maxBytes, null)
 
-    private fun measureUtf8(root: Any, maxBytes: Int, scan: CheckpointStringPool.Scan?): Int {
+    internal fun measureUtf8(root: Any, maxBytes: Int, scan: CheckpointStringPool.Scan?): Int {
         require(maxBytes >= 0)
         var size = 0
         fun charge(bytes: Int) {
@@ -667,6 +684,7 @@ internal class CheckpointJsonWriter(
                 token("}")
             }
             value is JSONArray -> {
+                templateArrays?.invoke(value, outputPosition)
                 token("[")
                 val plan = projected
                 val count = plan?.countFor(value) ?: 0
@@ -693,6 +711,10 @@ internal class CheckpointJsonWriter(
                     range.start = range.position + 1
                     string(value)
                     range.end = range.position - 1
+                } else if (frameTokens != null && value.length >= CheckpointStringPool.MIN_CHARS) {
+                    val start = outputPosition
+                    string(value)
+                    frameTokens?.record(value, start, outputPosition)
                 } else string(value)
             }
             value is Number -> token(JSONObject.numberToString(value))

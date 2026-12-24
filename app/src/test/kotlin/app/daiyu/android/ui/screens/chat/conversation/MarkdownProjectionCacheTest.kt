@@ -1,5 +1,11 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
 import java.util.concurrent.CountDownLatch
@@ -16,6 +22,93 @@ class MarkdownProjectionCacheTest {
     private val parser: (String) -> List<MarkdownBlock> = MarkdownParser::parse
     private fun projection(vararg sources: String) = MarkdownProjection(sources.toList(),
         sources.associateWith(parser), parser)
+
+    @Test fun shortTablesReuseOnlyIdenticalShapesAndRebuildEachRowAtItsOwnOffset() {
+        val cache = ShortTableCellHeights<Int> { a, b -> a == b }
+        val plain = TableCellShape(96, TextStyle.Default, "Aa")
+        val collision = plain.copy(text = "BB")
+        val header = plain.copy(style = plain.style.copy(fontWeight = FontWeight.Bold))
+        val narrow = plain.copy(width = 95)
+        assertEquals(plain.hashCode(), collision.hashCode())
+        val sizes = mapOf(plain to 12, collision to 24, header to 18, narrow to 36)
+        val measured = mutableListOf<TableCellShape>()
+        val first = cache.bind(1) { { cell -> measured += cell; sizes.getValue(cell) } }
+        val rows = listOf(listOf(header, header), listOf(plain, collision),
+            listOf(narrow, collision), listOf(plain, plain))
+        assertArrayEquals(intArrayOf(0, 22, 50, 90, 106), exactEdges(3, 2, 4, first) { i, j -> rows[i][j] })
+        assertEquals(listOf(header, plain, collision, narrow), measured)
+
+        val next = cache.bind(1) { error("unchanged environment") }
+        val reordered = listOf(rows[0], rows[3], rows[1], rows[2])
+        assertArrayEquals(intArrayOf(0, 24, 42, 72, 114), exactEdges(3, 2, 6, next) { i, j -> reordered[i][j].copy() })
+        assertEquals(4, measured.size)
+    }
+
+    @Test fun shortTableHeightHitsObserveFontChangesOnMountedAndReturningTables() {
+        val font = mutableIntStateOf(10)
+        val cache = ShortTableCellHeights<Int> { a, b -> a == b }
+        val cell = TableCellShape(72, TextStyle.Default, "字体😀")
+        var measurements = 0
+        val height = cache.bind(1) { { measurements++; font.intValue } }
+        fun table() = derivedStateOf { exactEdges(3, 1, 2, height) { _, _ -> cell } }
+        assertEquals(48, table().value.last())
+        val mounted = table()
+        var invalidations = 0
+        val observer = SnapshotStateObserver { it() }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            // The second table only saw a hit. Its measure scope must still subscribe.
+            observer.observeReads("measure", { invalidations++ }) { assertEquals(48, mounted.value.last()) }
+            assertEquals(1, measurements)
+            font.intValue = 15
+            Snapshot.sendApplyNotifications()
+            assertEquals(1, invalidations)
+            assertArrayEquals(intArrayOf(0, 17, 34, 51, 68), mounted.value)
+            assertEquals(2, measurements)
+        } finally { observer.stop(); observer.clear() }
+        font.intValue = 23
+        Snapshot.sendApplyNotifications()
+        assertEquals(100, table().value.last())
+        assertEquals(3, measurements)
+    }
+
+    @Test fun replacedShortTableEnvironmentCannotBeRefilledByAnOldReader() {
+        val cache = ShortTableCellHeights<Any> { a, b -> a === b }
+        val cell = TableCellShape(100, TextStyle.Default, "row")
+        val original = Any()
+        val old = cache.bind(original) { { 10 } }
+        assertEquals(10, old(cell))
+        var calls = 0
+        val current = cache.bind(Any()) { { calls++; 20 } }
+        assertEquals(20, current(cell))
+        assertEquals(10, old(cell))
+        val other = cell.copy(text = "other")
+        assertEquals(10, old(other))
+        assertEquals(20, current(other))
+        assertEquals(20, current(cell))
+        assertEquals(2, calls)
+        val restored = cache.bind(original) { { 30 } }
+        assertEquals(10, old(cell))
+        assertEquals(30, restored(cell))
+    }
+
+    @Test fun shortTableHeightsEvictByAccessOrderAndUtf16ChargeAndBypassOversizeCells() {
+        val cache = ShortTableCellHeights<Int>(maxCells = 2, maxChars = 5) { a, b -> a == b }
+        var calls = 0
+        val height = cache.bind(1) { { ++calls } }
+        fun read(text: String) = height(TableCellShape(80, TextStyle.Default, text))
+        assertEquals(1, read("a"))
+        assertEquals(2, read("b"))
+        assertEquals(1, read("a"))
+        assertEquals(3, read("c"))
+        assertEquals(4, read("b")) // entry cap evicted the least recently used cell
+        assertEquals(5, read("😀😀x")) // exactly five UTF-16 units; both old keys must leave
+        assertEquals(6, read("😀😀xy"))
+        assertEquals(7, read("😀😀xy"))
+        assertEquals(5, read("😀😀x"))
+        assertEquals(8, read("b"))
+    }
 
     @Test fun trimReleasesBothCachesWithoutInvalidatingBorrowedOrArchivedDocuments() {
         val source = "**历史消息** 一段完整正文"

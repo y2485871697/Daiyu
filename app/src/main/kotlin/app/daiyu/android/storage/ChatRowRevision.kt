@@ -14,7 +14,12 @@ internal class ChatRowRevision {
         owner = id
         var remaining = HistoryMemoryBudget.current().retainedRowBytes
         entries = rows.entries.asSequence().take(ChatHistoryPayload.MAX_ROWS)
-            .filter { remaining -= ChatHistoryPayload.retained(it.value.message); remaining >= 0 }
+            .filter {
+                // One large, uncacheable receipt must not exhaust the budget for the
+                // rest of this page. This never changes page admission or wire costs.
+                val charge = ChatHistoryPayload.retained(it.value.message)
+                if (charge > remaining) false else { remaining -= charge; true }
+            }
             .associate { it.key to it.value }
     }
     @Synchronized fun clear() { owner = null; entries = emptyMap() }

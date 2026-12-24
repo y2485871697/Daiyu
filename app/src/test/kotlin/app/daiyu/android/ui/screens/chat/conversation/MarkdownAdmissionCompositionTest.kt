@@ -357,9 +357,11 @@ class MarkdownAdmissionCompositionTest {
                         Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
                             ArchiveSectionSlot(key, force = false) { modifier ->
                                 val interaction = checkNotNull(LocalSectionInteraction.current)
+                                val disclosure = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
                                 SideEffect {
                                     built = true
-                                    if (touch) interaction.value = true
+                                    if (touch) { interaction.value = true; disclosure.value = true }
+                                    if (expanded) assertTrue("lost descendant disclosure key", disclosure.value)
                                 }
                                 Layout(modifier = modifier, content = {}) { _, _ -> layout(320, if (expanded) 800 else 80) {} }
                             }
@@ -382,6 +384,9 @@ class MarkdownAdmissionCompositionTest {
             assertEquals(800 to true, mount(touch = false, expanded = true, visible = false))
             saved = null
             assertEquals(80 to false, mount(touch = false, expanded = false, visible = false))
+            // An interaction first made on the warm path must also restore its own subtree.
+            assertEquals(80 to true, mount(touch = true, expanded = false, visible = true))
+            assertEquals(800 to true, mount(touch = false, expanded = true, visible = false))
         } finally { controller.pause().stop().destroy() }
     }
 
@@ -453,7 +458,13 @@ class MarkdownAdmissionCompositionTest {
     @Test fun coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount() =
         verifyPlacementJumps(List(64) { Any() })
 
-    private fun verifyPlacementJumps(blocks: List<Any>?) {
+    @Test fun coldArchiveSectionsAndBodiesMountTogetherAndStillDeferAtEitherEnd() {
+        verifyPlacementJumps(List(64) { Any() }) { i, key -> ReplySegment.Section(key, i, i == 0, i == 63) }
+        verifyPlacementJumps(List(64) { Any() }) { _, key -> ReplySegment.RestoredBody(key) }
+    }
+
+    private fun verifyPlacementJumps(blocks: List<Any>?,
+        wrap: (Int, ReplySegment.Prose) -> ReplySegment = { _, key -> key }) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         var viewport: LayoutCoordinates? = null
         val segments = ReplySegments { viewport }
@@ -469,7 +480,7 @@ class MarkdownAdmissionCompositionTest {
                         Column {
                             repeat(64) { i ->
                                 val segment = if (blocks == null) ReplySegment.Tool("step$i", "ok", false)
-                                    else ReplySegment.Prose(blocks[i])
+                                    else wrap(i, ReplySegment.Prose(blocks[i]))
                                 ReplySegmentSlot(segment) {
                                     SideEffect { built.add(i) }
                                     Layout(content = {}) { _, _ -> layout(320, 200) {} }
@@ -477,8 +488,8 @@ class MarkdownAdmissionCompositionTest {
                             }
                         }
                     }) { children, constraints ->
-                        // Cold paragraphs have already composed with the parent, before measure.
-                        if (blocks != null && coldMount) {
+                        // All cold leaves and groups have composed with the parent before measure.
+                        if (coldMount) {
                             assertEquals(64, built.size)
                         }
                         val column = children.single().measure(Constraints(maxWidth = 320))

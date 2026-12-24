@@ -19,6 +19,17 @@ internal data class SettingsEntry(
 )
 internal data class SettingsGroup(val id: String, val title: String, val summary: String, val entries: List<SettingsEntry>)
 
+// Immutable lazy item descriptions only. No visit, callback, colors or scroll state.
+internal class SettingsHomeBlock(
+    val id: String, val entries: List<SettingsEntry>, val first: Boolean, val last: Boolean,
+    group: SettingsGroup,
+) {
+    val itemKey = "settings_entries_$id"
+    val sectionKey = "settings_group_${group.id}"
+    val sectionTag = "settings-section:${group.id}"
+    val title = group.title
+}
+
 /** Settings inventory and home grouping; route identities stay independent of presentation. */
 internal object SettingsCatalog {
     val groups = listOf(
@@ -82,16 +93,34 @@ internal object SettingsCatalog {
 
     // The product inventory is identical in both modes. Keep immutable lists of
     // catalog entries, never a visit's handlers, lifecycle or expansion state.
+    @Suppress("UNUSED_PARAMETER")
+    fun visibleGroups(engineeringUi: Boolean = false): List<SettingsGroup> = homeGroups
     private val homeGroups = buildList {
         for (group in groups) {
-            val entries = group.entries.filter { entry ->
-                if (group.id == "about") entry.id == "app_info" else entry.id !in hiddenEntryIds
+            val entries = group.entries.filter {
+                if (group.id == "about") it.id == "app_info" else it.id !in hiddenEntryIds
             }
             if (entries.isNotEmpty()) add(if (entries.size == group.entries.size) group else group.copy(entries = entries))
         }
     }
-    @Suppress("UNUSED_PARAMETER")
-    fun visibleGroups(engineeringUi: Boolean = false): List<SettingsGroup> = homeGroups
+
+    // Preserve the exact lazy item boundaries (also used by saved list positions).
+    // Dark gradients must span a whole card. The opaque models card can be split.
+    private val fullCards = homeGroups.map { SettingsHomeBlock(it.id, it.entries, true, true, it) }
+    private val lightCards = buildList {
+        homeGroups.forEachIndexed { index, group ->
+            if (group.id != "models" || group.entries.size <= 4) add(fullCards[index])
+            else {
+                val blocks = group.entries.chunked(3)
+                blocks.forEachIndexed { part, entries ->
+                    val id = if (part == 0) group.id else "${group.id}:${entries.first().id}"
+                    add(SettingsHomeBlock(id, entries, part == 0, part == blocks.lastIndex, group))
+                }
+            }
+        }
+    }
+    fun homeBlocks(dark: Boolean): List<SettingsHomeBlock> = if (dark) fullCards else lightCards
+
     val appInfoEntries: List<SettingsEntry> = groups.single { it.id == "about" }.entries.filterNot { it.id == "app_info" }
     val entries: List<SettingsEntry> = groups.flatMap { it.entries }
     fun entry(id: String): SettingsEntry = entries.single { it.id == id }

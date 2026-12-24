@@ -33,6 +33,7 @@ import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEve
 internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
     val geometry = PinnedTableGeometry()
     val shortGeometry = ShortTableGeometry()
+    val shortHeights = ShortTableCellHeights<TableEnvironment>(matches = TableEnvironment::matches)
 }
 internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
 internal val LocalTableHistory = staticCompositionLocalOf { false }
@@ -45,31 +46,79 @@ internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
     return plain(table.header) && table.rows.all(::plain)
 }
 
-private data class CellShape(val width: Int, val style: TextStyle, val text: String)
+internal data class TableCellShape(val width: Int, val style: TextStyle, val text: String)
 
-private inline fun exactEdges(rows: Int, columns: Int, inset: Int, measurer: TextMeasurer,
+private fun TextMeasurer.cellHeight(cell: TableCellShape): Int = ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
+    measure(AnnotatedString(cell.text), cell.style, constraints = Constraints.fixedWidth(cell.width)).size.height
+}
+
+/** One bounded working set per viewport, independent of the verified whole-table slots.
+ * Each entry observes the actual zero-cache measurement so a font resolving while a
+ * table is absent also invalidates the next reader. Never retain a paragraph or row. */
+internal class ShortTableCellHeights<E : Any>(
+    // At most one full short grid (128 x 32), with a separate UTF-16 limit.
+    private val maxCells: Int = 4096,
+    private val maxChars: Int = 65536,
+    private val matches: (E, E) -> Boolean,
+) {
+    private inner class Binding(val environment: E, val measure: (TableCellShape) -> Int) : (TableCellShape) -> Int {
+        override fun invoke(cell: TableCellShape): Int = lookup(this, cell)?.value ?: measure(cell)
+    }
+
+    private var current: Binding? = null
+    private val cells = LinkedHashMap<TableCellShape, State<Int>>(64, .75f, true)
+    private var chars = 0
+
+    // Bind once per table, not per cell. An older live composition may still
+    // measure with its own resolver but cannot read or refill the new generation.
+    @Synchronized
+    fun bind(input: E, create: () -> (TableCellShape) -> Int): (TableCellShape) -> Int {
+        current?.let { if (matches(it.environment, input)) return it }
+        val next = Binding(input, create())
+        cells.clear()
+        chars = 0
+        current = next
+        return next
+    }
+
+    @Synchronized
+    private fun lookup(binding: Binding, cell: TableCellShape): State<Int>? {
+        if (current !== binding || cell.text.length > maxChars || maxCells <= 0) return null
+        cells[cell]?.let { return it }
+        while (cells.size >= maxCells || chars + cell.text.length > maxChars) {
+            val oldest = cells.keys.iterator()
+            chars -= oldest.next().text.length
+            oldest.remove()
+        }
+        // Only the cell and bound measurer enter the snapshot calculation. Read
+        // .value outside the lock, including on hits, under the caller's edges state.
+        val measure = binding.measure
+        val height = derivedStateOf { measure(cell) }
+        cells[cell] = height
+        chars += cell.text.length
+        return height
+    }
+}
+
+internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (TableCellShape) -> Int,
     shortTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null,
-    shape: (Int, Int) -> CellShape,
+    shape: (Int, Int) -> TableCellShape,
 ): IntArray {
     val capture = ScrollTextTiming.replay
     val cpu = if (capture != null) android.os.Debug.threadCpuTimeNanos() else 0L
     val wall = if (capture != null || shortTrace?.collecting() == true) System.nanoTime() else 0L
-    val heights = HashMap<CellShape, Int>()
+    val heights = HashMap<TableCellShape, Int>()
     val edges = IntArray(rows + 2)
     for (i in 0..rows) {
         var tallest = 0
         for (j in 0 until columns) {
             val cell = shape(i, j)
-            val height = heights.getOrPut(cell) {
-                ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
-                    measurer.measure(AnnotatedString(cell.text), cell.style,
-                        constraints = Constraints.fixedWidth(cell.width)).size.height
-                }
-            }
+            val height = heights.getOrPut(cell) { measure(cell) }
             tallest = maxOf(tallest, height)
         }
         edges[i + 1] = edges[i] + tallest + inset
     }
+    // Count distinct shapes in this pass as before; only actual measures enter PREPARE.
     if (wall != 0L) shortTrace?.edges(heights.size, System.nanoTime() - wall)
     capture?.tableEnd(if (rows >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
         else ScrollTextTiming.TablePhase.SHORT_EDGES, heights.size, wall, cpu)
@@ -79,9 +128,9 @@ private inline fun exactEdges(rows: Int, columns: Int, inset: Int, measurer: Tex
 // Keep the closure separate: the retained state must not capture the source table or viewport.
 private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = derivedStateOf {
     val width = input.columns.size
-    exactEdges(input.cells.size / width - 1, width, input.inset, measurer) { i, j ->
+    exactEdges(input.cells.size / width - 1, width, input.inset, measurer::cellHeight) { i, j ->
         val spec = input.columns[j]
-        CellShape(spec.width, if (i == 0) spec.header else spec.body, input.cells[i * width + j])
+        TableCellShape(spec.width, if (i == 0) spec.header else spec.body, input.cells[i * width + j])
     }
 }
 
@@ -113,12 +162,12 @@ private class TableBoundaries(val edges: State<IntArray>, val entry: PinnedTable
 
 @Composable
 private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>,
-    slot: PinnedTableGeometry?, shortSlot: ShortTableGeometry?,
+    shortHeights: ShortTableCellHeights<TableEnvironment>, slot: PinnedTableGeometry?, shortSlot: ShortTableGeometry?,
 ): TableBoundaries {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
     val inset = with(density) { 2 * 7.dp.roundToPx() }
     if (slot != null) {
+        val measurer = rememberTextMeasurer(cacheSize = 0)
         val resolver = LocalFontFamilyResolver.current
         val direction = LocalLayoutDirection.current
         val config = LocalConfiguration.current
@@ -137,6 +186,7 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
         if (result != null) return result
     }
     if (shortSlot != null) {
+        val measurer = rememberTextMeasurer(cacheSize = 0)
         val resolver = LocalFontFamilyResolver.current
         val direction = LocalLayoutDirection.current
         val config = android.content.res.Configuration(LocalConfiguration.current)
@@ -153,12 +203,21 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
     // captures a trace from an earlier visit or charges cache hits as shaping.
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         table.rows.size < 128) LocalScrollTextOrigin.current?.landing else null
-    return remember(table, columns, measurer, inset, shortTrace) {
+    // Guarded/spent and over-budget short tables have no reusable row geometry.
+    // Share only exact plain-cell heights; offsets and maxima still belong to this pass.
+    val height = if (table.rows.size in 3..127) {
+        val resolver = LocalFontFamilyResolver.current
+        val direction = LocalLayoutDirection.current
+        shortHeights.bind(TableEnvironment(density, resolver, direction, LocalConfiguration.current)) {
+            TextMeasurer(resolver, density, direction, cacheSize = 0)::cellHeight
+        }
+    } else rememberTextMeasurer(cacheSize = 0)::cellHeight
+    return remember(table, columns, inset, shortTrace, height) {
         TableBoundaries(derivedStateOf {
-            exactEdges(table.rows.size, columns.size, inset, measurer, shortTrace) { i, j ->
+            exactEdges(table.rows.size, columns.size, inset, height, shortTrace) { i, j ->
                 val row = if (i == 0) table.header else table.rows[i - 1]
                 val spec = columns[j]
-                CellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body,
+                TableCellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body,
                     (row[j].single() as MarkdownInline.Text).text)
             }
         })
@@ -231,7 +290,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
     val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
-    val boundaries = tableBoundaries(table, columns, if (batch != null) viewport.geometry else null, shortSlot)
+    val boundaries = tableBoundaries(table, columns, viewport.shortHeights,
+        if (batch != null) viewport.geometry else null, shortSlot)
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         count <= 128) LocalScrollTextOrigin.current?.landing else null
     if (boundaries.short != null) shortTrace?.short(ShortEvent.STATIC_SLOT)

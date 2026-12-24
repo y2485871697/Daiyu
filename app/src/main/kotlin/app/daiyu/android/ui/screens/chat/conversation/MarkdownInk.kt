@@ -208,9 +208,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return kotlin.math.ceil(layout.getLineBottom(layout.getLineForOffset(last))).toInt()
     }
 
-    fun advance(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double) {
+    fun advance(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, handoffEnd: Int = 0) {
         if (detached || !canStep(text, limit)) return
-        step(text, boundaries, limit, seconds, "foreground")
+        step(text, boundaries, limit, seconds, "foreground", handoffEnd = handoffEnd)
     }
 
     val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
@@ -245,10 +245,14 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return count
     }
 
-    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String, batchLayout: Boolean = false) {
+    private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String,
+        batchLayout: Boolean = false, handoffEnd: Int = 0) {
         val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
+        val catchingUp = position < handoffEnd && admittedEnd == text.length &&
+            hasPaintedGlyph && lastDrawnProgress == position
         val leafIndex = leafEnds.binarySearch(position.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
-        val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd)
+        val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd,
+            if (catchingUp) handoffEnd else admittedEnd)
         if (position >= end) return
         var start = boundaries.floor(position.toInt())
         var next = boundaries.next(start)
@@ -257,14 +261,19 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         var scan = start
         var count = 0
         while (scan < admittedEnd && count < 49) { scan = boundaries.next(scan); count++ }
-        var budget = ((count - fraction) / .2).coerceIn(36.0, 240.0) * seconds.coerceIn(0.0, .05) + fraction
+        val normal = ((count - fraction) / .2).coerceIn(36.0, 240.0) * seconds.coerceIn(0.0, .05)
+        // Spend at most four normal steps and 24 graphemes per drawn frame. Neither a leaf
+        // boundary nor a slow frame can bank unused time for a later draw.
+        var budget = (if (catchingUp) minOf(normal * 4, 24.0) else normal) + fraction
         while (budget >= 1.0 && next <= end) {
             start = next
             budget -= 1.0
             if (start == end) break
             next = boundaries.next(start)
         }
-        val cursor = if (start == end) end.toDouble() else start + (next - start) * budget
+        // Adjacent native leaves can form one grapheme in the flattened display string.
+        // Even then the fractional step must not spend the next leaf's draw budget.
+        val cursor = minOf(end.toDouble(), start + (next - start) * budget)
         val integer = kotlin.math.round(cursor)
         // A few accumulated ULPs must not admit an extra, effectively invisible glyph.
         val normalized = if (kotlin.math.abs(cursor - integer) <= Math.ulp(cursor) * 4) integer else cursor
@@ -284,6 +293,8 @@ private fun inkWaitSlotKind(unit: Char?): String = when {
     else -> "text"
 }
 
+// A mount-local hint, not a property of the retained cursor or a completion receipt.
+internal val LocalBodyHandoff = compositionLocalOf<MarkdownPresentation?> { null }
 internal val LocalMarkdownInk = staticCompositionLocalOf<MarkdownInk?> { null }
 internal val LocalInkOffset = staticCompositionLocalOf { -1 }
 
@@ -307,7 +318,11 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val control = LocalReplyPlayback.current?.control
     val playback = LocalReplyPlayback.current
     val currentPlayback by rememberUpdatedState(playback)
+    // A successor can arrive or disappear without replacing the running frame loop.
+    val handoffEnd by rememberUpdatedState(if (bodyPaintFeedback && busy && !paused && LocalBodyHandoff.current === reveal)
+        remember(reveal, bounds) { reveal.bodyHandoffEnd(bounds) } else 0)
     val clearance = LocalStreamingTextClearance.current
+    val currentClearance by rememberUpdatedState(clearance)
     val latestFeedback by rememberUpdatedState(reveal.onDocumentAdvance)
     val publication = reveal.publication
     if (bodyPaintFeedback) DisposableEffect(ink, paused, publication, id) {
@@ -341,7 +356,11 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     // advance rejects unpainted ink; blocked frames must not accrue time debt.
                     val allowed = currentPlayback?.let { it.paused || it.control.stopped } != true
                     val cursorBefore = ink.position
-                    if (allowed) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    if (allowed) {
+                        if (cursorBefore < handoffEnd && currentClearance?.held != true && publication.ready) {
+                            ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, handoffEnd)
+                        } else ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    }
                     // Sample the existing frame only. A wait is neither a glyph nor permission to advance.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
                         val moved = cursorBefore != ink.position
@@ -362,7 +381,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                             ink.traceForegroundWait(reveal.diagnosticOwner, phase,
                                 now - if (phase == "frame_gap") before else stationarySince,
                                 admission.value, currentText, ink.canStep(currentText, admission.value),
-                                clearance?.held == true, reveal.publication.ready)
+                                currentClearance?.held == true, reveal.publication.ready)
                             if (phase == "stationary") stationaryReported = true
                         }
                     }

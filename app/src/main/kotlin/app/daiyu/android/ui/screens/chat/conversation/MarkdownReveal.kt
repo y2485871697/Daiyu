@@ -154,6 +154,13 @@ internal class MarkdownTextBoundaries(private val text: String) {
         BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(this@MarkdownTextBoundaries.text) }
     }
 
+    /** Locate a short suffix without walking the (possibly very long) received prefix. */
+    fun tailStart(graphemes: Int): Int {
+        if (graphemes >= text.length) return 0
+        characters.last()
+        return characters.next(-graphemes).coerceAtLeast(0)
+    }
+
     fun floor(limit: Int): Int {
         val end = limit.coerceIn(0, text.length)
         if (end == 0 || end == text.length) return end

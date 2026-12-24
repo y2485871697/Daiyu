@@ -10,6 +10,30 @@ SETTINGS = APP / 'screens/settings'
 
 
 class NavigationTransitionWorkContract(unittest.TestCase):
+    def test_return_configuration_receipts_do_not_rebind_the_message_page(self):
+        main = (APP.parent / 'MainActivity.kt').read_text()
+        binding = main.split('val bindingWork = work?.begin(NavigationStage.BIND)', 1)[1].split('val returnRefreshRequest', 1)[0]
+        self.assertNotIn('automaticCompressionPending', binding)
+        self.assertIn('val pageCompression = remember(pageState.conversationKey, editorGeneration, routeActive)', binding)
+        self.assertLess(binding.index('BindPageCompression(pageCompression)'), binding.index('ChatPageHost('))
+        self.assertEqual(1, binding.count('pageCompression.value'))
+        self.assertIn('readAutomaticCompression = { pageCompression.value }', binding)
+        publish = main.split('private fun BindPageCompression(', 1)[1].split('private fun chatActions(', 1)[0]
+        self.assertIn('automaticCompression, automaticCompressionPending)', publish)
+        self.assertIn('output.value = pageCompression', publish)
+        self.assertNotIn('LaunchedEffect', publish)
+
+    def test_drawer_width_does_not_subcompose_the_chat_during_reactivation(self):
+        drawer = (APP / 'components/ConversationSidePaneScaffold.kt').read_text()
+        scaffold = drawer.split('internal fun ConversationSidePaneScaffold(', 1)[1].split('private fun ConversationPanePanel(', 1)[0]
+        before, panel = scaffold.split('drawerContent = {', 1)
+        self.assertNotIn('BoxWithConstraints', before)
+        self.assertIn('gesturesEnabled = backHandlerEnabled', before)
+        self.assertIn('BoxWithConstraints {', panel)
+        self.assertIn('minOf(maxWidth * DrawerMetrics.PaneWidthFraction, DrawerMetrics.PaneMaxWidth)', panel)
+        self.assertIn('width = paneWidth', panel)
+        self.assertIn('.captureForTopBar(backdrop).pageBackPreviewSource()) { content() }', panel)
+
     def test_hidden_binding_never_delays_live_or_switching_pages(self):
         page = (CHAT / 'ChatPageHost.kt').read_text()
         binding = page.split('val bound = if (', 1)[1].split('SideEffect', 1)[0]
@@ -18,6 +42,8 @@ class NavigationTransitionWorkContract(unittest.TestCase):
                      'remember(wanted, coveredEditor) { content }', '} else content'):
             self.assertIn(term, binding)
         self.assertIn('val body = if (requested) bound else visit.content', page)
+        self.assertIn('if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active)', page)
+        self.assertIn('currentWanted === wanted && wanted.ready && wanted.placed', page)
         main = (APP.parent / 'MainActivity.kt').read_text()
         self.assertIn('coveredEditor = if (chatBodyVisible) null else pageGeneration', main)
         self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy())', main)
@@ -63,6 +89,8 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertNotIn('.place(', covered)
         self.assertNotIn('.placeRelative(', covered)
         self.assertIn('val loose = constraints.copy(minWidth = 0, minHeight = 0)', visible)
+        self.assertIn('Snapshot.withoutReadObservation { currentActive.value }', visible)
+        self.assertNotIn('if (active)', visible)
         self.assertIn('children.single().measure(loose)', visible)
         self.assertIn('children.map { it.measure(loose) }', visible)
         self.assertIn('remember(*inputs) { create() }', source)

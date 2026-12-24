@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Self-contained storage envelope; paths replace only null placeholders, never user JSON. */
 internal object CheckpointStringPool {
     internal const val MIN_CHARS = 64 * 1024
-    private const val MAX_ITEMS = 1024
+    internal const val MAX_ITEMS = 1024
     private const val MAX_DEPTH = 64
     private val envelopeKeys = setOf("checkpoint_storage", "payload", "strings", "references")
 
@@ -35,6 +35,9 @@ internal object CheckpointStringPool {
             val count = counts[value]
             if (count != null || counts.size < MAX_ITEMS) counts[value] = (count ?: 0) + 1
         }
+
+        fun mayOverlap(lengths: Set<Int>): Boolean = lengths.isNotEmpty() &&
+            (first?.let { it.length in lengths } == true || counts.keys.any { it.length in lengths })
 
         fun pack(root: JSONObject): JSONObject = if (counts.isEmpty() && occurrences < 2) root
             else packCounted(root, counts, first)
@@ -88,9 +91,12 @@ internal object CheckpointStringPool {
             return false
         }
         replace(root)
-        return JSONObject().put("checkpoint_storage", 1).put("payload", root)
-            .put("strings", strings).put("references", references)
+        return envelope(root, strings, references)
     }
+
+    internal fun envelope(root: JSONObject, strings: JSONArray, references: JSONArray) =
+        JSONObject().put("checkpoint_storage", 1).put("payload", root)
+            .put("strings", strings).put("references", references)
 
     fun unpack(value: JSONObject, limit: Int): JSONObject {
         if (!value.has("checkpoint_storage")) return value

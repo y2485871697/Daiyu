@@ -2,8 +2,9 @@ package app.daiyu.android.storage
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import android.util.JsonReader
-import android.util.JsonToken
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.LegacySearchDisplay
 import org.json.JSONArray
@@ -72,6 +73,14 @@ internal object MessageDisplayStore {
             .let { if (newer) it else it.asReversed() }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         timing?.finishMetadata()
+        // Reuse at most one bounded encoding slab for this page. It is never a SQL
+        // witness and never attached to a retained window, revision or message.
+        var encoder: CheckpointJsonWriter.MessageColumnText? = null
+        fun payloadText(value: JSONObject, row: Metadata): String {
+            if (row.bytes < SQLiteText.CHUNK_BYTES) return value.toString()
+            val writer = encoder ?: CheckpointJsonWriter.MessageColumnText().also { encoder = it }
+            return writer.writeDisplay(value)
+        }
         val rows = ids.map { row ->
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             fun decodePayload(value: JSONObject): MessageDisplayRow {
@@ -128,12 +137,12 @@ internal object MessageDisplayStore {
             }
             val hit = if (!row.cached) null else try {
                 val value = requireNotNull(SQLiteText.withReader(db, "message_display", "payload", "message_id", row.id) { source ->
-                    val reader = JsonReader(source)
+                    val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
                     (jsonValue(reader) as JSONObject).also { require(reader.peek() == JsonToken.END_DOCUMENT) }
                 })
                 val projection = decodePayload(value)
                 if (value.getInt("version") == 3 && compactBlocks(value, projection)) {
-                    db.update("message_display", ContentValues().apply { put("payload", value.toString()) },
+                    db.update("message_display", ContentValues().apply { put("payload", payloadText(value, row)) },
                         "message_id=?", arrayOf(row.id))
                 }
                 projection
@@ -142,15 +151,15 @@ internal object MessageDisplayStore {
               catch (_: Exception) { db.delete("message_display", "message_id=?", arrayOf(row.id)); null }
             val projection = hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
-                val blockText = requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id))
-                val blocks = JSONArray(blockText)
+                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row.id, ::stripProtocols))
+                val blocks = matchingOwnerBlocks(db, row, segments)
+                    ?: JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
                 val projections = JSONArray()
                 if (hasCandidate(row.role, blocks)) {
                     val raw = SQLiteText.read(db, "messages", "protocol", "id", row.id)
                     val protocol = try { raw?.let(::JSONArray) } catch (_: Exception) { null }
                     if (protocol != null) repairBlocks(row.role, blocks, protocol, projections, -1)
                 }
-                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row.id, ::stripProtocols))
                 repairHistory(db, row.id, segments, projections)
                 val value = envelope(row.id, conversation.value, row.run, blocks, segments, projections)
                 val projection = decodePayload(value)
@@ -158,7 +167,7 @@ internal object MessageDisplayStore {
                 // an exceptional row. The projected archive headers can still be cached.
                 if (row.bytes > ChatHistoryPayload.pageBudget) return@run projection
                 compactBlocks(value, projection)
-                val payload = value.toString()
+                val payload = payloadText(value, row)
                 check(db.insertOrThrow("message_display", null, ContentValues().apply {
                     put("message_id", row.id); put("payload", payload)
                 }) != -1L)
@@ -178,6 +187,31 @@ internal object MessageDisplayStore {
             read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly,
                 minimumTailRows = minimumTailRows, newer = newer, timing = timing)
         }
+    }
+
+    // A large tool result can occur in both columns. Compare the entire original
+    // blocks column (including escapes and EOF) to the one same-owner segment.
+    // This tree is only an input to the two independent display decoders. Never
+    // use the protocol-stripped segment to prove provider or action history.
+    private fun matchingOwnerBlocks(db: SQLiteDatabase, row: Metadata, segments: JSONArray): JSONArray? {
+        if (row.bytes < SQLiteText.CHUNK_BYTES || row.role != Message.ASSISTANT_ROLE ||
+            row.status == RunStatus.RUNNING.name || segments.length() != 1) return null
+        val segment = segments.getJSONObject(0)
+        if (segment.opt("role") != row.role || segment.opt("message_id") != row.id) return null
+        val blocks = segment.getJSONArray("blocks")
+        if (blocks.length() != 1) return null
+        val block = blocks.getJSONObject(0)
+        val field = when (block.opt("type")) { "text" -> "text"; "tool" -> "result"; else -> return null }
+        if (((block.opt(field) as? String)?.length ?: 0) < 64 * 1024) return null
+        fun active() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val exact = SQLiteText.withUtf8Bytes(db, "messages", "blocks", "id", row.id, ::active) {
+            writer.matchesUtf8(blocks, it, ::active)
+        }
+        active()
+        return blocks.takeIf { exact == true }
     }
 
     private fun envelope(id: String, conversation: String, run: String, blocks: JSONArray, history: JSONArray,
@@ -234,7 +268,7 @@ internal object MessageDisplayStore {
         } }.toSet()
         if (candidates.isEmpty()) return
         SQLiteText.withReader(db, "messages", "history_segments", "id", id) { source ->
-            val reader = JsonReader(source)
+            val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
             reader.beginArray()
             var index = 0
             while (reader.hasNext()) {
@@ -252,11 +286,15 @@ internal object MessageDisplayStore {
                 index++
             }
             reader.endArray()
+            require(reader.peek() == JsonToken.END_DOCUMENT)
         }
     }
 
+    // Keep the provider strings out of the display tree. The platform reader can
+    // still materialize long escaped values while skipping them. Use the same
+    // strict streaming reader as the archive index, including on cache rebuilds.
     private fun stripProtocols(source: java.io.Reader): JSONArray {
-        val reader = JsonReader(source)
+        val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
         val result = JSONArray()
         reader.beginArray()
         while (reader.hasNext()) {

@@ -2,8 +2,9 @@ package app.daiyu.android.storage
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import android.util.JsonReader
-import android.util.JsonToken
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import app.daiyu.android.domain.Message
 
 /** Disposable sidebar projection; direct SQL/import writers invalidate it too. */
@@ -95,11 +96,13 @@ internal object ConversationOutputTimes {
     private fun readHistory(db: SQLiteDatabase, owner: Tail): HistoryTail =
         checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", owner.id, ::parseHistory))
 
+    // Closing several runs invalidates multiple sidebar tails at once. Scan
+    // metadata only, without accumulating skipped tool outputs or protocols.
     private fun parseHistory(source: java.io.Reader): HistoryTail {
         val users = mutableSetOf<String>()
         var last: Segment? = null
         var lastUser: Segment? = null
-        JsonReader(source).use { reader ->
+        JsonReader(source).apply { strictness = Strictness.STRICT }.use { reader ->
             reader.beginArray()
             while (reader.hasNext()) {
                 var id: String? = null
@@ -117,6 +120,7 @@ internal object ConversationOutputTimes {
                 if (role == Message.USER_ROLE) { users += checkNotNull(id); lastUser = last }
             }
             reader.endArray()
+            require(reader.peek() == JsonToken.END_DOCUMENT)
         }
         return HistoryTail(users, last, lastUser)
     }

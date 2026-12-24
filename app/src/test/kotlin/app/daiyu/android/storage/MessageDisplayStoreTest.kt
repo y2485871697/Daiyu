@@ -39,6 +39,41 @@ class MessageDisplayStoreTest {
     private fun count() = database.readableDatabase.rawQuery("SELECT count(*) FROM message_display", null).use {
         check(it.moveToFirst()); it.getInt(0)
     }
+    @Test fun retainedWindowSkipsInvalidOlderRowsBeforeHydrationAndUsesExclusiveUpperEdge() {
+        val (user, answer) = seed()
+        val id = user.conversationId
+        val floor = database.messages(id).last().first
+        val db = database.writableDatabase
+        db.execSQL("UPDATE messages SET blocks='not-json' WHERE id=?", arrayOf(user.id.value))
+        assertEquals(listOf(floor to answer), database.chatMessages(id, floor + 1, 200, first = floor))
+        assertTrue(database.chatMessages(id, floor, 200, first = floor).isEmpty())
+        assertTrue(runCatching { database.chatMessages(id, floor + 1, 200) }.isFailure)
+    }
+
+    @Test fun streamedTerminalOwnerRequiresBothFullColumnsAndKeepsDisplayIndependent() {
+        val (user, answer) = seed()
+        val id = user.conversationId
+        val block = MessageBlock.Text("body", "汉🙂/".repeat(150000))
+        val owner = answer.copy(status = RunStatus.STOPPED, blocks = listOf(block), historySegments = listOf(
+            MessageHistorySegment(answer.id, Message.ASSISTANT_ROLE, listOf(block))))
+        database.save(owner)
+        database.close()
+        database = ConversationDatabase(RuntimeEnvironment.getApplication())
+        val read = database.chatMessages(id).last().second
+        assertEquals(owner, read)
+        assertSame((read.blocks.single() as MessageBlock.Text).text,
+            (read.historySegments.single().blocks.single() as MessageBlock.Text).text)
+        val display = database.displayMessages(id)
+        assertEquals(owner.blocks, display.rows.last().second.coordinateBlocks)
+        assertEquals(display, database.displayMessages(id))
+        val db = database.writableDatabase
+        db.execSQL("UPDATE messages SET protocol='[bad' WHERE id=?", arrayOf(answer.id.value))
+        assertTrue(runCatching { database.chatMessages(id) }.isFailure)
+        // Stripping protocols for display must not authorize a future canonical read.
+        assertEquals(display.rows, database.displayMessages(id).rows)
+        assertTrue(runCatching { database.messages(id) }.isFailure)
+    }
+
     @Test fun exactAssistantHistoryBlocksUseOneValidatedPayloadAcrossReopen() {
         val (user, answer) = seed()
         val first = MessageBlock.Text("body", "汉".repeat(400_000))

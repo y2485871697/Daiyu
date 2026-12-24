@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -116,17 +117,21 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
             } else {
                 // Inclusive of child measurements, not placement or layer capture.
                 val measurement = timing?.begin(NavigationStage.RETAINED_MEASURE)
+                // Activation is a composition/input edge, not a size input. Do not
+                // replace this measure policy (or subscribe it to lifecycle churn)
+                // just to label an actual measurement for the frame recorder.
+                val flags = if (measurement != null && Snapshot.withoutReadObservation { currentActive.value }) 1 else 0
                 // Same loose minimums and logical top-start as a fillMaxSize Box.
                 val loose = constraints.copy(minWidth = 0, minHeight = 0)
                 if (children.size == 1) {
                     val page = children.single().measure(loose)
-                    measurement?.finish(if (active) 1 else 0)
+                    measurement?.finish(flags)
                     layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
                         page.placeRelative(0, 0)
                     }
                 } else {
                     val pages = children.map { it.measure(loose) }
-                    measurement?.finish(if (active) 1 else 0)
+                    measurement?.finish(flags)
                     val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
                     val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
                     layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }

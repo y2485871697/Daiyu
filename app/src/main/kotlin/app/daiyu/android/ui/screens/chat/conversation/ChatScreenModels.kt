@@ -334,6 +334,8 @@ data class WorkStepUi(
         else -> displayActivity.label
     }
     val isVisibleInWorkflow: Boolean get() =
+        // A refused launch has a final outcome to display, not permission to launch.
+        (toolName == "launch_app" && state == WorkStepState.NOT_EXECUTED) ||
         // A validated historical question can be read even with no confirmed dispatch receipt.
         (toolName == app.daiyu.android.domain.question.ASK_USER_TOOL_NAME && dedicatedKey != null &&
             state == WorkStepState.UNKNOWN) ||

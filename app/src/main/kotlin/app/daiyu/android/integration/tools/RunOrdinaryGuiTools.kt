@@ -79,7 +79,9 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             "打开一个精确包名的已安装应用。不确定包名时先用search_apps搜索，不猜包名。" +
                 "从助手页面操作其它应用时直接调用本工具，不需要先观察助手或返回桌面。" +
                 "遵守本次前后台位置、原owner和屏幕占用；不使用shell、不更改权限。" +
-                "启动受理不等于目标页面已显示；需要操作页面时重新screen observe。UNKNOWN不得重发。",
+                "启动受理不等于目标页面已显示；需要操作页面时重新screen observe。UNKNOWN不得重发。" +
+                "后台 LAUNCHER_NOT_FOUND 表示虚拟屏未列出该精确包名的启动入口，核对 search_apps 的包名大小写；" +
+                "LAUNCHER_NOT_UNIQUE 表示目标应用有多个入口。不要将代鱼或虚拟屏服务本身作为启动目标。",
             GuiScreenToolFactory.CAPABILITY, ToolEffect.WRITE, ToolSchema(listOf(
                 ArgumentField("package_name", ArgumentType.Text(256, minimumLength = 1)))))
         override fun prepare(arguments: ToolArguments): PreparedTool {

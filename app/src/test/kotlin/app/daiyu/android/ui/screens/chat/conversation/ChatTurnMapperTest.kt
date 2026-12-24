@@ -118,6 +118,41 @@ class ChatTurnMapperTest {
         assertEquals(visible(actionShown), visible(project(action, cleared, actionShown)))
     }
 
+    @Test fun launchKeepsTheSameRowThroughDispatchGapAndFinalRefusal() {
+        val call = ToolInvocation(ToolCallId("launch"), "launch_app", """{"package_name":"example.MixedCase"}""")
+        val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)
+        val cleared = ExecutionState(phase = ExecutionPhase.TOOL_EXECUTING)
+        fun project(owner: Message, previous: List<ChatTurnUi>, active: Boolean = false,
+            receipt: ToolReceiptUi? = null): List<ChatTurnUi> {
+            val state = if (active) cleared.copy(activeToolCalls = setOf(call.id)) else cleared
+            val mapped = ChatTurnMapper.map(listOf(owner), toolReceipt = { source, block ->
+                receipt ?: RetainedToolOutcomes.pendingProjection(source, block, state)
+            })
+            return ChatTurnMapper.withStreamingOwner(mapped, owner, phase = state.phase, previousTurns = previous)
+        }
+        fun visible(rows: List<ChatTurnUi>): WorkStepUi? {
+            val flow = (rows.single() as ChatTurnUi.Assistant).workflowContent().withResolvedTerminalCards()
+            val item = flow.steps.filterIsInstance<MessageContentUi.Tool>().singleOrNull()?.step
+            assertEquals(item, flow.work?.segments?.flatMap { it.steps }?.singleOrNull())
+            return item
+        }
+        assertNull(visible(project(live, emptyList())))
+        val shown = project(live, emptyList(), active = true)
+        val initial = checkNotNull(visible(shown))
+        assertEquals(ToolActivityUi.RUNNING, initial.activity)
+        val gap = project(live, shown)
+        assertEquals(initial, visible(gap))
+        assertNull(visible(project(live.copy(runId = RunId("another")), gap)))
+        val returned = live.copy(blocks = listOf(MessageBlock.Tool(call, "VIRTUAL_SCREEN_LAUNCHER_NOT_FOUND")))
+        val refusal = ToolReceiptUi(WorkStepState.NOT_EXECUTED)
+        val final = checkNotNull(visible(project(returned, gap, receipt = refusal)))
+        assertEquals(initial.renderKey, final.renderKey)
+        assertTrue(final.awaitingDispatch)
+        assertEquals(ToolActivityUi.NOT_EXECUTED, final.displayActivity)
+        val history = ChatTurnMapper.map(listOf(returned.copy(status = RunStatus.COMPLETED)), toolReceipt = { _, _ -> refusal })
+        assertEquals(final.renderKey, visible(history)?.renderKey)
+    }
+
     @Test fun deliveryTailKeepsItsPlaceWithoutPublishingAFileBeforeTheReceipt() {
         val call = ToolInvocation(ToolCallId("delivery"), "deliver_files", """{"files":[{"path":"result.txt"}]}""")
         val preceding = List(18) { tool("done-$it") }

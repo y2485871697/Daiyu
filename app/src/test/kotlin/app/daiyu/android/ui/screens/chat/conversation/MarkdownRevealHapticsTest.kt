@@ -19,6 +19,30 @@ class MarkdownRevealHapticsTest {
         assertFalse(DetachedLane.ENDED_REASON.pulses(live)); assertFalse(DetachedLane.ENDED_REASON.pulses(done))
     }
 
+    @Test fun viewportRetainsOnlyUnspentTicksOfAnAlreadyTypingThought() {
+        val live = app.daiyu.android.domain.RunStatus.RUNNING
+        val done = app.daiyu.android.domain.RunStatus.COMPLETED
+        val lane = ReplyTypingLane(emptyList())
+        val source = MarkdownTypingSource("thought", "思考".repeat(60))
+        val active = backgroundInkPart(lane, source, source.text, DetachedLane.ACTIVE_REASON)
+        active.ink.detached = true
+        assertTrue(active.ink.advanceDetachedGraphemes(active.text, active.boundaries, 0.016) > 0)
+        val end = source.copy(text = source.text + "尾段")
+        val tail = backgroundInkPart(lane, end, end.text, DetachedLane.ENDED_REASON)
+        assertSame(active.ink, tail.ink)
+        assertTrue(tail.continuesLiveReason(true, live))
+        assertFalse(tail.continuesLiveReason(false, live))
+        assertFalse(tail.continuesLiveReason(true, done))
+        var credits = 0
+        repeat(300) { credits += tail.ink.advanceDetachedGraphemes(tail.text, tail.boundaries, 0.016) }
+        assertTrue(credits > 0)
+        assertFalse(tail.hasRemaining())
+        assertEquals(0, tail.ink.advanceDetachedGraphemes(tail.text, tail.boundaries, 0.016))
+        val archived = backgroundInkPart(ReplyTypingLane(emptyList()), end, end.text, DetachedLane.ENDED_REASON)
+        assertFalse(archived.continuesLiveReason(true, live))
+        assertFalse(archived.hasRemaining())
+    }
+
     @Test fun documentFeedbackOnlyOnNewPaintedContent() {
         val parser = me.rerere.bettertext.markdown.MarkdownStreamParser()
         val receipt = AnswerPaint("已有")

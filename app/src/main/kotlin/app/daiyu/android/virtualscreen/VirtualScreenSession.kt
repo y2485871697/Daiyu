@@ -269,9 +269,19 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         requireFreshRead()
         if (pkg == ownPackage || pkg == SCREEN_PACKAGE || pkg == LEGACY_SCREEN_PACKAGE) throw Denied("VIRTUAL_SCREEN_TARGET_DENIED")
         val apps = request("list_apps", "核对 $pkg 的启动入口", JSONObject().put("package", pkg)).data.getJSONArray("applications")
-        val component = (0 until apps.length()).map { apps.getJSONObject(it) }.filter { it.getString("package") == pkg }
-            .map { it.getString("component") }.distinct().singleOrNull()?.takeIf { it.startsWith("$pkg/") }
-            ?: throw Denied("VIRTUAL_SCREEN_LAUNCHER_NOT_UNIQUE")
+        val candidates = (0 until apps.length()).map { apps.getJSONObject(it) }.filter { it.getString("package") == pkg }
+            .map { it.getString("component") }.distinct()
+        // This is package discovery, before display creation. Never select a different package or guess a component.
+        fun reject(code: Code, reason: String): Nothing {
+            RuntimeDiagnostics.screenTrace(code, RuntimeDiagnostics.nextScreenTrace(),
+                count = candidates.size, size = apps.length().toLong())
+            throw Denied(reason)
+        }
+        if (candidates.isEmpty()) reject(Code.SCREEN_LAUNCHER_MISSING, "VIRTUAL_SCREEN_LAUNCHER_NOT_FOUND")
+        val component = candidates.singleOrNull()
+            ?: reject(Code.SCREEN_LAUNCHER_AMBIGUOUS, "VIRTUAL_SCREEN_LAUNCHER_NOT_UNIQUE")
+        if (!component.startsWith("$pkg/") || component.substringAfter('/').isBlank() || component.count { it == '/' } != 1)
+            reject(Code.SCREEN_LAUNCHER_INVALID, "VIRTUAL_SCREEN_LAUNCHER_INVALID")
         ensureDisplay(true); frame = null
         requireFreshRead()
         val trace = RuntimeDiagnostics.nextScreenTrace()

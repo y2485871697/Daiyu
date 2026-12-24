@@ -85,6 +85,13 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         }
         var ticks = ticker()
         var viewportTickAt: Long? = null
+        fun viewportAdvance(now: Long, reasoning: Boolean) {
+            val previousTick = viewportTickAt
+            if (previousTick == null || now - previousTick >= ReplyCharacterTicks.PERIOD * 1_000_000L) {
+                viewportTickAt = now
+                currentAdvance(key, reasoning)
+            }
+        }
         var viewportGate: HC? = null
         var progress: DetachedReplyProgress? = null
         fun viewportDiagnostic(code: HC, remaining: Int = -1) {
@@ -326,7 +333,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                         is MessageContentUi.Text -> {
                                             val end = narrationPrefix + (narrationParts[item.itemId]?.length ?: 0)
                                             if (motion != null && narrationTarget != null && motion.visible(narrationTarget) < end) {
-                                                motion.advance(narrationTarget, now, end)
+                                                // Only real inter-step prose progress, never a new snapshot or a tool arrival.
+                                                motion.advance(narrationTarget, now, end) {
+                                                    if (detachedAtAcquire && stream) viewportAdvance(now, false)
+                                                }
                                                 break
                                             }
                                             narrationPrefix = end
@@ -410,20 +420,15 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                     viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())
                                     HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
                                 }
-                                if (pending.kind.pulses(turn.status)) {
-                                    val reasoningPulse = pending.kind == DetachedLane.ACTIVE_REASON
+                                if (pending.kind.pulses(turn.status) || pending.continuesLiveReason(detachedAtAcquire, turn.status)) {
+                                    val reasoningPulse = pending.kind != DetachedLane.BODY
                                     if (reasoningTick != reasoningPulse) {
                                         ticks.close()
                                         ticks = ticker()
                                         reasoningTick = reasoningPulse
                                     }
-                                    if (detachedAtAcquire) {
-                                        val previousTick = viewportTickAt
-                                        if (previousTick == null || now - previousTick >= ReplyCharacterTicks.PERIOD * 1_000_000L) {
-                                            viewportTickAt = now
-                                            currentAdvance(key, reasoningPulse)
-                                        }
-                                    } else ticks.offer(credits)
+                                    if (detachedAtAcquire) viewportAdvance(now, reasoningPulse)
+                                    else ticks.offer(credits)
                                 }
                             }
                             before = now
@@ -472,6 +477,12 @@ private class BackgroundInkSource(val source: MarkdownTypingSource, val kind: De
 internal class BackgroundInkPart(val ink: MarkdownInk, val text: String, val kind: DetachedLane) {
     val boundaries = MarkdownTextBoundaries(text)
     fun hasRemaining() = ink.position < text.length
+
+    // The last chunk may end the thought while the same live ink is still typing.
+    // A newly loaded ended summary starts at its full length and stays silent.
+    fun continuesLiveReason(viewportDetached: Boolean, status: RunStatus) =
+        viewportDetached && status == RunStatus.RUNNING && kind == DetachedLane.ENDED_REASON &&
+            ink.baselineEnd < text.length
 }
 
 internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSource, text: String,

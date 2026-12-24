@@ -54,6 +54,38 @@ class MarkdownAdmissionCompositionTest {
         override fun onClear() = Unit
     }
 
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
+    fun refusedLaunchStillDrawsItsOwnWorkflowHeader() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val view = ComposeView(controller.get())
+        controller.get().setContentView(view)
+        try {
+            val step = WorkStepUi("launch", "提交应用启动", "", WorkStepState.NOT_EXECUTED,
+                toolName = "launch_app", category = "gui", operationGlyph = "appOpen", awaitingDispatch = true)
+            view.setContent { MiuixTheme { Column { WorkStepRow(step) } } }
+            view.measure(View.MeasureSpec.makeMeasureSpec(704, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST))
+            view.layout(0, 0, 704, view.measuredHeight)
+            assertTrue(view.height >= 88)
+            val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.WHITE)
+            view.draw(android.graphics.Canvas(image))
+            assertTrue((0 until image.height).any { y -> (0 until image.width).any { x ->
+                image.getPixel(x, y) != android.graphics.Color.WHITE
+            } })
+            System.getenv("GITHUB_WORKSPACE")?.let { root ->
+                val file = java.io.File(root, "workflow-checks/refused-launch.png")
+                file.parentFile?.mkdirs()
+                file.outputStream().use { assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+            }
+        } finally {
+            view.disposeComposition()
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun collapsedArchiveDoesNotAllocateStepAdmissionsOnEachRemount() {
         val tools = List(80) { MessageContentUi.Tool(WorkStepUi("s$it", "tool", "done", WorkStepState.OK)) }
         val reply = ChatTurnUi.Assistant("archived", content = tools)

@@ -80,7 +80,7 @@ internal object RunningTerminalTargets {
         val dispatchOnly = unresolved.mapNotNull { block ->
             val call = block.invocation
             when (call.name) {
-                "screen", "screen_action", DELIVERY_TOOL -> call.id.value to call.name
+                "screen", "screen_action", "launch_app", DELIVERY_TOOL -> call.id.value to call.name
                 else -> null
             }
         }.toMap()

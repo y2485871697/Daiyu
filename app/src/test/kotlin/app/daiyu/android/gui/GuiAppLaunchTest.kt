@@ -198,6 +198,7 @@ class GuiAppLaunchTest {
         var denyPicture = false
         var truncation: String? = null
         var failAt: String? = null
+        var components = listOf("$target/.Main")
         override fun connect() {
             calls += "connect"
             if (failAt == "connect") throw java.net.ConnectException("private-endpoint")
@@ -213,8 +214,9 @@ class GuiAppLaunchTest {
             if (name !in listOf("get_status", "acquire_control")) assertEquals(token, args.getString("lease_token"))
             when (name) {
                 "acquire_control" -> result.put("lease_token", token).put("client_id", "client").put("generation", generation)
-                "list_apps" -> result.put("applications", org.json.JSONArray().put(JSONObject()
-                    .put("package", target).put("component", "$target/.Main")))
+                "list_apps" -> result.put("applications", org.json.JSONArray().apply {
+                    components.forEach { component -> put(JSONObject().put("package", target).put("component", component)) }
+                })
                 "create_screen" -> {
                     if (paired) assertTrue(args.getBoolean("pip_handoff"))
                     else assertEquals(setOf("lease_token"), args.keys().asSequence().toSet())
@@ -485,6 +487,23 @@ class GuiAppLaunchTest {
         val expected = DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_CONNECT_UNREACHABLE")
         assertEquals(expected,f.call()); assertEquals(expected,f.call("again"))
         assertEquals(listOf("connect"),external.calls); assertEquals(0,platform.launches)
+    }
+    @Test fun virtualLauncherDiagnosticsSeparateNoMatchMultipleAndMalformedBeforeScreenCreation() {
+        for ((entries, reason) in listOf(
+            emptyList<String>() to "NOT_FOUND",
+            listOf("$target/.One", "$target/.Two") to "NOT_UNIQUE",
+            listOf("wrong.package/.Other") to "INVALID",
+            listOf("$target/") to "INVALID",
+        )) {
+            val external = External().apply { components = entries }
+            val session = external.session()
+            try {
+                assertEquals(app.daiyu.android.domain.tools.ExecutionReceipt.NotExecuted("VIRTUAL_SCREEN_LAUNCHER_$reason"),
+                    session.execute({ true }) { launch(target) })
+                assertFalse("create_screen" in external.calls)
+                assertFalse("launch_app" in external.calls)
+            } finally { session.close() }
+        }
     }
     @Test fun appListTimeoutDoesNotCreateOrLaunchAndHidesPrivateDetails() {
         val external = External().apply { failAt = "list_apps" }

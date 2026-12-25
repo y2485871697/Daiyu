@@ -3608,7 +3608,25 @@ private fun ChatMessageListContent(
                             (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
                             chatView.post { sidebarLandingPending = false }
                         }
-                        switchListDraw?.invoke { switchTrace ->
+                        switchListDraw?.invoke describe@{ switchTrace ->
+                            if (switchTrace?.captureFirstHistorySwipe == true && touchEpoch > 0) {
+                                val layout = listState.layoutInfo
+                                val top = visibleTop(layout)
+                                val bottom = layout.viewportEndOffset - currentOcclusionPx
+                                val archive = currentIndexedHistory
+                                val exposed = currentHistoryPrefix > 0 && layout.visibleItemsInfo.any { item ->
+                                    item.index < currentHistoryPrefix && item.size > 0 &&
+                                        item.offset + item.size > top && item.offset < bottom &&
+                                        archive?.index?.rows?.getOrNull(item.index)?.key == item.key
+                                }
+                                switchTrace.firstHistoryFrame(touchEpoch,
+                                    historyGestureObserved && historyScrollForward == false, handoffPointer.pressed,
+                                    listState.isScrollInProgress, listState.canScrollBackward, currentHistoryPrefix,
+                                    when (archive?.preview) { null -> "none"; true -> "near"; false -> "full" },
+                                    exposed, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                                    handoffPointer.totalY.roundToInt(), currentNestedTail.scrollOffset.roundToInt())
+                            }
+                            if (switchTrace?.historyProbeOnly == true) return@describe ""
                             val layout = listState.layoutInfo
                             var pendingSettled = 0
                             var pendingRunning = 0

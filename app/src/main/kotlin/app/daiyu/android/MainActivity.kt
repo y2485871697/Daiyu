@@ -6769,6 +6769,7 @@ class MainActivity : ComponentActivity() {
             catch (_: Exception) { null } // The full path also handles an ambiguous or unavailable suffix.
             if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException()
             if (prepared != null) onPreview(prepared)
+            else archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
             prepared
         } else null
         val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
@@ -8546,7 +8547,7 @@ class MainActivity : ComponentActivity() {
                         switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.QUEUED, attempt)
                         val full = try {
                             runInterruptible(Dispatchers.IO) {
-                                if (switchTrace != null && ChatGeometryTrace.active) {
+                                if (switchTrace != null) {
                                     sidebarArchiveTrace.set(SidebarArchiveTrace(switchTrace, attempt))
                                 }
                                 try { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }

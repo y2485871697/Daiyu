@@ -44,6 +44,16 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     private var nextMotionAt = 0L
     private var motionSamples = 0
     private var lastMotion: String? = null
+    private var firstHistorySwipe = -1L
+    private var firstHistoryEdge = false
+    private var firstHistoryVisible = false
+    private var firstHistoryRelease = false
+    private var firstHistoryDone = false
+    // Passed only to the existing draw observer; skip formatting the full geometry outside its window.
+    internal var historyProbeOnly = false
+        private set
+    internal var captureFirstHistorySwipe = false
+        private set
     // One passive probe per authorized selection, not one per changed geometry sample.
     private var replySampleStarted = false
     internal fun beginReplySample(): Long? {
@@ -124,7 +134,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     internal enum class HistoryWork {
-        QUEUED, LOCK_WAIT, NEAR_INDEX_SCAN, NEAR_INDEX_READY, INDEX_SCAN, INDEX_READY, NEAR_CONTENT, NEAR_MARKDOWN, NEAR_MEDIA,
+        QUEUED, LOCK_WAIT, NEAR_INDEX_SCAN, NEAR_INDEX_READY, NEAR_UNAVAILABLE, INDEX_SCAN, INDEX_READY, NEAR_CONTENT, NEAR_MARKDOWN, NEAR_MEDIA,
         NEAR_PREPARED, OLDER_CONTENT, OLDER_MARKDOWN, OLDER_MEDIA, FULL_CONTENT, FULL_MARKDOWN,
         FULL_MEDIA, READ_READY, READ_FAILED, NEAR_ATTACHED, INDEX_ATTACHED, NEAR_REJECTED, INDEX_REJECTED,
         EXPANSION_WAIT, EXPANSION_READ, EXPANSION_READY, EXPANSION_FAILED, EXPANSION_ATTACHED
@@ -134,9 +144,21 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     // Only fixed stage names, ordinal attempts and optional numbers are recorded.
     internal fun historyWork(stage: HistoryWork, attempt: Int, rows: Int? = null,
         indexStats: app.daiyu.android.storage.IndexReadStats? = null) {
-        if (attempt !in 0..1 || !ChatGeometryTrace.active) return
+        if (attempt !in 0..1) return
         val elapsed = SystemClock.uptimeMillis() - started
         if (elapsed >= HISTORY_WORK_LIMIT_MS) return
+        // The first-draw watchdog may already be closed, and ordinary Release has no frame sink.
+        when (stage) {
+            HistoryWork.QUEUED, HistoryWork.LOCK_WAIT, HistoryWork.NEAR_INDEX_SCAN,
+            HistoryWork.NEAR_INDEX_READY, HistoryWork.NEAR_UNAVAILABLE, HistoryWork.NEAR_PREPARED,
+            HistoryWork.NEAR_ATTACHED, HistoryWork.NEAR_REJECTED,
+            HistoryWork.INDEX_SCAN, HistoryWork.INDEX_READY, HistoryWork.INDEX_ATTACHED,
+            HistoryWork.INDEX_REJECTED, HistoryWork.READ_READY, HistoryWork.READ_FAILED,
+            HistoryWork.EXPANSION_ATTACHED, HistoryWork.EXPANSION_FAILED ->
+                log("history_work", "stage=${stage.name} attempt=$attempt rows=$rows")
+            else -> Unit
+        }
+        if (!ChatGeometryTrace.active) return
         ChatGeometryTrace.sample("sidebar_history_work", "switch" to token, "attempt" to attempt,
             "since_click_ms" to elapsed, "stage" to stage.name, "rows" to rows,
             *(indexStats?.diagnosticFields() ?: emptyArray()))
@@ -187,22 +209,45 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         }
     }
 
+    // Sparse milestones from frames actually drawn, not an assertion that the physical edge was hit.
+    internal fun firstHistoryFrame(gesture: Long, towardOlder: Boolean, pressed: Boolean,
+        scrolling: Boolean, canBack: Boolean, prefix: Int, archive: String, exposed: Boolean,
+        index: Int, offset: Int, pointerY: Int, innerOffset: Int) {
+        if (firstHistorySwipe == -1L && !towardOlder) return
+        if (firstHistorySwipe != -1L && gesture != firstHistorySwipe) {
+            firstHistoryDone = true
+            return
+        }
+        val first = firstHistorySwipe == -1L
+        firstHistorySwipe = gesture
+        val edge = !canBack && !firstHistoryEdge
+        val visible = exposed && !firstHistoryVisible
+        val release = !pressed && !firstHistoryRelease
+        if (!(first || edge || visible || release)) return
+        firstHistoryEdge = firstHistoryEdge || edge
+        firstHistoryVisible = firstHistoryVisible || visible
+        firstHistoryRelease = firstHistoryRelease || release
+        firstHistoryDone = firstHistoryEdge && firstHistoryVisible && firstHistoryRelease
+        log("first_history_swipe", "gesture=$gesture start=$first edgeFrame=$edge oldVisible=$visible " +
+            "release=$release pressed=$pressed scrolling=$scrolling canBack=$canBack archive=$archive " +
+            "prefix=$prefix first=$index:$offset dy=$pointerY innerOffset=$innerOffset")
+    }
+
     /** Starts in the authorized list draw, before the host acknowledges that same frame. */
     fun listDraw(drawnOwner: String?, generation: Long, describe: SidebarSwitchDescription) {
-        if (motionUntil < 0L || drawnOwner != owner || shownGeneration != generation) return
+        if (drawnOwner != owner || shownGeneration != generation) return
         val now = SystemClock.uptimeMillis()
         if (motionUntil == 0L) {
             if (closed.get()) return
             motionUntil = now + MOTION_WINDOW_MS
         }
-        if (now > motionUntil) {
-            motionUntil = -1L
-            return
-        }
-        // Keep logcat throttled, but a down-and-back excursion can fit entirely inside 32 ms.
-        val skipLog = motionSamples >= MOTION_SAMPLES || now < nextMotionAt
-        if (skipLog && !captureGeometry) return
-        drawOrdinal++
+        val motionOpen = now <= motionUntil
+        captureFirstHistorySwipe = firstDrawObserved && !firstHistoryDone && now - started <= FIRST_SWIPE_WINDOW_MS
+        // Keep detailed logcat throttled; only the sparse probe outlives that draw window.
+        val skipLog = !motionOpen || motionSamples >= MOTION_SAMPLES || now < nextMotionAt
+        historyProbeOnly = skipLog && (!motionOpen || !captureGeometry)
+        if (historyProbeOnly && !captureFirstHistorySwipe) return
+        if (!historyProbeOnly) drawOrdinal++
         val details = describe(this)
         if (skipLog) return
         nextMotionAt = now + MOTION_INTERVAL_MS
@@ -363,6 +408,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         const val LIMIT_MS = 12_000L
         const val HISTORY_WORK_LIMIT_MS = 60_000L
         const val MOTION_WINDOW_MS = 1_200L
+        const val FIRST_SWIPE_WINDOW_MS = 12_000L
         const val MOTION_INTERVAL_MS = 32L
         const val MOTION_SAMPLES = 24
         const val GEOMETRY_SAMPLES = 96

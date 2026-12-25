@@ -46,6 +46,7 @@ internal class ProviderRequestTrace(
     var lookupTrace: LookupSearchTrace? = null
     var postBodyBytes: Int? = null
     var incompleteSignal: ModelIncompleteSignal? = null
+    var outputItemDone: ModelOutputItemDoneDiagnostic? = null
     var streamStage: ModelStreamStage? = null
     var streamIssue: ModelStreamIssue? = null
     var itemIdentity: ModelItemIdentityDiagnostic? = null
@@ -101,6 +102,7 @@ internal class ProviderRequestTrace(
             localDisconnectRequested = locallyDisconnected, socketDetail = socketDetail(failure), tls = tls,
             incompleteSignal = incompleteSignal.takeIf { reason == ModelFailure.INCOMPLETE && !eof && !completed },
             streamStage = streamStage.takeIf { reason == ModelFailure.PROTOCOL },
+            outputItemDone = outputItemDone.takeIf { reason == ModelFailure.PROTOCOL && streamStage == ModelStreamStage.OUTPUT_ITEM_STOP },
             streamIssue = streamIssue.takeIf { reason == ModelFailure.PROTOCOL },
             itemIdentity = itemIdentity.takeIf { reason == ModelFailure.PROTOCOL && streamIssue == ModelStreamIssue.ITEM_IDENTITY },
             announcedToolCalls = announcedToolCalls.takeIf { reason == ModelFailure.PROTOCOL },

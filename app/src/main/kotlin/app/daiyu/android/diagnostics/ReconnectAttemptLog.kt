@@ -97,6 +97,7 @@ internal class ReconnectAttemptLog(private val segment: String, private val roun
                 row.put("phase", it.phase.name).put("transport_cause", it.cause.name)
                     .put("request_elapsed_ms", it.requestElapsedMs).put("headers_seen", it.responseHeadersSeen)
                 row.putItemIdentity(it)
+                row.putOutputItemDone(it)
             }
             RuntimeDiagnostics.retainReconnect(epoch, row)
         } catch (_: Throwable) { /* Diagnostics must never change delivery or retry policy. */ }

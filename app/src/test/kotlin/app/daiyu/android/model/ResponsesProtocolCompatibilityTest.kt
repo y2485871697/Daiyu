@@ -1,5 +1,6 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.diagnostics.putOutputItemDone
 import app.daiyu.android.domain.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +39,73 @@ class ResponsesProtocolCompatibilityTest {
             assertFalse(diagnosed.detailedMessage.contains(canary))
             assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.Usage })
         }
+    }
+
+    @Test fun itemDoneFailureRecordsOnlyFixedKindsChecksAndCounts() {
+        val canary = "PRIVATE_REJECTED_ITEM_CANARY"
+        fun search() = event("web_search_call").put("id", canary).put("status", "completed")
+        fun done(item: JSONObject) = event("response.output_item.done").put("item", item)
+        val fixtures = listOf(
+            event("response.output_item.done").put("item", canary) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.MISSING, ModelOutputItemDoneCheck.ITEM_ENVELOPE),
+            done(search()) to ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
+                ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.CALL_FIELDS,
+                ModelSearchCallField.ACTION, missingFields = 1, extraFields = 0),
+            done(search().put(canary, canary).put("action", event("search"))) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
+                    ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.CALL_FIELDS,
+                    missingFields = 0, extraFields = 1),
+            done(search().put("action", event("search").put("sources", JSONArray().put(canary)))) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
+                    ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.SOURCE_FIELDS),
+            done(search().put("action", event("open_page").put("url", "invalid-$canary"))) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
+                    ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.PAGE_ACTION_URL),
+            done(event("reasoning").put("id", canary).put("summary", canary)) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.REASONING, ModelOutputItemDoneCheck.REASONING),
+            done(call("not-json-$canary")) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.FUNCTION_CALL, ModelOutputItemDoneCheck.TOOL_CALL),
+        )
+        for ((wire, expected) in fixtures) {
+            val trace = ProviderRequestTrace()
+            val emitted = mutableListOf<ModelEvent>()
+            val failure = trace.reader(frame(wire).byteInputStream()).use { reader ->
+                assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, emitted::add) }
+            }
+            val diagnosed = providerTransportFailure(failure, false, trace) as ModelRequestException
+            val transport = diagnosed.diagnostic!!.transport!!
+            assertEquals(ModelFailure.PROTOCOL, diagnosed.failure)
+            assertEquals(ModelStreamStage.OUTPUT_ITEM_STOP, transport.streamStage)
+            assertEquals(expected, transport.outputItemDone)
+            assertTrue(emitted.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput })
+            assertFalse(transport.toString().contains(canary))
+            val row = JSONObject().apply { putOutputItemDone(transport) }
+            assertFalse(row.toString().contains(canary))
+            assertFalse(diagnosed.detailedMessage.contains(canary))
+            val json = row.getJSONObject("output_item_done")
+            assertEquals(expected.kind.name, json.getString("kind"))
+            assertEquals(expected.check.name, json.getString("check"))
+            assertEquals(expected.searchCheck?.name, json.opt("search_check"))
+            assertEquals(expected.missingCallField?.name, json.opt("missing_call_field"))
+            assertEquals(expected.missingFields, json.opt("missing_fields"))
+            assertEquals(expected.extraFields, json.opt("extra_fields"))
+            assertNull(trace.diagnostic(failure, ModelFailure.NETWORK).outputItemDone)
+        }
+    }
+
+    @Test fun acceptedItemDoneDoesNotAnnotateLaterProtocolFailure() {
+        val trace = ProviderRequestTrace()
+        val search = event("web_search_call").put("id", "ws_search").put("status", "completed")
+            .put("action", event("search").put("query", "test"))
+        val wire = frame(event("response.output_item.done").put("item", search)) +
+            frame(event("response.completed").put("response", JSONObject().put("status", "failed")))
+        val failure = trace.reader(wire.byteInputStream()).use { reader ->
+            assertThrows(ModelRequestException::class.java) { ResponsesStream.readBuffered(reader, { false }, {}) }
+        }
+        val transport = trace.diagnostic(failure, ModelFailure.PROTOCOL)
+        assertEquals(ModelStreamStage.RESPONSE_COMPLETED, transport.streamStage)
+        assertNull(transport.outputItemDone)
+        assertEquals(0, JSONObject().apply { putOutputItemDone(transport) }.length())
     }
 
     @Test fun consumerFailureNeverBecomesAProviderProtocolDiagnostic() {

@@ -6,6 +6,7 @@ import java.util.SortedMap
 import java.io.BufferedReader
 
 internal object ResponsesStream {
+    private val outputItemSearchChecks = ModelSearchValidationCheck.entries.associateBy { it.name }
     /** The provider stopped at its output cap after visible text and no tool call; the reply may be continued. */
     class OutputLimitReached(val texts: List<Pair<String, String>>) : ModelRequestException(ModelFailure.INCOMPLETE)
     fun read(reader:BufferedReader, cancelled:()->Boolean, sink:(ModelEvent)->Unit):List<String> {
@@ -436,6 +437,7 @@ internal object ResponsesStream {
             trace?.streamStage = ModelStreamStage.JSON_ENVELOPE
             trace?.streamIssue = null
             trace?.itemIdentity = null
+            trace?.outputItemDone = null
             val event = try { JSONObject(data) } catch (_: org.json.JSONException) {
                 trace?.streamIssue = ModelStreamIssue.JSON_SHAPE
                 throw ModelRequestException(ModelFailure.PROTOCOL)
@@ -551,51 +553,86 @@ internal object ResponsesStream {
                 "response.output_text.done" -> done(event,"text") { text(event,it,true) }
                 "response.refusal.done" -> done(event,"refusal") { text(event,it,true) }
                 "response.output_item.done" -> {
-                    val item=event.getJSONObject("item")
-                    if (item.optString("type") == "function_call") {
-                        val callId = item.optString("id").ifBlank { item.optString("call_id") }
-                        val arguments = item.optString("arguments")
-                        if (callId.isNotBlank() && arguments.isNotEmpty())
-                            sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))
-                    }
-                    checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
-                    if (item.optString("type") == "web_search_call") {
-                        try {
-                            if (lookupDone != null) ResponsesSearchProtocol.projectLookupCall(item, trace?.lookupTrace)
-                            if (lookupDone?.deferPartial(item, outputIndex(event)) != true) {
-                                ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)
-                                bindSearch(outputIndex(event), item.getString("id"))
-                                searchItem(item)
-                            }
-                        } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
-                    }
-                    // Unindexed, renamed summaries need the complete output to prove identity.
-                    if (item.optString("type") != "reasoning" || outputIndex(event) != null ||
-                        item.optString("id") in reasoningAliases || summaries.isEmpty())
-                        summaryItem(item, outputIndex(event))
-                    else pendingReasoning[item.getString("id")] = item.toString()
-                    val doneIndex = outputIndex(event)
-                    val reasoningSlot = doneIndex?.takeIf { item.optString("type") == "reasoning" }
-                    if (reasoningSlot != null) {
-                        closedReasoning = if (!item.has("status") || item.opt("status") == "completed")
-                            closedReasoning + reasoningSlot else closedReasoning - reasoningSlot
-                    }
-                    // Keep both raw snapshots when an empty terminal output is rebuilt from done events.
-                    val doneKey = if (reasoningSlot != null && reasoningSlot in reusedReasoning) "#reasoning@$reasoningSlot"
-                        else item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
-                            .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
-                    if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) imageOutput.remember(item)
-                    else {
-                        val entry = doneIndex to item.toString()
-                        val previous = doneItems.putIfAbsent(doneKey, entry)
-                        lookupDone?.track(entry, previous)
-                    }
-                    if(item.getString("type")=="function_call") {
-                        val value = call(item)
-                        val previous = calls.putIfAbsent(value.id.value, value)
-                        if (previous != null) confirmCall(previous, value)
-                        val slot = event.opt("output_index")
-                        if (slot is Int && slot >= 0) callSlots.putIfAbsent(value.id.value, slot)
+                    var check = ModelOutputItemDoneCheck.ITEM_ENVELOPE
+                    var searchValidation: LookupSearchTrace? = null
+                    try {
+                        val item=event.getJSONObject("item")
+                        check = ModelOutputItemDoneCheck.TOOL_PREVIEW
+                        if (item.optString("type") == "function_call") {
+                            val callId = item.optString("id").ifBlank { item.optString("call_id") }
+                            val arguments = item.optString("arguments")
+                            if (callId.isNotBlank() && arguments.isNotEmpty())
+                                sink(ModelEvent.OutputDelta("responses:$callId:arguments", arguments, cumulative = true))
+                        }
+                        check = ModelOutputItemDoneCheck.TOOL_OUTPUT_ECHO
+                        checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
+                        if (item.optString("type") == "web_search_call") {
+                            try {
+                                if (lookupDone != null) {
+                                    check = ModelOutputItemDoneCheck.SEARCH_PROJECTION
+                                    ResponsesSearchProtocol.projectLookupCall(item, trace?.lookupTrace)
+                                }
+                                check = ModelOutputItemDoneCheck.SEARCH_VALIDATION
+                                if (lookupDone?.deferPartial(item, outputIndex(event)) != true) {
+                                    // Regular chat has no lookup trace. Use only the closed validator facts;
+                                    // never use the raw-evidence mode or serialize the scratch trace.
+                                    searchValidation = trace?.lookupTrace ?: trace?.let { LookupSearchTrace() }
+                                    ResponsesSearchProtocol.validateItem(item, searchValidation)
+                                    check = ModelOutputItemDoneCheck.SEARCH_IDENTITY
+                                    bindSearch(outputIndex(event), item.getString("id"))
+                                    searchItem(item)
+                                }
+                            } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
+                        }
+                        check = ModelOutputItemDoneCheck.REASONING
+                        // Unindexed, renamed summaries need the complete output to prove identity.
+                        if (item.optString("type") != "reasoning" || outputIndex(event) != null ||
+                            item.optString("id") in reasoningAliases || summaries.isEmpty())
+                            summaryItem(item, outputIndex(event))
+                        else pendingReasoning[item.getString("id")] = item.toString()
+                        check = ModelOutputItemDoneCheck.OUTPUT_INDEX
+                        val doneIndex = outputIndex(event)
+                        val reasoningSlot = doneIndex?.takeIf { item.optString("type") == "reasoning" }
+                        if (reasoningSlot != null) {
+                            closedReasoning = if (!item.has("status") || item.opt("status") == "completed")
+                                closedReasoning + reasoningSlot else closedReasoning - reasoningSlot
+                        }
+                        // Keep both raw snapshots when an empty terminal output is rebuilt from done events.
+                        val doneKey = if (reasoningSlot != null && reasoningSlot in reusedReasoning) "#reasoning@$reasoningSlot"
+                            else item.optString(if (item.optString("type") == "function_call") "call_id" else "id")
+                                .takeIf { it.isNotBlank() }?.let { "${item.optString("type")}:$it" } ?: "#${doneItems.size}"
+                        if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) {
+                            check = ModelOutputItemDoneCheck.IMAGE_RESULT
+                            imageOutput.remember(item)
+                        } else {
+                            check = ModelOutputItemDoneCheck.ITEM_RETENTION
+                            val entry = doneIndex to item.toString()
+                            val previous = doneItems.putIfAbsent(doneKey, entry)
+                            lookupDone?.track(entry, previous)
+                        }
+                        if(item.getString("type")=="function_call") {
+                            check = ModelOutputItemDoneCheck.TOOL_CALL
+                            val value = call(item)
+                            check = ModelOutputItemDoneCheck.TOOL_CONFIRMATION
+                            val previous = calls.putIfAbsent(value.id.value, value)
+                            if (previous != null) confirmCall(previous, value)
+                            val slot = event.opt("output_index")
+                            if (slot is Int && slot >= 0) callSlots.putIfAbsent(value.id.value, slot)
+                        }
+                    } catch (failure: Exception) {
+                        if (trace != null && (failure is org.json.JSONException ||
+                                failure is ModelRequestException && failure.failure == ModelFailure.PROTOCOL)) {
+                            val search = searchValidation.takeIf { check == ModelOutputItemDoneCheck.SEARCH_VALIDATION }
+                            val item = event.optJSONObject("item")
+                            val fieldSet = search?.lastFieldCheck != null && search.lastFieldCheck == search.check
+                            val missing = if (item != null && search?.check == LookupSearchTrace.Check.CALL_FIELDS)
+                                ResponsesSearchProtocol.missingCallField(item) else null
+                            trace.outputItemDone = ModelOutputItemDoneDiagnostic(terminalKind(item), check,
+                                search?.check?.name?.let(outputItemSearchChecks::get),
+                                missing?.let { ModelSearchCallField.valueOf(it.name) },
+                                search?.missingFields?.takeIf { fieldSet }, search?.extraFields?.takeIf { fieldSet })
+                        }
+                        throw failure
                     }
                 }
                 "response.completed" -> {

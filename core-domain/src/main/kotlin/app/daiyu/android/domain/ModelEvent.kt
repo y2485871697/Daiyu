@@ -226,6 +226,26 @@ data class ModelItemIdentityDiagnostic(
     val idBlank: Boolean,
 )
 
+/** Failure-only, fixed classifications for a Responses output_item.done frame. */
+enum class ModelOutputItemDoneCheck {
+    ITEM_ENVELOPE, TOOL_PREVIEW, TOOL_OUTPUT_ECHO, SEARCH_PROJECTION, SEARCH_VALIDATION,
+    SEARCH_IDENTITY, REASONING, OUTPUT_INDEX, IMAGE_RESULT, ITEM_RETENTION, TOOL_CALL, TOOL_CONFIRMATION,
+}
+enum class ModelSearchValidationCheck {
+    CALL_FIELDS, KIND, PAGE_FIELDS, PAGE_URL, PAGE_METADATA, SIGNATURE, ERROR, ID, STATUS,
+    ACTION_TYPE, ACTION_FIELDS, QUERY, SOURCES, SOURCE_FIELDS, SOURCE_TYPE, SOURCE_URL,
+    SOURCE_TITLE, SNIPPET, SITE_NAME, PUBLISHED_AT, SITE_ICON, PAGE_ACTION, PAGE_ACTION_URL,
+}
+enum class ModelSearchCallField { ID, STATUS, ACTION }
+data class ModelOutputItemDoneDiagnostic(
+    val kind: ModelTerminalItemKind,
+    val check: ModelOutputItemDoneCheck,
+    val searchCheck: ModelSearchValidationCheck? = null,
+    val missingCallField: ModelSearchCallField? = null,
+    val missingFields: Int? = null,
+    val extraFields: Int? = null,
+)
+
 enum class ModelTlsStage { UNKNOWN, HANDSHAKE, ESTABLISHED, REUSED }
 enum class ModelTlsIssue { UNKNOWN, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, UNTRUSTED_CHAIN,
     CERTIFICATE, PEER_IDENTITY, RESET, CLOSED, TIMEOUT, PROTOCOL, HANDSHAKE }
@@ -258,6 +278,7 @@ data class ModelTransportDiagnostic(
     val tls: ModelTlsDiagnostic? = null,
     val itemIdentity: ModelItemIdentityDiagnostic? = null,
     val incompleteSignal: ModelIncompleteSignal? = null,
+    val outputItemDone: ModelOutputItemDoneDiagnostic? = null,
 ) {
     init {
         require(requestElapsedMs >= 0 && sseFrames >= 0)

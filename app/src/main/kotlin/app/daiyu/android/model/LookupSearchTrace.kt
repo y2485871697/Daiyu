@@ -54,6 +54,8 @@ internal class LookupSearchTrace(private val captureRawEvidence: Boolean = false
     var ignoredCallFields = 0
     var excludedCalls = 0
     var check: Check? = null
+    // Only for the current validator invocation; distinguishes a failed field-set check from stale counts.
+    var lastFieldCheck: Check? = null
     var missingFields = 0
     var extraFields = 0
     var running = 0

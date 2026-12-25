@@ -46,6 +46,7 @@ internal object ResponsesSearchProtocol {
     }
 
     fun validateItem(item: JSONObject, lookup: LookupSearchTrace? = null) {
+        lookup?.lastFieldCheck = null
         when (item.opt("type")) {
             "web_search_call" -> {
                 val deepseek = item.has("kind")
@@ -401,6 +402,7 @@ internal object ResponsesSearchProtocol {
         lookup: LookupSearchTrace? = null) {
         val actual = value.keys().asSequence().toSet()
         if (lookup != null) {
+            lookup.lastFieldCheck = lookup.check
             lookup.missingFields = required.count { it !in actual }
             lookup.extraFields = actual.count { it !in required && it !in optional }
         }

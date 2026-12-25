@@ -23,6 +23,15 @@ internal class ScrollTextTiming {
         val uiMeasures: IntArray? = null, val cardDrawStats: LongArray? = null,
         val rowPhaseStats: LongArray? = null, val uiRowPhaseStats: LongArray? = null)
 
+    // Optional on a single isolated replay only. The bounded frame ring may wrap
+    // before one large UI traversal ends. No text, row keys, or UI references.
+    interface MeasureTap {
+        fun record(start: Long, end: Long, path: MeasurePath, change: InputChange, kind: RowKind,
+            rowNs: Long, bodyNs: Long, offset: Int, length: Int, width: Int)
+        fun drawn(kind: RowKind, offset: Int, whole: Int)
+    }
+    var measureTap: MeasureTap? = null
+
     val draws = ScrollDrawTiming()
     // Per-placement workload, not a count of distinct rows or actual glyph receipts.
     // First five counters keep their original meaning. Then selection triggers
@@ -123,7 +132,12 @@ internal class ScrollTextTiming {
     @Synchronized fun add(part: Part, start: Long, end: Long, path: MeasurePath? = null, cpuNs: Long = -1,
         inputChange: InputChange? = null, textLength: Int = -1, maxWidthPx: Int = -1, leafOffset: Int = -1,
         origin: Origin? = null) {
-        replay?.completed(part, path, inputChange, end - start)
+        val owner = replay
+        owner?.completed(part, path, inputChange, end - start)
+        if (part == Part.MEASURE && path != null && inputChange != null) {
+            owner?.measureTap?.record(start, end, path, inputChange, origin?.kind ?: RowKind.OTHER,
+                origin?.rowNs ?: -1L, origin?.bodyNs ?: -1L, leafOffset, textLength, maxWidthPx)
+        }
         origins[next] = origin
         starts[next] = start; ends[next] = end; kinds[next] = part.ordinal
         measurePaths[next] = path; measureCpuNs[next] = cpuNs

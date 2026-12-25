@@ -428,7 +428,8 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
 }
 
 internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: MarkdownInk?, offset: Int,
-    boundaries: MarkdownTextBoundaries?, stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0) {
+    boundaries: MarkdownTextBoundaries?, stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0,
+    origin: ScrollTextTiming.Origin? = null) {
     if (ink == null || boundaries == null) { drawContent(); return }
     if (layout == null) return
     val end = layout.layoutInput.text.length
@@ -442,7 +443,10 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
             if (!stopped) {
                 // A compact code window can omit its final newline without dropping its cursor slot.
                 if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
-                if (end > 0) ink.reportDraw(offset, end, boundaries)
+                if (end > 0) {
+                    ink.reportDraw(offset, end, boundaries)
+                    if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, end)
+                }
             }
             return
         }
@@ -458,7 +462,10 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
                 try { scope.drawContent() } finally { canvas.restore() }
             }
         }
-        if (!stopped && whole > 0) ink.reportDraw(offset, whole, boundaries)
+        if (!stopped && whole > 0) {
+            ink.reportDraw(offset, whole, boundaries)
+            if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, whole)
+        }
     } finally {
         timing?.add(if (p >= end) ScrollDrawTiming.Kind.COMPLETE_INK else ScrollDrawTiming.Kind.PARTIAL_INK,
             start, System.nanoTime())

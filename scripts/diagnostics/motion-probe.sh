@@ -19,7 +19,8 @@ diagnostic_motion_start() {
         ( $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockArchiveAndNavigation' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockRetainedPixelProbe' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockLiveCrossover' ||
-          $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockEntryCrossover' ) ]]; then
+          $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockEntryCrossover' ||
+          $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockRichTailWork' ) ]]; then
     motion_trace=true
     for key in animator_duration_scale transition_animation_scale window_animation_scale; do
       adb_stage motion-scale 10 shell settings put global "$key" 1.0

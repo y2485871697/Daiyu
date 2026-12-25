@@ -45,6 +45,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val offsets = mutableListOf<LongArray>()
     private val previews = mutableListOf<LongArray>()
     private enum class Probe { ORIGINAL, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
+    private var rich: RichTailMotion? = null
     private var probe = Probe.ORIGINAL
     private var roundIndex = -1
     private var retained = false
@@ -102,6 +103,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private var reads = 0
     private val count = 160
     private fun mark(name: String) {
+        rich?.mark(name)
         val heap = Runtime.getRuntime()
         phases.add("$name,${System.nanoTime()},${heap.totalMemory() - heap.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()}")
     }
@@ -132,7 +134,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         var chatMounts = 0
         val root = host.window.decorView
         val actions = ChatScreenActions()
+        val work = rich
         val tail = listOf(ChatTurnUi.User("recent", "Recent"))
+        val richTail = work?.let { it.Visit() }
         val request = ChatScrollRequest(1L)
         controlMain {
             check(!page)
@@ -140,6 +144,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             roundIndex = -1
             idle = null
             mounted = 0
+            richTail?.attach()
             mark(tag + "attach")
             host.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -150,7 +155,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                             onDispose { }
                         }
                         Box(Modifier.fillMaxSize().pageBackPreviewSource()) {
-                            ChatMessageList(tail, actions, scrollRequest = request, indexedHistory = history,
+                            ChatMessageList(richTail?.turns ?: tail, actions, scrollRequest = request, indexedHistory = history,
                                 indexedPrefixSize = count, onTurnComposed = { mounted++ })
                         }
                     }
@@ -171,15 +176,27 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                             } finally {
                                 captures.add(longArrayOf(start, System.nanoTime(), if (returned) 1L else 0L))
                             }
-                        }, onTransitionIdle = { idle = child }) {
-                        PageBackHandler(enabled = child) { page = false }
+                        }, onTransitionIdle = {
+                            idle = child
+                            if (!child) richTail?.onChatIdle()
+                        }) {
+                        PageBackHandler(enabled = child) {
+                            richTail?.commit(tag + "commit$roundIndex")
+                            page = false
+                        }
                         if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
                         else if (!retain) chat(true)
                     }
                 }
             }
         }
-        awaitControl("chat content attached") { idle == false && mounted > 1 && root.hasWindowFocus() }
+        if (work == null) {
+            awaitControl("chat content attached") { idle == false && mounted > 1 && root.hasWindowFocus() }
+        } else {
+            awaitControl("rich tail prefix drawn") {
+                idle == false && mounted > 0 && root.hasWindowFocus() && richTail?.prefixDrawn() == true
+            }
+        }
         Thread.sleep(450)
         fun drag(name: String, horizontal: Boolean, from: Float, to: Float, steps: Int, delay: Long) {
             var down = 0L
@@ -202,19 +219,36 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         repeat(3) { round ->
             controlMain { roundIndex = round }
             val initial = mounted
+            val beforeScroll = work?.distance ?: 0f
             drag("older$round", false, .12f, .88f, 7, 10)
             Thread.sleep(900)
+            val afterOlder = work?.distance ?: 0f
             drag("newer$round", false, .88f, .12f, 7, 10)
             Thread.sleep(900)
-            controlMain { check(mounted > initial); mark(tag + "enter$round"); idle = null; page = true }
+            controlMain {
+                // A long single item can move without attaching another LazyColumn item.
+                if (work == null) check(mounted > initial)
+                else check(afterOlder > beforeScroll && work.distance < afterOlder) {
+                    "${tag}round=$round missing consumed scroll: $beforeScroll $afterOlder ${work.distance}"
+                }
+                mark(tag + "enter$round"); idle = null; page = true
+            }
             awaitControl("entry complete") { idle == true && page }
             Thread.sleep(150)
             for (commit in listOf(false, true)) {
-                controlMain { released = null; idle = null }
+                controlMain {
+                    released = null; idle = null
+                    if (commit && round == 1) richTail?.queueAppend()
+                }
                 drag(if (commit) "back$round" else "cancel$round", true, .05f, if (commit) .82f else .23f,
                     if (commit) 12 else 16, if (commit) 16L else 24L)
                 awaitControl("release commit=$commit round=$round") { released == commit && page != commit && idle == page }
                 Thread.sleep(180)
+                // Do not attribute a delayed first layout to the next unchanged scroll.
+                if (commit && round == 1 && richTail != null) {
+                    awaitControl("appended final leaf drawn after idle") { richTail.suffixDrawn() }
+                    controlMain { work?.mark(tag + "append_drawn") }
+                }
             }
             controlMain {
                 // Verify the actual lifetime rather than inferring it from the test label.
@@ -222,12 +256,30 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 mark(tag + "end$round")
             }
         }
+        if (richTail != null) controlMain { richTail.verify() }
         check(reads == count)
     }
     fun testRealClockArchiveAndNavigation() = recordMotion(Probe.ORIGINAL)
     fun testRealClockRetainedPixelProbe() = recordMotion(Probe.LIVE)
     fun testRealClockLiveCrossover() = recordMotion(Probe.LIVE_CROSSOVER)
     fun testRealClockEntryCrossover() = recordMotion(Probe.ENTRY_CROSSOVER)
+
+    // Independent of the archive controls and the multi-lane acceptance workload.
+    fun testRealClockRichTailWork() {
+        val work = RichTailMotion()
+        val previousScroll = ChatGeometryTrace.replayScroll
+        work.start()
+        try {
+            rich = work
+            ChatGeometryTrace.replayScroll = { delta, _ -> work.scroll(delta) }
+            recordMotion(Probe.LIVE)
+        } finally {
+            ChatGeometryTrace.replayScroll = previousScroll
+            rich = null
+            work.finish(File(instrumentation.targetContext.getExternalFilesDir(null), "visual-diagnostics/motion"))
+        }
+        work.verify()
+    }
 
     private fun recordMotion(mode: Probe) {
         probe = mode

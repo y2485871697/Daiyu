@@ -532,7 +532,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             layout(child.width, constraints.constrainHeight(height)) { child.placeRelative(0, 0) }
         }.drawWithContent {
             val layout = result?.takeIf { it.layoutInput.text == text }
-            drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, drawCursor, trailingHiddenChars)
+            drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, drawCursor, trailingHiddenChars, origin)
         }
     } else {
         val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
@@ -701,7 +701,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             if (completePaint && actual != null) {
                 val inkBounds = if (ink == null) null else frame.boundaries(actual.layoutInput.text.text)
                 drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true, drawCursor,
-                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0)
+                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     frame.drawn = actual
                     prepareNextLine()

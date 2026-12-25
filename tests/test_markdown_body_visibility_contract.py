@@ -52,11 +52,25 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_admission_refresh_emits_geometry_changes_not_each_prefix_layout(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
-        refresh = leaf.split('LaunchedEffect(clearance, owner) {', 1)[1].split('val publicationCheck', 1)[0]
-        self.assertIn('Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)', refresh)
-        self.assertNotIn('Triple(frame.layout,', refresh)
-        self.assertIn('}.collect { refreshAdmission() }', refresh)
-        self.assertIn('snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }', leaf)
+        refresh = leaf.split('val admission = rememberUpdatedState(', 1)[1].split('SideEffect', 1)[0]
+        self.assertIn('val available = clearance.availableHeight(frame.coordinates)', refresh)
+        self.assertIn('MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,', refresh)
+        self.assertNotIn('MarkdownAdmissionSample(frame.layout,', refresh)
+        self.assertIn('admit = { frame.coordinates?.takeIf { it.isAttached }?.let(::placed) }', refresh)
+        self.assertIn('report = { publication?.setPending(owner, !it) }', refresh)
+        self.assertNotIn('snapshotFlow', leaf)
+        observer = ui.split('private class MarkdownAdmissionNode(', 1)[1].split('private fun TextLayoutResult?.measureInputChange', 1)[0]
+        self.assertIn('override fun onObservedReadsChanged() = schedule()', observer)
+        self.assertIn('if (!queued) {', observer)
+        self.assertIn('observation.view.postOnAnimation(onFrame)', observer)
+        self.assertIn('if (isAttached) refresh()', observer)
+        self.assertIn('override fun onDetach() = reset()', observer)
+        self.assertIn('observation.view.removeCallbacks(onFrame)', observer)
+        self.assertIn('observeReads {', observer)
+        self.assertIn('previous?.inkHeight != sample.inkHeight || previous?.available != sample.available ||', observer)
+        self.assertIn('previous?.paused != sample.paused) inputs.admit()', observer)
+        self.assertIn('previous?.published != sample.published) inputs.report(sample.published)', observer)
+        self.assertIn('}.graphicsLayer().then(MarkdownAdmissionObserver(LocalView.current, admission))', leaf)
         self.assertIn('frame.coordinates?.let(::placed)', leaf)
         callback = leaf.split('}.onPlaced { coordinates ->', 1)[1].split('}.onGloballyPositioned(::placed)', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation { placed(coordinates) }', callback)
@@ -81,7 +95,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                          'if (paintOffset != null) painted[paintOffset] = actual } } '
                          'androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { '
                          'publication?.setPending(owner, !published(available)) }')
-        self.assertIn('snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }', leaf)
+        self.assertIn('report = { publication?.setPending(owner, !it) }', leaf)
         self.assertIn('SideEffect { publication?.setPending(owner, !published()) }', leaf)
         self.assertIn('publication?.setPending(owner, false)', leaf)
 
@@ -296,7 +310,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('previous.multiParagraph !== candidate.multiParagraph', measure)
         self.assertIn('previous.layoutInput != candidate.layoutInput || previous.size != candidate.size', measure)
         self.assertNotIn('drawn?.getLineBottom(', prepare)
-        placed = clearance.split('fun placed(', 1)[1].split('val refreshAdmission', 1)[0]
+        placed = clearance.split('fun placed(', 1)[1].split('val admission =', 1)[0]
         self.assertIn('prepareNextLine()', placed)
         draw = clearance.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1]
         self.assertLess(draw.index('frame.drawn = actual'), draw.index('prepareNextLine()'))
@@ -351,7 +365,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                           'publication?.setPending', 'painted[paintOffset] ='):
             self.assertNotIn(forbidden, native_input)
         self.assertIn('BasicText(nativeInput', clearance)
-        placed = clearance.split('fun placed(coordinates: LayoutCoordinates) {', 1)[1].split('val refreshAdmission', 1)[0]
+        placed = clearance.split('fun placed(coordinates: LayoutCoordinates) {', 1)[1].split('val admission =', 1)[0]
         self.assertIn('frame.availableHeight = clearance.availableHeight(coordinates)', placed)
         self.assertIn('inkHeight(candidate) <= frame.availableHeight + .01f -> candidate', placed)
         self.assertIn('inkHeight(actual) <= (available ?: clearance.availableHeight(frame.coordinates)) + .01f', clearance)

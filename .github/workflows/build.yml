@@ -592,6 +592,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libpulse0
           adb start-server
+      - name: 核对文字准入和绘制的定向契约
+        if: matrix.storage_only == 'workflow5'
+        run: |
+          python3 -B -m unittest discover -s tests -p test_markdown_body_visibility_contract.py
+          python3 -B -m unittest discover -s tests -p test_streaming_occlusion_contract.py
       - name: API 34 数据库会话回放（仅云端模拟器）
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -607,13 +612,20 @@ jobs:
           # A motion run must see the stock emulator. The runner otherwise writes
           # zero to all three global scales before starting instrumentation.
           disable-animations: ${{ env.DB_RICH != 'true' }}
-          script: bash scripts/diagnostics/storage_sessions.sh
+          script: bash scripts/diagnostics/storage_sessions_with_visual.sh
       - name: 只归档合成回放的数值和阶段
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: database-sessions-api34-storage-only-${{ matrix.storage_only }}
           path: db-replay/*.jsonl
+          if-no-files-found: warn
+      - name: 上传定向合成界面留证
+        if: always() && matrix.storage_only == 'workflow5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: database-markdown-admission-visual
+          path: db-replay/markdown-admission.png
           if-no-files-found: warn
   candidate:
     name: 定向候选编译（非正式交付）

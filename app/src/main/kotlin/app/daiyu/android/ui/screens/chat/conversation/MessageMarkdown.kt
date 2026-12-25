@@ -12,6 +12,7 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +43,6 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.offset
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
@@ -53,7 +53,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -387,6 +392,78 @@ private class MarkdownTextFrame(nativeResult: State<TextLayoutResult?>) {
     var committed by mutableStateOf<TextLayoutResult?>(null)
 }
 
+private data class MarkdownAdmissionSample(
+    val inkHeight: Int?, val available: Float, val paused: Boolean, val published: Boolean,
+)
+
+private class MarkdownAdmissionInputs(
+    val read: () -> MarkdownAdmissionSample,
+    val admit: () -> Unit,
+    val report: (Boolean) -> Unit,
+)
+
+private data class MarkdownAdmissionObserver(
+    val view: View, val inputs: State<MarkdownAdmissionInputs>,
+) : ModifierNodeElement<MarkdownAdmissionNode>() {
+    override fun create() = MarkdownAdmissionNode(this)
+    override fun update(node: MarkdownAdmissionNode) = node.bind(this)
+    override fun InspectorInfo.inspectableProperties() { name = "markdownAdmissionObserver" }
+}
+
+// Use the layout owner's indexed snapshot observation, not an apply observer/flow per
+// condition on every text leaf. Changes between frames only enqueue one re-read. The
+// direct placement and draw callbacks still provide the synchronous admission/receipts.
+private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionObserver) :
+    Modifier.Node(), ObserverModifierNode {
+    private var queued = false
+    private var last: MarkdownAdmissionSample? = null
+    private val onFrame = Runnable {
+        queued = false
+        if (isAttached) refresh()
+    }
+
+    override fun onAttach() = schedule()
+    override fun onObservedReadsChanged() = schedule()
+    override fun onDetach() = reset()
+
+    fun bind(next: MarkdownAdmissionObserver) {
+        if (next == observation) return
+        reset()
+        observation = next
+        if (isAttached) schedule()
+    }
+
+    private fun reset() {
+        if (queued) observation.view.removeCallbacks(onFrame)
+        queued = false
+        last = null
+    }
+
+    private fun schedule() {
+        if (!queued) {
+            queued = true
+            observation.view.postOnAnimation(onFrame)
+        }
+    }
+
+    private fun refresh() {
+        // Re-arm even on equal output: a different branch can read different inputs.
+        lateinit var inputs: MarkdownAdmissionInputs
+        lateinit var sample: MarkdownAdmissionSample
+        observeReads {
+            inputs = observation.inputs.value
+            sample = inputs.read()
+        }
+        val previous = last
+        last = sample
+        Snapshot.withoutReadObservation {
+            if (previous?.inkHeight != sample.inkHeight || previous?.available != sample.available ||
+                previous?.paused != sample.paused) inputs.admit()
+            if (previous?.published != sample.published) inputs.report(sample.published)
+        }
+    }
+}
+
 private fun TextLayoutResult?.measureInputChange(input: AnnotatedString): ScrollTextTiming.InputChange = when {
     this == null -> ScrollTextTiming.InputChange.FIRST_LAYOUT
     layoutInput.text == input -> ScrollTextTiming.InputChange.SAME_TEXT
@@ -541,18 +618,15 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             prepareNextLine()
             publication?.setPending(owner, !published(frame.availableHeight))
         }
-        val refreshAdmission by rememberUpdatedState {
-            frame.coordinates?.takeIf { it.isAttached }?.let(::placed)
-        }
-        LaunchedEffect(clearance, owner) {
-            snapshotFlow {
-                Triple(frame.layout?.let(::inkHeight), clearance.availableHeight(frame.coordinates), playback?.paused == true)
-            }.collect { refreshAdmission() }
-        }
-        val publicationCheck by rememberUpdatedState { published() }
-        LaunchedEffect(clearance, publication, owner) {
-            snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }
-        }
+        val admission = rememberUpdatedState(MarkdownAdmissionInputs(
+            read = {
+                val available = clearance.availableHeight(frame.coordinates)
+                MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
+                    publication == null || published(available))
+            },
+            admit = { frame.coordinates?.takeIf { it.isAttached }?.let(::placed) },
+            report = { publication?.setPending(owner, !it) },
+        ))
         SideEffect { publication?.setPending(owner, !published()) }
         DisposableEffect(clearance, publication, owner) { onDispose {
             clearance.prepareLine(owner, 0)
@@ -638,7 +712,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                 publication?.setPending(owner, !published(available))
             }
-        }.graphicsLayer()
+        }.graphicsLayer().then(MarkdownAdmissionObserver(LocalView.current, admission))
     }
     // Keep the native layout and paint history across a selection-only rebind.
     val selectionEpoch = LocalSelectionSignal.current?.recovery?.epoch

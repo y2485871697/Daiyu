@@ -168,8 +168,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("committed.placeRelative", callback)
         self.assertNotIn(".onPlaced(::placed)", leaf)
         self.assertIn("committed.placeRelative(0, 0)", leaf)
-        self.assertIn("snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }", leaf)
-        self.assertIn("}.collect { refreshAdmission() }", leaf)
+        self.assertIn("report = { publication?.setPending(owner, !it) }", leaf)
+        self.assertIn("admit = { frame.coordinates?.takeIf { it.isAttached }?.let(::placed) }", leaf)
 
     def test_wholly_offscreen_receipt_does_not_relax_visible_paint_or_other_owners(self):
         source = CHAT.read_text()
@@ -182,7 +182,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("viewportGeometry = placed.takeIf { attached }", source)
         self.assertIn("geometry = if (protect) placed else null", source)
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
-        self.assertIn("snapshotFlow { publicationCheck() }.collect { publication?.setPending(owner, !it) }", markdown)
+        self.assertIn("report = { publication?.setPending(owner, !it) }", markdown)
         dispose = markdown.split("DisposableEffect(clearance, publication, owner) { onDispose {", 1)[1].split("} }", 1)[0]
         self.assertIn("clearance.prepareLine(owner, 0)", dispose)
         self.assertIn("publication?.setPending(owner, false)", dispose)

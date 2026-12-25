@@ -94,7 +94,8 @@ class CandidatePackageTests(unittest.TestCase):
             'app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionTest',
         )
         routes = ' || '.join(f"inputs.smoke_classes == '{name}'" for name in single_shard_filters)
-        self.assertEqual(nested, f"inputs.mode == 'smoke' && ({routes}) && "
+        single_shard = f"inputs.mode == 'smoke' && ({routes})"
+        self.assertEqual(nested, f"{single_shard} && "
                          "(inputs.smoke_api == '26' && @ || inputs.smoke_api == '37.2' && @ || @)")
         pairs = [[(v['api'], v['shard']) for v in entries] for entries in arrays]
         both = [('26', 0), ('37.2', 0)]
@@ -110,7 +111,7 @@ class CandidatePackageTests(unittest.TestCase):
         self.assertRegex(candidate_guard, r"^inputs\.mode == 'candidate' && inputs\.smoke_api == 'all' && "
                                     r"\(inputs\.smoke_classes == '[^']+'(?: \|\| inputs\.smoke_classes == '[^']+')*\) && @$")
         shard_count = smoke.split('SMOKE_SHARD_COUNT:', 1)[1].splitlines()[0]
-        self.assertIn(f"({tool}) && '1'", shard_count)
+        self.assertIn(f"({single_shard}) && '1'", shard_count)
         self.assertIn(f"({candidate_guard.removesuffix(' && @')}) && '1'", shard_count)
         self.assertEqual(pairs[-5], both)
         self.assertEqual(lanes[-4], "inputs.mode == 'daily' && @")

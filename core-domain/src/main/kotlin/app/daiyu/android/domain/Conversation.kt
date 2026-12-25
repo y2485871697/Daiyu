@@ -146,19 +146,40 @@ object MessageHistory {
         validatedSupplements(history)
     }
 
+    /** Both the durable and display readers accept legacy repeats of the owner
+     * time. A distinct reply time needs a preceding dated supplement, and cannot
+     * change while splitting one reply into protocol and partial segments. */
+    class SegmentTimes(private val owner: Long?) {
+        private var minimum = owner ?: 0L
+        private var accepted: Long? = null
+        private var start: Long? = null
+        fun accept(role: String, time: Long?) {
+            if (time == null) return
+            if (role == Message.USER_ROLE) {
+                minimum = maxOf(minimum, time)
+                accepted = minimum
+                start = null
+            } else if (owner != null && time != owner) {
+                val floor = requireNotNull(accepted) { "Assistant history time must match its owner before a supplement" }
+                require(time >= floor && (start == null || start == time)) { "Invalid continuation time" }
+                start = time
+                minimum = time
+            }
+        }
+    }
+
     fun validateOwner(owner: Message) {
         MessageImages.validate(owner)
         if (owner.historySegments.isEmpty()) return
         identity(owner.id.value); identity(owner.conversationId.value); identity(owner.runId.value)
         require(owner.role == Message.ASSISTANT_ROLE)
         val users = mutableSetOf<MessageId>()
+        val times = SegmentTimes(owner.createdAt)
         owner.historySegments.forEach { segment ->
             validateSegment(segment)
+            times.accept(segment.role, segment.createdAt)
             if (segment.role == Message.ASSISTANT_ROLE) {
                 require(segment.messageId == owner.id)
-                require(segment.createdAt == null || owner.createdAt == null || segment.createdAt == owner.createdAt) {
-                    "Assistant history time must match its owner"
-                }
             } else require(segment.messageId != owner.id && users.add(segment.messageId))
         }
     }

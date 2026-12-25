@@ -21,6 +21,29 @@ class RunCheckpointCodecTest {
         val empty=value.copy(history=emptyList(),supplements=emptyList(),tools=emptyList(),outputs=emptyList())
         assertEquals(empty,RunCheckpointCodec.decode(RunCheckpointCodec.encode(empty)))
     }
+    @Test fun longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery() {
+        for ((size, completed) in listOf(100 to 6, 101 to 6, 512 to 137)) {
+            val requests = List(size) { RequestCheckpoint("s$it", "try$it", "owner", RequestOperation.NEXT) }
+            val state = RunContextCheckpoint(summaries = requests, compactions = completed)
+            val value = checkpoint().copy(context = state, usage = listOf(RequestUsageCheckpoint(requests.last(),
+                ModelEvent.Usage(12, 7, 3), UsageRequestSource.SUMMARY)))
+            val wire = RunCheckpointCodec.encode(value)
+            val restored = RunCheckpointCodec.decode(wire)
+            assertEquals(value, restored)
+            val recovered = ProcessRecovery.interrupt(restored).copy(messageReconciled = true)
+            assertEquals(state, recovered.context)
+            assertEquals(recovered, RunCheckpointCodec.decode(RunCheckpointCodec.encode(recovered)))
+            val changed = requests.last().copy(attemptId = "unreported")
+            for (bad in listOf(requests + changed, requests.dropLast(1) + changed)) {
+                reject { RunCheckpointCodec.encode(value.copy(context = state.copy(summaries = bad))) }
+            }
+            for (invalid in listOf(-1L, size + 1L, 4294967296L)) {
+                val root = JSONObject(wire)
+                root.getJSONObject("context").put("compactions", invalid)
+                reject { RunCheckpointCodec.decode(root.toString()) }
+            }
+        }
+    }
     @Test fun roundCounterBeyondFormerCapsRoundTripsAndPreservesRecoveryReceipts() {
         for (round in listOf(101, 130, 10_001, Int.MAX_VALUE)) {
             val value = checkpoint().copy(round = round)

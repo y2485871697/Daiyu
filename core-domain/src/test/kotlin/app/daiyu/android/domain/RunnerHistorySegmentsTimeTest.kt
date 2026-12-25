@@ -3,7 +3,7 @@ package app.daiyu.android.domain
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Source-message times, not session/token times, are authoritative for every segment. */
+/** Owner and user times are immutable. Only accepted user input starts a new reply time. */
 class RunnerHistorySegmentsTimeTest {
     private fun assistant(time: Long?) = Message(MessageId("a"), ConversationId("c"), RunId("r"),
         Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING, createdAt = time)
@@ -23,7 +23,13 @@ class RunnerHistorySegmentsTimeTest {
         val next = partial.copy(blocks = partial.blocks + MessageBlock.Text("next", "next"))
         val projected = history.project(next)
         assertEquals(100L, projected.createdAt)
-        assertEquals(listOf(100L, 100L, 0L, 200L, null, 100L), projected.historySegments.map { it.createdAt })
+        val started = requireNotNull(projected.historySegments.last().createdAt)
+        assertTrue(started >= 200L)
+        assertEquals(listOf(100L, 100L, 0L, 200L, null, started), projected.historySegments.map { it.createdAt })
+        assertEquals(started, history.fork().project(next).historySegments.last().createdAt)
+        val compacted = history.sealSession(next, emptyList())
+        val later = next.copy(blocks = next.blocks + MessageBlock.Text("later", "later"))
+        assertEquals(started, RunnerHistorySegments(compacted).project(later).historySegments.last().createdAt)
         assertEquals(projected.historySegments.map { it.createdAt },
             MessageHistory.expand(listOf(projected) + supplements).map { it.createdAt })
     }
@@ -63,12 +69,16 @@ class RunnerHistorySegmentsTimeTest {
         }, object : ConversationStore {
             override fun save(message: Message) { saved.add(message) }
         }, BatteryTool { "unused" }, {})
+        val before = System.currentTimeMillis()
         val result = runner.run(initial, emptyList())
         assertEquals(RunStatus.COMPLETED, result.status)
         assertEquals(2, opens)
         assertTrue(saved.isNotEmpty())
         assertTrue(saved.all { it.createdAt == 0L })
-        assertEquals(listOf(0L, 9876L, 0L), result.historySegments.map { it.createdAt })
-        assertEquals(listOf(0L, 9876L, 0L), MessageHistory.expand(listOf(result)).map { it.createdAt })
+        val started = requireNotNull(result.historySegments.last().createdAt)
+        assertTrue(started in before..System.currentTimeMillis())
+        assertEquals(listOf(0L, 9876L, started), result.historySegments.map { it.createdAt })
+        assertEquals(listOf(0L, 9876L, started), MessageHistory.expand(listOf(result)).map { it.createdAt })
+        assertTrue(saved.filter { it.historySegments.size == 3 }.all { it.historySegments.last().createdAt == started })
     }
 }

@@ -17,9 +17,10 @@ internal class CheckpointPreservation private constructor(
             it.source == UsageRequestSource.SUMMARY && it.request.owner != next.owner
         }) { "summary_usage_changed_after_handoff" }
         check((next.context?.compactions ?: 0) >= compactions) { "runtime_compaction_dropped" }
-        check(summaries.all { it in next.context?.summaries.orEmpty() }) { "runtime_summary_admission_dropped" }
+        val admitted = next.context?.summaries.orEmpty().toHashSet()
+        check(admitted.containsAll(summaries)) { "runtime_summary_admission_dropped" }
         next.usage.filter { it.source == UsageRequestSource.SUMMARY && it.request.owner == next.owner }
-            .forEach { check(it.request in next.context?.summaries.orEmpty()) { "runtime_summary_without_admission" } }
+            .forEach { check(it.request in admitted) { "runtime_summary_without_admission" } }
     }
 
     companion object {

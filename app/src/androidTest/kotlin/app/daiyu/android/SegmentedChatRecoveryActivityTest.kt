@@ -6,6 +6,9 @@ import androidx.compose.ui.test.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.MessageHistoryCodec
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
+import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
+import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import java.io.File
 
@@ -126,6 +129,26 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         assertTrue(failure is IllegalStateException && failure.message == "单条消息超出历史页面读取上限")
     }
 
+    private fun checkSplitAtSupplement(id: ConversationId, index: ChatHistoryIndex) {
+        // Force an actual SQL page cut immediately after the oversized owner.
+        val db = fixture.database
+        val tail = db.displayMessages(id, limit = 1)
+        val recent = ChatTurnMapper.mapDisplay(tail)
+        assertEquals("supplement", recent.single().id)
+        val before = tail.rows.single().first
+        val row = index.rows.single { it.id == "reply" }
+        val display = checkNotNull(db.indexedHistoryDisplay(index, row))
+        val archive = IndexedChatHistory.prepare(ChatHistoryIndex(id, listOf(row)), 1, {}, load = {
+            IndexedChatHistory.Content(ChatTurnMapper.mapDisplay(display), emptyList(), emptyMap(), emptyList(), 1L)
+        }, detail = { _, _ -> null })
+        val prefix = archive.prefixSize(before)
+        assertEquals(1, prefix)
+        assertEquals(recent, archive.recentTurns(0, recent))
+        val mounted = checkNotNull(archive.content(0)).turns
+        assertEquals(2, (mounted + recent).count { it.id == "supplement" })
+        assertEquals(listOf("reply", "supplement"), (mounted + archive.recentTurns(prefix, recent)).map { it.id })
+    }
+
     fun testLargeStoppedReplyDoesNotStrandIndexOrDuplicateTrailingSupplement() {
         // This fixture has its own onboarding preferences. A chat state behind
         // the guide is not proof that the user can see or scroll that chat.
@@ -160,7 +183,7 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         val index = db.chatHistoryIndex(id)
         assertEquals(48, index.rows.size)
         assertEquals(46, index.prefixSize(first))
-        assertEquals("reply", db.indexedHistoryDisplay(index, index.rows.single { it.id == "reply" })?.rows?.single()?.second?.id?.value)
+        checkSplitAtSupplement(id, index)
         db.trimChatCaches()
         check(fixture.controller.preferences.edit().putString("selected", id.value).commit())
         activity = recreateActivity(activity)

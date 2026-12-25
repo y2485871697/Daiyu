@@ -949,9 +949,12 @@ private fun ChatMessageListContent(
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
     val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
-    val incomingTurns = publication.turns
+    val incomingTurns = remember(publication, publishedHistory, publishedPrefix) {
+        publishedHistory?.recentTurns(publishedPrefix, publication.turns) ?: publication.turns
+    }
+    val joinedSupplement = incomingTurns !== publication.turns
     var retainedTurns by remember { mutableStateOf(incomingTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
-    val retainingRows = retainUnconfirmedRows && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
+    val retainingRows = retainUnconfirmedRows && !joinedSupplement && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
     val turns = if (retainingRows) retainedTurns else incomingTurns
     val turnSnapshot = TurnSnapshotKey(turns)
     val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
@@ -1014,6 +1017,8 @@ private fun ChatMessageListContent(
         scrollRequest.followBottom && !scrollRequest.snapToTarget && scrollRequest.viewportOffsetPx == null &&
         archiveMotion.shown == 0 && turns.isNotEmpty() && archiveMotion.coversRecent(turns.size, turns.last().listKey)
     val hidden = when {
+        // The prefix now owns a recent row. Publish both changes in the same frame.
+        joinedSupplement -> 0
         placingRecent -> publishedPrefix
         archiveMotion != null -> archiveMotion.hiddenPrefix(publishedHistory, publishedPrefix)
         else -> 0

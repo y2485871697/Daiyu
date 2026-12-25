@@ -60,9 +60,12 @@ jobs:
             --tests app.daiyu.android.domain.ReasoningRepetitionGuardTest \
             --tests app.daiyu.android.domain.ContinuationTextTest \
             --tests app.daiyu.android.domain.RunnerHistorySegmentsTest \
+            --tests app.daiyu.android.domain.RunnerHistorySegmentsTimeTest \
+            --tests app.daiyu.android.domain.MessageTimeTest \
             --tests app.daiyu.android.domain.ChatRunnerRepetitionTest \
             --tests app.daiyu.android.domain.ChatRunnerBatchTransactionTest \
             :app:testDebugUnitTest --tests app.daiyu.android.model.SessionTranscriptTest \
+            --tests app.daiyu.android.backup.RunCheckpointCodecTest \
             --tests app.daiyu.android.model.PreparedRequestBodyTest \
             --tests app.daiyu.android.MessageActionRenderedRevisionTest \
             --tests app.daiyu.android.MessageMediaPreviewBridgeTest \
@@ -176,9 +179,12 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('RunCheckpointCodecTest MessageTimeTest RunnerHistorySegmentsTimeTest TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           from collections import Counter
           required_methods = {
+              'RunCheckpointCodecTest': ('longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery',),
+              'ChatTurnMapperTest': ('continuedReplyAndLegacyClockMatchAcrossBothDisplayPaths',
+                                     'onlyMountedEmbeddedUsersSuppressPhysicalRowsAcrossThePageCut'),
               'ChatIsolationTest': (
                   'preparedOwnersAreBoundedFifoAndReleaseAfterFailure',
                   'visibleStreamPaysEveryBypassAndCannotJumpItsOwnOlderTicket',

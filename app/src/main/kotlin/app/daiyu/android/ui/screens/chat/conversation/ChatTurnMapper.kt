@@ -267,6 +267,9 @@ object ChatTurnMapper {
             if (joins) checkNotNull(previous).append(message, segment, key)
             else display += DisplayMessage(message, owner, segment, key, start)
         }
+        // Legacy replies copied the physical owner's timestamp across a user
+        // interruption. Do not invent an instant or reorder turns to compensate.
+        val supplementTimes = mutableMapOf<TurnOwner, Long>()
         return display.mapIndexedNotNull { index, source ->
             val message = source.combined()
             val successor = display.getOrNull(index + 1)
@@ -279,6 +282,11 @@ object ChatTurnMapper {
             val listKey = source.key
             when (message.role) {
                 Message.USER_ROLE -> {
+                    val parent = databaseOwners[owner]
+                    if (parent != null && message.createdAt != null) {
+                        val target = TurnOwner(owner.conversationId, owner.runId, parent)
+                        supplementTimes[target] = maxOf(supplementTimes[target] ?: 0L, message.createdAt)
+                    }
                     val queuedVideo = message.blocks.any { it is MessageBlock.Text && it.itemId == "queued-video-attachments" }
                     // Keep the marker in the stored/provider message; neither the bubble nor copy text may show it.
                     val visible = if (!queuedVideo) message else message.copy(blocks = message.blocks.filterNot {
@@ -305,7 +313,9 @@ object ChatTurnMapper {
                             visible.blocks.none { it is MessageBlock.Video } },
                     )
                 }
-                Message.ASSISTANT_ROLE -> mapAssistant(message, timestamp(message), errors, states, dedicated, ::activity, presentations, childTaskNames)
+                Message.ASSISTANT_ROLE -> mapAssistant(message,
+                    if (supplementTimes[owner]?.let { (message.createdAt ?: -1L) < it } == true) "" else timestamp(message),
+                    errors, states, dedicated, ::activity, presentations, childTaskNames)
                     .let { mapped ->
                         mapped.copy(
                             workflowPrefixSealed = closedWorkflow,

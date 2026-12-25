@@ -787,6 +787,46 @@ class ChatTurnMapperTest {
         MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE, listOf(text("final", "Final"))),
     ))
 
+    @Test fun continuedReplyAndLegacyClockMatchAcrossBothDisplayPaths() {
+        for (reply in listOf(100L, 350L)) {
+            val source = segmentedOwner()
+            val owner = source.copy(createdAt = 100L, historySegments = source.historySegments.mapIndexed { i, segment ->
+                segment.copy(createdAt = when (i) { 0 -> 100L; 1 -> 200L; else -> reply })
+            })
+            val row = app.daiyu.android.storage.MessageDisplayRow(owner.id, owner.conversationId, owner.runId,
+                owner.role, owner.blocks, owner.status, null, owner.createdAt, owner.historySegments.map {
+                    app.daiyu.android.storage.MessageDisplaySegment(it.messageId, it.role, it.blocks, it.createdAt, emptyList())
+                })
+            val window = app.daiyu.android.storage.MessageDisplayWindow(listOf(1L to row))
+            val expected = listOf("100", "200", if (reply == 100L) "" else "350")
+            val full = ChatTurnMapper.map(listOf(owner), timestamp = { it.createdAt.toString() })
+            val archived = ChatTurnMapper.mapDisplay(window, timestamp = { it.toString() })
+            assertEquals(expected, full.map { it.timestamp })
+            assertEquals(expected, archived.map { it.timestamp })
+            assertEquals(full.map { it.listKey }, archived.map { it.listKey })
+        }
+    }
+
+    @Test fun onlyMountedEmbeddedUsersSuppressPhysicalRowsAcrossThePageCut() {
+        val owner = segmentedOwner()
+        val embedded = ChatTurnMapper.map(listOf(owner))
+        val part = owner.historySegments[1]
+        val user = Message(part.messageId, owner.conversationId, owner.runId, part.role, part.blocks, RunStatus.COMPLETED)
+        val recent = ChatTurnMapper.map(listOf(user, user.copy(runId = RunId("other")), user.copy(id = MessageId("later"))))
+        val row = app.daiyu.android.storage.ChatHistoryIndex.Row(1L, owner.id.value, owner.runId.value, owner.role,
+            1L, owner.historySegments.map { it.messageId.value }, embedded.first().listKey)
+        val index = app.daiyu.android.storage.ChatHistoryIndex(owner.conversationId, listOf(row))
+        fun archive(turns: List<ChatTurnUi>) = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1L)
+        }, detail = { _, _ -> null })
+        val history = archive(embedded)
+        assertSame(recent, history.recentTurns(0, recent))
+        assertSame(recent, archive(embedded.filterIsInstance<ChatTurnUi.Assistant>()).recentTurns(1, recent))
+        assertEquals(recent.drop(1), history.recentTurns(1, recent))
+        assertSame(embedded, history.recentTurns(1, embedded))
+        assertSame(recent, history.visibleSuffix(1).recentTurns(0, recent))
+    }
+
     @Test fun committedCompressionSealsOnlyThePrefixOfAnActiveRun() {
         val owner = message(status = RunStatus.RUNNING).copy(historySegments = listOf(
             MessageHistorySegment(MessageId("assistant"), Message.ASSISTANT_ROLE,

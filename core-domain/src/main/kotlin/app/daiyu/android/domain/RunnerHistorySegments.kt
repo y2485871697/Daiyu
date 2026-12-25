@@ -3,6 +3,20 @@ package app.daiyu.android.domain
 /** One cumulative protocol snapshot per session; later partial blocks remain a raw-free tail. */
 internal class RunnerHistorySegments(private val initial: Message, private val nanoTime: () -> Long = System::nanoTime) {
     private var sealed = initial.historySegments.toList()
+    // The physical message keeps its original time. Only the first materialized
+    // reply after accepted input starts a new clock; subsequent snapshots, forks
+    // and context compactions must not stamp it again.
+    private var replyTime = sealed.lastOrNull { it.role == Message.ASSISTANT_ROLE }?.createdAt ?: initial.createdAt
+    private var awaitingReply = sealed.lastOrNull()?.role == Message.USER_ROLE
+
+    private fun replyStartedAt(): Long? {
+        if (awaitingReply) {
+            awaitingReply = false
+            val latest = sealed.asReversed().takeWhile { it.role == Message.USER_ROLE }.mapNotNull { it.createdAt }.maxOrNull()
+            if (latest != null) replyTime = maxOf(System.currentTimeMillis(), latest, replyTime ?: 0L)
+        }
+        return replyTime
+    }
     private var blockStart = if (sealed.isEmpty()) 0 else initial.blocks.size
     private var protocol = if (sealed.isEmpty()) initial.protocolItems.toList() else emptyList()
     private var protocolBlockEnd = initial.blocks.size
@@ -48,6 +62,8 @@ internal class RunnerHistorySegments(private val initial: Message, private val n
     /** A rejected transport batch must not mutate the accepted timers or their anchors. */
     fun fork(): RunnerHistorySegments = RunnerHistorySegments(initial, nanoTime).also {
         it.sealed = sealed
+        it.replyTime = replyTime
+        it.awaitingReply = awaitingReply
         it.blockStart = blockStart
         it.protocol = protocol
         it.protocolBlockEnd = protocolBlockEnd
@@ -95,6 +111,7 @@ internal class RunnerHistorySegments(private val initial: Message, private val n
                 createdAt = user.createdAt)
         }
         sealed = sealed + active(message, true) + segments
+        if (users.isNotEmpty()) awaitingReply = true
         blockStart = message.blocks.size
         protocolBlockEnd = blockStart
         protocol = emptyList()
@@ -133,7 +150,7 @@ internal class RunnerHistorySegments(private val initial: Message, private val n
             // Interrupted batches cannot replay protocol calls whose tools were never executed.
             val safeItems = if (reportedToolsOnly && blocks.any { it is MessageBlock.Tool && it.result == null }) emptyList() else items
             return MessageHistorySegment(message.id, Message.ASSISTANT_ROLE, kept, safeItems.toList(),
-                createdAt = message.createdAt, reportedReasoning = reported)
+                createdAt = replyStartedAt(), reportedReasoning = reported)
         }
         check(reasoning.values.all { it.blockOffset == null || it.blockOffset in blockStart..message.blocks.size })
         if (protocol.isEmpty()) return listOfNotNull(segment(blockStart, message.blocks.size, emptyList(), true))

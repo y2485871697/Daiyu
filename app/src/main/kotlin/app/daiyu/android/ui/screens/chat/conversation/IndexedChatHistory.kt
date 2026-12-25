@@ -86,10 +86,14 @@ class IndexedChatHistory private constructor(
     private class Gallery(rows: List<Content>, checkActive: () -> Unit) {
         val turns = Sparse<ChatTurnUi>()
         val bindings = Sparse<MessageMediaVideoBinding>()
+        // Prepared turns, not the full DB index, prove which supplements are mounted.
+        // listKey frames conversation, run, source id and occurrence.
+        val supplements = HashMap<String, Int>()
         init {
             rows.forEachIndexed { row, item ->
                 checkActive()
                 for (turn in item.turns) {
+                    if (turn is ChatTurnUi.User && turn.ownerMessageId != turn.id) supplements[turn.listKey] = row
                     val blocks = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
                     if (blocks.any { it.isInlineMedia() }) turns.add(row, turn)
                 }
@@ -97,6 +101,20 @@ class IndexedChatHistory private constructor(
             }
         }
     }
+    /** The byte/row cut may separate a physical supplement from its earlier owner.
+     * Keep standalone rows until the corresponding embedded turn is published. */
+    internal fun recentTurns(prefix: Int, recent: List<ChatTurnUi>): List<ChatTurnUi> {
+        if (prefix <= 0 || gallery.supplements.isEmpty()) return recent
+        val end = galleryEnd(prefix)
+        fun mirrored(turn: ChatTurnUi): Boolean {
+            if (turn !is ChatTurnUi.User || turn.pending || turn.ownerMessageId != turn.id) return false
+            val row = gallery.supplements[turn.listKey] ?: return false
+            return row in galleryStart until end
+        }
+        // Preserve the streaming partition and reference identity on the common path.
+        return if (recent.none(::mirrored)) recent else recent.filterNot(::mirrored)
+    }
+
     private fun galleryEnd(prefix: Int): Int {
         require(prefix >= 0)
         return galleryStart + minOf(prefix, prepared.size)

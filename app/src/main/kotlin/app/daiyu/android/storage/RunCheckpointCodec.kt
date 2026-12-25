@@ -204,12 +204,15 @@ internal object RunCheckpointCodec {
             fields(row, *(arrayOf("input", "calibration", "pressure", "summaries", "compactions") +
                 (if (row.has("capacity")) arrayOf("capacity") else emptyArray()) +
                 (if (version >= 11) arrayOf("meter") else emptyArray())))
-            val summaries = row.getJSONArray("summaries"); require(summaries.length() <= 100)
+            // A shard, retry and merge are separate admissions, not completed compactions.
+            // The whole wire image is already byte-bounded, including linked history.
+            val summaries = row.getJSONArray("summaries")
+            val completed = integer(row, "compactions").also { require(it in 0L..summaries.length().toLong()) }
             RunContextCheckpoint(if (row.isNull("input")) null else decodeInput(row.getJSONObject("input")),
                 if (row.isNull("calibration")) null else decodeInput(row.getJSONObject("calibration")),
                 if (row.isNull("pressure")) null else decodeRequest(row.get("pressure")),
                 (0 until summaries.length()).map { decodeRequest(summaries.get(it)) },
-                integer(row, "compactions").also { require(it in 0..100) }.toInt(),
+                completed.toInt(),
                 if (!row.has("capacity")) null else row.getJSONObject("capacity").let { capacity ->
                     fields(capacity, "id", "created", "estimated", "window", "budget", "segment")
                     ContextCapacityCheckpoint(string(capacity, "id"), integer(capacity, "created"),
@@ -321,11 +324,19 @@ internal object RunCheckpointCodec {
                 require(input.request in value.usageRequests)
             }
             state.pressure?.let { require(it in value.usageRequests) }
-            require(state.summaries.size <= 100 && state.summaries.map { it.owner to it.requestId }.distinct().size == state.summaries.size)
-            state.summaries.forEach { require(it.operation != RequestOperation.OPEN &&
-                (value.phase == ExecutionPhase.TERMINAL || it.owner == value.owner) && (it.owner to it.requestId) !in main) }
-            value.usage.filter { it.source == UsageRequestSource.SUMMARY && it.request.owner == value.owner }
-                .forEach { require(it.request in state.summaries) }
+            // One pass; a matching ID alone must not authorize a different attempt.
+            val admissions = HashMap<Pair<String, String>, RequestCheckpoint>()
+            for (request in state.summaries) {
+                val key = request.owner to request.requestId
+                require(request.operation != RequestOperation.OPEN &&
+                    (value.phase == ExecutionPhase.TERMINAL || request.owner == value.owner) && key !in main)
+                require(admissions.put(key, request) == null)
+            }
+            for (record in value.usage) {
+                val request = record.request
+                if (record.source == UsageRequestSource.SUMMARY && request.owner == value.owner)
+                    require(admissions[request.owner to request.requestId] == request)
+            }
         }
         require(value.usage.size <= 10_000)
         require(value.usage.map { it.request.owner to it.request.requestId }.distinct().size == value.usage.size)

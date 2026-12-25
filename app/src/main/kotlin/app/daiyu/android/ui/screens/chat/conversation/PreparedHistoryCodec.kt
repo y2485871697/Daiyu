@@ -13,7 +13,7 @@ import java.io.Reader
 /** Versioned private display cache; subtype tags are a closed list, never JVM class names from disk. */
 internal object PreparedHistoryCodec {
     // Old cached archive headers omitted the frozen reply identity.
-    const val VERSION = 2
+    const val VERSION = 3
 
     private val gson = GsonBuilder()
         .sealedTypes<ChatTurnUi>(ChatTurnUi.User::class.java, ChatTurnUi.Assistant::class.java)
@@ -26,7 +26,7 @@ internal object PreparedHistoryCodec {
     private inline fun <reified T : Any> GsonBuilder.sealedTypes(vararg types: Class<out T>): GsonBuilder =
         registerTypeAdapterFactory(Envelope(T::class.java, types))
 
-    // VERSION 2 writers always emit t before v. An unknown or malformed envelope is a
+    // VERSION 3 writers always emit t before v. An unknown or malformed envelope is a
     // cache miss; never instantiate a type named by the payload. Delegate directly to
     // the concrete adapter, so nested blocks do not build and reparse a JsonElement tree.
     private class Envelope<T : Any>(val base: Class<T>, val types: Array<out Class<out T>>) : TypeAdapterFactory {

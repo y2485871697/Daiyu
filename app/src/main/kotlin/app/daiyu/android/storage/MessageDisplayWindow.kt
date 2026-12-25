@@ -61,12 +61,13 @@ internal data class MessageDisplayRow(
         if (segments.isNotEmpty()) {
             require(role == Message.ASSISTANT_ROLE)
             val users = mutableSetOf<MessageId>()
+            val times = MessageHistory.SegmentTimes(createdAt)
             segments.forEach {
+                times.accept(it.role, it.createdAt)
                 require(it.messageId.value.isNotBlank() && it.messageId.value.length <= 200)
                 require(it.role == Message.USER_ROLE || it.role == Message.ASSISTANT_ROLE)
                 if (it.role == Message.ASSISTANT_ROLE) {
                     require(it.messageId == id)
-                    require(it.createdAt == null || createdAt == null || it.createdAt == createdAt)
                 } else require(it.messageId != id && users.add(it.messageId))
                 MessageImages.validateBlocks(it.blocks, MessageImageOwner(conversationId.value, it.messageId.value))
             }

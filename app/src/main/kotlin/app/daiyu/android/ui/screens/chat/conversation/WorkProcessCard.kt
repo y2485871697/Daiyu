@@ -239,6 +239,11 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                             reasoning.lastOrNull()?.text?.length ?: 0)
                         replay?.closeStage(surfaceTrace.id, finishing, reasoningReady, workflowTextSettled,
                             expanded, !fullyClosed || contentMounted)
+                        if (replay?.sampleHandoffTiming == true) reasoning.lastOrNull()?.let { thought ->
+                            replay.thoughtSurfaceTiming(checkNotNull(trace.replayOwnerId(thought.itemId)),
+                                thought.text.length, thought.activeSinceNanos != null, work.running, expanded,
+                                painted > header && visible > header)
+                        }
                     }
                 }
             },

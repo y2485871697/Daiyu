@@ -4683,6 +4683,15 @@ private fun AssistantTurnSection(
         else if (stoppedAtVisible) generationComplete && reveal.settledAtVisibleFrontier()
         else reveal.settled && (!(turn.status == RunStatus.COMPLETED || requestComplete) || generationComplete && reveal.bodyInkComplete())
     val revealSettled = textSettled && reasoningReady && (bodyVisible || ordered.body.isEmpty()) && (!requestComplete || workflowSettled.value)
+    if (observedLive && ChatGeometryTrace.replayWorkflow?.sampleHandoffTiming == true &&
+        LocalChatPresentationActive.current && (ordered.pending.isNotEmpty() || ordered.body.isNotEmpty())) {
+        SideEffect {
+            val pending = ordered.pending.sumOf { (it as? MessageContentUi.Text)?.text?.length ?: 0 }
+            val answer = ordered.body.sumOf { (it as? MessageContentUi.Text)?.text?.length ?: 0 }
+            ChatGeometryTrace.replayWorkflow?.bodyHandoffTiming(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)),
+                pending, answer, requestComplete, contentReady, bodyVisible, revealSettled)
+        }
+    }
     if (requestComplete && app.daiyu.android.diagnostics.ChatGeometryTrace.active) SideEffect {
         app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_admission_turn",
             "text_settled" to textSettled, "reasoning_ready" to reasoningReady,

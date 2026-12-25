@@ -45,6 +45,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         fling = null
         return current?.finish()
     }
+    override val sampleHandoffTiming = !expandCards && conversations.size == 5
+    private var handoffTiming: WorkflowHandoffTiming? = null
     private var lane = -1
     private var visit = -1
     private var readyStart = 0
@@ -373,6 +375,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
         prep = Preparing(maxOf(0, roundStart - 2))
+        handoffTiming = if (sampleHandoffTiming) WorkflowHandoffTiming(lane, prep.first, windowStart) else null
         flingRow = null; flingFocus = focused
         foreground = focused
         prep.overflowStart = mountOverflow
@@ -415,6 +418,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             window.samples++
             val work = tail.workProcess ?: return@withoutReadObservation
             if (work.running) window.runningSamples++
+            if (sampleHandoffTiming) work.segments.lastOrNull { it.reasoning != null }?.reasoning?.let { thought ->
+                handoffTiming?.source(thought.itemId, thought.text.length, thought.activeSinceNanos != null)
+            }
             val last = work.segments.lastOrNull() ?: return@withoutReadObservation
             val length = last.reasoning?.text?.length ?: 0
             val sourceOwner = last.reasoning?.let { ChatGeometryTrace.replayOwnerId(it.itemId) }
@@ -528,6 +534,14 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             else -> prep.closingDone++
         }
     }
+    override fun bodyHandoffTiming(key: Long, pendingChars: Int, answerChars: Int, complete: Boolean,
+        exact: Boolean, visible: Boolean, settled: Boolean) {
+        if (foreground?.invoke() == true) handoffTiming?.body(key, pendingChars, answerChars, complete, exact, visible, settled)
+    }
+    override fun thoughtSurfaceTiming(id: Long, chars: Int, active: Boolean, running: Boolean,
+        expanded: Boolean, detailsVisible: Boolean) {
+        if (foreground?.invoke() == true) handoffTiming?.surface(id, chars, active, running, expanded, detailsVisible)
+    }
     override fun sectionFrontier(key: Long, mask: Int) {
         if (foreground?.invoke() == true) prep.frontiers[key] = mask
     }
@@ -535,6 +549,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (foreground?.invoke() != true) return
         val pass = checkNotNull(sessions[lane].stream).completed.get()
         if (ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$pass") != thought) return
+        handoffTiming?.gate(thought, admitted, priorKey.takeIf { waitingBody && !admitted })
         prep.blockedKey = priorKey.takeIf { waitingBody && !admitted }
         if (admitted && prep.gateOpen == 0) prep.firstOpenMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
         if (!admitted && prep.gateBlocked == 0) prep.firstBlockedMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
@@ -582,6 +597,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         for (round in maxOf(0, pass - 2)..pass) {
             if (part == 0 && ChatGeometryTrace.replayOwnerId("wf-thought-$lane-$round") == id) {
                 if (prep.thoughtDraws++ == 0) prep.firstInkMs = (System.nanoTime() - windowStart) / 1_000_000L + 1
+                handoffTiming?.ink(id, chars)
                 prep.thoughtInk = prep.thoughtInk or prep.thoughtBit(round)
                 val previous = ink[id] ?: 0
                 if (previous > 0 && chars > previous) visibleAdvances++
@@ -618,6 +634,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         for (round in maxOf(0, pass - 2)..pass) for (index in 0..4) {
             if (ChatGeometryTrace.replayOwnerId("wf-$lane-$round-$index") != id) continue
             if (activity == ToolActivityUi.PREPARING.ordinal) prep.drawn = prep.drawn or prep.bit(round, index)
+            handoffTiming?.step(round, activity)
             detailDraws++
             if (index == 2) terminalDraws++
             states = states or (1 shl activity)
@@ -641,6 +658,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     fun finish() {
         check(foreground != null)
         foreground = null
+        handoffTiming?.report(visit)
+        handoffTiming = null
         publicationTap?.dispose(); publicationTap = null
         val opened = cards.size
         val closed = cards.values.count { it.closed }

@@ -27,6 +27,11 @@ internal object ChatGeometryTrace {
     internal interface PaintBinding
     internal interface WorkflowPaint {
         val expandCards: Boolean get() = false
+        val sampleHandoffTiming: Boolean get() = false
+        fun bodyHandoffTiming(key: Long, pendingChars: Int, answerChars: Int, complete: Boolean,
+            exact: Boolean, visible: Boolean, settled: Boolean) {}
+        fun thoughtSurfaceTiming(id: Long, chars: Int, active: Boolean, running: Boolean,
+            expanded: Boolean, detailsVisible: Boolean) {}
         fun bindPaint(key: String, thought: Boolean): PaintBinding? = null
         fun paintStage(binding: PaintBinding, stage: PaintStage) {}
         fun content(id: Long, part: Int, chars: Int) {}

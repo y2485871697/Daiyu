@@ -59,9 +59,24 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
         self.assertIn('if (canInteract()) onEdit(profile.id)', text)
         self.assertIn('canInteract = canInteract', text)
         host = (SRC / 'MainActivity.kt').read_text()
-        self.assertIn('canInteract = { assistantOwnerMatches(owner) && allowTaskConfigurationChange() }', host)
-        self.assertIn('canSelect = { assistantOwnerMatches(owner) && allowAssistantSelection(owner) }', host)
-        self.assertIn('controller.deleteAssistant(id)', host)
+        # Long-press editing is allowed during a run. Binding or deleting is not:
+        # require the owner and busy gates again at the actual mutation boundary.
+        picker = host.split('AssistantPickerDialog(show = assistantPicker,', 1)[1].split('onDismiss =', 1)[0]
+        for name in ('canMutate', 'canInteract'):
+            self.assertIn(name + ' = { assistantOwnerMatches(owner) && !controller.dataBusy }', picker)
+        self.assertIn('onEdit = { id -> if (!controller.dataBusy) editAssistant(id) }', picker)
+        self.assertIn('canSelect = { assistantOwnerMatches(owner) && allowAssistantSelection(owner) }', picker)
+        delete = picker.split('onDelete = { id -> guard {', 1)[1].split('onSelect =', 1)[0]
+        self.assertLess(delete.index('if (!assistantOwnerMatches(owner) || !allowTaskConfigurationChange()) return@guard'),
+                        delete.index('controller.deleteAssistant(id)'))
+        select = picker.split('onSelect = { id -> guard {', 1)[1].split('onEdit =', 1)[0]
+        gate_at = select.index('if (!allowAssistantSelection(owner)) return@guard')
+        self.assertLess(select.index('check(assistantOwnerMatches(owner))'), gate_at)
+        for mutation in ('assistantStore.select(id)', 'controller.bindConversationAssistant(', 'confirmedAssistantId = id'):
+            self.assertLess(gate_at, select.index(mutation))
+        self.assertIn('if (owner.global) allowTaskConfigurationChange(null) '
+                      'else allowTaskConfigurationChange(ConversationId(checkNotNull(owner.conversationId)))',
+                      ' '.join(host.split()))
         self.assertIn('if (sidebarVisible) selectCurrentConversationAssistant(id, renderedAssistantConversation, renderedAssistantGeneration)', host)
         gate = host.split('private fun allowTaskConfigurationChange()', 1)[1].split('private var assistantPicker', 1)[0]
         self.assertIn('toast("任务占用中")', gate)
@@ -104,8 +119,10 @@ class TaskConfigurationAdmissionContractTest(unittest.TestCase):
         self.assertNotIn('problem=', assistant)
         self.assertNotIn('reservePreparation(', assistant)
         self.assertIn('database.bindAssistant(owner, expected, replacement)', assistant)
-        self.assertIn('conversationConfigurations.occupied || mainRuns.isNotEmpty()', close_storage)
-        self.assertIn('providerConfigurationWrite != null', close_storage)
+        guard = close_storage.split('pruneBackgroundRuns()', 1)[1].split('if(!childrenClosed)', 1)[0]
+        self.assertRegex(' '.join(guard.split()),
+                         r'^if\(providerConfigurationWrite != null \|\| conversationConfigurations\.occupied \|\| '
+                         r'drainingRuns\.isNotEmpty\(\) \|\| mainRuns\.isNotEmpty\(\) \|\| .*closingStorage\) return$')
 
     def test_actual_sql_query_distinguishes_running_other_conversation_from_idle_binding(self):
         source = (SRC / 'assistants/SqliteAssistantStore.kt').read_text()

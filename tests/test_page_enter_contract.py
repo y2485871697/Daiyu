@@ -92,8 +92,16 @@ class PageEnterContractTest(unittest.TestCase):
         live = self.host.index('key(contentKey) {')
         self.assertLess(previous, scrim)
         self.assertLess(scrim, live)
-        for token in ('translationX = -departure.direction * size.width * 0.25f * exit.value',
-                      'alpha = 1f - 0.1f * exit.value',
+        # Only the clock fixture may override placement. Pin both the exact raw
+        # expression and the unmodified production fallback on the same layer.
+        layer = self.host[:previous].rsplit('Box(Modifier.fillMaxSize().graphicsLayer {', 1)[1]
+        self.assertIn('enterPreviewProbe: ((Float) -> Float)? = null', self.host)
+        self.assertNotIn('enterPreviewProbe', (NAV.parent.parent / 'MainActivity.kt').read_text())
+        self.assertIn('val offset = -departure.direction * size.width * 0.25f * exit.value '
+                      'translationX = enterPreviewProbe?.invoke(offset) ?: offset '
+                      'alpha = 1f - 0.1f * exit.value', ' '.join(layer.split()))
+        self.assertEqual(1, layer.count('translationX ='))
+        for token in ('alpha = 1f - 0.1f * exit.value',
                       'alpha = 0.5f * exit.value',
                       'kotlin.math.round(departure.direction * size.width * (1f - exit.value))',
                       '(showDeparture && departure?.forward == true)',

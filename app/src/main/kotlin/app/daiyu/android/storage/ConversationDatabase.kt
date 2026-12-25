@@ -623,7 +623,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)
                 MessageImages.validate(message)
             }
-            return decodeReuse?.read(compact, ::decode, ::validate) ?: decode().also(::validate)
+            return if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && candidate != null && decodeReuse != null)
+                decodeReuse.readRow(compact, boundBlocks, boundHistory, ::decode, ::validate)
+            else decodeReuse?.read(compact, ::decode, ::validate) ?: decode().also(::validate)
         }
         val metadata = db.rawQuery("SELECT run_id,role,status,created_at," +
             "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
@@ -1100,7 +1102,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
                 else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
             if (running && prior.blocks != message.blocks && prior.historySegments != message.historySegments)
-                decodeReuse?.retirePair(message.id.value, writer)
+                decodeReuse?.retirePair(message.id.value, writer, prior)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
             val stopWithSameBody = message.status == RunStatus.STOPPED && message.error == null &&
                 prior.blocks == message.blocks && prior.protocolItems == message.protocolItems

@@ -767,6 +767,7 @@ class ConversationMessageDecodeReuseSQLiteTest {
     }
 
     @Test fun privatePairsRotateAcrossTransactionsWithoutGrowingTheSharedAllowance() {
+        checkPrivateBindingsAfterRetirement()
         val replies = List(20) { lane ->
             val id = database.create("default").id
             val question = user.copy(id = MessageId("q$lane"), conversationId = id, runId = RunId("r$lane"))
@@ -819,6 +820,49 @@ class ConversationMessageDecodeReuseSQLiteTest {
             }
             reuse.clear()
             assertEquals(0L, reuse.retainedCharacters)
+        }
+    }
+
+    private fun checkPrivateBindingsAfterRetirement() {
+        val db = database.writableDatabase
+        val counters = app.daiyu.android.diagnostics.CheckpointPressure()
+        val writer = CheckpointJsonWriter(checkpointBuffers = RuntimeCheckpointReuse { counters })
+        CommitMessageDecodeReuse().use { reuse ->
+            reuse.enablePacking(rotatingRows = true)
+            fun write(row: Message) {
+                db.beginTransaction()
+                try {
+                    database.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true)
+                    assertEquals(row, database.storedMessage(db, row.conversationId, row.id.value))
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction(); writer.releaseColumns() }
+                reuse.committed(row.id.value)
+            }
+            val a = pairedRow(assistant, 160_000)
+            val b = pairedRow(assistant, 160_000, "BB")
+            write(a)
+            val first = counters.freshColumnBytes.get()
+            assertTrue(first >= 320_000L)
+            assertEquals(0L, counters.reusedColumnBytes.get())
+            write(b)
+            assertEquals(first, counters.reusedColumnBytes.get())
+            assertEquals(first, counters.freshColumnBytes.get())
+            // An ordinary cursor snapshot and caller-owned keys are never loans.
+            reuse.clear()
+            db.beginTransaction()
+            try {
+                val before = database.runtimeMessage(db, b, reuse)
+                assertEquals(b, before)
+                database.writeRuntimeMessage(db, a, reuse, writer, allowUnchanged = true)
+                assertEquals(first, counters.reusedColumnBytes.get())
+                assertEquals(b, before)
+                assertEquals(a, database.runtimeMessage(db, a, reuse))
+                // Roll back the overwrite. Reuse must prove the restored SQLite
+                // bytes again, never return a decoded tree from the abandoned row.
+            } finally { db.endTransaction(); writer.releaseColumns() }
+            db.beginTransaction()
+            try { assertEquals(b, database.runtimeMessage(db, b, reuse)) }
+            finally { db.endTransaction() }
         }
     }
 

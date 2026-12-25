@@ -31,7 +31,8 @@ internal data class StoredMessageColumns(
     // running column. A distinct ByteArray is a miss even for equal content.
     val blocksWitness: ByteArray? = null,
     // Cursor BLOBs or private UPDATE buffers proven byte-for-byte by SQL.
-    // Never lent, packed, or confused with streamed witnesses.
+    // Not streamed or packed. Only a private writer can retire its own pair;
+    // ownership is attached to the cache entry, not these copyable fields.
     // Their presence replaces the corresponding string in a compact running row.
     val compactBody: ByteArray? = null,
     val compactHistory: ByteArray? = null,
@@ -55,7 +56,8 @@ internal class CommitMessageDecodeReuse(
     private val maxEntries: Int = 8,
 ) : Closeable {
     init { require(maxCharacters >= 0 && maxEntries >= 0) }
-    private data class Entry(val columns: StoredMessageColumns, val message: Message, val generation: Int)
+    private data class Entry(val columns: StoredMessageColumns, val message: Message, val generation: Int,
+        val privatePair: Boolean = false)
     private val entries = ArrayList<Entry>()
     internal val historyReceipts = ScreenHistoryReceiptReuse()
     internal val textReads = SQLiteVerifiedTextReuse()
@@ -208,8 +210,20 @@ internal class CommitMessageDecodeReuse(
     }
     // Retire BOTH pieces of evidence after the second cursor has closed.
     // A failed verification never grants ownership of a caller's array.
-    internal fun retirePair(id: String, writer: CheckpointJsonWriter) {
+    internal fun retirePair(id: String, writer: CheckpointJsonWriter, prior: Message? = null) {
         if (!packing) return
+        // Only the second, fresh SQL read can supply this exact snapshot. A hit
+        // does not itself transfer ownership. Forget the entire key BEFORE the
+        // writer can overwrite either binding, even if encoding later fails.
+        if (prior != null && smallSlots > maxEntries) {
+            val index = entries.indexOfFirst { it.privatePair && it.message === prior && it.columns.messageId == id }
+            if (index >= 0) {
+                val retired = entries.removeAt(index).columns
+                characters -= retired.characterCount
+                writer.lendColumns(checkNotNull(retired.compactHistory), checkNotNull(retired.compactBody))
+                return
+            }
+        }
         val h = ownedHistory ?: return
         val b = ownedBody ?: return
         val entry = entries.firstOrNull { it.columns.messageId == id &&
@@ -799,7 +813,14 @@ internal class CommitMessageDecodeReuse(
         return true
     }
 
-    fun read(columns: StoredMessageColumns, decode: () -> Message, validate: (Message) -> Unit): Message {
+    fun read(columns: StoredMessageColumns, decode: () -> Message, validate: (Message) -> Unit): Message =
+        readRow(columns, null, null, decode, validate)
+
+    // The database passes both closed UPDATE bindings only for its own post-write
+    // read. Cursor blobs, caller keys, a one-column rewrite or a SQL fallback
+    // must never give the writer a mutable alias to an existing proof.
+    internal fun readRow(columns: StoredMessageColumns, writtenBody: ByteArray?, writtenHistory: ByteArray?,
+        decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed) { "Message decode context already closed" }
         val hit = entries.firstOrNull { it.columns == columns }
         if (hit != null) {
@@ -837,7 +858,10 @@ internal class CommitMessageDecodeReuse(
         } // Never retain a partially decoded or unverified database read.
         textReads.remember(columns)
         if (retain) {
-            entries.add(Entry(columns, message, decodeCount))
+            val privatePair = smallSlots > maxEntries && writtenBody != null && writtenHistory != null &&
+                writtenBody !== writtenHistory && columns.compactBody === writtenBody &&
+                columns.compactHistory === writtenHistory && columns.smallRunning()
+            entries.add(Entry(columns, message, decodeCount, privatePair))
             characters += size
         }
         return message

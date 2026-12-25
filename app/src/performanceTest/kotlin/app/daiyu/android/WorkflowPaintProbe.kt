@@ -6,6 +6,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ChatGeometryTrace.BodyPace
 import app.daiyu.android.diagnostics.ChatGeometryTrace.PaintBinding
 import app.daiyu.android.diagnostics.ChatGeometryTrace.PaintStage
 import app.daiyu.android.domain.Conversation
@@ -137,6 +138,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var gateOpen = 0
         var gateBlocked = 0
         var priorBodyUnsettled = 0
+        var selectedForHandoff = 0
         var priorReady = 0
         var priorDisplayed = 0
         var priorDrawn = 0
@@ -149,6 +151,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var progressed = 0
         var waitingDraw = 0
         var pausedTicks = 0
+        val paceTicks = IntArray(BodyPace.entries.size)
+        var maxStep = 0.0
+        var spentChars = 0.0
         var maxGapUs = 0L
         var peakRemaining = 0
         var lastRemaining = 0
@@ -494,16 +499,19 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     override fun bodyOwner(key: Long, owner: Long) {
         if (foreground?.invoke() == true && (prep.owners.size < 64 || key in prep.owners)) prep.owners[key] = owner
     }
-    override fun bodyTick(owner: Long, elapsedNs: Long, progress: Boolean, allowed: Boolean,
+    override fun bodyTick(owner: Long, elapsedNs: Long, advanced: Double, pace: BodyPace,
         needsDraw: Boolean, remaining: Int) {
         val key = prep.blockedKey ?: return
         if (prep.owners[key] != owner || foreground?.invoke() != true) return
         prep.lastTickMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
         if (prep.tickCount == 0) prep.firstTickMs = prep.lastTickMs
         prep.tickCount++
-        if (progress) prep.progressed++
+        if (advanced > 0.0) prep.progressed++
         if (needsDraw) prep.waitingDraw++
-        if (!allowed) prep.pausedTicks++
+        if (pace == BodyPace.PAUSED) prep.pausedTicks++
+        prep.paceTicks[pace.ordinal]++
+        prep.maxStep = maxOf(prep.maxStep, advanced)
+        prep.spentChars += advanced
         prep.maxGapUs = maxOf(prep.maxGapUs, elapsedNs / 1000L)
         prep.peakRemaining = maxOf(prep.peakRemaining, remaining)
         prep.lastRemaining = remaining
@@ -540,6 +548,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             val mask = priorKey?.let { prep.frontiers[it] }
             if (mask == null) prep.blockedBy[5]++
             else for (bit in 0..4) if (mask and (1 shl bit) != 0) prep.blockedBy[bit]++
+            if (mask != null && mask and (1 shl 12) != 0) prep.selectedForHandoff++
             if (mask != null && mask and 1 != 0) {
                 for (i in prep.textWait.indices) if (mask and (1 shl (5 + i)) != 0) prep.textWait[i]++
             }
@@ -721,6 +730,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "ready_undispatched" to prep.readyUndispatched, "preparing_headers" to prep.headers,
             "preparing_clipped" to prep.clippedHeaders, "preparing_running" to prep.preparingToRunning,
             "preparing_running_result" to prep.preparingToResult)).toString())
+        val pace = JSONObject()
+        for (route in BodyPace.entries) pace.put(route.name, prep.paceTicks[route.ordinal])
+        android.util.Log.i("DaiyuMotion", JSONObject().put("kind", "workflow_body_pace")
+            .put("lane", lane).put("visit", visit).put("frames", prep.tickCount)
+            .put("gate_handoff_selected", prep.selectedForHandoff)
+            .put("max_step_chars", prep.maxStep).put("advanced_chars", prep.spentChars)
+            .put("pace", pace).toString())
         reportReuse()
     }
     override fun close() {

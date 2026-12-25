@@ -4,6 +4,7 @@ import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 
 import app.daiyu.android.diagnostics.HapticTrace
+import app.daiyu.android.diagnostics.ChatGeometryTrace.BodyPace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 
 
@@ -356,17 +357,27 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     // advance rejects unpainted ink; blocked frames must not accrue time debt.
                     val allowed = currentPlayback?.let { it.paused || it.control.stopped } != true
                     val cursorBefore = ink.position
-                    if (allowed) {
-                        if (cursorBefore < handoffEnd && currentClearance?.held != true && publication.ready) {
-                            ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, handoffEnd)
-                        } else ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
-                    }
-                    // Sample the existing frame only. A wait is neither a glyph nor permission to advance.
+                    val cutoff = handoffEnd
+                    val appliedCutoff = if (allowed && cursorBefore < cutoff &&
+                        currentClearance?.held != true && publication.ready) cutoff else 0
+                    if (allowed) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
+                    // Record the frame's actual eligibility, not another clock or a draw receipt.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
-                        val moved = cursorBefore != ink.position
                         val limit = admission.value
-                        trace.replayWorkflow?.bodyTick(reveal.diagnosticOwner, now - before, moved, allowed,
-                            !moved && allowed && !ink.canStep(currentText, limit),
+                        val pace = when {
+                            !allowed -> BodyPace.PAUSED
+                            cutoff == 0 -> BodyPace.NO_CUTOFF
+                            cursorBefore >= cutoff -> BodyPace.TAIL
+                            appliedCutoff == 0 -> if (currentClearance?.held == true) BodyPace.CLEARANCE_HELD
+                                else BodyPace.PUBLICATION_PENDING
+                            limit < currentText.length -> BodyPace.PARTIAL_ADMISSION
+                            !ink.hasPaintedGlyph -> BodyPace.FIRST_GLYPH
+                            ink.diagnosticDrawCursor != cursorBefore -> BodyPace.AWAIT_DRAW
+                            else -> BodyPace.CATCH_UP
+                        }
+                        val advanced = ink.position - cursorBefore
+                        trace.replayWorkflow?.bodyTick(reveal.diagnosticOwner, now - before, advanced, pace,
+                            advanced == 0.0 && allowed && !ink.canStep(currentText, limit),
                             (limit - ink.position.toInt()).coerceAtLeast(0))
                     }
                     if (trace.active) {

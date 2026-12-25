@@ -18,6 +18,11 @@ internal object ChatGeometryTrace {
         ATTACH, DETACH, PLACED, UNLOCATED, EMPTY, CLIPPED, NO_INK,
         PARENT_CONNECTING, PARENT_ZERO_ALPHA, PARENT_POSITIVE_ALPHA
     }
+    // Existing body frame, not a draw or workflow admission receipt.
+    internal enum class BodyPace {
+        PAUSED, NO_CUTOFF, TAIL, CLEARANCE_HELD, PUBLICATION_PENDING,
+        PARTIAL_ADMISSION, FIRST_GLYPH, AWAIT_DRAW, CATCH_UP
+    }
     // One opaque identity per binding. Never retain the input key or use the scoring owner cache.
     internal interface PaintBinding
     internal interface WorkflowPaint {
@@ -29,7 +34,7 @@ internal object ChatGeometryTrace {
         fun sectionGate(thought: Long, admitted: Boolean, waitingBody: Boolean, priorMask: Int, priorKey: Long?) {}
         fun sectionFrontier(key: Long, mask: Int) {}
         fun bodyOwner(key: Long, owner: Long) {}
-        fun bodyTick(owner: Long, elapsedNs: Long, progress: Boolean, allowed: Boolean,
+        fun bodyTick(owner: Long, elapsedNs: Long, advanced: Double, pace: BodyPace,
             needsDraw: Boolean, remaining: Int) {}
         fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
             expanded: Boolean, closing: Boolean) {}

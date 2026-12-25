@@ -4708,7 +4708,8 @@ private fun AssistantTurnSection(
             val waits = if (!textSettled && reveal is MarkdownReveal)
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { reveal.replayWaitFlags() } else 0
             val sectionId = checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey))
-            ChatGeometryTrace.replayWorkflow?.sectionFrontier(sectionId, mask or (waits shl 5))
+            val selectedForHandoff = if (successorWaiting) 1 shl 12 else 0
+            ChatGeometryTrace.replayWorkflow?.sectionFrontier(sectionId, mask or (waits shl 5) or selectedForHandoff)
             ChatGeometryTrace.replayWorkflow?.bodyOwner(sectionId, reveal.diagnosticOwner)
         }
     }

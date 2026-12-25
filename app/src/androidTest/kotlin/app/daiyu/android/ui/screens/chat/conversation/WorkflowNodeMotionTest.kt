@@ -555,6 +555,60 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         } finally { ui.mainClock.autoAdvance = true }
     }
 
+    fun testPreparingBeforeAdmissionReachesOnlyItsOwnIncomingHeader() {
+        val pending = second.copy(owner = WorkStepOwnerUi("chat", "run", "message"),
+            state = WorkStepState.PENDING, activity = ToolActivityUi.PREPARING)
+        val executing = pending.copy(activity = ToolActivityUi.RUNNING)
+        nextAdmitted = false
+        ui.mainClock.autoAdvance = false
+        try {
+            show()
+            change(listOf(first, pending))
+            change(listOf(first, executing))
+            ui.mainClock.advanceTimeBy(500)
+            ui.onNodeWithTag("tool-step:motion-b").assertDoesNotExist()
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            instrumentation.runOnMainSync { nextAdmitted = true }
+            repeat(2) { ui.mainClock.advanceTimeByFrame() }
+            ui.mainClock.advanceTimeBy(112)
+            assertEquals("no ink during connector", 0f, bodyInk(pixels()), .03f)
+            ui.mainClock.advanceTimeBy(300)
+            val label = ui.onNodeWithText("准备中", useUnmergedTree = true)
+            label.assertIsDisplayed()
+            val raster = ui.onNodeWithTag("motion-raster").fetchSemanticsNode().physicalBounds()
+            val bounds = label.fetchSemanticsNode().physicalBounds().intersect(raster)
+            val image = heldPixels("admission-preparing")
+            var ink = 0f
+            for (y in ceil(bounds.top - raster.top).toInt() until floor(bounds.bottom - raster.top).toInt())
+                for (x in ceil(bounds.left - raster.left).toInt() until floor(bounds.right - raster.left).toInt())
+                    ink += distance(pixel(image, x, y), background)
+            assertTrue("status label itself must have ink", ink > 1f)
+            assertEquals(ToolActivityUi.RUNNING, rows.last().activity)
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertIsDisplayed()
+            heldPixels("admission-running")
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testGatedPreparationDoesNotSurvivePause() {
+        val pending = second.copy(owner = WorkStepOwnerUi("chat", "run", "message"),
+            state = WorkStepState.PENDING, activity = ToolActivityUi.PREPARING)
+        nextAdmitted = false
+        ui.mainClock.autoAdvance = false
+        try {
+            show()
+            change(listOf(first, pending))
+            change(listOf(first, pending.copy(activity = ToolActivityUi.PAUSED)))
+            change(listOf(first, pending.copy(activity = ToolActivityUi.RUNNING)))
+            instrumentation.runOnMainSync { nextAdmitted = true }
+            repeat(2) { ui.mainClock.advanceTimeByFrame() }
+            ui.mainClock.advanceTimeBy(412)
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testPreparingEntranceNeverHoldsControlStateOrResult() {
         val arrival = mutableStateOf(.5f)
         val pending = first.copy(owner = WorkStepOwnerUi("chat", "run", "message"), activity = ToolActivityUi.PREPARING)

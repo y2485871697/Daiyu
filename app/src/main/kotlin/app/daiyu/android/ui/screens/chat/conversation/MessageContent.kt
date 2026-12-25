@@ -82,7 +82,7 @@ internal fun MessageContent(
     val visibleContent = timelineIndices.map { content[it] }
     val visibleConnectors = remember(visibleContent, workflowTimeline) { workflowConnectors(visibleContent, workflowTimeline) }
     val connectors = timelineIndices.zip(visibleConnectors).toMap()
-    val lineMotions = rememberWorkflowLineMotions(content, timelineIndices, workflowTimeline)
+    val lineMotions = rememberWorkflowLineMotions(content, timelineIndices, workflowTimeline, flowRunning)
     // This column deliberately has no width derived from media. Long text measures against
     // the bubble's normal constraints, even when a narrow portrait is its only attachment.
     WorkflowTimelineColumn(workflowTimeline) {

@@ -405,7 +405,8 @@ private fun rememberToolHeaderActivity(step: WorkStepUi, flowRunning: Boolean,
         step.state != WorkStepState.PENDING || step.toolName == app.daiyu.android.integration.tools.WaitSecondsTool.NAME ||
         (current != ToolActivityUi.PREPARING && current != ToolActivityUi.RUNNING)) return current
     val enteredPreparing = remember(appearance, step.owner, step.renderKey, step.toolCallId, step.toolName) {
-        !appearance.arrived && current == ToolActivityUi.PREPARING
+        (!appearance.arrived && current == ToolActivityUi.PREPARING) ||
+            (!appearance.arrived && line.preparingAtGate)
     }
     return if (enteredPreparing) ToolActivityUi.PREPARING else current
 }

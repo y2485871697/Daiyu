@@ -117,12 +117,14 @@ internal data class WorkflowLineMotion(
     val outgoing: WorkflowLinePart? = null,
     val through: WorkflowLinePart? = null,
     val spacingAfter: Dp = 0.dp,
+    val preparingAtGate: Boolean = false,
 )
 
 internal val LocalWorkflowLineMotion = staticCompositionLocalOf { WorkflowLineMotion() }
 
 @Composable
-internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible: List<Int>, continuous: Boolean): Map<Int, WorkflowLineMotion> {
+internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible: List<Int>, continuous: Boolean,
+    flowRunning: Boolean = false): Map<Int, WorkflowLineMotion> {
     val owner = LocalWorkflowNodeMotions.current ?: return emptyMap()
     val enabled = LocalWorkflowNodeMotionEnabled.current
     val diagnosticOwner = LocalWorkflowMotionOwner.current
@@ -156,6 +158,28 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
                 result[item] = WorkflowLineMotion(through = WorkflowLinePart(progress.asState(), index + 1, count))
             }
             result[to] = (result[to] ?: WorkflowLineMotion()).copy(incoming = WorkflowLinePart(progress.asState(), count - 1, count))
+        }
+    }
+    // A real preparation can start and finish while the preceding text/thought still owns
+    // admission. Keep just the entrance bit, not the step or its payload. The sorted visible
+    // indices still exclusively determine edges, clocks and layout. Losing eligibility
+    // removes the keyed group; neither background admission nor a remount restores it.
+    if (continuous && flowRunning && enabled && LocalChatPresentationActive.current) {
+        items.forEachIndexed { index, item ->
+            val step = (item as? MessageContentUi.Tool)?.step ?: return@forEachIndexed
+            if (step.state != WorkStepState.PENDING || step.owner == null || step.dedicatedKey != null ||
+                step.awaitingDispatch || step.awaitingExecutionTarget || !step.isVisibleInWorkflow ||
+                step.toolName == app.daiyu.android.integration.tools.WaitSecondsTool.NAME ||
+                (step.activity != ToolActivityUi.PREPARING && step.activity != ToolActivityUi.RUNNING)) return@forEachIndexed
+            val key = item.workflowKey(index)
+            if (owner.reachedInBackground(key)) return@forEachIndexed
+            val preparing = androidx.compose.runtime.key(key) {
+                remember(owner, step.owner, step.renderKey, step.toolCallId, step.toolName) {
+                    step.activity == ToolActivityUi.PREPARING && visible.binarySearch(index) < 0
+                }
+            }
+            val line = result[index]
+            if (preparing && line?.incoming != null) result[index] = line.copy(preparingAtGate = true)
         }
     }
     return result

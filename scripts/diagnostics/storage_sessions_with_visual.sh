@@ -8,20 +8,6 @@ bash scripts/diagnostics/storage_sessions.sh || result=$?
 # A separate instrumentation process *after* replay ensures that no screenshot or
 # fixture change can add a heap sample or shorten any part of the measured load.
 if [[ "${DB_WORKFLOW:-false}" == true && "${DB_LANES:-5}" == 5 ]]; then
-  directory=$(mktemp -d)
-  trap 'rm -rf -- "$directory"' EXIT
-  report=$directory/instrument
-  target=app.daiyu.android.MarkdownAdmissionVisualTest#testReleaseWithoutResizingPaintsFullText
-  if timeout 90 adb shell am instrument -w -r -e class "$target" \
-      app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner >"$report" 2>&1 &&
-    python3 -B scripts/acceptance/instrumentation_result.py --output "$report" \
-      --expected-tests 1 --expected-target "$target" &&
-    adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/markdown-admission.png \
-      db-replay/markdown-admission.png && test -s db-replay/markdown-admission.png; then
-    echo 'markdown_admission_visual=passed'
-  else
-    echo 'markdown_admission_visual=failed'
-    result=1
-  fi
+  bash scripts/diagnostics/markdown_admission_visual.sh || result=1
 fi
 exit "$result"

@@ -67,6 +67,8 @@ jobs:
           sudo apt-get install --no-install-recommends -y libpulse0
           adb start-server
       - name: 仅验证文字准入界面（不重新运行压力）
+        env:
+          MARKDOWN_SYNTHETIC_WIRE_DIAGNOSTIC: '1'
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34

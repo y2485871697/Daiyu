@@ -50,6 +50,57 @@ internal object SQLiteText {
             revision = diagnosticField(table, column), size = initial.first) { decode() }
     }
 
+    // The framework SQLite version varies by device. Only use column metadata
+    // when the built-in byte count handles multibyte text and embedded NULs.
+    // A missing function must never turn a real history read into an empty page.
+    @Volatile internal var replayLegacyDb: SQLiteDatabase? = null
+    @Volatile private var octets: Boolean? = null
+    fun historyLengthSql(db: SQLiteDatabase): String {
+        val legacy = "length(CAST(history_segments AS BLOB))"
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) return legacy
+        val available = octets ?: try {
+            db.compileStatement("SELECT octet_length(char(20013,0,97))").use { it.simpleQueryForLong() == 5L }
+                .also { octets = it }
+        } catch (_: android.database.sqlite.SQLiteException) { octets = false; false }
+        return if (available) "octet_length(history_segments)" else legacy
+    }
+
+    // Index and display both consume the complete, strictly decoded column.
+    // The bound comes from this transaction (exact column or whole display row).
+    // Never carry a statement or body across the index/display revision check.
+    fun <T> readSegments(db: SQLiteDatabase, id: String, bound: Long, stats: IndexReadStats?,
+        read: (java.io.Reader) -> T): T? {
+        check(db.inTransaction())
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
+            return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
+                indexStats = stats, read = read)?.value
+        fun cancelled() {
+            if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
+                throw java.util.concurrent.CancellationException()
+        }
+        cancelled()
+        return db.createRawStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use { query ->
+            val size = stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+                query.bindText(1, id)
+                check(query.step())
+                query.getColumnLength(0)
+            }
+            check(size.toLong() in 0L..bound)
+            val field = diagnosticField("messages", "history_segments")
+            RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
+            fun decode(): T {
+                val slab = ByteArray(minOf(size, 64 * 1024))
+                return readSlabs(size, slab, ::cancelled, { offset, count ->
+                    stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+                        query.readColumnBlob(0, slab, 0, count, offset)
+                    }
+                }, read)
+            }
+            if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                revision = field, size = size.toLong(), work = ::decode)
+        }
+    }
+
     // Only the runtime snapshot path has already measured this exact BLOB in
     // the same transaction. No first-chunk copy or whole-column witness on 35+.
     // Never substitute this reader for cancellable queries outside that path.

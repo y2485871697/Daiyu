@@ -31,7 +31,7 @@ internal object MessageDisplayStore {
         val order = if (newer) "ASC" else "DESC"
         // CAST to BLOB can materialize large columns. Size only the candidate tail
         // on first entry, not all 50 rows used to locate run boundaries.
-        val bytesSql = if (latestRunOnly) "0" else ChatHistoryPayload.DISPLAY_BYTES_SQL
+        val bytesSql = if (latestRunOnly) "0" else ChatHistoryPayload.displayBytesSql(db)
         timing?.startMetadata()
         val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${bytesSql} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
@@ -151,7 +151,7 @@ internal object MessageDisplayStore {
               catch (_: Exception) { db.delete("message_display", "message_id=?", arrayOf(row.id)); null }
             val projection = hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
-                val segments = requireNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", row.id, ::stripProtocols))
+                val segments = requireNotNull(SQLiteText.readSegments(db, row.id, row.bytes, null, ::stripProtocols))
                 val blocks = matchingOwnerBlocks(db, row, segments)
                     ?: JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
                 val projections = JSONArray()
@@ -235,7 +235,7 @@ internal object MessageDisplayStore {
         if (isEmpty()) return this
         timing?.startSizes()
         val placeholders = joinToString(",") { "?" }
-        val bytes = db.rawQuery("SELECT id,${ChatHistoryPayload.DISPLAY_BYTES_SQL} FROM messages WHERE id IN ($placeholders)",
+        val bytes = db.rawQuery("SELECT id,${ChatHistoryPayload.displayBytesSql(db)} FROM messages WHERE id IN ($placeholders)",
             map { it.id }.toTypedArray()).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
         }

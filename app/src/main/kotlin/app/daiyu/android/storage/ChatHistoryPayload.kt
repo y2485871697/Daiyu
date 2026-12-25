@@ -15,8 +15,10 @@ internal object ChatHistoryPayload {
     const val PAGE_BYTES = 16L * 1024 * 1024
     val pageBudget: Long get() = HistoryMemoryBudget.current().pageBytes
     internal const val ROW_OVERHEAD = 256L
-    const val DISPLAY_BYTES_SQL = "length(CAST(blocks AS BLOB)) + length(CAST(history_segments AS BLOB)) + " +
-        "coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
+    private const val HEAD = "length(CAST(blocks AS BLOB)) + "
+    private const val TAIL = " + coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
+    const val DISPLAY_BYTES_SQL = HEAD + "length(CAST(history_segments AS BLOB))" + TAIL
+    fun displayBytesSql(db: SQLiteDatabase) = HEAD + SQLiteText.historyLengthSql(db) + TAIL
     const val RAW_BYTES_SQL = "$DISPLAY_BYTES_SQL + length(CAST(protocol AS BLOB))"
 
     /** Nearest first, in either direction. An indivisible assistant row may carry

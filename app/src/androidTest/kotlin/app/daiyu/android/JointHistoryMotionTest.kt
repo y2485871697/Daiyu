@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import androidx.test.platform.graphics.HardwareRendererCompat
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -56,6 +57,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun runLoad(mb: Int) {
+        val firstLegacy = mb == 50 || mb == 200
+        for (legacy in listOf(firstLegacy, !firstLegacy)) {
+            try { arm(mb, legacy) } finally { SQLiteText.replayLegacyDb = null }
+        }
+    }
+
+    private fun arm(mb: Int, legacy: Boolean) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -63,6 +71,12 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         lateinit var other: Conversation
         RunControlFixture(context, beforeController = { db, prefs ->
             other = db.create("default")
+            val q = Message(MessageId("start-q"), other.id, RunId("start"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("q", "起始问题")), RunStatus.COMPLETED)
+            val answer = q.copy(id = MessageId("start-a"), role = Message.ASSISTANT_ROLE,
+                blocks = listOf(MessageBlock.Text("a", "起始回答")), status = RunStatus.RUNNING)
+            db.send(q, answer)
+            db.save(answer.copy(status = RunStatus.COMPLETED))
             check(prefs.edit().putString("selected", other.id.value).commit())
         }).use { fixture ->
             awaitControl("fixture ready") { fixture.controller.ready }
@@ -75,10 +89,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
                 val job = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
-                awaitControl("restored") { activity.hasWindowFocus() && job.get(activity) == null &&
-                    fixture.controller.preferences.getString("selected", null) == other.id.value }
+                val selected = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }
+                awaitControl("restored") { activity.hasWindowFocus() && job.get(activity) == null }
+                controlMain { activity.select(other) }
+                awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
+                if (legacy) SQLiteText.replayLegacyDb = fixture.database.writableDatabase
                 val target = seed(fixture.database, mb, pairs)
-                val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb")
+                val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (legacy) "legacy" else "stream")
                 check(dir.mkdirs() || dir.isDirectory)
                 repeat(3) { lap ->
                     if (lap > 0) controlMain { activity.select(other) }
@@ -139,7 +156,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                         val kind = if (draw) "draw" else "frame"
                         val stage = when (history?.preview) { true -> "near"; false -> "final"; null -> "tail" }
                         height = bottom - top
-                        if (draw && count == pairs * 2 + 2 && stage == "final") full = true
+                        if (count == pairs * 2 + 2 && stage == "final") full = true
                         mark("$kind,$prefix,$count,${state.firstVisibleItemIndex},${state.firstVisibleItemScrollOffset}," +
                             "${state.canScrollBackward},${state.isScrollInProgress},$height,$gap,$missing,$stage,$consumed," +
                             "${rt.totalMemory() - rt.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()},$pending")
@@ -149,7 +166,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
                     .apply { isAccessible = true }.invoke(host, target.id.value)
             }
-            awaitControl("target drawn") { drawn }
+            val selected = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }
+            awaitControl("target published") { (selected.get(host) as? Conversation)?.id == target.id }
             controlMain {
                 mark("close")
                 MainActivity::class.java.getDeclaredMethod("onDrawerDismissed").apply { isAccessible = true }.invoke(host)
@@ -159,18 +177,23 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             Thread.sleep(310) // drawer exit; do not wait for index or scroll idle in the measured arms
             val speeds = intArrayOf(60, 30, 25, -15, 20, 15, 10, 5, 60, 60)
             for (speed in speeds) {
-                controlMain {
-                    val h = minOf(height, (root.height * .72f).toInt())
+                var h = 0
+                controlMain { h = minOf(height, (root.height * .72f).toInt()) }
+                run {
                     val distance = h * .78f * if (speed > 0) 1 else -1
                     val duration = (780 / kotlin.math.abs(speed)).coerceAtLeast(12)
-                    val now = SystemClock.uptimeMillis()
-                    val down = now - duration
+                    val down = SystemClock.uptimeMillis()
                     mark("input,$speed,$distance,$duration,$h")
                     for (i in 0..7) {
                         val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
-                        val event = MotionEvent.obtain(down, down + duration * i / 7, action, root.width * .52f,
-                            root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-                        try { if (!root.dispatchTouchEvent(event)) mark("rejected,$i") } finally { event.recycle() }
+                        val at = down + duration * i / 7
+                        val delay = at - SystemClock.uptimeMillis()
+                        if (delay > 0) Thread.sleep(delay)
+                        controlMain {
+                            val event = MotionEvent.obtain(down, at, action, root.width * .52f,
+                                root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                            try { if (!root.dispatchTouchEvent(event)) mark("rejected,$i") } finally { event.recycle() }
+                        }
                     }
                 }
                 Thread.sleep(if (speed == 25 || speed == 5) 480 else 175)

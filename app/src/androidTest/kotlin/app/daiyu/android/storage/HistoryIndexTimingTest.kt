@@ -8,6 +8,29 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testLargeSegmentStreamKeepsByteSizeAndRejectsLateMalformedUtf8() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,history_segments TEXT NOT NULL)")
+            val value = "a".repeat(65535) + "🙂数\u0000" + "字".repeat(380_000)
+            val raw = value.toByteArray()
+            db.execSQL("INSERT INTO messages VALUES('m',CAST(? AS TEXT))", arrayOf(raw))
+            db.beginTransaction()
+            try {
+                val length = db.compileStatement("SELECT ${SQLiteText.historyLengthSql(db)} FROM messages").use {
+                    it.simpleQueryForLong()
+                }
+                assertEquals(raw.size.toLong(), length)
+                assertEquals(value, SQLiteText.readSegments(db, "m", length, null) { it.readText() })
+                assertEquals(value, SQLiteText.readSegments(db, "m", length + 500, null) { it.readText() })
+                db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT)", arrayOf(raw.copyOf(raw.size - 1)))
+                val error = runCatching {
+                    SQLiteText.readSegments(db, "m", length - 1, null) { it.readText() }
+                }.exceptionOrNull()
+                assertTrue(error is java.nio.charset.CharacterCodingException)
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testColdSegmentScanAndWarmReuseReportDisjointPhases() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +

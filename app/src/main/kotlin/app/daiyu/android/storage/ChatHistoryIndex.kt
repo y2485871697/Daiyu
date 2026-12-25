@@ -88,7 +88,8 @@ class ChatHistoryIndex internal constructor(
             try {
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
-                val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
+                val segmentSize = SQLiteText.historyLengthSql(db)
+                val size = if (old == null) segmentSize else "-1"
                 val physical = stats.measure(IndexReadStats.Phase.ROWS) {
                     val ascending = before == null
                     val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $limit"
@@ -118,12 +119,12 @@ class ChatHistoryIndex internal constructor(
                                     add(prior)
                                 } else {
                                     val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
-                                        "SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE seq=?").use {
+                                        "SELECT $segmentSize FROM messages WHERE seq=?").use {
                                         it.bindLong(1, seq); it.simpleQueryForLong()
                                     }
                                     val segments = if (bytes <= 2) emptyList() else {
                                         if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
-                                        stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, stats) }
+                                        stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, bytes, stats) }
                                     }
                                     add(Row(seq, rowId, run, role, revision, segments,
                                         TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
@@ -166,9 +167,8 @@ class ChatHistoryIndex internal constructor(
             }
         }
 
-        private fun readSegments(db: SQLiteDatabase, id: String, stats: IndexReadStats?): List<String> = try {
-            SQLiteText.readStream(db, "messages", "history_segments", "id", id,
-                witnessLimit = 0, indexStats = stats) { source ->
+        private fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?): List<String> = try {
+            SQLiteText.readSegments(db, id, bytes, stats) { source ->
                 // android.util.JsonReader.skipValue can still grow a StringBuilder for
                 // escaped strings. Gson skips quoted bodies in the reader buffer. Only
                 // direct segment IDs and property names are materialized by this scan.
@@ -190,7 +190,7 @@ class ChatHistoryIndex internal constructor(
                     reader.endArray()
                     require(reader.peek() == JsonToken.END_DOCUMENT)
                 }
-            }?.value.orEmpty()
+            }.orEmpty()
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
         catch (_: Exception) { emptyList() } // Corrupt payload must not hide other indexed owners.

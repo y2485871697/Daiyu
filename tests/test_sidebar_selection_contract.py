@@ -311,7 +311,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         for check in ('history.index.conversation != snapshot.conversation.id', 'chatState.conversationKey != id',
                       'paneSelectionRequest !== request', 'editorGeneration != generation', 'displayWindow !== firstWindow',
                       'revision != currentPaneRevision()', 'historyTimeline != controller.timelineVersion(snapshot.conversation.id)',
-                      'timestamps != appearance.messageTimestampsEnabled', '|| refreshHistoryLoading) return',
+                      'timestamps != appearance.messageTimestampsEnabled', '|| refreshHistoryLoading) {', 'return',
                       '!paneRefreshAllowed()', 'retainedPage != "chat"', 'selected?.id != snapshot.conversation.id'):
             self.assertLess(attach.index(check), attach.index('indexedHistory = history'))
         self.assertIn('val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)

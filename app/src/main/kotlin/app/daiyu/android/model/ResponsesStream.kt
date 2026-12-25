@@ -568,10 +568,9 @@ internal object ResponsesStream {
                         checkProtocol(item.optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                         if (item.optString("type") == "web_search_call") {
                             try {
-                                if (lookupDone != null) {
-                                    check = ModelOutputItemDoneCheck.SEARCH_PROJECTION
-                                    ResponsesSearchProtocol.projectLookupCall(item, trace?.lookupTrace)
-                                }
+                                check = ModelOutputItemDoneCheck.SEARCH_PROJECTION
+                                if (lookupDone != null) ResponsesSearchProtocol.projectLookupCall(item, trace?.lookupTrace)
+                                else ResponsesSearchProtocol.projectChatCall(item)
                                 check = ModelOutputItemDoneCheck.SEARCH_VALIDATION
                                 if (lookupDone?.deferPartial(item, outputIndex(event)) != true) {
                                     // Regular chat has no lookup trace. Use only the closed validator facts;
@@ -669,6 +668,8 @@ internal object ResponsesStream {
                             }
                             checkProtocol(out.getJSONObject(i).optString("type") != "function_call_output", ModelStreamIssue.TOOL_OUTPUT_ECHO)
                             if (i in excluded) continue
+                            if (lookupDone == null && item.opt("type") == "web_search_call")
+                                ResponsesSearchProtocol.projectChatCall(item)
                             if (lookupSources && item.opt("type") == "message") {
                                 ResponsesSearchProtocol.projectLookupMessage(item, trace?.lookupTrace)
                             } else ResponsesSearchProtocol.validateItem(item, trace?.lookupTrace)

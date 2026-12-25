@@ -828,6 +828,50 @@ class ResponsesWebSearchTest {
         val replay = ResponsesRequest.history(listOf(assistant))
         assertEquals(raw, (0 until replay.length()).map { replay.getJSONObject(it).toString() })
     }
+    @Test fun chatDropsOnlyTopLevelSearchExtensionsBeforeRetentionAndHistoryReplay() {
+        fun extended(tag: String) = search().put("extension_a", tag)
+            .put("extension_b", JSONObject().put("url", "https://discard.invalid/$tag"))
+        val expected = listOf(search().toString(), message().toString())
+        for (data in listOf(doneFrame(extended("done"), 0) + wire(extended("terminal"), message()),
+                doneFrame(extended("done"), 0) + wire(search(), message()), wire(extended("terminal"), message()))) {
+            val events = mutableListOf<ModelEvent>()
+            val raw = ResponsesStream.readBuffered(data.reader().buffered(), { false }, events::add)
+            assertEquals(expected, raw)
+            assertTrue(events.filterIsInstance<ModelEvent.NativeSearch>().isNotEmpty())
+            assertTrue(events.none { it is ModelEvent.ToolReady })
+            val text = events.filterIsInstance<ModelEvent.TextFinal>().single().text
+            assertTrue(text.contains("example.org/source"))
+            assertFalse(text.contains("discard.invalid"))
+            val assistant = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant",
+                listOf(MessageBlock.Text("msg", text)), RunStatus.COMPLETED, protocolItems = raw)
+            val replay = ResponsesRequest.history(listOf(assistant))
+            assertEquals(expected, (0 until replay.length()).map { replay.getJSONObject(it).toString() })
+        }
+        // This compatibility rule applies only to fresh provider output, not stored history.
+        reject { ResponsesSearchProtocol.validateItem(extended("stored")) }
+    }
+
+    @Test fun chatSearchExtensionsCannotSupplyRequiredFieldsSourcesOrToolCalls() {
+        fun extended() = search().put("metadata", JSONObject().put("status", "completed").put("action", search().getJSONObject("action")))
+        val invalid = listOf(
+            extended().apply { remove("action") }, extended().apply { remove("status") },
+            extended().put("status", "searching"), extended().put("name", "local_tool"),
+            extended().put("call_id", "spoofed"), extended().put("arguments", "{}"),
+            extended().put("error", JSONObject().put("code", "failed")),
+            extended().put("image_url", "https://discard.invalid/image"), extended().put("audio_url", "https://discard.invalid/audio"),
+            extended().apply { getJSONObject("action").put("sources", JSONArray().put(JSONObject().put("type", "url").put("url", "file:///bad"))) },
+            extended().apply { getJSONObject("action").put("extension_inside_action", true) },
+        )
+        for (item in invalid) for (data in listOf(doneFrame(item, 0) + wire(search(), message()), wire(item, message()))) {
+            val events = mutableListOf<ModelEvent>()
+            val failure = assertThrows(ModelRequestException::class.java) {
+                ResponsesStream.readBuffered(data.reader().buffered(), { false }, events::add)
+            }
+            assertEquals(ModelFailure.PROTOCOL, failure.failure)
+            assertTrue(events.none { it is ModelEvent.ToolReady || it is ModelEvent.ProtocolOutput || it is ModelEvent.TextFinal })
+        }
+    }
+
     @Test fun derivedSourcesRemainMarkdownLinksAfterUnclosedFencesAndNormalizeOnlyDisplayTargets() {
         fun links(blocks: List<app.daiyu.android.MarkdownBlock>): List<app.daiyu.android.MarkdownInline.Link> {
             fun inline(rows: List<app.daiyu.android.MarkdownInline>): List<app.daiyu.android.MarkdownInline.Link> = rows.flatMap {

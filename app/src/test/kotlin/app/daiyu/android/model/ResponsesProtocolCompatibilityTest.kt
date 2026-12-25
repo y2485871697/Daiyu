@@ -51,10 +51,8 @@ class ResponsesProtocolCompatibilityTest {
             done(search()) to ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
                 ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.CALL_FIELDS,
                 ModelSearchCallField.ACTION, missingFields = 1, extraFields = 0),
-            done(search().put(canary, canary).put("action", event("search"))) to
-                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
-                    ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.CALL_FIELDS,
-                    missingFields = 0, extraFields = 1),
+            done(search().put("arguments", canary).put("action", event("search"))) to
+                ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL, ModelOutputItemDoneCheck.SEARCH_PROJECTION),
             done(search().put("action", event("search").put("sources", JSONArray().put(canary)))) to
                 ModelOutputItemDoneDiagnostic(ModelTerminalItemKind.WEB_SEARCH_CALL,
                     ModelOutputItemDoneCheck.SEARCH_VALIDATION, ModelSearchValidationCheck.SOURCE_FIELDS),

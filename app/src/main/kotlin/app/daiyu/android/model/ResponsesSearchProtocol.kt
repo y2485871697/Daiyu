@@ -19,8 +19,15 @@ internal object ResponsesSearchProtocol {
     private val callFields = setOf("type", "id", "status", "action")
     private val deepSeekFields = setOf("kind", "page", "signature", "error")
 
-    /** Isolated lookups never replay a search call. Unknown top-level fields cannot supply a URL,
-     * status or tool; the original action and its sources still go through validateItem. */
+    /** Live chat journals only the known wire fields after validation. Do not normalize stored history. */
+    fun projectChatCall(item: JSONObject) {
+        // A non-null error is protocol state, not an extension to silently discard.
+        require(item.isNull("error") || item.has("kind"))
+        projectLookupCall(item, null)
+    }
+
+    /** Unknown top-level fields cannot supply a URL, status or tool; the original action and
+     * its sources still go through validateItem. Lookup and live chat use the same projection. */
     fun projectLookupCall(item: JSONObject, lookup: LookupSearchTrace?) {
         lookup?.check = Check.CALL_FIELDS
         require(item.opt("type") == "web_search_call")

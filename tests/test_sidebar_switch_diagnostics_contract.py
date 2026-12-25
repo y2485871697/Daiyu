@@ -28,10 +28,28 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
                   'stage("read"', 'stage("recent_read_begin"', 'read(id)', 'stage("recent_read"',
                   'preparePaneSnapshot(', 'stage("recent_prepared"',
                   'stage("publish_begin"', 'select(snapshot.conversation, snapshot)', 'published(editorGeneration, attempt)',
-                  'val full = try', 'runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }']
+                  'val full = try', 'runInterruptible(Dispatchers.IO) {',
+                  'readHistoryIndex(snapshot.conversation.id, before, timestamps, offer)']
         offsets = [switch.index(stage) for stage in stages]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn('if (!published) switchTrace?.finish("not_published"', switch)
+
+    def test_deferred_history_stages_survive_first_draw_without_logging_payloads(self):
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        event = trace.split('fun historyWork(', 1)[1].split('fun presentation(', 1)[0]
+        self.assertNotIn('closed', event)
+        self.assertIn('HISTORY_WORK_LIMIT_MS', event)
+        for field in ('switch', 'attempt', 'since_click_ms', 'stage', 'rows'):
+            self.assertIn(f'"{field}" to', event)
+        self.assertNotIn('owner', event)
+        frame = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
+        self.assertIn('writeRow(bytes, "sidebar-history-work", sidebarSwitchFileBytes)', frame)
+        activity = (SRC / 'MainActivity.kt').read_text()
+        stages = ('HistoryWork.LOCK_WAIT', 'HistoryWork.INDEX_SCAN', 'HistoryWork.INDEX_READY',
+                  'onBatchPhase = archiveTrace', 'HistoryWork.NEAR_PREPARED',
+                  'finally { sidebarArchiveTrace.remove() }', 'HistoryWork.READ_FAILED')
+        offsets = [activity.index(stage) for stage in stages]
+        self.assertEqual(sorted(offsets), offsets)
 
     def test_sidebar_preparation_forks_before_timeline_and_joins_before_publication(self):
         activity = (SRC / 'MainActivity.kt').read_text()

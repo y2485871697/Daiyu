@@ -123,6 +123,23 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             "deferred_rows" to deferred, "history_prefix" to prefix, "turn_count" to turns)
     }
 
+    internal enum class HistoryWork {
+        QUEUED, LOCK_WAIT, INDEX_SCAN, INDEX_READY, NEAR_CONTENT, NEAR_MARKDOWN, NEAR_MEDIA,
+        NEAR_PREPARED, OLDER_CONTENT, OLDER_MARKDOWN, OLDER_MEDIA, FULL_CONTENT, FULL_MARKDOWN,
+        FULL_MEDIA, READ_READY, READ_FAILED, NEAR_ATTACHED, INDEX_ATTACHED, NEAR_REJECTED, INDEX_REJECTED,
+        EXPANSION_WAIT, EXPANSION_READ, EXPANSION_READY, EXPANSION_FAILED, EXPANSION_ATTACHED
+    }
+
+    // The draw watchdog stops at first paint; deferred history has a separate clock window.
+    // Only fixed stage names, ordinal attempts and optional counts are recorded.
+    internal fun historyWork(stage: HistoryWork, attempt: Int, rows: Int? = null) {
+        if (attempt !in 0..1 || !ChatGeometryTrace.active) return
+        val elapsed = SystemClock.uptimeMillis() - started
+        if (elapsed >= HISTORY_WORK_LIMIT_MS) return
+        ChatGeometryTrace.sample("sidebar_history_work", "switch" to token, "attempt" to attempt,
+            "since_click_ms" to elapsed, "stage" to stage.name, "rows" to rows)
+    }
+
     fun presentation(drawnOwner: String?, generation: Long, kind: ChatPresentationPhase, snapshot: ChatPresentationSnapshot) {
         if (drawnOwner != owner || shownGeneration != generation) return
         val flags = snapshot.flags
@@ -342,6 +359,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         const val TICK_MS = 250L
         const val STALL_MS = 750L
         const val LIMIT_MS = 12_000L
+        const val HISTORY_WORK_LIMIT_MS = 60_000L
         const val MOTION_WINDOW_MS = 1_200L
         const val MOTION_INTERVAL_MS = 32L
         const val MOTION_SAMPLES = 24

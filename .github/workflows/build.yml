@@ -329,6 +329,9 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+      - name: 检查侧栏历史诊断契约
+        if: inputs.jank_diagnostics
+        run: PYTHONPATH=tests python3 -B -m unittest -v test_sidebar_switch_diagnostics_contract test_sidebar_selection_contract
       - name: 规划日常Release并拦截核心或未知变更
         if: inputs.mode == 'daily'
         run: python3 scripts/daily_release.py plan

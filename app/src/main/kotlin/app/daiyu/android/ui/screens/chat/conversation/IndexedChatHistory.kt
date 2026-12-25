@@ -140,6 +140,8 @@ class IndexedChatHistory private constructor(
         // heavy run, bound the first pass independently of total conversation size.
         private const val NEAR_ROWS = 4
 
+        enum class BatchPhase { CONTENT, MARKDOWN, MEDIA }
+
         fun prepare(index: ChatHistoryIndex, count: Int, checkActive: () -> Unit,
             load: (ChatHistoryIndex.Row) -> Content,
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },
@@ -147,6 +149,7 @@ class IndexedChatHistory private constructor(
             onPreview: ((IndexedChatHistory) -> Unit)? = null,
             previous: IndexedChatHistory? = null,
             displayReceipts: DisplayReceipts? = null,
+            onBatchPhase: ((preview: Boolean, older: Boolean, phase: BatchPhase, rows: Int) -> Unit)? = null,
             detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
             require(count in 0..index.rows.size)
             // Only contiguous, fully prepared rows are ever addressable. Keep the live
@@ -163,6 +166,7 @@ class IndexedChatHistory private constructor(
                 val capacity = size + (near?.prepared?.size ?: 0)
                 val rows = ArrayList<Content>(capacity)
                 val markdown = ArrayList<PreparedHistoryMarkdown?>(capacity)
+                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.CONTENT, size)
                 var oldPosition = 0
                 for (position in from until end) {
                     checkActive()
@@ -185,6 +189,7 @@ class IndexedChatHistory private constructor(
                     markdown.add(null)
                 }
                 checkActive()
+                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.MARKDOWN, size)
                 for (i in 0 until size) {
                     checkActive()
                     if (markdown[i] == null) markdown[i] = prepareMarkdown(rows[i])
@@ -195,6 +200,7 @@ class IndexedChatHistory private constructor(
                         markdown.add(near.markdown[i])
                     }
                 }
+                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.MEDIA, size)
                 val media = prepareMedia(if (near == null) rows else rows.subList(0, size), near?.media)
                 checkActive()
                 if (from > 0) {

@@ -6723,6 +6723,9 @@ class MainActivity : ComponentActivity() {
         return prepareHistoryIndex(id, before, timestamps, onPreview, null)
     }
 
+    // Instrument the actual interruptible worker without changing the injectable reader's contract.
+    private val sidebarArchiveTrace = ThreadLocal<(SidebarSwitchTrace.HistoryWork, Int?) -> Unit>()
+
     // A cancelled reader may still be unwinding a blocking decode. Wait before
     // allocating the next archive, never on Main or inside a database transaction.
     private val archivePreparation = java.util.concurrent.locks.ReentrantLock(true)
@@ -6731,6 +6734,7 @@ class MainActivity : ComponentActivity() {
         val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
         val waiting = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE_WAIT
         probe?.work(waiting, 1)
+        sidebarArchiveTrace.get()?.invoke(SidebarSwitchTrace.HistoryWork.LOCK_WAIT, null)
         try { archivePreparation.lockInterruptibly() }
         catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -6748,7 +6752,10 @@ class MainActivity : ComponentActivity() {
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
         val start = if (tracing) used() else 0L
+        val archiveTrace = sidebarArchiveTrace.get()
+        archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_SCAN, null)
         val index = database.chatHistoryIndex(id, previous?.index, stats)
+        archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size)
         if (stats != null) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
             "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
@@ -6807,7 +6814,17 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed, previous?.media) },
-            onPreview = onPreview, detail = details::load)
+            onPreview = onPreview, onBatchPhase = archiveTrace?.let { report -> { near, older, phase, rows ->
+                val stage = when (phase) {
+                    IndexedChatHistory.Companion.BatchPhase.CONTENT -> if (near) SidebarSwitchTrace.HistoryWork.NEAR_CONTENT
+                        else if (older) SidebarSwitchTrace.HistoryWork.OLDER_CONTENT else SidebarSwitchTrace.HistoryWork.FULL_CONTENT
+                    IndexedChatHistory.Companion.BatchPhase.MARKDOWN -> if (near) SidebarSwitchTrace.HistoryWork.NEAR_MARKDOWN
+                        else if (older) SidebarSwitchTrace.HistoryWork.OLDER_MARKDOWN else SidebarSwitchTrace.HistoryWork.FULL_MARKDOWN
+                    IndexedChatHistory.Companion.BatchPhase.MEDIA -> if (near) SidebarSwitchTrace.HistoryWork.NEAR_MEDIA
+                        else if (older) SidebarSwitchTrace.HistoryWork.OLDER_MEDIA else SidebarSwitchTrace.HistoryWork.FULL_MEDIA
+                }
+                report(stage, rows)
+            } }, detail = details::load)
         } finally { work?.work(archive, -1) }
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
@@ -8467,7 +8484,11 @@ class MainActivity : ComponentActivity() {
                             history.index.conversation != snapshot.conversation.id || !paneRefreshAllowed() ||
                             retainedPage != "chat" || selected?.id != snapshot.conversation.id || editorGeneration != generation ||
                             revision != currentPaneRevision() || historyTimeline != controller.timelineVersion(snapshot.conversation.id) ||
-                            timestamps != appearance.messageTimestampsEnabled || displayWindow !== firstWindow || refreshHistoryLoading) return
+                            timestamps != appearance.messageTimestampsEnabled || displayWindow !== firstWindow || refreshHistoryLoading) {
+                            switchTrace?.historyWork(if (history.preview) SidebarSwitchTrace.HistoryWork.NEAR_REJECTED
+                                else SidebarSwitchTrace.HistoryWork.INDEX_REJECTED, attempt)
+                            return
+                        }
                         indexedHistory = history
                         indexedHistoryData = revision.data
                         indexedHistoryTimeline = historyTimeline
@@ -8476,6 +8497,8 @@ class MainActivity : ComponentActivity() {
                         chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)
                         val stage = if (history.preview) "near" else "index"
                         switchTrace?.stage("history_${stage}_attached", attempt, "prefix=$prefix")
+                        switchTrace?.historyWork(if (history.preview) SidebarSwitchTrace.HistoryWork.NEAR_ATTACHED
+                            else SidebarSwitchTrace.HistoryWork.INDEX_ATTACHED, attempt, prefix)
                         traceHistoryPublication(stage)
                     }
                     if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
@@ -8483,14 +8506,25 @@ class MainActivity : ComponentActivity() {
                         val selection = this
                         val offer: ((IndexedChatHistory) -> Unit)? = if (firstWindow.deferredRows == 0) null else { near ->
                             switchTrace?.stage("history_near_prepared", attempt)
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.NEAR_PREPARED, attempt, near.prefixSize(before))
                             selection.launch {
                                 if (paneSelectionRequest === request) request.offer { attachHistory(near) }
                             }
                         }
+                        switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.QUEUED, attempt)
                         val full = try {
-                            runInterruptible(Dispatchers.IO) { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }
+                            runInterruptible(Dispatchers.IO) {
+                                if (switchTrace != null && ChatGeometryTrace.active) {
+                                    sidebarArchiveTrace.set { stage, rows -> switchTrace.historyWork(stage, attempt, rows) }
+                                }
+                                try { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }
+                                finally { sidebarArchiveTrace.remove() }
+                            }.also { switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.READ_READY, attempt, it.prefixSize(before)) }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
+                        catch (_: Exception) {
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.READ_FAILED, attempt)
+                            null
+                        }
                         // A delayed preview must never shrink the final list, even if both finished in one frame.
                         request.finish()
                         if (full != null) attachHistory(full)
@@ -8504,12 +8538,16 @@ class MainActivity : ComponentActivity() {
                         (missingArchive || smallArchive) && (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         // The complete archive fills the viewport. Only defer the optional
                         // second representation, never the history needed for first draw.
-                        if (sidebarSwitch && firstWindow.deferredRows > 0) request.beforeExpansion()
+                        if (sidebarSwitch && firstWindow.deferredRows > 0) {
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_WAIT, attempt)
+                            request.beforeExpansion()
+                        }
                         if (paneSelectionRequest !== request || !paneRefreshAllowed() || retainedPage != "chat" ||
                             selected?.id != snapshot.conversation.id || editorGeneration != generation ||
                             revision != currentPaneRevision() || displayWindow !== firstWindow || refreshHistoryLoading) break
                         val expanded = try { withContext(Dispatchers.IO) {
                             val context = coroutineContext
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_READ, attempt)
                             val window = paneDisplayWindowReader(snapshot.conversation.id)
                                 .withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
                             context.ensureActive()
@@ -8521,8 +8559,12 @@ class MainActivity : ComponentActivity() {
                             preparePaneSnapshot(id, snapshot.copy(display = window, presentations = null), prepare, revision.data) {
                                 context.ensureActive()
                             }
-                        } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
+                        }.also { switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_READY, attempt, it?.display?.rows?.size) }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_FAILED, attempt)
+                            null
+                        }
                         if (expanded != null && expanded.display?.rows?.lastOrNull()?.first == firstWindow.rows.lastOrNull()?.first &&
                             paneSelectionRequest === request && activityUsable() &&
                             controller.ready && !controller.dataBusy && retainedPage == "chat" &&
@@ -8539,6 +8581,7 @@ class MainActivity : ComponentActivity() {
                             expanded.presentations?.let { toolPresentations = it }
                             installPreparedToolReceipts(expanded)
                             publishChat()
+                            switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_ATTACHED, attempt, displayWindow?.rows?.size)
                             traceHistoryPublication("expanded")
                         }
                     }

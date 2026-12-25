@@ -625,6 +625,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                         (row.optString("event") == "sidebar_switch_read" || row.optString("event") == "sidebar_switch_first_draw" ||
                                             row.optString("event") == "sidebar_switch_draw" || row.optString("event") == "sidebar_switch_history"))
                                         writeRow(bytes, "sidebar-switch", sidebarSwitchFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && row.optString("event") == "sidebar_history_work")
+                                        writeRow(bytes, "sidebar-history-work", sidebarSwitchFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_draft_delete")
                                         writeRow(bytes, "draft-delete", draftDeleteFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "chat_list_draw")
@@ -765,7 +767,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
         previousTailDraw = null
-        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "draft-delete", "chat-tail-follow", "chat-send-scroll", "chat-top-edge", "reply-progress", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
+        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "sidebar-history-work", "draft-delete", "chat-tail-follow", "chat-send-scroll", "chat-top-edge", "reply-progress", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -826,6 +828,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_text_selection", textSelection)
                 .put("sidebar_input", sidebarInput)
                 .put("sidebar_switch_draws", exportRows("sidebar-switch", sidebarSwitchFileBytes))
+                .put("sidebar_history_work", exportRows("sidebar-history-work", sidebarSwitchFileBytes))
                 .put("sidebar_read_note", "Accepted recent read, not preparation or UI wait. Worker wall microseconds; scan_us and sizes_us are inside metadata_us, metadata_cpu_us is its worker CPU time (-1 if unavailable). Hits/rebuilds include validation. Attempts count synchronous journal calls during selection. First draw is not presentation.")
                 .put("table_measure_note", "markdown_table_first_measure is the first non-lookahead measure of a table including subcomposition, not placement or draw. Join history_table_mount by layout, not shape; repeated effects need not be new layouts.")
                 .put("sidebar_switch_note", "Changed list draws while drawer open, up to 96 in 1200ms per selection. rows: kind (u user, a other live, x archive/unmatched), index:offset:size in px. Draws are not display presentation.")

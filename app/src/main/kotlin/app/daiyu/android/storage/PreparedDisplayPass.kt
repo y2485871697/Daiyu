@@ -46,7 +46,7 @@ internal class DisplayReceipts(val variant: String) {
  * linearization point of a hit. Misses go back to the full transactional reader,
  * which rechecks the row and its derived display after any intervening writer. */
 internal class PreparedDisplayPass(val index: ChatHistoryIndex, val variant: String,
-    previous: IndexedChatHistory?) {
+    previous: IndexedChatHistory?, val transfer: NearDisplaySegments? = null) {
     private val prior = previous?.takeIf { !it.preview && it.index.conversation == index.conversation &&
         it.displayReceipts?.variant == variant }
     val receipts = DisplayReceipts(variant)

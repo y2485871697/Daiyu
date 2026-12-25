@@ -1520,10 +1520,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         recentIndexes.read(readableDatabase, id, previous, stats)
     }
 
-    internal fun nearChatHistoryIndex(id: ConversationId, before: Long, limit: Int) =
-        recentIndexes.near(readableDatabase, id, before, limit)
+    internal fun nearChatHistoryIndex(id: ConversationId, before: Long, limit: Int, transfer: NearDisplaySegments? = null) =
+        recentIndexes.near(readableDatabase, id, before, limit, transfer)
 
-    internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row): MessageDisplayWindow? {
+    internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
+        transfer: NearDisplaySegments? = null): MessageDisplayWindow? {
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
@@ -1532,7 +1533,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 arrayOf(row.seq.toString(), row.id, index.conversation.value)).use {
                 it.moveToFirst() && it.getLong(0) == row.revision
             }
-            val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1) else null
+            val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1,
+                verifiedSegments = transfer?.take(db, row)) else null
             db.setTransactionSuccessful()
             return result
         } finally { db.endTransaction() }
@@ -1563,7 +1565,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 db.setTransactionSuccessful()
                 return cached to true
             }
-            val source = indexedHistoryDisplay(index, row) ?: return null to false
+            val source = indexedHistoryDisplay(index, row, pass.transfer) ?: return null to false
             val result = project(source)
             checkActive()
             if (result.bytes <= 2L * 1024 * 1024) PreparedChatDisplayStore.save(db, index, row, variant, codec.encode(result))

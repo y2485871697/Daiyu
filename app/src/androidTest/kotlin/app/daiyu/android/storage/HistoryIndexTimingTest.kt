@@ -8,6 +8,44 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testBoundedNearDisplayTransferUsesFreshRevisionOrFallsBack() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val owner = ConversationId("bounded")
+            val padding = "a".repeat(1_100_000)
+            val original = """[{"message_id":"v1","blocks":["字🙂"],"protocol":["$padding"],"role":"assistant"}]"""
+            db.execSQL("INSERT INTO messages VALUES(1,'row','bounded','run','assistant',?)", arrayOf(original))
+            fun scan(batch: NearDisplaySegments) = checkNotNull(ChatHistoryIndex.readNear(db, owner, 2L, transfer = batch)).rows.single()
+            val batch = NearDisplaySegments()
+            val row = scan(batch)
+            assertEquals(listOf("v1"), row.segments)
+            db.beginTransaction()
+            try {
+                val segment = checkNotNull(batch.take(db, row)).getJSONObject(0)
+                assertEquals("字🙂", segment.getJSONArray("blocks").getString(0))
+                assertEquals(0, segment.getJSONArray("protocol").length())
+                assertEquals("assistant", segment.getString("role"))
+                assertNull(batch.take(db, row))
+            } finally { db.endTransaction() }
+            val stale = NearDisplaySegments()
+            scan(stale)
+            db.execSQL("UPDATE messages SET history_segments=?", arrayOf(original.replace("v1", "v2")))
+            val fresh = scan(NearDisplaySegments())
+            assertEquals(listOf("v2"), fresh.segments)
+            db.beginTransaction()
+            try { assertNull(stale.take(db, fresh)) } finally { db.endTransaction() }
+            val heavy = NearDisplaySegments()
+            db.execSQL("UPDATE messages SET history_segments=?", arrayOf(original.replace("字🙂", "b".repeat(24_000))))
+            val fallback = scan(heavy)
+            assertEquals(listOf("v1"), fallback.segments)
+            db.beginTransaction()
+            try { assertNull(heavy.take(db, fallback)) } finally { db.endTransaction() }
+        }
+    }
+
     fun testLargeSegmentStreamKeepsByteSizeAndRejectsLateMalformedUtf8() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,history_segments TEXT NOT NULL)")

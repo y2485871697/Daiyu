@@ -8,7 +8,7 @@ import android.view.MotionEvent
 import androidx.test.platform.graphics.HardwareRendererCompat
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
-import app.daiyu.android.storage.SQLiteText
+import app.daiyu.android.storage.NearDisplaySegments
 import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -57,13 +57,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun runLoad(mb: Int) {
-        val firstLegacy = mb == 50 || mb == 200
+        val firstSeparate = mb == 50 || mb == 200
         val errors = mutableListOf<Throwable>()
-        for (legacy in listOf(firstLegacy, !firstLegacy)) {
-            try { arm(mb, legacy) }
+        for (separate in listOf(firstSeparate, !firstSeparate)) {
+            try { arm(mb, separate) }
             catch (e: AssertionError) { errors.add(e) }
             catch (e: Exception) { errors.add(e) }
-            finally { SQLiteText.replayLegacyDb = null }
+            finally { NearDisplaySegments.replaySeparateDb = null }
         }
         if (errors.isNotEmpty()) {
             errors.drop(1).forEach { errors.first().addSuppressed(it) }
@@ -71,7 +71,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun arm(mb: Int, legacy: Boolean) {
+    private fun arm(mb: Int, separate: Boolean) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -103,9 +103,9 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 awaitControl("published origin") { ready.getBoolean(activity) && activity.window.decorView.isAttachedToWindow }
                 controlMain { activity.select(other) }
                 awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
-                if (legacy) SQLiteText.replayLegacyDb = fixture.database.writableDatabase
+                if (separate) NearDisplaySegments.replaySeparateDb = fixture.database.writableDatabase
                 val target = seed(fixture.database, mb, pairs)
-                val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (legacy) "legacy" else "stream")
+                val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (separate) "separate" else "shared")
                 check(dir.mkdirs() || dir.isDirectory)
                 repeat(3) { lap ->
                     if (lap > 0) controlMain { activity.select(other) }
@@ -142,6 +142,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         try {
             controlMain {
                 check(prior == null && ChatPageHostProbe.sampleList == null && ChatPageHostProbe.sampleMotion == null)
+                NearDisplaySegments.onReuse = { mark("reuse") }
                 host.paneHistoryIndexReader = { id, before, timestamps, preview ->
                     mark("read")
                     reader(id, before, timestamps, preview?.let { offer -> { page ->
@@ -155,9 +156,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
                     if (owner == target.id.value && !drawn) { drawn = true; mark("owner") }
                 })
-                ChatPageHostProbe.sampleMotion = { phase, used, rest ->
+                ChatPageHostProbe.sampleMotion = { phase, used, rest, state ->
                     if (phase == "drag" || phase == "coast") consumed += used
-                    mark("$phase,$used,$rest")
+                    mark("$phase,$used,$rest,${state.layoutInfo.totalItemsCount},${state.firstVisibleItemIndex}," +
+                        "${state.firstVisibleItemScrollOffset},${state.canScrollBackward}")
                 }
                 ChatPageHostProbe.sampleList = { state, prefix, history, turns, top, bottom, pending, draw ->
                     if (turns.lastOrNull()?.ownerMessageId == "a-$pairs") {
@@ -210,7 +212,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                         controlMain {
                             val event = MotionEvent.obtain(down, at, action, root.width * .52f,
                                 root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-                            try { if (!root.dispatchTouchEvent(event)) mark("rejected,$i") } finally { event.recycle() }
+                            try {
+                                if (i == 0) mark("down,$speed")
+                                if (!root.dispatchTouchEvent(event)) mark("rejected,$i")
+                            } finally { event.recycle() }
                         }
                     }
                 }
@@ -222,6 +227,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             check(consumed > 0f) { "No forward travel into archive" }
         } finally {
             controlMain {
+                NearDisplaySegments.onReuse = null
                 host.paneHistoryIndexReader = reader
                 ChatPageHostProbe.observer = prior
                 ChatPageHostProbe.sampleMotion = null

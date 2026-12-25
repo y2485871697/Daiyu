@@ -6767,10 +6767,11 @@ class MainActivity : ComponentActivity() {
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
             val prepared = try {
                 val limit = ((suffix?.index?.rows?.size ?: 0) / 32).coerceAtLeast(4)
-                controller.database.nearChatHistoryIndex(id, boundary, limit)?.let { slice ->
+                val transfer = app.daiyu.android.storage.NearDisplaySegments()
+                controller.database.nearChatHistoryIndex(id, boundary, limit, transfer)?.let { slice ->
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
                     val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: return@let null
-                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true)
+                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true, transfer = transfer)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
@@ -6799,7 +6800,8 @@ class MainActivity : ComponentActivity() {
 
     private fun prepareHistoryRows(index: app.daiyu.android.storage.ChatHistoryIndex, before: Long?, timestamps: Boolean,
         zone: java.time.ZoneId, onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?,
-        near: IndexedChatHistory?, previewOnly: Boolean = false): IndexedChatHistory {
+        near: IndexedChatHistory?, previewOnly: Boolean = false,
+        transfer: app.daiyu.android.storage.NearDisplaySegments? = null): IndexedChatHistory {
         val database = controller.database
         val id = index.conversation
         val tracing = ChatGeometryTrace.active
@@ -6808,7 +6810,7 @@ class MainActivity : ComponentActivity() {
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
         val count = index.prefixSize(before)
         var computed = 0
-        val pass = app.daiyu.android.storage.PreparedDisplayPass(index, variant, previous)
+        val pass = app.daiyu.android.storage.PreparedDisplayPass(index, variant, previous, transfer)
         val details = ArchivedDetailBatch { position, keys ->
             try { runInterruptible(Dispatchers.IO) {
                 val row = index.rows[position]

@@ -12,9 +12,9 @@ internal class RecentHistoryIndexes {
 
     @Synchronized fun clear() { generation++; saved.clear() }
 
-    fun near(db: SQLiteDatabase, id: ConversationId, before: Long, limit: Int): ChatHistoryIndex? {
+    fun near(db: SQLiteDatabase, id: ConversationId, before: Long, limit: Int, transfer: NearDisplaySegments? = null): ChatHistoryIndex? {
         val prior = synchronized(this) { saved[id] }
-        return ChatHistoryIndex.readNear(db, id, before, limit, prior)
+        return ChatHistoryIndex.readNear(db, id, before, limit, prior, transfer)
     }
 
     fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?, stats: IndexReadStats?): ChatHistoryIndex {

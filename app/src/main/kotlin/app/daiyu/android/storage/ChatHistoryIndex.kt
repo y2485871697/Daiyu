@@ -72,11 +72,12 @@ class ChatHistoryIndex internal constructor(
         private const val NEAR_ROWS = 4
 
         fun readNear(db: SQLiteDatabase, id: ConversationId, before: Long, limit: Int = NEAR_ROWS,
-            previous: ChatHistoryIndex? = null): ChatHistoryIndex? =
-            readSnapshot(db, id, previous, null, before, limit)
+            previous: ChatHistoryIndex? = null, transfer: NearDisplaySegments? = null): ChatHistoryIndex? =
+            readSnapshot(db, id, previous, null, before, limit, transfer)
 
         private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
-            stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS): ChatHistoryIndex? {
+            stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS,
+            transfer: NearDisplaySegments? = null): ChatHistoryIndex? {
             require(limit > 0)
             // Never promote uncommitted metadata or share across databases. ChatRowRevision
             // changes on every message mutation, including direct writes and re-insertion.
@@ -124,7 +125,8 @@ class ChatHistoryIndex internal constructor(
                                     }
                                     val segments = if (bytes <= 2) emptyList() else {
                                         if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
-                                        stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, bytes, stats) }
+                                        val shared = if (standalone && before != null) transfer?.scan(db, rowId, revision, bytes) else null
+                                        shared ?: stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, bytes, stats) }
                                     }
                                     add(Row(seq, rowId, run, role, revision, segments,
                                         TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))

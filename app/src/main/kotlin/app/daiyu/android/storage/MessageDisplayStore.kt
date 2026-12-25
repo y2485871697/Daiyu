@@ -25,7 +25,7 @@ internal object MessageDisplayStore {
 
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false,
-        timing: RecentReadTiming? = null): MessageDisplayWindow {
+        timing: RecentReadTiming? = null, verifiedSegments: JSONArray? = null): MessageDisplayWindow {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
@@ -151,7 +151,11 @@ internal object MessageDisplayStore {
               catch (_: Exception) { db.delete("message_display", "message_id=?", arrayOf(row.id)); null }
             val projection = hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
-                val segments = requireNotNull(SQLiteText.readSegments(db, row.id, row.bytes, null, ::stripProtocols))
+                val segments = verifiedSegments?.also {
+                    check(limit == 1 && ids.size == 1 && row.seq + 1 == before)
+                    NearDisplaySegments.onReuse?.invoke()
+                }
+                    ?: requireNotNull(SQLiteText.readSegments(db, row.id, row.bytes, null) { stripProtocols(it) })
                 val blocks = matchingOwnerBlocks(db, row, segments)
                     ?: JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
                 val projections = JSONArray()
@@ -293,7 +297,7 @@ internal object MessageDisplayStore {
     // Keep the provider strings out of the display tree. The platform reader can
     // still materialize long escaped values while skipping them. Use the same
     // strict streaming reader as the archive index, including on cache rebuilds.
-    private fun stripProtocols(source: java.io.Reader): JSONArray {
+    internal fun stripProtocols(source: java.io.Reader, budget: NearDisplaySegments.Budget? = null): JSONArray {
         val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
         val result = JSONArray()
         reader.beginArray()
@@ -302,7 +306,11 @@ internal object MessageDisplayStore {
             reader.beginObject()
             while (reader.hasNext()) {
                 val name = reader.nextName()
-                if (name == "protocol") { reader.skipValue(); segment.put(name, JSONArray()) }
+                if (budget != null) require(!segment.has(name))
+                if (name == "protocol") {
+                    if (budget == null) reader.skipValue() else budget.protocol { reader.skipValue() }
+                    segment.put(name, JSONArray())
+                }
                 else segment.put(name, jsonValue(reader))
             }
             reader.endObject()

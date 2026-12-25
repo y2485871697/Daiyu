@@ -158,17 +158,27 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
             turn.status != app.daiyu.android.domain.RunStatus.RUNNING && parts[turn.listKey]?.parts.isNullOrEmpty())
             Reply(turn, markdown, content.turns.size == 1) else null
     }
-    fun workflow(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.ordered
+    // A physical archive row can bundle many assistant turns. Its section/body
+    // lookups happen while that row is composed; scanning a large group for every
+    // lookup repeats linear work. Keep tiny/common rows allocation-free. Identity
+    // is deliberate: distinct equal replies must keep their own projections.
+    private val replyByTurn = if (replies.size <= 8) null else
+        java.util.IdentityHashMap<ChatTurnUi.Assistant, Reply>().also { index ->
+            for (reply in replies) if (!index.containsKey(reply.turn)) index[reply.turn] = reply
+        }
+    private fun reply(turn: ChatTurnUi.Assistant): Reply? = replyByTurn?.get(turn)
+        ?: if (replyByTurn == null) replies.firstOrNull { it.turn === turn } else null
+    fun workflow(turn: ChatTurnUi.Assistant) = reply(turn)?.ordered
     fun sections(turn: ChatTurnUi.Assistant, source: AssistantWorkflowContent) =
-        replies.firstOrNull { it.turn === turn && it.ordered === source }?.sections
+        reply(turn)?.takeIf { it.ordered === source }?.sections
     fun body(owner: PreparedHistoryMarkdown?, turn: ChatTurnUi.Assistant, index: Int,
         section: AssistantWorkflowContent): Body? {
         if (owner == null || owner !== markdown) return null
-        val reply = replies.firstOrNull { it.turn === turn } ?: return null
+        val reply = reply(turn) ?: return null
         if (reply.sections.getOrNull(index) !== section) return null
         return reply.bodies.getOrNull(index)
     }
-    fun footer(turn: ChatTurnUi.Assistant) = replies.firstOrNull { it.turn === turn }?.footer
+    fun footer(turn: ChatTurnUi.Assistant) = reply(turn)?.footer
     fun projection(owner: PreparedHistoryMarkdown, sources: List<String>, windows: List<app.daiyu.android.MarkdownSourceWindow?>): MarkdownProjection? {
         if (owner !== markdown) return null
         for (reply in replies) for (body in reply.bodies) {

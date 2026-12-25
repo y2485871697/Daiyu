@@ -29,6 +29,7 @@ internal class ScrollTextTiming {
         fun record(start: Long, end: Long, path: MeasurePath, change: InputChange, kind: RowKind,
             rowNs: Long, bodyNs: Long, offset: Int, length: Int, width: Int)
         fun drawn(kind: RowKind, offset: Int, whole: Int)
+        fun tableGridDrawn(offset: Int) = Unit
     }
     var measureTap: MeasureTap? = null
 

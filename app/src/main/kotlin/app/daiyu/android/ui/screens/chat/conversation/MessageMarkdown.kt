@@ -1018,6 +1018,8 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
 internal val LocalShareTableInlineWidth = staticCompositionLocalOf { true }
 // The paired cold-entry test can keep the previous per-row plan for a settled last reply.
 internal val LocalCompactSettledTable = staticCompositionLocalOf { true }
+// Opt-in for the isolated draw comparison. No additional layer in the default path.
+internal val LocalStreamRowLayers = staticCompositionLocalOf { false }
 
 // One id per actual table layout, not per effect key. No source, owner or row keys.
 private class TableMeasureProbe {
@@ -1223,6 +1225,11 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 else -> 27
             }, table.rows.size)
         }
+        // Only short, unsplit live tables. Keep the native cells, guard, scroll clip,
+        // selection and cursor observers; never cache a bitmap or manufacture a draw.
+        val layerRows = !windowed && !compact && guard != null && currentInk != null &&
+            cellOffsets == null && table.headerVisible && table.widthHeader == null &&
+            table.rows.size in 3..127 && LocalStreamRowLayers.current
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(rememberScrollState())) {
@@ -1255,7 +1262,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,
                         firstVisibleRow = rowIndex == if (table.headerVisible) 0 else 1, paintOffset = paintOffset,
-                        modifier = record, restored = compact, shortTrace = shortTrace)
+                        modifier = if (layerRows) record.graphicsLayer() else record,
+                        restored = compact, shortTrace = shortTrace)
                 }
                 if (!direct && segment != null && selection != null) {
                     ReplySegmentSlot(segment, force = selection.value, content = render)
@@ -1280,6 +1288,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         shortTrace.short(ShortEvent.MOUNT)
         onDispose { }
     }
+    val gridTap = ScrollTextTiming.replay?.measureTap
     Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)
@@ -1289,6 +1298,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
                 drawRect(gridColor, Offset(rect.left.toFloat(), rect.top.toFloat()),
                     Size((rect.right - rect.left).toFloat(), (rect.bottom - rect.top).toFloat()))
             }
+            gridTap?.tableGridDrawn(paintOffset + offsets[0])
         }
     }) {
         row.forEachIndexed { column, cell ->

@@ -149,14 +149,20 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                 "sidebar_switch_first_draw" -> draws.add(row)
             }
         }.use {
-            fun visit(target: Conversation, draft: String, expectedWrites: Long) {
+            fun visit(target: Conversation, draft: String, expectedImageWrites: Long) {
                 val before = reads.size
                 click(target)
                 assertSelected(target, draft)
                 awaitControl("published read and selection finished") { reads.size > before && pendingSelection() == null }
                 val read = reads[before]
-                assertEquals(expectedWrites, read.getLong("image_write_attempts"))
-                assertEquals(expectedWrites, read.getLong("video_write_attempts"))
+                assertEquals(expectedImageWrites, read.getLong("image_write_attempts"))
+                // An empty video visit changes the live owner, never the durable quota.
+                assertEquals(0L, read.getLong("video_write_attempts"))
+                mainThread {
+                    assertEquals(target.id.value, fixture.controller.videoHost.state.conversation)
+                }
+                val videos = VideoHostDraftStore(fixture.controller.preferences).read()
+                assertFalse(videos.any { it.conversation == first.id.value || it.conversation == second.id.value })
                 assertTrue(read.getLong("read_us") >= read.getLong("begin_us"))
                 val metadata = read.getLong("metadata_us")
                 val scan = read.getLong("scan_us")
@@ -179,15 +185,15 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
                     awaitControl("first draw matched to switch") { draws.any { it.getLong("switch") == read.getLong("switch") } }
                 }
             }
-            visit(second, "draft-1", 1L)
+            visit(second, "draft-1", expectedImageWrites = 1L)
             lateinit var savedOwner: app.daiyu.android.media.ImageAttachmentOwner
             var oldVisit = 0L
             mainThread {
                 savedOwner = (hostValue("getImageHost") as ImageChatHost).session.owner
                 oldVisit = fixture.controller.videoHost.state.visit
             }
-            visit(first, "draft-0", 0L)
-            visit(second, "draft-1", 0L)
+            visit(first, "draft-0", expectedImageWrites = 0L)
+            visit(second, "draft-1", expectedImageWrites = 0L)
             mainThread {
                 val images = hostValue("getImageHost") as ImageChatHost
                 assertEquals(savedOwner, images.session.owner)

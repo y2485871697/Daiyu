@@ -116,11 +116,14 @@ internal object SQLiteText {
         witnessLimit: Long, cancellationSignal: CancellationSignal? = null,
         maxBytes: Long = 64L * 1024 * 1024,
         beginHistory: (() -> PackedSqlBytes.Encoder.MatchedColumn)? = null,
+        indexStats: IndexReadStats? = null,
         read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
         check(beginHistory == null || (table == "messages" && column == "history_segments" &&
             key == "id" && witnessLimit == 0L && cancellationSignal == null))
-        val (length, first) = firstChunk(db, table, column, key, id, maxBytes, cancellationSignal) ?: return null
+        val (length, first) = indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+            firstChunk(db, table, column, key, id, maxBytes, cancellationSignal)
+        } ?: return null
         val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
         witness?.let { first.copyInto(it) }
         // Keep the exact SQL spelling, not a re-encoding of the parsed row. Only
@@ -131,10 +134,14 @@ internal object SQLiteText {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
                 if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-            }) { consumed -> nextChunk(db, table, column, key, id, cancellationSignal, consumed).also { part ->
-                witness?.let { part.copyInto(it, consumed.toInt()) }
-                if (fold != null) packed = fold.append(part, consumed, part.size, consumed + part.size == length)
-            } }.use { source -> read(source).also {
+            }) { consumed ->
+                indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+                    nextChunk(db, table, column, key, id, cancellationSignal, consumed)
+                }.also { part ->
+                    witness?.let { part.copyInto(it, consumed.toInt()) }
+                    if (fold != null) packed = fold.append(part, consumed, part.size, consumed + part.size == length)
+                }
+            }.use { source -> read(source).also {
                 if (witness != null || fold != null) check(source.read() == -1)
             } }
         }

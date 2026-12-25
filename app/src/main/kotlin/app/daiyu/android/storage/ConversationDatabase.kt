@@ -1514,7 +1514,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readDisplayMessages(id, Long.MAX_VALUE, 50, latestRunOnly = true, minimumTailRows = 12, timing = timing)
 
     internal fun chatHistoryIndex(id: ConversationId, previous: ChatHistoryIndex? = null,
-        stats: IndexReadStats? = null): ChatHistoryIndex = recentIndexes.read(readableDatabase, id, previous, stats)
+        stats: IndexReadStats? = null): ChatHistoryIndex = stats.measure(IndexReadStats.Phase.TOTAL) {
+        recentIndexes.read(readableDatabase, id, previous, stats)
+    }
 
     internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row): MessageDisplayWindow? {
         val db = writableDatabase

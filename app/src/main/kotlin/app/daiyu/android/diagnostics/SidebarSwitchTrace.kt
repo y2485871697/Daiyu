@@ -131,13 +131,15 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     // The draw watchdog stops at first paint; deferred history has a separate clock window.
-    // Only fixed stage names, ordinal attempts and optional counts are recorded.
-    internal fun historyWork(stage: HistoryWork, attempt: Int, rows: Int? = null) {
+    // Only fixed stage names, ordinal attempts and optional numbers are recorded.
+    internal fun historyWork(stage: HistoryWork, attempt: Int, rows: Int? = null,
+        indexStats: app.daiyu.android.storage.IndexReadStats? = null) {
         if (attempt !in 0..1 || !ChatGeometryTrace.active) return
         val elapsed = SystemClock.uptimeMillis() - started
         if (elapsed >= HISTORY_WORK_LIMIT_MS) return
         ChatGeometryTrace.sample("sidebar_history_work", "switch" to token, "attempt" to attempt,
-            "since_click_ms" to elapsed, "stage" to stage.name, "rows" to rows)
+            "since_click_ms" to elapsed, "stage" to stage.name, "rows" to rows,
+            *(indexStats?.diagnosticFields() ?: emptyArray()))
     }
 
     fun presentation(drawnOwner: String?, generation: Long, kind: ChatPresentationPhase, snapshot: ChatPresentationSnapshot) {

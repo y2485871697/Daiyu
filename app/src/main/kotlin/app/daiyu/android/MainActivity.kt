@@ -6724,7 +6724,12 @@ class MainActivity : ComponentActivity() {
     }
 
     // Instrument the actual interruptible worker without changing the injectable reader's contract.
-    private val sidebarArchiveTrace = ThreadLocal<(SidebarSwitchTrace.HistoryWork, Int?) -> Unit>()
+    private val sidebarArchiveTrace = ThreadLocal<SidebarArchiveTrace>()
+
+    private class SidebarArchiveTrace(private val trace: SidebarSwitchTrace, private val attempt: Int) {
+        operator fun invoke(stage: SidebarSwitchTrace.HistoryWork, rows: Int?,
+            stats: app.daiyu.android.storage.IndexReadStats? = null) = trace.historyWork(stage, attempt, rows, stats)
+    }
 
     // A cancelled reader may still be unwinding a blocking decode. Wait before
     // allocating the next archive, never on Main or inside a database transaction.
@@ -6748,14 +6753,14 @@ class MainActivity : ComponentActivity() {
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val database = controller.database
         val tracing = app.daiyu.android.diagnostics.ChatGeometryTrace.active
-        val stats = if (tracing) app.daiyu.android.storage.IndexReadStats() else null
+        val archiveTrace = sidebarArchiveTrace.get()
+        val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
         val start = if (tracing) used() else 0L
-        val archiveTrace = sidebarArchiveTrace.get()
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_SCAN, null)
         val index = database.chatHistoryIndex(id, previous?.index, stats)
-        archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size)
+        archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size, stats)
         if (stats != null) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
             "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
@@ -8515,7 +8520,7 @@ class MainActivity : ComponentActivity() {
                         val full = try {
                             runInterruptible(Dispatchers.IO) {
                                 if (switchTrace != null && ChatGeometryTrace.active) {
-                                    sidebarArchiveTrace.set { stage, rows -> switchTrace.historyWork(stage, attempt, rows) }
+                                    sidebarArchiveTrace.set(SidebarArchiveTrace(switchTrace, attempt))
                                 }
                                 try { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }
                                 finally { sidebarArchiveTrace.remove() }

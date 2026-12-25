@@ -51,6 +51,22 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         offsets = [activity.index(stage) for stage in stages]
         self.assertEqual(sorted(offsets), offsets)
 
+    def test_index_timing_is_numeric_and_bound_to_the_same_sidebar_attempt(self):
+        activity = (SRC / 'MainActivity.kt').read_text()
+        self.assertIn('IndexReadStats(timing = archiveTrace != null)', activity)
+        self.assertIn('HistoryWork.INDEX_READY, index.rows.size, stats)', activity)
+        self.assertIn('SidebarArchiveTrace(switchTrace, attempt)', activity)
+        self.assertIn('trace.historyWork(stage, attempt, rows, stats)', activity)
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        self.assertIn('*(indexStats?.diagnosticFields() ?: emptyArray())', trace)
+        stats = (SRC / 'storage/ChatHistoryIndex.kt').read_text().split('fun diagnosticFields()', 1)[1]
+        for span in ('BEGIN', 'ROWS', 'SEGMENTS', 'SEGMENT_SQL', 'END', 'TOTAL'):
+            self.assertIn(f'ns(Phase.{span})', stats)
+        for forbidden in ('conversation', 'rowId', 'sourceId', 'payload', 'Throwable'):
+            self.assertNotIn(forbidden, stats)
+        text = (SRC / 'storage/SQLiteText.kt').read_text().split('internal fun <T> readStream', 1)[1].split('internal fun <T> readHistorySlab', 1)[0]
+        self.assertEqual(2, text.count('indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL)'))
+
     def test_sidebar_preparation_forks_before_timeline_and_joins_before_publication(self):
         activity = (SRC / 'MainActivity.kt').read_text()
         switch = activity.split('private fun selectPaneConversation(id: String, target:', 1)[1]

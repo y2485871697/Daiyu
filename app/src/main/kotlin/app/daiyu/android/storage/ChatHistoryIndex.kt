@@ -63,39 +63,43 @@ class ChatHistoryIndex internal constructor(
             val old = previous?.takeIf { standalone && it.conversation == id && it.source?.get() === db }?.rows
             var at = 0
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
-            db.beginTransactionNonExclusive()
+            stats.measure(IndexReadStats.Phase.BEGIN) { db.beginTransactionNonExclusive() }
             try {
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
                 val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
-                val physical = db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
-                    "FROM messages m LEFT JOIN chat_row_revision r " +
-                    "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
-                    buildList {
-                        while (cursor.moveToNext()) {
-                            checkActive()
-                            val seq = cursor.getLong(0)
-                            val rowId = cursor.getString(1)
-                            val run = cursor.getString(2)
-                            val role = cursor.getString(3)
-                            val revision = cursor.getLong(4)
-                            // Filtered embedded users may be absent from the previous index.
-                            while (old != null && at < old.size && old[at].seq < seq) at++
-                            val prior = old?.getOrNull(at)
-                            if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
-                                prior.run == run && prior.role == role && prior.revision == revision &&
-                                prior.segmentBytes >= 0 && (prior.segmentBytes > 2) == prior.segments.isNotEmpty()) {
-                                if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
-                                add(prior)
-                            } else {
-                                val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
-                                    "SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE seq=?").use {
-                                    it.bindLong(1, seq); it.simpleQueryForLong()
+                val physical = stats.measure(IndexReadStats.Phase.ROWS) {
+                    db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
+                        "FROM messages m LEFT JOIN chat_row_revision r " +
+                        "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
+                        buildList {
+                            while (cursor.moveToNext()) {
+                                checkActive()
+                                val seq = cursor.getLong(0)
+                                val rowId = cursor.getString(1)
+                                val run = cursor.getString(2)
+                                val role = cursor.getString(3)
+                                val revision = cursor.getLong(4)
+                                // Filtered embedded users may be absent from the previous index.
+                                while (old != null && at < old.size && old[at].seq < seq) at++
+                                val prior = old?.getOrNull(at)
+                                if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
+                                    prior.run == run && prior.role == role && prior.revision == revision &&
+                                    prior.segmentBytes >= 0 && (prior.segmentBytes > 2) == prior.segments.isNotEmpty()) {
+                                    if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
+                                    add(prior)
+                                } else {
+                                    val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
+                                        "SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE seq=?").use {
+                                        it.bindLong(1, seq); it.simpleQueryForLong()
+                                    }
+                                    val segments = if (bytes <= 2) emptyList() else {
+                                        if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
+                                        stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, stats) }
+                                    }
+                                    add(Row(seq, rowId, run, role, revision, segments,
+                                        TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
                                 }
-                                if (stats != null && bytes > 2) stats.scannedBytes += bytes
-                                val segments = if (bytes <= 2) emptyList() else readSegments(db, rowId)
-                                add(Row(seq, rowId, run, role, revision, segments,
-                                    TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
                             }
                         }
                     }
@@ -110,11 +114,12 @@ class ChatHistoryIndex internal constructor(
                 }
                 db.setTransactionSuccessful()
                 return ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null)
-            } finally { db.endTransaction() }
+            } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
         }
 
-        private fun readSegments(db: SQLiteDatabase, id: String): List<String> = try {
-            SQLiteText.withReader(db, "messages", "history_segments", "id", id) { source ->
+        private fun readSegments(db: SQLiteDatabase, id: String, stats: IndexReadStats?): List<String> = try {
+            SQLiteText.readStream(db, "messages", "history_segments", "id", id,
+                witnessLimit = 0, indexStats = stats) { source ->
                 // android.util.JsonReader.skipValue can still grow a StringBuilder for
                 // escaped strings. Gson skips quoted bodies in the reader buffer. Only
                 // direct segment IDs and property names are materialized by this scan.
@@ -136,7 +141,7 @@ class ChatHistoryIndex internal constructor(
                     reader.endArray()
                     require(reader.peek() == JsonToken.END_DOCUMENT)
                 }
-            }.orEmpty()
+            }?.value.orEmpty()
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
         catch (_: Exception) { emptyList() } // Corrupt payload must not hide other indexed owners.
@@ -147,9 +152,43 @@ class ChatHistoryIndex internal constructor(
     }
 }
 
-/** Per-read counters only. No chat identifiers, message bodies or previous snapshots. */
-internal class IndexReadStats {
+/** Per-read counters and wall-clock intervals. No chat identifiers, message bodies or snapshots. */
+internal class IndexReadStats(private val timing: Boolean = false) {
+    enum class Phase { TOTAL, BEGIN, ROWS, SEGMENTS, SEGMENT_SQL, END }
+    private val spans = if (timing) LongArray(Phase.entries.size) else null
     var reused = 0
     var scannedBytes = 0L
     var reusedBytes = 0L
+    var scannedSegments = 0
+
+    fun start(): Long? = if (spans != null) System.nanoTime() else null
+    fun finish(phase: Phase, started: Long) {
+        val sums = checkNotNull(spans)
+        sums[phase.ordinal] += System.nanoTime() - started
+    }
+
+    fun diagnosticFields(): Array<Pair<String, Any?>> {
+        val sums = spans ?: return emptyArray()
+        fun ns(phase: Phase) = sums[phase.ordinal]
+        // Subtract nested work before rounding to microseconds. Row enumeration includes
+        // cursor/length queries and per-row metadata; reader time also includes UTF-8 decoding.
+        return arrayOf(
+            "index_us" to ns(Phase.TOTAL) / 1_000,
+            "index_begin_us" to ns(Phase.BEGIN) / 1_000,
+            "index_row_scan_us" to (ns(Phase.ROWS) - ns(Phase.SEGMENTS)) / 1_000,
+            "index_segment_sql_us" to ns(Phase.SEGMENT_SQL) / 1_000,
+            "index_segment_reader_us" to (ns(Phase.SEGMENTS) - ns(Phase.SEGMENT_SQL)) / 1_000,
+            "index_end_us" to ns(Phase.END) / 1_000,
+            "index_other_us" to (ns(Phase.TOTAL) - ns(Phase.BEGIN) - ns(Phase.ROWS) - ns(Phase.END)) / 1_000,
+            "index_segment_rows" to scannedSegments,
+            "index_scan_bytes" to scannedBytes,
+            "index_reused_rows" to reused,
+        )
+    }
+}
+
+internal inline fun <T> IndexReadStats?.measure(phase: IndexReadStats.Phase, block: () -> T): T {
+    val stats = this ?: return block()
+    val started = stats.start() ?: return block()
+    try { return block() } finally { stats.finish(phase, started) }
 }

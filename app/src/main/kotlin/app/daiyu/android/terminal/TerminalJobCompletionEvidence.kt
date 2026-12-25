@@ -15,11 +15,19 @@ internal object TerminalJobCompletionEvidence {
             value.opt("session_id") == record.sessionId && value.opt("job_id") == record.jobId &&
             value.opt("backend") == record.backend && value.opt("mode") == record.mode && !value.has("error")
 
+    // A PID report is for signalling, not waiting. Only the original Android Root transport
+    // can attest to its live launcher; a missing shell PID alone proves neither exit nor success.
+    private fun waitingForRootLauncher(value: JSONObject) = value.opt("backend") == "android" &&
+        value.opt("root") == true && value.opt("uid") == 0 && value.opt("scope_drain_required") == false &&
+        value.opt("process_identity_failure") == "shell_pid_exited" && value.opt("state") == "running" &&
+        value.opt("live_handle_available") == true && !value.has("unknown_reason") && !value.has("history_read_only")
+
     fun pending(value: JSONObject, record: TerminalJobHistoryReader.Record): WaitState? {
         if (!matchesLive(value, record) || record.mode != "sync" || value.opt("ok") != true ||
             value.opt("execution") != "unknown" || value.opt("wait_pending") != true) return null
         return when (value.opt("state")) {
-            "running" -> WaitState.RUNNING.takeIf { value.opt("exit_code") == JSONObject.NULL && value.isNull("process_identity_failure") }
+            "running" -> WaitState.RUNNING.takeIf { value.opt("exit_code") == JSONObject.NULL &&
+                (value.isNull("process_identity_failure") || !record.scopeDrainRequired && waitingForRootLauncher(value)) }
             // A short-lived shell can be gone before PID probing. Its exit value is still
             // available from the existing Process; no PID-based control is inferred here.
             "exited" -> WaitState.FINALIZING_OUTPUT.takeIf { value.opt("output_complete") == false &&
@@ -32,7 +40,8 @@ internal object TerminalJobCompletionEvidence {
         .put("outcome", "PENDING").put("execution", "in_progress").put("completed", false)
         .put("wait_state", wait.wire).put("exit_code", JSONObject.NULL).put("replay_allowed", false)
         .put("snapshot_only", true)
-        .put("message", if (wait == WaitState.RUNNING) "命令在取样时仍在运行；不要重发，请用 terminal_read 按原 job_id 查询。"
+        .put("message", if (waitingForRootLauncher(value)) "仍在等待原 Root 启动进程退出；无法核实 shell PID，不代表命令已结束。不要重发，请用 terminal_read 按原 job_id 查询。"
+            else if (wait == WaitState.RUNNING) "命令在取样时仍在运行；不要重发，请用 terminal_read 按原 job_id 查询。"
             else "进程已退出，输出仍在收尾；不要重发，请用 terminal_read 按原 job_id 查询。")
 
     /** Only the already-retained transport may supply live evidence; all locator fields are mandatory. */

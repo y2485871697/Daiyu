@@ -104,12 +104,17 @@ internal class TerminalJobHistoryReader(
                 if (log == null) require(offset == 0L)
                 val bytes = log?.bytes ?: ByteArray(0)
                 val size = log?.size ?: 0L
+                val retained = TerminalRegistry.retainedCommandState(files, current)
                 JSONObject().put("ok", true).put("job_id", original.jobId).put("backend", original.backend)
                     .put("scope", original.scope).put("mode", original.mode).put("history_read_only", true)
-                    .put("state", current.state).put("execution", if (current.exitCode != null) "executed" else "unknown")
+                    .put("state", retained ?: current.state).put("execution", if (current.exitCode != null) "executed" else "unknown")
                     .put("exit_code", current.exitCode ?: JSONObject.NULL)
                     .put("unknown_reason", current.unknownReason ?: if (current.exitCode == null) "historical_exit_receipt_missing" else null)
                     .put("live_handle_available", false)
+                    .apply {
+                        if (retained != null) put("physical_drain_confirmed", retained == "exited")
+                            .put("replay_allowed", false).put("snapshot_only", true)
+                    }
                     .put("stdout", String(bytes, Charsets.UTF_8))
                     .put("stdout_base64", java.util.Base64.getEncoder().encodeToString(bytes))
                     .put("offset", offset).put("next_offset", offset + bytes.size).put("has_more", offset + bytes.size < size)

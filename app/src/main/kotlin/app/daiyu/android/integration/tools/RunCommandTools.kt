@@ -9,6 +9,7 @@ import app.daiyu.android.media.video.VIDEO_FRAME_GUIDANCE
 import app.daiyu.android.terminal.*
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 internal interface CommandTransport : AutoCloseable {
@@ -17,6 +18,8 @@ internal interface CommandTransport : AutoCloseable {
     fun readLinuxTmpPng(path: String, cancelled: () -> Boolean): ByteArray =
         throw UnsupportedOperationException("linux_tmp_png_read_unsupported")
     fun awaitTermination(timeoutMillis: Long): Boolean
+    // Non-null replaces the blocking wait. Only owned Android Root commands can defer it.
+    fun observeRootDrain(timeoutMillis: Long): CompletableFuture<Boolean>? = null
 }
 
 /** A rejected metadata-only freeze must not remove the ordinary Android command tool. */
@@ -125,6 +128,8 @@ internal class RunCommandTools(
                             registry.readLinuxTmpPng(path, cancelled)
                         override fun close() = registry.close()
                         override fun awaitTermination(timeoutMillis: Long) = registry.awaitCommandTermination(timeoutMillis)
+                        override fun observeRootDrain(timeoutMillis: Long) =
+                            if (environment == "android" && frozen.root) registry.observeRootDrain(timeoutMillis) else null
                     }
                 }
             }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt, terminalBusy = terminalBusy,
@@ -574,14 +579,27 @@ internal class RunCommandTools(
             val (handles, admitted) = synchronized(lock) {
                 registries.values.toList() to (closed && !creating && !creationUnconfirmed && !closeFailed)
             }
-            val drained = admitted && try { handles.all { it.awaitTermination(30000) } } catch (_: Exception) { false }
-            if (drained) {
-                try {
+            val drains = mutableListOf<CompletableFuture<Boolean>>()
+            val admittedAll = admitted && try {
+                handles.all { transport ->
+                    val deferred = transport.observeRootDrain(30000)
+                    if (deferred != null) drains.add(deferred) else transport.awaitTermination(30000)
+                }
+            } catch (_: Exception) { false }
+            if (!admittedAll) {
+                done(RunCatalogCloseResult.Unknown("terminal_command_drain_unconfirmed"))
+                return@Thread
+            }
+            CompletableFuture.allOf(*drains.toTypedArray()).whenComplete { _, failure ->
+                val result = if (failure != null || drains.any { !it.getNow(false) }) {
+                    RunCatalogCloseResult.Unknown("terminal_command_drain_unconfirmed")
+                } else try {
                     if (linuxClaimed) linux?.release() else linux?.close()
                     drainPending = false
-                    done(RunCatalogCloseResult.Drained)
-                } catch (_: Exception) { done(RunCatalogCloseResult.Unknown("terminal_command_lease_unconfirmed")) }
-            } else done(RunCatalogCloseResult.Unknown("terminal_command_drain_unconfirmed"))
+                    RunCatalogCloseResult.Drained
+                } catch (_: Exception) { RunCatalogCloseResult.Unknown("terminal_command_lease_unconfirmed") }
+                done(result)
+            }
         }, "terminal-command-drain").apply { isDaemon = true; start() }
     }
 }

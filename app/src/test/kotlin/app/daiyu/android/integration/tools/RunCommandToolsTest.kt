@@ -49,6 +49,7 @@ class RunCommandToolsTest {
         var onOpen: () -> Unit = {}
         var onExecute: () -> Unit = {}
         var openIdentity = JSONObject().put("backend", "android").put("uid", 10444).put("root", false)
+        var rootDrain: java.util.concurrent.CompletableFuture<Boolean>? = null
         var readEvidence: (JSONObject) -> Unit = {}
         var openError: String? = null
         var pathRejection: String? = null
@@ -137,6 +138,7 @@ class RunCommandToolsTest {
                     }
                     override fun close() { closes++; if (failClose) throw java.io.IOException("close failed") }
                     override fun awaitTermination(timeoutMillis: Long): Boolean { drains++; return terminated }
+                    override fun observeRootDrain(timeoutMillis: Long) = rootDrain
                 }
             })
         private val registry = ToolRegistry().also { registry -> leaf.tools().forEach { registry.register(it) } }
@@ -413,6 +415,52 @@ class RunCommandToolsTest {
             assertTrue(fixture.dispatch("different", command = "other") is DispatchOutcome.NotExecuted)
             assertEquals(1, fixture.executions)
         } finally { fixture.leaf.close() }
+    }
+
+    @Test(timeout = 5000) fun liveRootLauncherSurvivesMissingShellPidUntilVerifiedExitWithoutReplay() {
+        val fixture = Fixture().apply {
+            openIdentity.put("root", true).put("uid", 0)
+            pendingReads = Int.MAX_VALUE
+            readEvidence = { it.put("process_identity_failure", "shell_pid_exited").put("root", true)
+                .put("uid", 0).put("scope_drain_required", false).put("live_handle_available", pendingReads > 0) }
+        }
+        try {
+            val pending = JSONObject((fixture.dispatch(timeout = 1) as DispatchOutcome.Confirmed).payload)
+            assertEquals("PENDING", pending.getString("outcome"))
+            assertFalse(pending.getBoolean("replay_allowed"))
+            assertTrue(pending.isNull("exit_code"))
+            assertTrue(pending.getString("message").contains("Root"))
+            assertEquals(DispatchOutcome.NotExecuted("terminal_previous_job_in_progress:job_id=" + pending.getString("job_id")),
+                fixture.dispatch("blocked", command = "echo blocked"))
+            assertEquals(1, fixture.executions)
+            fixture.pendingReads = 1
+            fixture.exitCode = 7
+            val last = JSONObject((fixture.readJob() as DispatchOutcome.Confirmed).payload)
+            assertEquals(7, last.getInt("exit_code"))
+            assertTrue((fixture.dispatch("duplicate", timeout = 1) as DispatchOutcome.Confirmed).replayed)
+            fixture.exitCode = 0
+            assertTrue(fixture.dispatch("new", command = "echo new") is DispatchOutcome.Confirmed)
+            assertEquals(listOf("echo exact", "echo new"), fixture.executedCommands)
+        } finally { fixture.leaf.close() }
+    }
+
+    @Test fun deferredRootDrainReleasesOnlyOnPositiveEvidence() {
+        for (verified in listOf(true, false)) {
+            val signal = java.util.concurrent.CompletableFuture<Boolean>()
+            val fixture = Fixture().apply { rootDrain = signal }
+            assertTrue(fixture.dispatch() is DispatchOutcome.Confirmed)
+            fixture.leaf.close()
+            val result = java.util.concurrent.CompletableFuture<RunCatalogCloseResult>()
+            fixture.leaf.observeClose { result.complete(it) }
+            assertTrue(fixture.leaf.drainPending)
+            assertFalse(result.isDone)
+            signal.complete(verified)
+            val closed = result.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(verified, closed == RunCatalogCloseResult.Drained)
+            assertEquals(!verified, fixture.leaf.drainPending)
+            assertEquals(0, fixture.drains)
+            assertEquals(1, fixture.executions)
+        }
     }
 
     @Test fun plainAndroidRootExitDoesNotRequireLinuxScopeDrain() {

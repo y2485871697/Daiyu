@@ -12,6 +12,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** 管理终端会话、命令任务及其进程句柄；阻塞入口须在非主线程调用。
@@ -484,6 +485,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                 try { synchronized(jobs) { releaseFinishedResources(job); forgetDrainedImageRead(job) } }
                 catch (_: InterruptedException) { job.unknown = true; Thread.currentThread().interrupt() }
                 catch (_: Exception) { job.unknown = true }
+                // Never run catalog callbacks while holding the registry or job monitor.
+                job.rootDrain?.complete(job.outputComplete && job.completion?.exitCode != null)
             }
         }.apply { isDaemon=true; name="terminal-log-${job.id}"; start() }
     }
@@ -519,6 +522,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             .put("lifetime",if(job.mode=="daemon") "independent_of_registry_only_while_same_app_process_lives" else "session")
             .put("state",completion?.state ?: if(process==null) job.state else if(running) "running" else "exited")
             .put("process_identity_failure", job.processIdentityFailure ?: job.handle?.identityFailure ?: JSONObject.NULL)
+            .put("live_handle_available", process != null && running)
             .put("exit_code",exitCode ?: JSONObject.NULL)
             .put("scope_drain_required", job.backend.rootScope != null)
             .put("unknown_reason", job.unknownReason ?: when {
@@ -753,7 +757,17 @@ class TerminalRegistry(context: Context) : AutoCloseable {
      * Output pumps are also resources; EOF/exit code alone does not prove their completion. */
     internal fun awaitOrdinaryTermination(timeoutMillis: Long): Boolean = awaitOrdinaryTermination(timeoutMillis, 0L)
 
-    private fun awaitOrdinaryTermination(timeoutMillis: Long, rootGraceMillis: Long): Boolean {
+    // A timeout is not a terminal Unknown while the original pump can still provide evidence.
+    // Hand off to that pump without keeping a waiting thread, retrying close or signalling a PID.
+    internal fun observeRootDrain(timeoutMillis: Long, graceMillis: Long = 600_000L): CompletableFuture<Boolean> {
+        require(graceMillis in 1..600_000L)
+        val deferred = mutableListOf<CompletableFuture<Boolean>>()
+        if (!awaitOrdinaryTermination(timeoutMillis, graceMillis, deferred)) return CompletableFuture.completedFuture(false)
+        return CompletableFuture.allOf(*deferred.toTypedArray()).thenApply { deferred.all { it.getNow(false) } }
+    }
+
+    private fun awaitOrdinaryTermination(timeoutMillis: Long, rootGraceMillis: Long,
+        deferred: MutableList<CompletableFuture<Boolean>>? = null): Boolean {
         require(timeoutMillis in 1..30000)
         if (synchronized(dispatchLifecycle) { !closed || activeDispatches != 0 })
             return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_DISPATCH_PENDING)
@@ -801,6 +815,10 @@ class TerminalRegistry(context: Context) : AutoCloseable {
             if (late) {
                 val grace = rootDeadline - System.nanoTime()
                 if (grace > 0) TimeUnit.NANOSECONDS.timedJoin(reader, grace)
+            }
+            if (followRoot && reader.isAlive && deferred != null && job.rootDrain != null) {
+                deferred.add(job.rootDrain)
+                continue
             }
             if (followRoot && handle.process.isAlive)
                 return ordinaryDrainUnconfirmed(Code.TERMINAL_DRAIN_PROCESS_WAIT, job)
@@ -989,6 +1007,23 @@ class TerminalRegistry(context: Context) : AutoCloseable {
                     os.close(directory)
             sys.stdout.buffer.write(b"PNG:" + base64.b64encode(data) + b"\n")
         """.trimIndent()
+        // Labels for read-only historical pages only. No handles, PIDs, output or command
+        // results cross runs; an on-disk record cannot create or release a live fence.
+        internal fun retainedCommandState(files: File, record: TerminalJobHistoryReader.Record): String? {
+            if (record.mode != "sync" || record.backend != "android" || record.exitCode != null) return null
+            val job = synchronized(jobs) { jobs[record.jobId] } ?: return null
+            if (job.owner != record.owner || job.scope != record.scope || job.session != record.sessionId ||
+                job.mode != record.mode || job.backend.name != record.backend || job.rootDrain == null ||
+                job.log.parentFile?.parentFile?.canonicalFile != files) return null
+            return synchronized(job) {
+                when {
+                    job.completion?.exitCode != null && job.outputComplete -> "exited"
+                    job.handle != null && job.reader != null && !job.pumpFinished -> "pending"
+                    else -> "unknown"
+                }
+            }
+        }
+
         private val jobs=mutableMapOf<String,Job>() // Completed history holds no Process or Thread.
         private fun processPid(process: Process): Long = try {
             (Process::class.java.getMethod("pid").invoke(process) as? Long)?.takeIf { it > 0L } ?: -1L
@@ -1008,6 +1043,8 @@ class TerminalRegistry(context: Context) : AutoCloseable {
     )
     private class Job(val id:String,val scope:String,val owner:String,val session:String,val mode:String,val command:String,
         val backend:SelectedBackend,val log:File,val script:File,val memoryOnly:Boolean=false) {
+        val rootDrain = if (mode == "sync" && backend.name == "android" && backend.root && !memoryOnly)
+            CompletableFuture<Boolean>() else null
         @Volatile var memoryOutput: java.io.ByteArrayOutputStream? =
             if (memoryOnly) java.io.ByteArrayOutputStream(MAX_TMP_PNG_WIRE_BYTES) else null
         @Volatile var dispatchFinished=false

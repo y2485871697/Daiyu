@@ -111,6 +111,44 @@ class TerminalRegistryRetentionTest {
         }
     }
 
+    @Test fun syncRootPumpCanFinishAfterBothDeadlinesWithoutConvertingCancellationToSuccess() = fixture { root, registry, session ->
+        val eof = CountDownLatch(1)
+        val process = TestProcess(true, object : InputStream() {
+            override fun read(): Int { check(eof.await(10, TimeUnit.SECONDS)); return -1 }
+        })
+        registry.backendOverride = SelectedBackend("android", 0, true, listOf("not-executed"), emptyMap(), root, false)
+        registry.processPidReader = { -1L }
+        registry.shellPidReader = { TerminalProcessIdentity.PidRead(-1L, "shell_pid_exited") }
+        var starts = 0
+        registry.startProcess = { starts++; process }
+        try {
+            val first = registry.execute("terminal_exec", command(session, 913).put("timeout_ms", 1))
+            val id = first.getString("job_id")
+            val record = TerminalJobHistoryReader.Record(id, first.getString("owner"), first.getString("scope"), session, "sync", "android")
+            assertEquals(TerminalJobCompletionEvidence.WaitState.RUNNING, TerminalJobCompletionEvidence.pending(first, record))
+            for (bad in listOf(JSONObject(first.toString()).put("live_handle_available", false),
+                JSONObject(first.toString()).put("history_read_only", true), JSONObject(first.toString()).put("uid", 12345),
+                JSONObject(first.toString()).put("session_id", "other"), JSONObject(first.toString()).put("exit_code", 0))) {
+                assertNull(TerminalJobCompletionEvidence.pending(bad, record))
+            }
+            registry.close()
+            val drained = registry.observeRootDrain(5, 5)
+            assertFalse(drained.isDone)
+            assertTrue(process.isAlive)
+            assertNull(TerminalRegistry.retainedCommandState(root.canonicalFile, record.copy(owner = "foreign")))
+            assertEquals("pending", TerminalRegistry.retainedCommandState(root.canonicalFile, record))
+            process.destroy()
+            assertFalse(drained.isDone)
+            eof.countDown()
+            assertTrue(drained.get(3, TimeUnit.SECONDS))
+            assertResourcesReleased(id)
+            assertEquals("exited", TerminalRegistry.retainedCommandState(root.canonicalFile, record))
+            assertEquals("unknown", registry.inspectJob(id).getString("execution"))
+            assertFalse(JSONObject(File(root, "terminal-jobs/$id.json").readText()).has("completion"))
+            assertEquals(1, starts)
+        } finally { process.destroy(); eof.countDown() }
+    }
+
     @Test fun syncWaitExpiryKeepsTheOwnedJobAndLaterPersistsExactCompletion() = fixture { root, registry, session ->
         val process = TestProcess(true)
         var starts = 0

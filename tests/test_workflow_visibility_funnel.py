@@ -142,7 +142,9 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         ink = (CHAT / 'MarkdownInk.kt').read_text()
         sample = ink.split('if (bodyPaintFeedback && replayWorkflowSampling)', 1)[1].split('if (trace.active)', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation', sample)
-        self.assertIn('!moved && allowed && !ink.canStep(currentText, limit)', sample)
+        self.assertIn('val advanced = ink.position - cursorBefore', sample)
+        self.assertIn('bodyTick(reveal.diagnosticOwner, now - before, advanced, pace,', sample)
+        self.assertIn('advanced == 0.0 && allowed && !ink.canStep(currentText, limit)', sample)
         self.assertIn('prep.blockedKey = priorKey.takeIf { waitingBody && !admitted }', PROBE)
         observer = PROBE.split('override fun bodyOwner(', 1)[1].split('override fun sectionFrontier(', 1)[0]
         self.assertIn('prep.owners[key] != owner || foreground?.invoke() != true', observer)
@@ -167,6 +169,23 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         self.assertIn('Text(stateLabel,', row)
         self.assertIn('.toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount)', row)
 
+    def test_preparing_before_admission_is_keyed_and_cannot_create_a_line(self):
+        content = (CHAT / 'MessageContent.kt').read_text()
+        self.assertIn('rememberWorkflowLineMotions(content, timelineIndices, workflowTimeline, flowRunning)', content)
+        motion = (CHAT / 'WorkflowNodeMotion.kt').read_text()
+        gate = motion.split('if (continuous && flowRunning && enabled && LocalChatPresentationActive.current)', 1)[1].split('return result', 1)[0]
+        for token in ('step.state != WorkStepState.PENDING', 'step.owner == null', 'step.dedicatedKey != null',
+                      'step.awaitingDispatch', 'step.awaitingExecutionTarget', '!step.isVisibleInWorkflow',
+                      'WaitSecondsTool.NAME', 'step.activity != ToolActivityUi.PREPARING && step.activity != ToolActivityUi.RUNNING',
+                      'val key = item.workflowKey(index)', 'owner.reachedInBackground(key)', 'runtime.key(key)',
+                      'remember(owner, step.owner, step.renderKey, step.toolCallId, step.toolName)',
+                      'step.activity == ToolActivityUi.PREPARING && visible.binarySearch(index) < 0',
+                      'if (preparing && line?.incoming != null) result[index] = line.copy(preparingAtGate = true)'):
+            self.assertIn(token, gate)
+        self.assertIn('!appearance.arrived && line.preparingAtGate', CARD)
+        for token in ('WorkflowLineMotion(', 'connect(', 'animateTo(', 'LaunchedEffect', 'step.copy(', 'replayWorkflow'):
+            self.assertNotIn(token, gate)
+
     def test_preparing_parent_draw_is_only_an_observation(self):
         row = CARD.split('internal fun WorkStepRow(', 1)[1]
         parent = row.split('if (preparingMount != null)', 1)[1].split('if (showConnector)', 1)[0]
@@ -187,7 +206,14 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         trace = (MAIN / 'diagnostics/ChatGeometryTrace.kt').read_text()
         callback = trace.split('fun preparing(', 1)[1].split(') {}', 1)[0]
         self.assertEqual({'Long', 'Boolean'}, set(re.findall(r': (\w+)', callback)))
-        keys = re.findall(r'\.put\("(\w+)"', PROBE)
+        # The independent pace line follows the scored row. Pin both schemas rather
+        # than treating the last ten keys in the entire file as the preparing masks.
+        scored, rest = PROBE.split('rows.put(row)')
+        self.assertIn('val row = JSONObject().put("stage", "workflow_paint")', scored)
+        self.assertIn('JSONObject().put("kind", "workflow_body_pace")', rest)
+        self.assertEqual(re.findall(r'\.put\("(\w+)"', rest), [
+            'kind', 'lane', 'visit', 'frames', 'gate_handoff_selected', 'max_step_chars', 'advanced_chars', 'pace'])
+        keys = re.findall(r'\.put\("(\w+)"', scored)
         extra = re.findall(r'\.put\("(p_\w+)", prep\.(\w+)\)', PROBE)
         self.assertEqual(dict(extra), dict(p_pub='published', p_map='mapped', p_cut='filtered', p_ok='allowed',
             p_draw='drawn', p_card='card', p_notgt='missingTarget', p_nt='nonTerminal', p_wait='awaitingDispatch', p_raw='raw'))

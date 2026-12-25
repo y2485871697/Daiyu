@@ -58,8 +58,16 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
 
     private fun runLoad(mb: Int) {
         val firstLegacy = mb == 50 || mb == 200
+        val errors = mutableListOf<Throwable>()
         for (legacy in listOf(firstLegacy, !firstLegacy)) {
-            try { arm(mb, legacy) } finally { SQLiteText.replayLegacyDb = null }
+            try { arm(mb, legacy) }
+            catch (e: AssertionError) { errors.add(e) }
+            catch (e: Exception) { errors.add(e) }
+            finally { SQLiteText.replayLegacyDb = null }
+        }
+        if (errors.isNotEmpty()) {
+            errors.drop(1).forEach { errors.first().addSuppressed(it) }
+            throw errors.first()
         }
     }
 
@@ -88,9 +96,11 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                val job = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
+                val ready = MainActivity::class.java.getDeclaredField("selectionReady").apply { isAccessible = true }
                 val selected = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }
-                awaitControl("restored") { activity.hasWindowFocus() && job.get(activity) == null }
+                // Wait on the committed visit, not the lifetime of its worker slot or
+                // the window focus callback. Input is sent only to this host's root.
+                awaitControl("published origin") { ready.getBoolean(activity) && activity.window.decorView.isAttachedToWindow }
                 controlMain { activity.select(other) }
                 awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
                 if (legacy) SQLiteText.replayLegacyDb = fixture.database.writableDatabase
@@ -102,7 +112,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
                     measure(activity, target, pairs, lap, File(dir, "$lap.csv"))
-                    awaitControl("selection drained") { job.get(activity) == null }
+                    check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
             } finally {
                 try {
@@ -124,6 +134,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         val prior = ChatPageHostProbe.observer
         var drawn = false
         var full = false
+        var drawnAll = false
+        val worker = java.util.concurrent.atomic.AtomicBoolean()
         var height = 0
         var consumed = 0f
         val root = host.window.decorView
@@ -135,7 +147,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     reader(id, before, timestamps, preview?.let { offer -> { page ->
                         mark("ready,${page.prefixSize(before)}")
                         offer(page)
-                    } }).also { mark("done,${it.prefixSize(before)}") }
+                    } }).also {
+                        mark("done,${it.prefixSize(before)}")
+                        worker.set(it.index.rows.size == pairs * 2 + 2)
+                    }
                 }
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
                     if (owner == target.id.value && !drawn) { drawn = true; mark("owner") }
@@ -156,7 +171,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                         val kind = if (draw) "draw" else "frame"
                         val stage = when (history?.preview) { true -> "near"; false -> "final"; null -> "tail" }
                         height = bottom - top
-                        if (count == pairs * 2 + 2 && stage == "final") full = true
+                        if (count == pairs * 2 + 2) {
+                            if (draw) drawnAll = true
+                            if (stage == "final") full = true
+                        }
                         mark("$kind,$prefix,$count,${state.firstVisibleItemIndex},${state.firstVisibleItemScrollOffset}," +
                             "${state.canScrollBackward},${state.isScrollInProgress},$height,$gap,$missing,$stage,$consumed," +
                             "${rt.totalMemory() - rt.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()},$pending")
@@ -173,7 +191,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 MainActivity::class.java.getDeclaredMethod("onDrawerDismissed").apply { isAccessible = true }.invoke(host)
             }
             awaitControl("list visible") { height > 0 }
-            if (lap == 2) awaitControl("fully loaded control") { full }
+            if (lap == 2) awaitControl("fully loaded control") { worker.get() && drawnAll && full }
             Thread.sleep(310) // drawer exit; do not wait for index or scroll idle in the measured arms
             val speeds = intArrayOf(60, 30, 25, -15, 20, 15, 10, 5, 60, 60)
             for (speed in speeds) {
@@ -199,7 +217,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 Thread.sleep(if (speed == 25 || speed == 5) 480 else 175)
             }
             Thread.sleep(1000)
-            awaitControl("full list draw") { full }
+            awaitControl("full list draw") { worker.get() && drawnAll }
+            mark("complete,$full,$drawnAll")
             check(consumed > 0f) { "No forward travel into archive" }
         } finally {
             controlMain {

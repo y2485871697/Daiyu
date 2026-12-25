@@ -17,7 +17,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('nativeInput = displayedText', shared)
         self.assertIn('key(style, softWrap, density.density, density.fontScale, direction, selectionEpoch) { '
                       'BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset, '
-                      'if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null), style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
+                      'if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null)'
+                      '.then(drawCursor?.receipt?.placement ?: Modifier), '
+                      'style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })',
                       ' '.join(shared.split()))
 
     def test_empty_ink_registry_recovery_does_not_depend_on_tracing_or_remount_the_body(self):

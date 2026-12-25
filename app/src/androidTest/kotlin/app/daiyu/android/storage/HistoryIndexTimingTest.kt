@@ -56,4 +56,39 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             Log.i("DaiyuHistoryIndexTiming", "fixture=warm $warm")
         }
     }
+
+    fun testNearIndexKeepsExactSequenceBoundaryAndRejectsAnUnseenEmbeddedOwner() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX messages_tail ON messages(conversation_id,seq)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val owner = ConversationId("near-fixture")
+            fun insert(seq: Int, id: String, run: String, role: String = "assistant", segments: String = "[]") {
+                db.execSQL("INSERT INTO messages VALUES(?,?,?,?,?,?)", arrayOf(seq, id, owner.value, run, role, segments))
+            }
+            insert(1, "old", "other", segments = """[{"message_id":"user"}]""")
+            insert(5, "user", "same", "user")
+            insert(7, "answer", "same")
+            insert(8, "third", "next")
+            insert(10, "fourth", "next")
+            insert(12, "live", "tail")
+            fun near() = ChatHistoryIndex.readNear(db, owner, 12L)
+            val full = ChatHistoryIndex.read(db, owner)
+            val suffix = checkNotNull(near())
+            assertEquals(listOf(5L, 7L, 8L, 10L), suffix.rows.map { it.seq })
+            assertEquals(full.rows.take(full.prefixSize(12L)).takeLast(4), suffix.rows)
+            assertNull(ChatHistoryIndex.readNear(db, owner, 1L))
+            db.execSQL("""UPDATE messages SET history_segments='[{"message_id":"user"}]' WHERE seq=7""")
+            assertEquals(listOf("answer", "third", "fourth"), checkNotNull(near()).rows.map { it.id })
+            db.execSQL("UPDATE messages SET history_segments='[]' WHERE seq=7")
+            db.execSQL("UPDATE messages SET run_id='same' WHERE seq=1")
+            assertNull(near()) // A segmented same-run owner before the bounded slice may hide this user.
+            db.execSQL("UPDATE messages SET run_id='other' WHERE seq=1")
+            db.execSQL("""UPDATE messages SET run_id='same',history_segments='[{"message_id":"user"}]' WHERE seq=12""")
+            assertNull(near()) // The full index also considers owners at or after the live boundary.
+            assertFalse(ChatHistoryIndex.read(db, owner).rows.any { it.id == "user" })
+        }
+    }
 }

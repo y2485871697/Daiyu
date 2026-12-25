@@ -56,7 +56,15 @@ class ChatHistoryIndex internal constructor(
 
     internal companion object {
         fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex? = null,
-            stats: IndexReadStats? = null): ChatHistoryIndex {
+            stats: IndexReadStats? = null): ChatHistoryIndex = checkNotNull(readSnapshot(db, id, previous, stats, null))
+
+        private const val NEAR_ROWS = 4
+
+        fun readNear(db: SQLiteDatabase, id: ConversationId, before: Long): ChatHistoryIndex? =
+            readSnapshot(db, id, null, null, before)
+
+        private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
+            stats: IndexReadStats?, before: Long?): ChatHistoryIndex? {
             // Never promote uncommitted metadata or share across databases. ChatRowRevision
             // changes on every message mutation, including direct writes and re-insertion.
             val standalone = !db.inTransaction()
@@ -69,9 +77,12 @@ class ChatHistoryIndex internal constructor(
                 // touch the large payload. Fetch the size only on a revision miss.
                 val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
                 val physical = stats.measure(IndexReadStats.Phase.ROWS) {
+                    val ascending = before == null
+                    val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $NEAR_ROWS"
+                    val args = if (before == null) arrayOf(id.value) else arrayOf(id.value, before.toString())
                     db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
                         "FROM messages m LEFT JOIN chat_row_revision r " +
-                        "ON r.message_id=m.id WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { cursor ->
+                        "ON r.message_id=m.id WHERE conversation_id=? $boundary", args).use { cursor ->
                         buildList {
                             while (cursor.moveToNext()) {
                                 checkActive()
@@ -101,7 +112,7 @@ class ChatHistoryIndex internal constructor(
                                         TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))
                                 }
                             }
-                        }
+                        }.let { if (ascending) it else it.reversed() }
                     }
                 }
                 val embeddedUsers = HashSet<Pair<String, String>>()
@@ -112,9 +123,24 @@ class ChatHistoryIndex internal constructor(
                 val rows = if (embeddedUsers.isEmpty()) physical else physical.filterNot {
                     it.role == Message.USER_ROLE && (it.run to it.id) in embeddedUsers
                 }
+                // The full index suppresses physical users embedded by an owner with the same run.
+                // If such an owner may be outside the bounded read, use the normal full path;
+                // never publish an approximate suffix or parse those out-of-range bodies here.
+                val valid = before == null || rows.isNotEmpty() &&
+                    !hasUnseenSegmentOwner(db, id, rows, physical.first().seq, before)
                 db.setTransactionSuccessful()
-                return ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null)
+                return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null) else null
             } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
+        }
+
+        private fun hasUnseenSegmentOwner(db: SQLiteDatabase, id: ConversationId, rows: List<Row>,
+            first: Long, before: Long): Boolean {
+            val runs = rows.filter { it.role == Message.USER_ROLE }.map { it.run }.distinct()
+            if (runs.isEmpty()) return false
+            val placeholders = runs.joinToString(",") { "?" }
+            val args = (listOf(id.value) + runs + first.toString() + before.toString()).toTypedArray()
+            return db.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND run_id IN ($placeholders) " +
+                "AND (seq<? OR seq>=?) AND history_segments<>'[]' LIMIT 1", args).use { it.moveToFirst() }
         }
 
         private fun readSegments(db: SQLiteDatabase, id: String, stats: IndexReadStats?): List<String> = try {

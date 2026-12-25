@@ -45,7 +45,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         frame = (SRC / 'diagnostics/FramePerformanceLog.kt').read_text()
         self.assertIn('writeRow(bytes, "sidebar-history-work", sidebarSwitchFileBytes)', frame)
         activity = (SRC / 'MainActivity.kt').read_text()
-        stages = ('HistoryWork.LOCK_WAIT', 'HistoryWork.INDEX_SCAN', 'HistoryWork.INDEX_READY',
+        stages = ('HistoryWork.LOCK_WAIT', 'HistoryWork.NEAR_INDEX_SCAN', 'HistoryWork.NEAR_INDEX_READY',
+                  'if (prepared != null) onPreview(prepared)', 'HistoryWork.INDEX_SCAN', 'HistoryWork.INDEX_READY',
                   'onBatchPhase = archiveTrace', 'HistoryWork.NEAR_PREPARED',
                   'finally { sidebarArchiveTrace.remove() }', 'HistoryWork.READ_FAILED')
         offsets = [activity.index(stage) for stage in stages]

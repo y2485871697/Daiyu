@@ -115,6 +115,27 @@ class PreparedHistoryTest {
         assertNull(archive.content(220))
     }
 
+    @Test fun independentPreviewIsReusedOnlyForMatchingSuffix() {
+        val suffix = ChatHistoryIndex(index.conversation, index.rows.subList(216, 220))
+        val detail: suspend (Int, String) -> WorkStepUi? = { _, _ -> null }
+        val preview = IndexedChatHistory.prepare(suffix, 4, {}, load = { content(it.id) },
+            previewOnly = true, detail = detail)
+        assertTrue(preview.preview)
+        assertEquals(4, preview.prefixSize(221))
+        val loaded = mutableListOf<String>()
+        fun complete(source: ChatHistoryIndex) = IndexedChatHistory.prepare(source, 220, {},
+            load = { loaded += it.id; content(it.id) }, readySuffix = preview, detail = detail)
+        val full = complete(index)
+        assertFalse(full.preview)
+        assertEquals((0..215).map { it.toString() }, loaded)
+        assertSame(preview.content(0), full.content(216))
+        loaded.clear()
+        val changed = index.rows.toMutableList().apply { this[218] = this[218].copy(revision = 42) }
+        val refreshed = complete(ChatHistoryIndex(index.conversation, changed))
+        assertEquals((0..219).map { it.toString() }, loaded)
+        assertNotSame(preview.content(0), refreshed.content(216))
+    }
+
     @Test fun settledMixedProjectionPersistsWithoutRawOrExpandedToolResults() {
         val step = WorkStepUi("step", "工具", "完成", sections = listOf(ToolDetailSectionUi("详情", "large-detail")))
         val body = MessageContentUi.Text("body", "正文 **加粗**")

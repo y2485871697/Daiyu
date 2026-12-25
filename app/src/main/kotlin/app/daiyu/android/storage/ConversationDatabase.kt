@@ -1518,6 +1518,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
         recentIndexes.read(readableDatabase, id, previous, stats)
     }
 
+    internal fun nearChatHistoryIndex(id: ConversationId, before: Long) =
+        ChatHistoryIndex.readNear(readableDatabase, id, before)
+
     internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row): MessageDisplayWindow? {
         val db = writableDatabase
         db.beginTransactionNonExclusive()

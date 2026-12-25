@@ -745,19 +745,18 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         repeat(26) { seedOlderHistory(second, it) }
         seedToolHistory(second) // above the neighbour budget: only the final turn is live
         seedOlderHistory(second, 26)
-        val reader = activity.paneHistoryIndexReader
+        val reader = activity.paneHistoryMetadataReader
         val probe = ChatPageHostProbe.observer
-        val nearReady = CountDownLatch(1)
+        val fullScanEntered = CountDownLatch(1)
         val releaseOlder = CountDownLatch(1)
         val drawn = AtomicBoolean()
         mainThread {
-            activity.paneHistoryIndexReader = { id, before, timestamps, preview ->
-                if (id != second.id) reader(id, before, timestamps, preview)
-                else reader(id, before, timestamps) { near ->
-                    checkNotNull(preview)(near)
-                    nearReady.countDown()
+            activity.paneHistoryMetadataReader = { id, previous, stats ->
+                if (id == second.id) {
+                    fullScanEntered.countDown()
                     check(releaseOlder.await(30, TimeUnit.SECONDS))
                 }
+                reader(id, previous, stats)
             }
             ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
                 if (owner == second.id.value) drawn.set(true)
@@ -765,8 +764,11 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         }
         try {
             click(second)
-            assertTrue(nearReady.await(10, TimeUnit.SECONDS))
+            assertTrue(fullScanEntered.await(10, TimeUnit.SECONDS))
             ui.waitUntil(10_000) { drawn.get() }
+            awaitControl("near rows visible before full metadata scan") {
+                chatState().indexedHistory?.preview == true
+            }
             lateinit var near: IndexedChatHistory
             mainThread {
                 near = checkNotNull(chatState().indexedHistory)
@@ -790,7 +792,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
         } finally {
             releaseOlder.countDown()
             mainThread {
-                activity.paneHistoryIndexReader = reader
+                activity.paneHistoryMetadataReader = reader
                 ChatPageHostProbe.observer = probe
             }
         }

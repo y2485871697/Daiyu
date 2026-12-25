@@ -147,6 +147,8 @@ class IndexedChatHistory private constructor(
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },
             prepareMedia: (List<Content>, ImageChatHost.QueuedThumbnails?) -> ImageChatHost.QueuedThumbnails? = { _, seed -> seed },
             onPreview: ((IndexedChatHistory) -> Unit)? = null,
+            readySuffix: IndexedChatHistory? = null,
+            previewOnly: Boolean = false,
             previous: IndexedChatHistory? = null,
             displayReceipts: DisplayReceipts? = null,
             onBatchPhase: ((preview: Boolean, older: Boolean, phase: BatchPhase, rows: Int) -> Unit)? = null,
@@ -166,7 +168,7 @@ class IndexedChatHistory private constructor(
                 val capacity = size + (near?.prepared?.size ?: 0)
                 val rows = ArrayList<Content>(capacity)
                 val markdown = ArrayList<PreparedHistoryMarkdown?>(capacity)
-                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.CONTENT, size)
+                onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.CONTENT, size)
                 var oldPosition = 0
                 for (position in from until end) {
                     checkActive()
@@ -189,7 +191,7 @@ class IndexedChatHistory private constructor(
                     markdown.add(null)
                 }
                 checkActive()
-                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.MARKDOWN, size)
+                onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.MARKDOWN, size)
                 for (i in 0 until size) {
                     checkActive()
                     if (markdown[i] == null) markdown[i] = prepareMarkdown(rows[i])
@@ -200,7 +202,7 @@ class IndexedChatHistory private constructor(
                         markdown.add(near.markdown[i])
                     }
                 }
-                onBatchPhase?.invoke(from > 0, near != null, BatchPhase.MEDIA, size)
+                onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.MEDIA, size)
                 val media = prepareMedia(if (near == null) rows else rows.subList(0, size), near?.media)
                 checkActive()
                 if (from > 0) {
@@ -209,8 +211,16 @@ class IndexedChatHistory private constructor(
                         detail(from + position, key)
                     }
                 }
-                return IndexedChatHistory(index, rows, markdown, media, preview = false,
-                    gallery = Gallery(rows, checkActive), displayReceipts = displayReceipts, loadToolDetail = detail)
+                return IndexedChatHistory(index, rows, markdown, media, preview = previewOnly,
+                    gallery = Gallery(rows, checkActive), displayReceipts = if (previewOnly) null else displayReceipts,
+                    loadToolDetail = detail)
+            }
+            if (readySuffix != null) {
+                val older = count - readySuffix.prepared.size
+                if (readySuffix.preview && readySuffix.index.conversation == index.conversation && older >= 0 &&
+                    index.rows.subList(older, count) == readySuffix.index.rows) {
+                    return batch(0, older, readySuffix)
+                }
             }
             if (start == 0) return batch(0, count, null)
             val near = batch(start, count, null)

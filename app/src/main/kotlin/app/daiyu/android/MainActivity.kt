@@ -1761,6 +1761,9 @@ class MainActivity : ComponentActivity() {
     }
     internal var paneHistoryIndexReader: (ConversationId, Long?, Boolean, ((IndexedChatHistory) -> Unit)?) ->
         IndexedChatHistory = ::createHistoryIndex
+    internal var paneHistoryMetadataReader: (ConversationId, app.daiyu.android.storage.ChatHistoryIndex?,
+        app.daiyu.android.storage.IndexReadStats?) -> app.daiyu.android.storage.ChatHistoryIndex =
+        { id, previous, stats -> controller.database.chatHistoryIndex(id, previous, stats) }
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
         { id -> controller.database.displayMessages(id, limit = ChatHistoryPayload.MAX_ROWS) }
     internal var panePresentationPreparer: (String, PaneConversationSnapshot, () -> Unit) ->
@@ -6751,21 +6754,44 @@ class MainActivity : ComponentActivity() {
 
     private fun buildHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
-        val database = controller.database
-        val tracing = app.daiyu.android.diagnostics.ChatGeometryTrace.active
+        val tracing = ChatGeometryTrace.active
         val archiveTrace = sidebarArchiveTrace.get()
+        val zone = java.time.ZoneId.systemDefault()
+        val near = if (onPreview != null && before != null) {
+            archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
+            val prepared = try {
+                controller.database.nearChatHistoryIndex(id, before)?.let { slice ->
+                    archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
+                    prepareHistoryRows(slice, before, timestamps, zone, null, null, null, previewOnly = true)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
+            catch (_: Exception) { null } // The full path also handles an ambiguous or unavailable suffix.
+            if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException()
+            if (prepared != null) onPreview(prepared)
+            prepared
+        } else null
         val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
         val start = if (tracing) used() else 0L
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_SCAN, null)
-        val index = database.chatHistoryIndex(id, previous?.index, stats)
+        val index = paneHistoryMetadataReader(id, previous?.index, stats)
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size, stats)
-        if (stats != null) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_scan",
+        if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
             "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
+        return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near)
+    }
+
+    private fun prepareHistoryRows(index: app.daiyu.android.storage.ChatHistoryIndex, before: Long?, timestamps: Boolean,
+        zone: java.time.ZoneId, onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?,
+        near: IndexedChatHistory?, previewOnly: Boolean = false): IndexedChatHistory {
+        val database = controller.database
+        val id = index.conversation
+        val tracing = ChatGeometryTrace.active
+        val archiveTrace = sidebarArchiveTrace.get()
         val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
-        val zone = java.time.ZoneId.systemDefault()
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
         val count = index.prefixSize(before)
         var computed = 0
@@ -6819,7 +6845,7 @@ class MainActivity : ComponentActivity() {
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
             prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed, previous?.media) },
-            onPreview = onPreview, onBatchPhase = archiveTrace?.let { report -> { near, older, phase, rows ->
+            onPreview = onPreview, readySuffix = near, previewOnly = previewOnly, onBatchPhase = archiveTrace?.let { report -> { near, older, phase, rows ->
                 val stage = when (phase) {
                     IndexedChatHistory.Companion.BatchPhase.CONTENT -> if (near) SidebarSwitchTrace.HistoryWork.NEAR_CONTENT
                         else if (older) SidebarSwitchTrace.HistoryWork.OLDER_CONTENT else SidebarSwitchTrace.HistoryWork.FULL_CONTENT
@@ -6833,9 +6859,10 @@ class MainActivity : ComponentActivity() {
         } finally { work?.work(archive, -1) }
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
-        if (tracing) app.daiyu.android.diagnostics.ChatGeometryTrace.sample("history_index_prepared",
+        if (tracing) ChatGeometryTrace.sample(if (previewOnly) "history_near_prepared" else "history_index_prepared",
             "rows" to count, "source_bytes" to result.sourceBytes(), "shared_chars" to sharing.sharedChars,
-            "markdown_reused" to result.preparedDocumentCount() - computed, "markdown_built" to computed, "heap_after" to used(),
+            "markdown_reused" to result.preparedDocumentCount() - computed, "markdown_built" to computed,
+            "heap_after" to Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() },
             "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,
             "display_inline" to pass.decoded, "display_inline_bytes" to pass.decodedBytes,
             "display_tx" to pass.transactional, "display_receipt_charge" to pass.receipts.charge)
@@ -8536,7 +8563,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // A failed archive read must not strand the pane on a two-row tail.
                     // The bounded display reader is independent of the prepared archive.
-                    val missingArchive = indexedHistory == null && (firstWindow?.deferredRows ?: 0) > 0
+                    val missingArchive = indexedHistory?.preview != false && (firstWindow?.deferredRows ?: 0) > 0
                     val smallArchive = indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
                         ?.rows?.size?.let { it <= 50 } == true
                     if (firstWindow != null && firstWindow.rows.isNotEmpty() &&

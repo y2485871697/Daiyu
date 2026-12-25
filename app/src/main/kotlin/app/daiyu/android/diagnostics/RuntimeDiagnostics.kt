@@ -22,6 +22,7 @@ import kotlin.concurrent.withLock
 internal object RuntimeDiagnostics {
     enum class Stage { RUN, RUN_SLICE_FAILURE, MODEL_OPEN, MODEL_REQUEST, MODEL_EVENT, MODEL_ACK, TOOL_EXECUTION,
         CHECKPOINT_FREEZE, CHECKPOINT_ENCODE, CHECKPOINT_TRANSACTION, MESSAGE_WRITE, ARCHIVE_ENCODE, ARCHIVE_READ,
+        ARCHIVE_TOOL_PAGE_READ, ARCHIVE_TOOL_COMPACTED_READ,
         SQL_TEXT_READ, SQL_TEXT_LARGE_READ, SQL_TEXT_PROOF, MESSAGE_DECODE, HISTORY_RECEIPT, APPS_QUERY, APPS_LABELS,
         CONTEXT_PREPARE, SEND_CONTEXT_CANCELLATION, VIDEO_FILES_CANCELLATION, CONTEXT_READ, CONTEXT_REVISION, CONTEXT_PREFLIGHT, CONTEXT_PRESSURE,
         ACTIVITY_CREATE, ACTIVITY_FIRST_DRAW, ACTIVITY_RESUME, ACTIVITY_STOP, ACTIVITY_DESTROY,
@@ -601,6 +602,17 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
+    \/** Keep only tool category and rejection versus failure; never persist arguments or exception text. *\/
+    internal fun archiveToolFailure(toolName: String, failure: Exception) {
+        val stage = when (toolName) {
+            "context_archive_page" -> Stage.ARCHIVE_TOOL_PAGE_READ
+            "read_compacted_history" -> Stage.ARCHIVE_TOOL_COMPACTED_READ
+            else -> return
+        }
+        val code = if (failure is IllegalArgumentException || failure is SecurityException) Code.REJECTED else Code.FAILURE
+        emit(stage, code, sequence.incrementAndGet(), 0, -1, -1, critical = true)
+    }
+
     // Ordinary diagnostics remain categorical. The separate evidence file is local-only,
     // failure-only, credential-redacted and bounded; it never contains request headers or prompts.
     internal fun mediaLookupFailed(code: Code, epoch: Long, startedNs: Long, failure: Exception,
@@ -1013,6 +1025,8 @@ internal object RuntimeDiagnostics {
                     if (stage == Stage.MIMO_PREVIEW) appendRetainedRow(MIMO_PREVIEWS, row, limit = MIMO_PREVIEW_LIMIT)
                     if (stage == Stage.SCREEN_PIPELINE) appendRetainedRow(SCREEN_EVENTS, row, limit = SCREEN_EVENT_LIMIT)
                     if (stage == Stage.MEDIA_LOOKUP) appendRetainedRow(MEDIA_LOOKUP_FAILURES, row)
+                    if (stage == Stage.ARCHIVE_TOOL_PAGE_READ || stage == Stage.ARCHIVE_TOOL_COMPACTED_READ)
+                        appendRetainedRow(ARCHIVE_TOOL_FAILURES, row, limit = ARCHIVE_TOOL_FAILURE_LIMIT)
                     if (retainProtocol) appendRetainedRow(PROTOCOL_FAILURES, row)
                     if (retainTls) appendRetainedRow(TLS_FAILURES, row)
                     if (stage == Stage.RUN_SLICE_FAILURE) appendRetainedRow(RUN_SLICE_FAILURES, row)
@@ -1446,6 +1460,8 @@ internal object RuntimeDiagnostics {
         childDropped.set(0)
     }
 
+    private const val ARCHIVE_TOOL_FAILURE_LIMIT = 32
+    private const val ARCHIVE_TOOL_FAILURES = "archive-tool-failures.jsonl"
     private const val MEDIA_LOOKUP_FAILURES = "media-lookup-failures.jsonl"
     private const val MEDIA_LOOKUP_EVIDENCE = "media-lookup-evidence.jsonl"
     private const val MEDIA_LOOKUP_EVIDENCE_ROW_BYTES = 60 * 1024
@@ -1481,7 +1497,7 @@ internal object RuntimeDiagnostics {
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
-    private val retainedTraceFiles = listOf(ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
+    private val retainedTraceFiles = listOf(ARCHIVE_TOOL_FAILURES, ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
         CHILD_PREVIEWS, WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES, MEDIA_LOOKUP_EVIDENCE)
     internal const val FILE_BYTES = 512 * 1024

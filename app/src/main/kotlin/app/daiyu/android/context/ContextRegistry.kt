@@ -1,6 +1,7 @@
 package app.daiyu.android.context
 
 import android.content.Context
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.RunId
 import org.json.JSONArray
@@ -89,7 +90,10 @@ class ContextRegistry(private val service: ContextService) {
 
     private fun executeScoped(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId? = null): JSONObject = try {
         service.readQuery { executeQuery(name, arguments, scope, hostRun) }
-    } catch (_: Exception) { JSONObject().put("ok", false).put("error", "invalid_arguments_or_archive_unavailable") }
+    } catch (failure: Exception) {
+        RuntimeDiagnostics.archiveToolFailure(name, failure)
+        JSONObject().put("ok", false).put("error", "invalid_arguments_or_archive_unavailable")
+    }
 
     private fun executeQuery(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId?): JSONObject {
         if (scope != null) require(service.isUsageOwner(scope.conversationId.value))

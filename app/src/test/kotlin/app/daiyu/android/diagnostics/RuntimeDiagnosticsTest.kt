@@ -11,6 +11,30 @@ import org.junit.Test
 import java.nio.file.Files
 
 class RuntimeDiagnosticsTest {
+    @Test fun archiveToolFailuresAreRetainedWithoutArgumentsOrExceptionText() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("archive-tool-failure").toFile())
+        val root = installedTraceRoot()
+        val retained = root.resolve("archive-tool-failures.jsonl")
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = false
+        try {
+            RuntimeDiagnostics.enabled = true
+            RuntimeDiagnostics.archiveToolFailure("read_compacted_history", IllegalArgumentException("private-archive-id"))
+            RuntimeDiagnostics.archiveToolFailure("context_archive_page", java.io.IOException("private-file-name"))
+            RuntimeDiagnostics.awaitWrites()
+            val rows = retained.readLines()
+            assertEquals(2, rows.size)
+            val history = org.json.JSONObject(rows[0])
+            assertEquals("ARCHIVE_TOOL_COMPACTED_READ", history.getString("stage"))
+            assertEquals("REJECTED", history.getString("code"))
+            val page = org.json.JSONObject(rows[1])
+            assertEquals("ARCHIVE_TOOL_PAGE_READ", page.getString("stage"))
+            assertEquals("FAILURE", page.getString("code"))
+            val text = rows.joinToString("\n")
+            assertFalse(text.contains("private-archive-id"))
+            assertFalse(text.contains("private-file-name"))
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     // install() keeps the first directory for the process, including when another test installed it.
     private fun installedTraceRoot(): java.io.File =
         RuntimeDiagnostics::class.java.getDeclaredField("directory").apply { isAccessible = true }

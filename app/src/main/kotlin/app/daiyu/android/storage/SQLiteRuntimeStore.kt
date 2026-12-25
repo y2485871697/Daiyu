@@ -33,10 +33,15 @@ internal class SQLiteRuntimeStore private constructor(
 
     // Never wait for a ticket while already holding the writer monitor.
     private fun ordered(value: RunCheckpoint, work: () -> Unit) {
-        if (Thread.holdsLock(this)) work()
-        else preparationGate.run(value.message.conversationId.value, value.revision == 1L,
-            RuntimeDiagnostics.checkpointPressure?.replayEvent?.get()?.ticket, work)
+        if (Thread.holdsLock(this)) return work()
+        val id = value.message.conversationId
+        val visible = streaming(value) && visibleReplies?.isVisible(id) == true
+        preparationGate.run(id.value, value.revision == 1L,
+            RuntimeDiagnostics.checkpointPressure?.replayEvent?.get()?.ticket, visible, work)
     }
+    private fun streaming(value: RunCheckpoint) = value.revision > 1L &&
+        value.phase == ExecutionPhase.STREAMING && value.message.status == RunStatus.RUNNING
+
     @Volatile internal var visibleReplies: ReplyAdmissionGate? = null
     // Only weak identity witnesses; never a second history graph or byte array.
     private val runningFrames = LinkedHashMap<String, RunningHistoryFrame>()
@@ -178,8 +183,7 @@ internal class SQLiteRuntimeStore private constructor(
         lateinit var plan: PreparedCommit
         var checked: CheckpointJsonWriter.PrefixCheck? = null
         val gate = visibleReplies
-        val queue = gate != null && !Thread.holdsLock(this) && checkpoint.revision > 1L &&
-            checkpoint.phase == ExecutionPhase.STREAMING && checkpoint.message.status == RunStatus.RUNNING
+        val queue = gate != null && !Thread.holdsLock(this) && streaming(checkpoint)
         var admitted = false
         try {
             withCheckpointMonitor(this, pressure, beforeLock = {

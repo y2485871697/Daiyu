@@ -30,6 +30,10 @@ jobs:
           persist-credentials: false
       - run: test "$GITHUB_SHA" = "$EXPECTED_SHA" && test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: ./.github/actions/setup-temurin
+        with:
+          java-version: '21'
+      - name: 与增量编译和数据库回放共用已校验的 Temurin 27
+        run: bash .github/actions/setup-temurin/pinned-linux-27.sh
       - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
@@ -175,6 +179,11 @@ jobs:
           expected = set('TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           from collections import Counter
           required_methods = {
+              'ChatIsolationTest': (
+                  'preparedOwnersAreBoundedFifoAndReleaseAfterFailure',
+                  'visibleStreamPaysEveryBypassAndCannotJumpItsOwnOlderTicket',
+                  'visibleTicketNeverCrossesAnInitialFrameWaitingOnAnotherOwner',
+              ),
               'MarkdownAdmissionCompositionTest': (
                   'coldArchiveSectionsAndBodiesMountTogetherAndStillDeferAtEitherEnd',
                   'coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount',

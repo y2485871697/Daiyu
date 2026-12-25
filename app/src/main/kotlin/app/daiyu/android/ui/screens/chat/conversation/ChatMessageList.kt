@@ -1768,7 +1768,11 @@ private fun ChatMessageListContent(
         val observer = chatView.viewTreeObserver
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             disclosureViewport.correctBeforeDraw()
-            if (pageActive && presentationActive) topEdge.beforeDraw()
+            if (pageActive && presentationActive) {
+                topEdge.beforeDraw()
+                ChatPageHostProbe.sampleList?.invoke(listState, currentHistoryPrefix, currentIndexedHistory,
+                    currentTurns, visibleTop(listState.layoutInfo), listState.layoutInfo.viewportEndOffset - currentOcclusionPx, -1, false)
+            }
             if (compressionBounds.isNotEmpty() && ChatGeometryTrace.active && pageActive && presentationActive) {
                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                 if (list != null) compressionBounds.forEach { boundary ->
@@ -2583,6 +2587,7 @@ private fun ChatMessageListContent(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 topEdge.postScroll(consumed.y, available.y, source == NestedScrollSource.UserInput)
+                ChatPageHostProbe.sampleMotion?.invoke(if (source == NestedScrollSource.UserInput) "drag" else "coast", consumed.y, available.y)
                 ChatGeometryTrace.replayScroll?.invoke(consumed.y, source == NestedScrollSource.UserInput)
                 traceHandoffScroll("post", available, source, consumedY = consumed.y)
                 traceBottomEdge("post", available, source, consumedY = consumed.y)
@@ -2591,6 +2596,7 @@ private fun ChatMessageListContent(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 topEdge.phase("pre_fling", available.y)
+                ChatPageHostProbe.sampleMotion?.invoke("release", available.y, 0f)
                 traceSendScroll("pre_fling", available.y)
                 if (ChatGeometryTrace.active && available.y != 0f)
                     tailScrollTransferTrace("pre_fling", currentNestedTail, assistantOwnerKey, available.y, null)
@@ -2599,6 +2605,7 @@ private fun ChatMessageListContent(
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 topEdge.phase("post_fling", available.y, consumed.y)
+                ChatPageHostProbe.sampleMotion?.invoke("end", consumed.y, available.y)
                 traceSendScroll("post_fling", available.y, consumed.y)
                 if (ChatGeometryTrace.active && (consumed.y != 0f || available.y != 0f))
                     tailScrollTransferTrace("post_fling", currentNestedTail, assistantOwnerKey, available.y, consumed.y)
@@ -3613,6 +3620,11 @@ private fun ChatMessageListContent(
                             (!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))) {
                             chatView.post { sidebarLandingPending = false }
                         }
+                        if (pageActive && presentationActive) ChatPageHostProbe.sampleList?.invoke(listState,
+                            currentHistoryPrefix, currentIndexedHistory, currentTurns, visibleTop(listState.layoutInfo),
+                            listState.layoutInfo.viewportEndOffset - currentOcclusionPx, listState.layoutInfo.visibleItemsInfo.count { item ->
+                                currentAssistants[item.key]?.let { !projectionReady(it) } == true
+                            }, true)
                         switchListDraw?.invoke describe@{ switchTrace ->
                             if (switchTrace?.captureFirstHistorySwipe == true && touchEpoch > 0) {
                                 val layout = listState.layoutInfo

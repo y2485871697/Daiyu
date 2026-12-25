@@ -1,0 +1,192 @@
+package app.daiyu.android
+
+import android.content.Intent
+import android.os.SystemClock
+import android.test.InstrumentationTestCase
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.test.platform.graphics.HardwareRendererCompat
+import app.daiyu.android.domain.*
+import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
+import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+
+/** Real host, disk and frame clock. The trace is a measurement, NOT a fluency assertion.
+ * No user data, model requests, test-clock advances or waits for a page before the first fling. */
+@Suppress("DEPRECATION")
+class JointHistoryMotionTest : InstrumentationTestCase() {
+    fun testLoad50() = runLoad(50)
+    fun testLoad100() = runLoad(100)
+    fun testLoad200() = runLoad(200)
+    fun testLoad500() = runLoad(500)
+
+    private fun seed(db: ConversationDatabase, mb: Int, pairs: Int): Conversation {
+        val c = db.create("default")
+        repeat(pairs + 1) { i ->
+            val q = Message(MessageId("q-$i"), c.id, RunId("joint-$i"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("q", "合成问题 $i")), RunStatus.COMPLETED)
+            val text = "**回答 $i**" + when {
+                i >= pairs - 6 -> ""
+                i % 8 == 1 -> "\n\n```kt\nval n = $i\n```"
+                i % 8 == 3 -> "\n\n|A|B|\n|---|---|\n|1|2|"
+                i % 8 == 5 -> "\n\n这是较长的说明段落。".repeat(12)
+                else -> ""
+            }
+            val tools = if (i >= pairs - 6 || i % 8 != 0) emptyList() else listOf(
+                MessageBlock.Tool(ToolInvocation(ToolCallId("t-$i"), "unknown_tool", "{}"), "{\"ok\":true}"))
+            val a = q.copy(id = MessageId("a-$i"), role = Message.ASSISTANT_ROLE,
+                blocks = tools + MessageBlock.Text("a", text), status = RunStatus.RUNNING)
+            db.send(q, a)
+            db.save(a.copy(status = RunStatus.COMPLETED))
+        }
+        // Large, non-displayed protocol receipts. Keep each item under 1 MB and
+        // the displayed blocks identical in both representations. Short live tail.
+        val sql = db.writableDatabase
+        val unit = mb * 1_000_000 / pairs / 16 / 2
+        sql.beginTransaction()
+        try {
+            val padding = List(16) { "hex(zeroblob($unit))" }.joinToString(" || '\",\"' || ")
+            repeat(pairs) { i ->
+                sql.execSQL("""UPDATE messages SET history_segments='[{"message_id":"a-$i","role":"assistant","blocks":' || blocks || ',"protocol":["' || $padding || '"]}]' WHERE id=?""", arrayOf("a-$i"))
+            }
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+        return c
+    }
+
+    private fun runLoad(mb: Int) {
+        val context = instrumentation.targetContext
+        val app = context.applicationContext as ChatApplication
+        val enabled = HardwareRendererCompat.isDrawingEnabled()
+        val pairs = if (mb == 500) 80 else 32
+        lateinit var other: Conversation
+        RunControlFixture(context, beforeController = { db, prefs ->
+            other = db.create("default")
+            check(prefs.edit().putString("selected", other.id.value).commit())
+        }).use { fixture ->
+            awaitControl("fixture ready") { fixture.controller.ready }
+            val original = app.controller
+            var host: MainActivity? = null
+            try {
+                if (!enabled) HardwareRendererCompat.setDrawingEnabled(true)
+                controlMain { app.controller = fixture.controller }
+                val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                host = activity
+                val job = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
+                awaitControl("restored") { activity.hasWindowFocus() && job.get(activity) == null &&
+                    fixture.controller.preferences.getString("selected", null) == other.id.value }
+                val target = seed(fixture.database, mb, pairs)
+                val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb")
+                check(dir.mkdirs() || dir.isDirectory)
+                repeat(3) { lap ->
+                    if (lap > 0) controlMain { activity.select(other) }
+                    controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
+                    Thread.sleep(500)
+                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"))
+                    awaitControl("selection drained") { job.get(activity) == null }
+                }
+            } finally {
+                try {
+                    controlMain { host?.finish() }
+                    awaitControl("host destroyed") { host?.isDestroyed != false }
+                } finally {
+                    controlMain { app.controller = original }
+                    if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
+                }
+            }
+        }
+    }
+
+    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File) {
+        val events = ConcurrentLinkedQueue<String>()
+        val start = System.nanoTime()
+        fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
+        val reader = host.paneHistoryIndexReader
+        val prior = ChatPageHostProbe.observer
+        var drawn = false
+        var full = false
+        var height = 0
+        var consumed = 0f
+        val root = host.window.decorView
+        try {
+            controlMain {
+                check(prior == null && ChatPageHostProbe.sampleList == null && ChatPageHostProbe.sampleMotion == null)
+                host.paneHistoryIndexReader = { id, before, timestamps, preview ->
+                    mark("read")
+                    reader(id, before, timestamps, preview?.let { offer -> { page ->
+                        mark("ready,${page.prefixSize(before)}")
+                        offer(page)
+                    } }).also { mark("done,${it.prefixSize(before)}") }
+                }
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
+                    if (owner == target.id.value && !drawn) { drawn = true; mark("owner") }
+                })
+                ChatPageHostProbe.sampleMotion = { phase, used, rest ->
+                    if (phase == "drag" || phase == "coast") consumed += used
+                    mark("$phase,$used,$rest")
+                }
+                ChatPageHostProbe.sampleList = { state, prefix, history, turns, top, bottom, pending, draw ->
+                    if (turns.lastOrNull()?.ownerMessageId == "a-$pairs") {
+                        val layout = state.layoutInfo
+                        val visible = layout.visibleItemsInfo
+                        val missing = visible.count { it.index < prefix && (history?.content(it.index)?.turns.isNullOrEmpty() ||
+                            history?.index?.rows?.getOrNull(it.index)?.key != it.key) }
+                        val gap = ((visible.firstOrNull()?.offset ?: bottom) - top).coerceAtLeast(0)
+                        val rt = Runtime.getRuntime()
+                        val count = layout.totalItemsCount
+                        val kind = if (draw) "draw" else "frame"
+                        val stage = when (history?.preview) { true -> "near"; false -> "final"; null -> "tail" }
+                        height = bottom - top
+                        if (draw && count == pairs * 2 + 2 && stage == "final") full = true
+                        mark("$kind,$prefix,$count,${state.firstVisibleItemIndex},${state.firstVisibleItemScrollOffset}," +
+                            "${state.canScrollBackward},${state.isScrollInProgress},$height,$gap,$missing,$stage,$consumed," +
+                            "${rt.totalMemory() - rt.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()},$pending")
+                    }
+                }
+                mark("select")
+                MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
+                    .apply { isAccessible = true }.invoke(host, target.id.value)
+            }
+            awaitControl("target drawn") { drawn }
+            controlMain {
+                mark("close")
+                MainActivity::class.java.getDeclaredMethod("onDrawerDismissed").apply { isAccessible = true }.invoke(host)
+            }
+            awaitControl("list visible") { height > 0 }
+            if (lap == 2) awaitControl("fully loaded control") { full }
+            Thread.sleep(310) // drawer exit; do not wait for index or scroll idle in the measured arms
+            val speeds = intArrayOf(60, 30, 25, -15, 20, 15, 10, 5, 60, 60)
+            for (speed in speeds) {
+                controlMain {
+                    val h = minOf(height, (root.height * .72f).toInt())
+                    val distance = h * .78f * if (speed > 0) 1 else -1
+                    val duration = (780 / kotlin.math.abs(speed)).coerceAtLeast(12)
+                    val now = SystemClock.uptimeMillis()
+                    val down = now - duration
+                    mark("input,$speed,$distance,$duration,$h")
+                    for (i in 0..7) {
+                        val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+                        val event = MotionEvent.obtain(down, down + duration * i / 7, action, root.width * .52f,
+                            root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                        try { if (!root.dispatchTouchEvent(event)) mark("rejected,$i") } finally { event.recycle() }
+                    }
+                }
+                Thread.sleep(if (speed == 25 || speed == 5) 480 else 175)
+            }
+            Thread.sleep(1000)
+            awaitControl("full list draw") { full }
+            check(consumed > 0f) { "No forward travel into archive" }
+        } finally {
+            controlMain {
+                host.paneHistoryIndexReader = reader
+                ChatPageHostProbe.observer = prior
+                ChatPageHostProbe.sampleMotion = null
+                ChatPageHostProbe.sampleList = null
+            }
+            file.bufferedWriter().use { writer -> events.forEach { writer.appendLine(it) } }
+            android.util.Log.i("JointHistory", "lap=$lap pairs=$pairs events=${events.size} travel=$consumed full=$full")
+        }
+    }
+}

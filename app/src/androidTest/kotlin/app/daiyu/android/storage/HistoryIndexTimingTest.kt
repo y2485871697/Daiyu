@@ -66,7 +66,7 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             ChatRowRevision.install(db)
             val owner = ConversationId("near-fixture")
             fun insert(seq: Int, id: String, run: String, role: String = "assistant", segments: String = "[]") {
-                db.execSQL("INSERT INTO messages VALUES(?,?,?,?,?,?)", arrayOf(seq, id, owner.value, run, role, segments))
+                db.execSQL("INSERT INTO messages VALUES(?,?,?,?,?,?)", arrayOf<Any>(seq, id, owner.value, run, role, segments))
             }
             insert(1, "old", "other", segments = """[{"message_id":"user"}]""")
             insert(5, "user", "same", "user")

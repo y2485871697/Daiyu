@@ -37,8 +37,11 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
     def test_deferred_history_stages_survive_first_draw_without_logging_payloads(self):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
         event = trace.split('fun historyWork(', 1)[1].split('fun presentation(', 1)[0]
+        # First draw ends the watchdog, not the independent history budget.
+        event = '\n'.join(line.partition('//')[0] for line in event.splitlines())
         self.assertNotIn('closed', event)
-        self.assertIn('HISTORY_WORK_LIMIT_MS', event)
+        for guard in ('if (attempt !in 0..1) return', 'if (elapsed >= HISTORY_WORK_LIMIT_MS) return'):
+            self.assertLess(event.index(guard), event.index('log("history_work"'))
         for field in ('switch', 'attempt', 'since_click_ms', 'stage', 'rows'):
             self.assertIn(f'"{field}" to', event)
         self.assertNotIn('owner', event)
@@ -191,7 +194,11 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         drawn = list_draw.split('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', 1)[1]
         paint = drawn.split('if (!initialPositionPending) {', 1)[1]
         self.assertLess(paint.index('switchListDraw?.invoke'), paint.index('val receipt = replyDraw.value'))
-        snapshot = list_draw.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
+        snapshot = paint.split('switchListDraw?.invoke describe@{', 1)[1].split('val receipt = replyDraw.value', 1)[0]
+        probe_exit = snapshot.index('if (switchTrace?.historyProbeOnly == true) return@describe ""')
+        self.assertLess(snapshot.index('switchTrace.firstHistoryFrame('), probe_exit)
+        self.assertLess(probe_exit, snapshot.index('var pendingSettled'))
+        self.assertLess(probe_exit, snapshot.index('switchTrace.recordSwitchGeometry('))
         for signal in ('item.offset', 'item.size', 'firstVisibleItemScrollOffset', 'pendingSettled',
                        'pendingRunning', 'currentOcclusionPx', 'tail.followDiagnostic', 'userMessageEntrance?.progress',
                        'handoffPointer.pressed', 'handoffPointer.totalY', 'canScrollBackward', 'prefix=$currentHistoryPrefix'):
@@ -208,7 +215,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
         motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
         for guard in ('drawnOwner != owner', 'shownGeneration != generation', 'motionSamples >= MOTION_SAMPLES',
-                      'now > motionUntil', 'now < nextMotionAt'):
+                      'val motionOpen = now <= motionUntil', 'now < nextMotionAt'):
             self.assertLess(motion.index(guard), motion.index('val details = describe(this)'))
         self.assertLess(motion.index('details == lastMotion'), motion.index('log("list_draw_geometry", details)'))
         self.assertNotIn('invalidate(', motion)
@@ -219,7 +226,14 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
         motion = trace.split('fun listDraw(', 1)[1].split('fun firstDraw(', 1)[0]
         self.assertIn('operator fun invoke(): String = invoke(null)', trace)
-        self.assertIn('if (skipLog && !captureGeometry) return', motion)
+        # After the motion window, only the bounded first-swipe probe may run.
+        gates = ['captureFirstHistorySwipe = firstDrawObserved && !firstHistoryDone && now - started <= FIRST_SWIPE_WINDOW_MS',
+                 'val skipLog = !motionOpen || motionSamples >= MOTION_SAMPLES || now < nextMotionAt',
+                 'historyProbeOnly = skipLog && (!motionOpen || !captureGeometry)',
+                 'if (historyProbeOnly && !captureFirstHistorySwipe) return',
+                 'if (!historyProbeOnly) drawOrdinal++', 'val details = describe(this)']
+        positions = [motion.index(gate) for gate in gates]
+        self.assertEqual(positions, sorted(positions))
         self.assertLess(motion.index('val details = describe(this)'), motion.index('if (skipLog) return'))
         self.assertIn('geometrySamples < GEOMETRY_SAMPLES && ChatGeometryTrace.active', trace)
         self.assertIn('const val GEOMETRY_SAMPLES = 96', trace)
@@ -227,7 +241,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
                    'geometrySamples++', 'ChatGeometryTrace.sample("sidebar_switch_draw"']
         self.assertEqual([motion.index(s) for s in ordered], sorted(motion.index(s) for s in ordered))
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        draw = messages.split('switchListDraw?.invoke {', 1)[1].split('val receipt = replyDraw.value', 1)[0]
+        draw = messages.split('switchListDraw?.invoke describe@{', 1)[1].split('val receipt = replyDraw.value', 1)[0]
         capture = draw.split('if (switchTrace?.captureGeometry == true)', 1)[1].split('"first=${listState', 1)[0]
         for key in ('history_prefix', 'anchor_offset_px', 'tail_offset_px', 'paint_window_y_px',
                     'inner_scroll_px', 'correction_posted', 'restore_sum_px', 'follow_sum_px', 'running'):

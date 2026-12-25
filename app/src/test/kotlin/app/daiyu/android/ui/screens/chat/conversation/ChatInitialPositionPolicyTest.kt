@@ -70,7 +70,7 @@ class ChatInitialPositionPolicyTest {
         }
     }
 
-    @Test fun filledWindowPublishesNearbyOnceOnlyAfterDrawUnlessFullAlreadyWon() {
+    @Test fun filledWindowPublishesProgressivePagesOnlyAfterDrawUnlessFullAlreadyWon() {
         for (early in listOf(true, false)) {
             val visit = SidebarHistoryLanding("owner")
             var attached = 0
@@ -82,15 +82,17 @@ class ChatInitialPositionPolicyTest {
             posted.single().invoke()
             if (!early) visit.offer { attached++ }
             visit.measure(true)
-            visit.offer { fail("published twice") }
-            assertEquals(1, attached)
+            visit.offer { attached++ }
+            assertEquals(2, attached)
+            visit.finish()
+            visit.offer { fail("full history was replaced") }
         }
         val full = SidebarHistoryLanding("owner")
         full.offer { fail("full history was replaced") }
         full.onDraw { resume -> full.finish(); resume() }
     }
 
-    @Test fun gapOnlyPublishesOnceInEitherOrderAndNeverAfterTheFullHistory() {
+    @Test fun measuredGapPublishesPagesInEitherOrderAndNeverAfterTheFullHistory() {
         for (readyFirst in listOf(false, true)) {
             val visit = SidebarHistoryLanding("owner")
             var attached = 0
@@ -100,7 +102,7 @@ class ChatInitialPositionPolicyTest {
             if (readyFirst) visit.measure(true) else visit.offer { attached++ }
             visit.measure(true)
             visit.offer { attached++ }
-            assertEquals(1, attached)
+            assertEquals(2, attached)
         }
         val filled = SidebarHistoryLanding("owner")
         filled.measure(true)

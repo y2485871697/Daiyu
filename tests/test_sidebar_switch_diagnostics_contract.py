@@ -49,7 +49,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('writeRow(bytes, "sidebar-history-work", sidebarSwitchFileBytes)', frame)
         activity = (SRC / 'MainActivity.kt').read_text()
         stages = ('HistoryWork.LOCK_WAIT', 'HistoryWork.NEAR_INDEX_SCAN', 'HistoryWork.NEAR_INDEX_READY',
-                  'if (prepared != null) onPreview(prepared)', 'HistoryWork.INDEX_SCAN', 'HistoryWork.INDEX_READY',
+                  'onPreview(prepared)', 'HistoryWork.INDEX_SCAN', 'HistoryWork.INDEX_READY',
                   'onBatchPhase = archiveTrace', 'HistoryWork.NEAR_PREPARED',
                   'finally { sidebarArchiveTrace.remove() }', 'HistoryWork.READ_FAILED')
         offsets = [activity.index(stage) for stage in stages]
@@ -252,8 +252,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
     def test_switch_history_commits_and_exposed_rows_share_a_private_trace(self):
         source = (SRC / 'MainActivity.kt').read_text().split('fun traceHistoryPublication(stage: String)', 1)[1]
         stages = ['sidebarSwitchTrace !== switchTrace', 'switchTrace.historyPublished(chatState.conversationKey, editorGeneration',
-                  'traceHistoryPublication("recent")', 'fun attachHistory(', 'indexedHistory = history',
-                  'val prefix = history.prefixSize(', 'chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)',
+                  'traceHistoryPublication("recent")', 'fun attachHistory(', 'val prefix = history.prefixSize(',
+                  'if (history.preview && prefix <= chatState.indexedPrefixSize) return', 'indexedHistory = history', 'chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)',
                   'if (history.preview) "near" else "index"', 'traceHistoryPublication(stage)',
                   'request.offer { attachHistory(near) }', 'request.finish()', 'attachHistory(full)', 'displayWindow = expanded.display',
                   'publishChat()', 'traceHistoryPublication("expanded")']

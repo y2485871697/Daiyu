@@ -53,7 +53,7 @@ internal class SidebarHistoryLanding(val owner: String) {
     private fun publishIfNeeded() {
         if (!waiting && !presented.isCompleted) return
         val pending = publish ?: return
-        finish()
+        publish = null
         pending()
     }
 

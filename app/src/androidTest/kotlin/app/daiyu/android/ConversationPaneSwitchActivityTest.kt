@@ -772,15 +772,16 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             click(second)
             assertTrue(fullScanEntered.await(10, TimeUnit.SECONDS))
             ui.waitUntil(10_000) { drawn.get() }
-            awaitControl("near rows visible before full metadata scan") {
-                chatState().indexedHistory?.preview == true
+            awaitControl("three pages visible with full metadata scan blocked") {
+                chatState().indexedHistory?.preview == true && chatState().indexedPrefixSize == 12
             }
             lateinit var near: IndexedChatHistory
             mainThread {
                 near = checkNotNull(chatState().indexedHistory)
                 assertTrue(near.preview)
-                assertEquals(4, chatState().indexedPrefixSize)
-                assertEquals("switch-tool-answer", near.index.rows[3].id)
+                assertEquals(12, chatState().indexedPrefixSize)
+                assertEquals("switch-tool-answer", near.index.rows[11].id)
+                assertNotNull(near.content(7)) // Past the first four prepared rows.
                 assertEquals("older-answer-26", chatState().turns.last().id)
                 assertNotNull(pendingSelection())
             }
@@ -792,7 +793,7 @@ class ConversationPaneSwitchActivityTest : WiredActivityTestCase() {
             mainThread {
                 val full = checkNotNull(chatState().indexedHistory)
                 assertEquals(54, chatState().indexedPrefixSize)
-                assertSame(near.content(3), full.content(53))
+                for (i in 0 until 12) assertSame(near.content(i), full.content(42 + i))
                 assertEquals("older-answer-26", chatState().turns.last().id)
             }
         } finally {

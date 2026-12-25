@@ -6752,26 +6752,37 @@ class MainActivity : ComponentActivity() {
         finally { archivePreparation.unlock() }
     }
 
+    // Bound the startup work, not the cache. Publish each page before spending
+    // work on the next one; a suffix smaller than a fling is not a landing buffer.
+    private val sidebarHistoryLeadPages = 3
+
     private fun buildHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val tracing = ChatGeometryTrace.active
         val archiveTrace = sidebarArchiveTrace.get()
         val zone = java.time.ZoneId.systemDefault()
-        val near = if (onPreview != null && before != null) {
+        var near: IndexedChatHistory? = null
+        if (onPreview != null && before != null) for (page in 0 until sidebarHistoryLeadPages) {
+            val suffix = near
+            val boundary = if (suffix == null) before else suffix.index.nearLowerBound ?: break
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
             val prepared = try {
-                controller.database.nearChatHistoryIndex(id, before)?.let { slice ->
+                controller.database.nearChatHistoryIndex(id, boundary)?.let { slice ->
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
-                    prepareHistoryRows(slice, before, timestamps, zone, null, null, null, previewOnly = true)
+                    val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: return@let null
+                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
             catch (_: Exception) { null } // The full path also handles an ambiguous or unavailable suffix.
             if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException()
-            if (prepared != null) onPreview(prepared)
-            else archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
-            prepared
-        } else null
+            if (prepared == null) {
+                archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
+                break
+            }
+            near = prepared
+            onPreview(prepared)
+        }
         val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
@@ -8522,11 +8533,13 @@ class MainActivity : ComponentActivity() {
                                 else SidebarSwitchTrace.HistoryWork.INDEX_REJECTED, attempt)
                             return
                         }
+                        val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)
+                        // Delayed worker offers can only extend this visit's prefix.
+                        if (history.preview && prefix <= chatState.indexedPrefixSize) return
                         indexedHistory = history
                         indexedHistoryData = revision.data
                         indexedHistoryTimeline = historyTimeline
                         indexedHistoryTimestamps = timestamps
-                        val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)
                         chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)
                         val stage = if (history.preview) "near" else "index"
                         switchTrace?.stage("history_${stage}_attached", attempt, "prefix=$prefix")

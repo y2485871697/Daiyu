@@ -14,7 +14,17 @@ class ChatHistoryIndex internal constructor(
     internal val conversation: ConversationId,
     internal val rows: List<Row>,
     private val source: WeakReference<SQLiteDatabase>? = null,
+    internal val nearLowerBound: Long? = null,
+    private val nearUpperBound: Long? = null,
 ) {
+    // Join only adjacent physical pages from the same database. The checkpoints
+    // in the caller still control whether the result belongs to the active visit.
+    internal fun prependNear(older: ChatHistoryIndex): ChatHistoryIndex? {
+        val db = source?.get() ?: return null
+        if (!older.belongsTo(db) || older.conversation != conversation || older.nearUpperBound == null ||
+            older.nearUpperBound != nearLowerBound || nearUpperBound == null || older.nearLowerBound == null) return null
+        return ChatHistoryIndex(conversation, older.rows + rows, source, older.nearLowerBound, nearUpperBound)
+    }
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
         val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L) {
         fun matches(messageId: String?, segment: Int?, listKey: String?, conversation: ConversationId): Boolean {
@@ -129,7 +139,8 @@ class ChatHistoryIndex internal constructor(
                 val valid = before == null || rows.isNotEmpty() &&
                     !hasUnseenSegmentOwner(db, id, rows, physical.first().seq, before)
                 db.setTransactionSuccessful()
-                return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null) else null
+                return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null,
+                    nearLowerBound = before?.let { physical.first().seq }, nearUpperBound = before) else null
             } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
         }
 

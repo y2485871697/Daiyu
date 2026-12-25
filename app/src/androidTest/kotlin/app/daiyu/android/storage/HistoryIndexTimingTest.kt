@@ -79,9 +79,18 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             val suffix = checkNotNull(near())
             assertEquals(listOf(5L, 7L, 8L, 10L), suffix.rows.map { it.seq })
             assertEquals(full.rows.take(full.prefixSize(12L)).takeLast(4), suffix.rows)
+            assertEquals(5L, suffix.nearLowerBound)
+            val preceding = checkNotNull(ChatHistoryIndex.readNear(db, owner, 5L))
+            val joined = checkNotNull(suffix.prependNear(preceding))
+            assertEquals(full.rows.take(full.prefixSize(12L)), joined.rows)
+            assertNull(suffix.prependNear(suffix))
             assertNull(ChatHistoryIndex.readNear(db, owner, 1L))
             db.execSQL("""UPDATE messages SET history_segments='[{"message_id":"user"}]' WHERE seq=7""")
-            assertEquals(listOf("answer", "third", "fourth"), checkNotNull(near()).rows.map { it.id })
+            val filtered = checkNotNull(near())
+            assertEquals(listOf("answer", "third", "fourth"), filtered.rows.map { it.id })
+            assertEquals(5L, filtered.nearLowerBound) // Not the first surviving logical row.
+            assertEquals(listOf("old", "answer", "third", "fourth"),
+                checkNotNull(filtered.prependNear(preceding)).rows.map { it.id })
             db.execSQL("UPDATE messages SET history_segments='[]' WHERE seq=7")
             db.execSQL("UPDATE messages SET run_id='same' WHERE seq=1")
             assertNull(near()) // A segmented same-run owner before the bounded slice may hide this user.

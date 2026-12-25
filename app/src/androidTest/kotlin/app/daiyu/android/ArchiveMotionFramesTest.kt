@@ -17,17 +17,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.test.platform.graphics.HardwareRendererCompat
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.navigation.LocalPageEntering
+import app.daiyu.android.ui.navigation.PageBackPreviewLayers
 import app.daiyu.android.ui.navigation.PageBackGestureHost
 import app.daiyu.android.ui.navigation.PageBackHandler
 import app.daiyu.android.ui.navigation.pageBackPreviewSource
@@ -46,6 +53,37 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val previews = mutableListOf<LongArray>()
     private enum class Probe { ORIGINAL, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
     private var rich: RichTailMotion? = null
+    // Only the synthetic rich-tail case accepts a *proven* asynchronous push fallback.
+    // The pixel crossovers still require a real transform on both surfaces.
+    private class PushRead(val retained: Boolean, val round: Int) {
+        var source: PageBackPreviewLayers.Frame? = null
+        var child: LayoutCoordinates? = null
+        var submitted = 0L
+        var pendingAtApply = 0L
+        var firstDraw = 0L
+        var returned = 0L
+        var entering = false
+        var ready = false
+        var aligned = false
+
+        fun applied(animated: Boolean) {
+            entering = entering || animated
+            val frame = source ?: return
+            if (pendingAtApply == 0L && frame.navigationFrozen && !frame.canDrawPreview &&
+                frame.capture?.isCompleted == false) pendingAtApply = System.nanoTime()
+        }
+        fun beforeBack() {
+            val frame = checkNotNull(source)
+            ready = frame.canDrawPreview && frame.readyGeneration == frame.generation &&
+                frame.readySize == frame.size && frame.capture?.isCompleted == true
+            aligned = child?.let { it.isAttached && it.size == frame.size && it.positionInRoot().x == 0f } == true
+            source = null
+            child = null
+        }
+        fun fallback() = submitted > 0L && pendingAtApply >= submitted && returned > pendingAtApply &&
+            firstDraw >= pendingAtApply && ready && aligned && !entering
+    }
+    private val pushes = mutableListOf<PushRead>()
     private var probe = Probe.ORIGINAL
     private var roundIndex = -1
     private var retained = false
@@ -137,6 +175,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         val work = rich
         val tail = listOf(ChatTurnUi.User("recent", "Recent"))
         val richTail = work?.let { it.Visit() }
+        var push: PushRead? = null
         val request = ChatScrollRequest(1L)
         controlMain {
             check(!page)
@@ -170,11 +209,19 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         // Measure the same freeze read, not a second capture. No extra frame callback.
                         previewCapture = { frame ->
                             val start = System.nanoTime()
+                            val read = push?.takeIf { frame.key == "chat" }
+                            read?.let {
+                                check(it.submitted == 0L)
+                                it.source = frame
+                                it.submitted = start
+                            }
                             var returned = false
                             try {
                                 frame.layer.toImageBitmap().also { returned = true }
                             } finally {
-                                captures.add(longArrayOf(start, System.nanoTime(), if (returned) 1L else 0L))
+                                val end = System.nanoTime()
+                                if (returned) read?.returned = end
+                                captures.add(longArrayOf(start, end, if (returned) 1L else 0L))
                             }
                         }, onTransitionIdle = {
                             idle = child
@@ -184,8 +231,18 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                             richTail?.commit(tag + "commit$roundIndex")
                             page = false
                         }
-                        if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
-                        else if (!retain) chat(true)
+                        if (child) {
+                            val read = push
+                            val body = Modifier.fillMaxSize().background(Color.Blue)
+                            if (read == null) Box(body) else {
+                                val animated = LocalPageEntering.current
+                                SideEffect { read.applied(animated) }
+                                Box(body.onGloballyPositioned { read.child = it }.drawWithContent {
+                                    drawContent()
+                                    if (read.firstDraw == 0L) read.firstDraw = System.nanoTime()
+                                })
+                            }
+                        } else if (!retain) chat(true)
                     }
                 }
             }
@@ -231,6 +288,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 else check(afterOlder > beforeScroll && work.distance < afterOlder) {
                     "${tag}round=$round missing consumed scroll: $beforeScroll $afterOlder ${work.distance}"
                 }
+                if (work != null && Build.VERSION.SDK_INT < 28) {
+                    push = PushRead(retain, round).also { pushes.add(it) }
+                }
                 mark(tag + "enter$round"); idle = null; page = true
             }
             awaitControl("entry complete") { idle == true && page }
@@ -238,6 +298,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             for (commit in listOf(false, true)) {
                 controlMain {
                     released = null; idle = null
+                    // The original cancellation has settled. No waiting or extra frame.
+                    if (commit) push?.beforeBack()
                     if (commit && round == 1) richTail?.queueAppend()
                 }
                 drag(if (commit) "back$round" else "cancel$round", true, .05f, if (commit) .82f else .23f,
@@ -343,6 +405,11 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     check(!worker.isAlive)
                     writeOffsets(File(dir, "live-offsets.csv"), offsets)
                     writeOffsets(File(dir, "preview-offsets.csv"), previews)
+                    if (pushes.isNotEmpty()) File(dir, "entry-gates.csv").writeText(
+                        "retained,round,submitted_ns,pending_at_apply_ns,first_draw_ns,returned_ns,ready,aligned,entering,fallback\n" +
+                            pushes.joinToString("\n") { p -> with(p) {
+                                "$retained,$round,$submitted,$pendingAtApply,$firstDraw,$returned,$ready,$aligned,$entering,${fallback()}"
+                            } })
                     File(dir, "surface-reports.csv").writeText("surface_token,present_ns,jank_type,scheduled_app_ns,app_frame_ns\n" +
                         surfaceReports.joinToString("\n") { it.joinToString(",") })
                     File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
@@ -355,6 +422,13 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             check(frames.any { it[0] > 0L && it[1] > 0L })
             check(surfaceReports.size < 12000)
             for (log in listOf(offsets, previews)) {
+                if (log === previews && log.isEmpty() && rich != null && Build.VERSION.SDK_INT < 28) {
+                    // Match PageEnterActivityTest's pre-28 branch, but prove the pending
+                    // read, final pixels and unmoved destination on every visit first.
+                    check(pushes.size == 6 && pushes.all { it.fallback() }) { "unproven push fallback; see entry-gates.csv" }
+                    for (retain in listOf(true, false)) check(pushes.filter { it.retained == retain }.map { it.round } == listOf(0, 1, 2))
+                    continue
+                }
                 check(log.isNotEmpty() && log.size < 12000)
                 for (entry in log) {
                     val raw = Float.fromBits(entry[1].toInt())

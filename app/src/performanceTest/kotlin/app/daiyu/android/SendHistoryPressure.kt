@@ -137,7 +137,8 @@ internal object SendHistoryPressure {
     }
 
     /** Independent of the send window. Sample the entire existing foreground dwell. */
-    class HeapInterval(private val trackCollections: Boolean = false) {
+    class HeapInterval(private val trackCollections: Boolean = false,
+        private val drainWork: ReplayDrainWork? = null) {
         private val active = AtomicBoolean(true)
         private val window = CheckpointPressure.SendWindow()
         // Same sampler, no new thread, no resetting the all-run peak at visit boundaries.
@@ -180,6 +181,7 @@ internal object SendHistoryPressure {
                 if (firstOverAt == 0L && used > 350L * 1024 * 1024) firstOverAt = highAt
             }
             privateProfile?.sample(used)
+            drainWork?.sample(used)
             low = minOf(low, used)
             samples++
         }

@@ -11,7 +11,8 @@ import org.json.JSONObject
 internal class ReplayDrainTrace(private val pressure: CheckpointPressure) :
     CheckpointPressure.VisitProbe, AutoCloseable {
     private val owner = Thread.currentThread()
-    private val heap = SendHistoryPressure.HeapInterval(trackCollections = true)
+    private val overlap = ReplayDrainWork()
+    private val heap = SendHistoryPressure.HeapInterval(trackCollections = true, drainWork = overlap)
     private val readerBytes = LongArray(12)
     private val otherBytes = LongArray(12)
     private val recent = LongArray(2)
@@ -23,11 +24,13 @@ internal class ReplayDrainTrace(private val pressure: CheckpointPressure) :
 
     init {
         check(pressure.visitProbe == null)
+        overlap.start()
         heap.start()
         heap.beginVisit()
         pressure.visitProbe = this
     }
 
+    override fun work(kind: CheckpointPressure.VisitProbe.Work, delta: Int) = overlap.work(kind, delta)
     @Synchronized override fun field(category: Int, length: Long) {
         val bytes = if (Thread.currentThread() === owner) readerBytes else otherBytes
         bytes[if (category in bytes.indices) category else 0] += length
@@ -60,7 +63,7 @@ internal class ReplayDrainTrace(private val pressure: CheckpointPressure) :
     override fun close() {
         if (pressure.visitProbe === this) pressure.visitProbe = null
         val whole = JSONObject().put("stage", "stop_through_read_heap")
-        heap.end(whole, "drain")
+        try { heap.end(whole, "drain") } finally { overlap.close() }
         // Interval and phase samples need not be taken at the same instant.
         var peak = whole.getLong("drain_peak")
         for (row in reports) peak = maxOf(peak, row.getLong("used"))

@@ -477,7 +477,7 @@ jobs:
             test "$DATABASE_REPLAY" != true || { echo '真机编译与模拟器回放不能同时选择'; exit 1; }
             echo '仅编译真机隔离包；测试未执行，不产生通过回执'
           elif [[ "$DATABASE_REPLAY" == true ]]; then
-            for test in synthetic_package performance_collector_contract cloud_revision mixed_pressure daily_release; do
+            for test in synthetic_package performance_collector_contract cloud_revision mixed_pressure daily_release replay_coverage; do
               python3 -B -m unittest discover -s tests -p "test_${test}.py"
             done
           else

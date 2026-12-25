@@ -152,6 +152,13 @@ class ReplayCoverageTest(unittest.TestCase):
         self.assertIn('replay_failure=instrumentation_rejected\n  outcome=1\nfi', script[verdict:gate])
         self.assertIn('adb pull ', script[verdict:gate])
 
+    def test_extra_drain_observation_cannot_hide_a_peak(self):
+        self.stages.append(dict(stage='drain_overlap', used=350 * 1024 * 1024))
+        self.check()
+        self.stages[-1]['used'] += 1
+        with self.assertRaisesRegex(ValueError, 'stage_heap_over_budget'):
+            self.check()
+
     def test_late_first_draw_still_fails(self):
         self.motion[3]['ms'] = 12000
         with self.assertRaisesRegex(ValueError, 'first_draw_deadline'):

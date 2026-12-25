@@ -90,7 +90,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var releaseNs = 0L
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
-    private val timing = if (rich && expanded) ScrollTextTiming() else null
+    // Keep the original frame stream and deadlines. Measure the same inclusive text,
+    // draw and table slices in the default rich cloud run as in the expanded run.
+    private val timing = if (rich) ScrollTextTiming() else null
     private val textNames = ScrollTextTiming.Part.entries.map { it.name } +
         ScrollTextTiming.MeasurePath.entries.map { it.label } + ScrollTextTiming.InputChange.entries.map { it.label }
     private val drawNames = ScrollDrawTiming.Kind.entries.map { it.name }

@@ -83,6 +83,7 @@ class StreamingTableRowsTest : WiredActivityTestCase() {
             node.id to node.boundsInRoot
         }
         val controlSteps = mutableListOf<Double>()
+        var sharedCounts: Pair<Int, Int>? = null
         fun visit(isolated: Boolean) {
             val mode = if (isolated) "rows" else "shared"
             val ink = MarkdownInk(base).apply { targetLength(display.length) }
@@ -104,7 +105,8 @@ class StreamingTableRowsTest : WiredActivityTestCase() {
                                         guard.update(it, it, 0, 0, it.size.height, protect = true, clampToViewport = true)
                                     }) {
                                     CompositionLocalProvider(LocalMarkdownInk provides ink, LocalMarkdownTableViewport provides viewport,
-                                        LocalStreamingTextClearance provides guard, LocalStreamRowLayers provides isolated) {
+                                        LocalStreamingTextClearance provides guard,
+                                        LocalStreamRowLayers provides (isolated && LocalStreamRowLayers.current)) {
                                         ParsedMessageMarkdown(source, blocks, generationComplete = false)
                                     }
                                 }
@@ -168,8 +170,18 @@ class StreamingTableRowsTest : WiredActivityTestCase() {
             before.getPixels(unchanged, 0, before.width, 0, 0, before.width, oldHeight)
             after.getPixels(current, 0, after.width, 0, 0, after.width, oldHeight)
             check(unchanged.contentEquals(current)) { "$mode earlier pixels changed" }
-            // Counts are diagnostic observations. A tie or regression is a
-            // usable result; do not enable a candidate on the strength of parity.
+            // Compare the default path with the entire shared run, not a fixed
+            // number of frames. Extra system redraws may vary between devices.
+            val counts = draws.get() to grids.get()
+            if (!isolated) {
+                check(counts.first > 0 && counts.second > 0)
+                sharedCounts = counts
+            } else {
+                val reference = checkNotNull(sharedCounts)
+                check(counts.first < reference.first && counts.second < reference.second) {
+                    "earlier row recording did not fall: $reference -> $counts"
+                }
+            }
         }
         ScrollTextTiming.beginReplay(timing)
         try {

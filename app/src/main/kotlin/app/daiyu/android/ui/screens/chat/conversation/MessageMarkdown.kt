@@ -1018,8 +1018,8 @@ private fun MarkdownListItem(item: MarkdownBlock.Item, ordered: Boolean, number:
 internal val LocalShareTableInlineWidth = staticCompositionLocalOf { true }
 // The paired cold-entry test can keep the previous per-row plan for a settled last reply.
 internal val LocalCompactSettledTable = staticCompositionLocalOf { true }
-// Opt-in for the isolated draw comparison. No additional layer in the default path.
-internal val LocalStreamRowLayers = staticCompositionLocalOf { false }
+// The pixel oracle can switch back to the old shared recording on the same window.
+internal val LocalStreamRowLayers = staticCompositionLocalOf { true }
 
 // One id per actual table layout, not per effect key. No source, owner or row keys.
 private class TableMeasureProbe {
@@ -1229,7 +1229,11 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         // selection and cursor observers; never cache a bitmap or manufacture a draw.
         val layerRows = !windowed && !compact && guard != null && currentInk != null &&
             cellOffsets == null && table.headerVisible && table.widthHeader == null &&
-            table.rows.size in 3..127 && LocalStreamRowLayers.current
+            table.rows.size in 3..16 && columns.size in 1..8 &&
+            // Static prefix tables do not need ink isolation. Use immutable offsets,
+            // never the current cursor, so advancing ink cannot rebuild the row tree.
+            paintOffset.toLong() + offsets.last().last() + cellLengths.last().last() > currentInk.baselineEnd &&
+            LocalStreamRowLayers.current
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(rememberScrollState())) {

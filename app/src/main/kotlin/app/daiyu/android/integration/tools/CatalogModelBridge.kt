@@ -35,9 +35,12 @@ internal class CatalogModelBridge(
         @Synchronized get() {
             val catalog = currentCatalog()
             if (catalog !== advertisedCatalog) {
-                advertisedDefinitions = Collections.unmodifiableList(catalog.advertisements(session).map {
+                val next = catalog.advertisements(session).map {
                     ModelDefinition(it.name, it.description, it.parameters, it.effect != ToolEffect.READ_ONLY)
-                })
+                }
+                // Dynamic tools can rebuild a catalog without changing the model-visible definitions.
+                // Reuse only immutable values; dispatch still obtains the current catalog and grants.
+                if (next != advertisedDefinitions) advertisedDefinitions = Collections.unmodifiableList(next)
                 advertisedCatalog = catalog
             }
             return advertisedDefinitions

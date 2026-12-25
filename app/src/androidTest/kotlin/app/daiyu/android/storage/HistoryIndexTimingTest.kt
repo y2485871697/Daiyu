@@ -57,6 +57,62 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
         }
     }
 
+    // Same 66-row shape and ~186 MB segment load in both orders. Only index
+    // work is timed here; do not treat the fourth page as a rendered frame.
+    fun testHeavyColdIndexFirstSixteenAndFinalValidation() {
+        val file = java.io.File.createTempFile("index-load-", ".db", instrumentation.targetContext.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                    "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+                db.execSQL("CREATE INDEX messages_tail ON messages(conversation_id,seq)")
+                RetainedDisplayWindow.install(db)
+                ChatRowRevision.install(db)
+                val owner = ConversationId("bulk")
+                db.beginTransaction()
+                try {
+                    repeat(66) { i ->
+                        val n = when {
+                            i % 2 == 0 -> 0
+                            i >= 52 -> 2048
+                            i == 1 -> 30_000_000
+                            else -> 6_260_000
+                        }
+                        val body = if (n == 0) "'[]'" else
+                            "'[{\"message_id\":\"r$i\",\"blocks\":[\"' || hex(zeroblob(${n / 2})) || '\"]}]'"
+                        db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,history_segments) VALUES(?,?,?,?,$body)",
+                            arrayOf("r$i", owner.value, "run-${i / 2}", if (i % 2 == 0) "user" else "assistant"))
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                fun scan(progressive: Boolean): ChatHistoryIndex {
+                    var near: ChatHistoryIndex? = null
+                    val start = System.nanoTime()
+                    val times = mutableListOf<Long>()
+                    val stats = IndexReadStats()
+                    repeat(if (progressive) 16 else 3) {
+                        val prior = near
+                        val page = checkNotNull(ChatHistoryIndex.readNear(db, owner, prior?.nearLowerBound ?: 65L))
+                        near = if (prior == null) page else checkNotNull(prior.prependNear(page))
+                        times += (System.nanoTime() - start) / 1000
+                    }
+                    val index = ChatHistoryIndex.read(db, owner, if (progressive) near else null, stats)
+                    val us = (System.nanoTime() - start) / 1000
+                    Log.i("DaiyuBulk", "progressive=$progressive pages_us=$times final_us=$us rescanned=${stats.scannedBytes} reused=${stats.reused}")
+                    if (progressive) {
+                        assertEquals(64, stats.reused)
+                        assertTrue(stats.scannedBytes < 4096L)
+                    } else assertTrue(stats.scannedBytes > 186_000_000L)
+                    assertEquals(66, index.rows.size)
+                    assertEquals(listOf("r1"), index.rows[1].segments)
+                    return index
+                }
+                val baseline = scan(false)
+                for (progressive in listOf(true, true, false)) assertEquals(baseline.rows, scan(progressive).rows)
+            }
+        } finally { SQLiteDatabase.deleteDatabase(file) }
+    }
+
     fun testNearIndexKeepsExactSequenceBoundaryAndRejectsAnUnseenEmbeddedOwner() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
@@ -83,10 +139,21 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             val preceding = checkNotNull(ChatHistoryIndex.readNear(db, owner, 5L))
             val joined = checkNotNull(suffix.prependNear(preceding))
             assertEquals(full.rows.take(full.prefixSize(12L)), joined.rows)
+            assertFalse(suffix.nearExhausted)
+            assertTrue(joined.nearExhausted)
+            val validation = IndexReadStats()
+            val verified = ChatHistoryIndex.read(db, owner, joined, validation)
+            assertEquals(full.rows, verified.rows)
+            assertEquals(5, validation.reused)
+            assertEquals(0L, validation.scannedBytes)
+            val warm = checkNotNull(ChatHistoryIndex.readNear(db, owner, 12L, 4, verified))
+            for (i in 0..3) assertSame(verified.rows[i + 1], warm.rows[i])
             assertNull(suffix.prependNear(suffix))
             assertNull(ChatHistoryIndex.readNear(db, owner, 1L))
             db.execSQL("""UPDATE messages SET history_segments='[{"message_id":"user"}]' WHERE seq=7""")
-            val filtered = checkNotNull(near())
+            val filtered = checkNotNull(ChatHistoryIndex.readNear(db, owner, 12L, 4, verified))
+            assertEquals(near()?.rows, filtered.rows)
+            assertEquals(ChatHistoryIndex.read(db, owner).rows, ChatHistoryIndex.read(db, owner, joined).rows)
             assertEquals(listOf("answer", "third", "fourth"), filtered.rows.map { it.id })
             assertEquals(5L, filtered.nearLowerBound) // Not the first surviving logical row.
             assertEquals(listOf("old", "answer", "third", "fourth"),

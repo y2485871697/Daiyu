@@ -6752,22 +6752,22 @@ class MainActivity : ComponentActivity() {
         finally { archivePreparation.unlock() }
     }
 
-    // Bound the startup work, not the cache. Publish each page before spending
-    // work on the next one; a suffix smaller than a fling is not a landing buffer.
-    private val sidebarHistoryLeadPages = 3
-
+    // Keep publishing from the reading edge, not from the oldest record. Four rows
+    // at a time for the first 128 visible records; then grow geometrically so
+    // repeated immutable suffix copies and gallery walks stay linear overall.
     private fun buildHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val tracing = ChatGeometryTrace.active
         val archiveTrace = sidebarArchiveTrace.get()
         val zone = java.time.ZoneId.systemDefault()
         var near: IndexedChatHistory? = null
-        if (onPreview != null && before != null) for (page in 0 until sidebarHistoryLeadPages) {
+        if (onPreview != null && before != null) while (true) {
             val suffix = near
             val boundary = if (suffix == null) before else suffix.index.nearLowerBound ?: break
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
             val prepared = try {
-                controller.database.nearChatHistoryIndex(id, boundary)?.let { slice ->
+                val limit = ((suffix?.index?.rows?.size ?: 0) / 32).coerceAtLeast(4)
+                controller.database.nearChatHistoryIndex(id, boundary, limit)?.let { slice ->
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
                     val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: return@let null
                     prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true)
@@ -6782,13 +6782,14 @@ class MainActivity : ComponentActivity() {
             }
             near = prepared
             onPreview(prepared)
+            if (prepared.index.nearExhausted) break
         }
         val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
         val start = if (tracing) used() else 0L
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_SCAN, null)
-        val index = paneHistoryMetadataReader(id, previous?.index, stats)
+        val index = paneHistoryMetadataReader(id, near?.index ?: previous?.index, stats)
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size, stats)
         if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,

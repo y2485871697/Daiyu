@@ -795,6 +795,95 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         }
     }
 
+    // Delay the publication, not the gesture. The reference crosses the very same
+    // seam with all data ready. A fixed clock isolates splice latency, NOT disk or FPS.
+    fun testSidebarFlingDeadlineSweep() {
+        val count = 52
+        val archive = archiveFor(ConversationId("deadline"), count)
+        val recent = listOf(ChatTurnUi.User("edge-question", "Recent question"),
+            ChatTurnUi.Assistant("edge-answer", finalText = "Recent answer", status = RunStatus.COMPLETED))
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/edge-budget").apply {
+            check(isDirectory || mkdirs())
+        }
+        val csv = java.io.File(dir, "positions.csv")
+        csv.writeText("requested_screens_s,height_px,offer_after_frames,frame,clock_ms,total,index,offset_px\n")
+        var visit by mutableStateOf(0)
+        var published by mutableStateOf(false)
+        val draws = CopyOnWriteArrayList<String>()
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.size(320.dp, 380.dp)) {
+                    val page = visit
+                    key(page) {
+                        ChatPageHost(page, onSidebarSwitchListDraw = { draws += "$page ${it()}" }) { _, ready ->
+                            ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(page + 1L,
+                                allowPendingProjection = true, bottomAlignRecentWindow = true),
+                                indexedHistory = archive.takeIf { published }, indexedPrefixSize = if (published) count else 0,
+                                turnExtras = { Box(Modifier.fillMaxWidth().height(340.dp)) }, onPresentationReady = ready)
+                        }
+                    }
+                }
+            }
+        } }
+        val list = ui.onNodeWithTag("chat-messages")
+        var sequence = 0
+        fun trial(speed: Int, delay: Int): List<Pair<Int, Int>> {
+            val page = ++sequence
+            mainThread { published = delay < 0; visit = page }
+            ui.waitUntil(8_000) { draws.any { it.startsWith("$page ") } }
+            ui.waitForIdle()
+            val node = list.fetchSemanticsNode()
+            val position = node.config[ChatListMeasurePosition]
+            val height = node.boundsInRoot.height
+            val samples = ArrayList<Pair<Int, Int>>()
+            val lines = StringBuilder()
+            ui.mainClock.autoAdvance = false
+            try {
+                list.performTouchInput {
+                    down(androidx.compose.ui.geometry.Offset(center.x, height * .08f))
+                    val dt = if (speed >= 16) 6L else 10L
+                    repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * speed * dt / 1000f), delayMillis = dt) }
+                    up()
+                }
+                val start = ui.mainClock.currentTime
+                repeat(24) { frame ->
+                    if (frame == delay) ui.runOnUiThread { published = true }
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.waitForIdle()
+                    val pos = ui.runOnUiThread { position() }
+                    val total = if ("total=${count + 2} " in draws.last()) count + 2 else 2
+                    samples.add((pos.index - total + 2) to pos.offset)
+                    lines.append("$speed,$height,$delay,$frame,${ui.mainClock.currentTime - start},$total,${pos.index},${pos.offset}\n")
+                }
+                if (delay == 0 && speed == 24) {
+                    val image = list.captureToImage()
+                    java.io.File(dir, "crossing.png").outputStream().use {
+                        check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                }
+            } finally {
+                ui.mainClock.autoAdvance = true
+                csv.appendText(lines.toString())
+                ui.waitForIdle()
+            }
+            return samples
+        }
+        var crossed = 0
+        for (speed in listOf(6, 10, 12, 16, 20, 24)) {
+            val reference = trial(speed, -1)
+            val first = reference.indexOfFirst { it.first < 0 }
+            val deadlines = (listOf(0, 2, 4, 8, 16) + listOf(first - 2, first - 1, first)).filter { it in 0..20 }.distinct().sorted()
+            for (delay in deadlines) {
+                val path = trial(speed, delay)
+                val mismatch = path.indices.firstOrNull { i -> path[i].first != reference[i].first ||
+                    abs(path[i].second - reference[i].second) > 2 }
+                android.util.Log.i("DaiyuDeadline", "speed=$speed first=$first delay=$delay mismatch=$mismatch")
+                if (first >= 0 && delay == 0 && path.any { it.first < 0 }) crossed++
+            }
+        }
+        assertTrue("No in-flight publication crossed the seam", crossed > 0)
+    }
+
     // Keep a single pointer across the splice. Two independent swipes cannot detect a cancelled drag.
     fun testSidebarFirstDragAcrossArchivePublication() {
         val id = app.daiyu.android.domain.ConversationId("first-drag")

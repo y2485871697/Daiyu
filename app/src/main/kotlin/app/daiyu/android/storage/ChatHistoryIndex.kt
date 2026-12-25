@@ -16,6 +16,7 @@ class ChatHistoryIndex internal constructor(
     private val source: WeakReference<SQLiteDatabase>? = null,
     internal val nearLowerBound: Long? = null,
     private val nearUpperBound: Long? = null,
+    internal val nearExhausted: Boolean = false,
 ) {
     // Join only adjacent physical pages from the same database. The checkpoints
     // in the caller still control whether the result belongs to the active visit.
@@ -23,7 +24,7 @@ class ChatHistoryIndex internal constructor(
         val db = source?.get() ?: return null
         if (!older.belongsTo(db) || older.conversation != conversation || older.nearUpperBound == null ||
             older.nearUpperBound != nearLowerBound || nearUpperBound == null || older.nearLowerBound == null) return null
-        return ChatHistoryIndex(conversation, older.rows + rows, source, older.nearLowerBound, nearUpperBound)
+        return ChatHistoryIndex(conversation, older.rows + rows, source, older.nearLowerBound, nearUpperBound, older.nearExhausted)
     }
     internal data class Row(val seq: Long, val id: String, val run: String, val role: String,
         val revision: Long, val segments: List<String>, val key: String, val segmentBytes: Long = -1L) {
@@ -70,11 +71,13 @@ class ChatHistoryIndex internal constructor(
 
         private const val NEAR_ROWS = 4
 
-        fun readNear(db: SQLiteDatabase, id: ConversationId, before: Long): ChatHistoryIndex? =
-            readSnapshot(db, id, null, null, before)
+        fun readNear(db: SQLiteDatabase, id: ConversationId, before: Long, limit: Int = NEAR_ROWS,
+            previous: ChatHistoryIndex? = null): ChatHistoryIndex? =
+            readSnapshot(db, id, previous, null, before, limit)
 
         private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
-            stats: IndexReadStats?, before: Long?): ChatHistoryIndex? {
+            stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS): ChatHistoryIndex? {
+            require(limit > 0)
             // Never promote uncommitted metadata or share across databases. ChatRowRevision
             // changes on every message mutation, including direct writes and re-insertion.
             val standalone = !db.inTransaction()
@@ -88,7 +91,7 @@ class ChatHistoryIndex internal constructor(
                 val size = if (old == null) "length(CAST(history_segments AS BLOB))" else "-1"
                 val physical = stats.measure(IndexReadStats.Phase.ROWS) {
                     val ascending = before == null
-                    val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $NEAR_ROWS"
+                    val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $limit"
                     val args = if (before == null) arrayOf(id.value) else arrayOf(id.value, before.toString())
                     db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
                         "FROM messages m LEFT JOIN chat_row_revision r " +
@@ -102,7 +105,11 @@ class ChatHistoryIndex internal constructor(
                                 val role = cursor.getString(3)
                                 val revision = cursor.getLong(4)
                                 // Filtered embedded users may be absent from the previous index.
-                                while (old != null && at < old.size && old[at].seq < seq) at++
+                                if (old != null) {
+                                    // Near pages walk DESC, unlike the final ASC validation pass.
+                                    if (!ascending) at = old.binarySearchBy(seq) { it.seq }
+                                    else while (at < old.size && old[at].seq < seq) at++
+                                }
                                 val prior = old?.getOrNull(at)
                                 if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
                                     prior.run == run && prior.role == role && prior.revision == revision &&
@@ -140,7 +147,8 @@ class ChatHistoryIndex internal constructor(
                     !hasUnseenSegmentOwner(db, id, rows, physical.first().seq, before)
                 db.setTransactionSuccessful()
                 return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null,
-                    nearLowerBound = before?.let { physical.first().seq }, nearUpperBound = before) else null
+                    nearLowerBound = before?.let { physical.first().seq }, nearUpperBound = before,
+                    nearExhausted = before != null && physical.size < limit) else null
             } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
         }
 
@@ -148,10 +156,14 @@ class ChatHistoryIndex internal constructor(
             first: Long, before: Long): Boolean {
             val runs = rows.filter { it.role == Message.USER_ROLE }.map { it.run }.distinct()
             if (runs.isEmpty()) return false
-            val placeholders = runs.joinToString(",") { "?" }
-            val args = (listOf(id.value) + runs + first.toString() + before.toString()).toTypedArray()
-            return db.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND run_id IN ($placeholders) " +
-                "AND (seq<? OR seq>=?) AND history_segments<>'[]' LIMIT 1", args).use { it.moveToFirst() }
+            // Keep the SQL bind count bounded even for very deep archives.
+            return runs.chunked(256).any { batch ->
+                checkActive()
+                val placeholders = batch.joinToString(",") { "?" }
+                val args = (listOf(id.value) + batch + first.toString() + before.toString()).toTypedArray()
+                db.rawQuery("SELECT 1 FROM messages WHERE conversation_id=? AND run_id IN ($placeholders) " +
+                    "AND (seq<? OR seq>=?) AND history_segments<>'[]' LIMIT 1", args).use { it.moveToFirst() }
+            }
         }
 
         private fun readSegments(db: SQLiteDatabase, id: String, stats: IndexReadStats?): List<String> = try {

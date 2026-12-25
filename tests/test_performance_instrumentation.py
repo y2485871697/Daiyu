@@ -5,7 +5,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/acceptance'))
 import performance_instrumentation as p
-from instrumentation_result import ResultError, instrumentation
+from instrumentation_result import (MARKDOWN_VISUAL_TARGET, ResultError, instrumentation,
+                                    verify_markdown_emulator_stderr)
 
 OWNER = 'a' * 32
 ID = '3528cba0-00b4-4554-bd1e-71610ef61e2a'
@@ -109,6 +110,25 @@ class PerformanceInstrumentationTests(unittest.TestCase):
         for bad in [raw.replace(runner(p.COLD, 'testCollectOneColdStart', 0).encode(), b''),
                     raw.replace(b'OK (1 test)', b'OK (1 test)\nOK (1 test)')]:
             with self.assertRaises(ResultError): self.validate_cold(bad)
+
+    def test_markdown_visual_gl_notice_stays_in_separate_stderr(self):
+        raw = (b's_glBindAttribLocation: bind attrib 0 name position\r\n'
+               b's_glBindAttribLocation: bind attrib 1 name color\n'
+               b's_glBindAttribLocation: bind attrib 2 name localCoord\n')
+        verify_markdown_emulator_stderr(b'', MARKDOWN_VISUAL_TARGET)
+        verify_markdown_emulator_stderr(raw, MARKDOWN_VISUAL_TARGET)
+        with self.assertRaisesRegex(ResultError, '^unexpected_transport_target$'):
+            verify_markdown_emulator_stderr(raw, p.COLD + '#testCollectOneColdStart')
+        for unexpected in (b'adb: device offline\n', b'Failed to bind to texture: invalid color buffer\n',
+                           b'INSTRUMENTATION_STATUS_CODE: -2\n', b'OK (1 test)\n',
+                           raw.splitlines()[0] + b'\n', b's_glBindAttribLocation: bind attrib 3 name normal\n'):
+            with self.subTest(unexpected=unexpected), self.assertRaisesRegex(ResultError, '^unexpected_markdown_transport$'):
+                verify_markdown_emulator_stderr(raw + unexpected, MARKDOWN_VISUAL_TARGET)
+        cls, method = MARKDOWN_VISUAL_TARGET.split('#')
+        report = (runner(cls, method, 1) + runner(cls, method, 0) + 'Time: 0.5\nOK (1 test)\nINSTRUMENTATION_CODE: -1\n').encode()
+        self.assertEqual(instrumentation(report, 1, MARKDOWN_VISUAL_TARGET), 1)
+        with self.assertRaisesRegex(ResultError, '^unexpected_target_output$'):
+            instrumentation(raw + report, 1, MARKDOWN_VISUAL_TARGET)
 
     def test_synthetic_uuid_pair_and_acceptance_rejected(self):
         method = 'testCollectFullScaleScrollInputAndBackendMigration'

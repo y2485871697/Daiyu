@@ -21,6 +21,9 @@ TEST_METADATA = re.compile(
     rf"INSTRUMENTATION_STATUS: (?:id|class|test)={IDENTIFIER}(?:\.{IDENTIFIER})*\Z")
 OK = re.compile(r"OK \(([1-9][0-9]{0,8}) tests?\)\Z")
 MAX_TEXT_BYTES = 4 * 1024 * 1024
+MARKDOWN_VISUAL_TARGET = 'app.daiyu.android.MarkdownAdmissionVisualTest#testReleaseWithoutResizingPaintsFullText'
+MARKDOWN_GL_ATTRIBUTE = re.compile(
+    rb's_glBindAttribLocation: bind attrib [0-9] name (position|color|localCoord)')
 
 
 class ResultError(ValueError):
@@ -124,6 +127,20 @@ def instrumentation(raw, expected_tests, expected_target=None):
     return successes[0]
 
 
+def verify_markdown_emulator_stderr(raw, expected_target):
+    # These three shader attribute notices were observed on the isolated
+    # API 34 emulator's stderr. They are not JUnit results or ADB errors.
+    require(expected_target == MARKDOWN_VISUAL_TARGET, "unexpected_transport_target")
+    require(len(raw) <= 256, "unexpected_markdown_transport")
+    seen = set()
+    if raw:
+        lines = raw.replace(b"\r\n", b"\n").removesuffix(b"\n").split(b"\n")
+        for line in lines:
+            match = MARKDOWN_GL_ATTRIBUTE.fullmatch(line)
+            require(match is not None and match[1] not in seen, "unexpected_markdown_transport")
+            seen.add(match[1])
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ResultError("invalid_cli_arguments")
@@ -134,12 +151,16 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expected-tests", required=True, type=int)
     parser.add_argument("--expected-target")
+    parser.add_argument("--markdown-emulator-stderr", type=Path)
     try:
         args = parser.parse_args(argv)
         with args.output.open("rb") as stream:
             raw = stream.read(MAX_TEXT_BYTES + 1)
         require(len(raw) <= MAX_TEXT_BYTES, "file_too_large")
         count = instrumentation(raw, args.expected_tests, args.expected_target)
+        if args.markdown_emulator_stderr is not None:
+            with args.markdown_emulator_stderr.open("rb") as stream:
+                verify_markdown_emulator_stderr(stream.read(257), args.expected_target)
     except ResultError as error:
         print(json.dumps({"valid": False, "error": str(error)}, sort_keys=True))
         return 2

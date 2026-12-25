@@ -597,6 +597,8 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests -p test_markdown_body_visibility_contract.py
           python3 -B -m unittest discover -s tests -p test_streaming_occlusion_contract.py
+          python3 -B -m unittest discover -s tests -p test_performance_instrumentation.py
+          sudo apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-eng
       - name: API 34 数据库会话回放（仅云端模拟器）
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:

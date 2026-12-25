@@ -64,11 +64,10 @@ jobs:
           rm -rf "$tools/latest"
           ln -s "$tools/16111833" "$tools/latest"
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libpulse0
+          sudo apt-get install --no-install-recommends -y libpulse0 tesseract-ocr tesseract-ocr-eng
+          python3 -B -m unittest discover -s tests -p test_performance_instrumentation.py -v
           adb start-server
       - name: 仅验证文字准入界面（不重新运行压力）
-        env:
-          MARKDOWN_SYNTHETIC_WIRE_DIAGNOSTIC: '1'
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34

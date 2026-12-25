@@ -79,10 +79,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
     }
 
     private fun start(f: PerformanceFixture, c: Conversation, model: ControlledPerformanceModel,
-        lane: Int, privateProbe: Boolean = false): ControlledPerformanceModel.Session {
+        lane: Int, privateProbe: Boolean = false,
+        onSessionCreated: (ControlledPerformanceModel.Session) -> Unit = {}): ControlledPerformanceModel.Session {
         val prompt = "数据库并发 $lane"
         f.database.draft(c.id, prompt)
         val session = if (rich) model.enqueue(RichReplayData.stream(lane)) else model.enqueue()
+        onSessionCreated(session)
         val ticket = ChatController.TextSendTicket()
         val done = CountDownLatch(1)
         var accepted = false
@@ -255,10 +257,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val lifetime = if (liveHeap != null && motion) ReplayHistoryLifetime() else null
             if (lifetime != null) controller.replayHistoryObserver = lifetime::observe
             try {
+                // Attach before the first synthetic send: enqueue starts the model immediately,
+                // so attaching after the lane loop can miss the only preparing/typing window.
+                if (workflow) probe = main { WorkflowPaintProbe(conversations, sessions, expanded) }
                 liveHeap?.start()
                 frames?.scenario("db_admission")
                 conversations.forEachIndexed { lane, c ->
-                    sessions.add(start(f, c, model, lane))
+                    start(f, c, model, lane, onSessionCreated = { sessions.add(it) })
                     owners.add(checkNotNull(controller.activeFor(c.id)))
                     sample("entered", sessions.size)
                 }
@@ -270,10 +275,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val baseline = admissions()
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
-                if (workflow) {
-                    sample(if (expanded) "workflow_expanded_v1" else "workflow_v2", lanes)
-                    probe = main { WorkflowPaintProbe(conversations, sessions, expanded) }
-                }
+                if (workflow) sample(if (expanded) "workflow_expanded_v1" else "workflow_v2", lanes)
                 val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe, expanded) else null
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)

@@ -1181,9 +1181,14 @@ SETTINGS_PAGES_MODULES = (
 
 def command_for(python, env):
     if (env.get("SMOKE_MODE") == "smoke"
-            and env.get("SMOKE_TEST_CLASSES") == "app.daiyu.android.storage.HistoryIndexTimingTest"):
-        return [python, "-B", "-m", "unittest", "-v", "test_sidebar_switch_diagnostics_contract",
-                "test_sidebar_selection_contract", "test_compile_release_contract"], "history-index-timing-targeted"
+            and env.get("SMOKE_TEST_CLASSES") in (
+                "app.daiyu.android.storage.HistoryIndexTimingTest",
+                "app.daiyu.android.storage.HistoryIndexTimingTest,"
+                "app.daiyu.android.ConversationPaneSwitchActivityTest,"
+                "app.daiyu.android.ui.screens.chat.conversation.ChatInitialPositionTest")):
+        return ([python, "-B", "-m", "unittest", "-v", "test_sidebar_switch_diagnostics_contract",
+                 "test_sidebar_selection_contract", "test_compile_release_contract", "test_history_index_smoke_scope"],
+                "history-index-timing-targeted")
     if env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") == MODEL_DISPLAY_PLATFORM_CLASS:
         return [python, "-B", "-m", "unittest", *MODEL_DISPLAY_MODULES, "-v"], "model-display-targeted"
     if (env.get("SMOKE_MODE") == "smoke"

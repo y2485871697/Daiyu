@@ -27,9 +27,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var lastHeight = 0
         var shrinking = false
         var chars = 0
-        var advancing = false
+        var lastThought: Long? = null
+        val advancing = mutableSetOf<Long>()
     }
     private val cards = mutableMapOf<Long, Card>()
+    private val advancedInk = mutableSetOf<Long>()
     private var foreground: (() -> Boolean)? = null
     private var flingFocus: (() -> Boolean)? = null
     private var flingRow: String? = null
@@ -370,7 +372,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         phaseStart = stream.phase; tickStart = stream.bodyTicks
         readyStart = stream.terminalReady.get(); dispatchStart = stream.dispatched.get(); producedStart = stream.produced.get()
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
-        ink.clear(); terminalParts.clear(); visibleAdvances = 0; details = 0; command = 0; output = 0
+        ink.clear(); advancedInk.clear(); terminalParts.clear(); visibleAdvances = 0; details = 0; command = 0; output = 0
         detailDraws = 0; terminalDraws = 0; handoffSamples = 0; waitingForText = 0; waitingForReasoning = 0
         paintedCount = 0; pixels = 0; following = 0; lastPosition = null
         cards.clear(); running.clear(); changed.clear(); states = 0; received = 0; image = false
@@ -470,7 +472,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         }
     }
     override fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
-        painted: Int, visible: Int, thoughtChars: Int) {
+        painted: Int, visible: Int, thoughtChars: Int, thoughtId: Long?) {
         if (foreground?.invoke() != true) return
         prep.surfaceCalls++
         if (running && expanded) {
@@ -482,8 +484,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val card = cards[id] ?: return
         paintedCount++
         pixels = maxOf(pixels, visible)
-        if (expanded && running && card.chars > 0 && thoughtChars > card.chars) card.advancing = true
-        if (expanded) card.chars = thoughtChars
+        if (expanded && running && painted > header && visible > header && thoughtId != null &&
+            card.lastThought == thoughtId && card.chars > 0 && thoughtChars > card.chars) card.advancing += thoughtId
+        if (expanded) { card.chars = thoughtChars; card.lastThought = thoughtId }
         if (!expanded && painted > header && painted < card.lastHeight) card.shrinking = true
         if (!expanded && closed && painted <= header + 2) card.closed = true
         card.lastHeight = painted
@@ -601,6 +604,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
                 prep.thoughtInk = prep.thoughtInk or prep.thoughtBit(round)
                 val previous = ink[id] ?: 0
                 if (previous > 0 && chars > previous) visibleAdvances++
+                if (previous > 0 && chars > previous) advancedInk += id
                 if (chars > previous) ink[id] = chars
                 return
             }
@@ -664,7 +668,13 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val opened = cards.size
         val closed = cards.values.count { it.closed }
         val animated = cards.values.count { it.shrinking && it.closed }
-        val advancing = cards.values.count { it.advancing }
+        // Both the previous live-surface criterion and a second, strictly later
+        // whole-glyph frontier on the SAME thought in this foreground visit.
+        val advancing = cards.values.count { card -> card.advancing.any { it in advancedInk } }
+        android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_ink_receipts",
+            "lane" to lane, "visit" to visit, "surface_growth" to cards.values.count { it.advancing.isNotEmpty() },
+            "glyph_growth" to advancedInk.size, "matched" to advancing, "status_labels" to detailDraws,
+            "preparing_mask" to prep.drawn, "running_result" to changed.size)).toString())
         val stream = checkNotNull(sessions[lane].stream)
         if (opened > 0) seen += lane
         if (visibleAdvances >= 2) typedLanes += lane

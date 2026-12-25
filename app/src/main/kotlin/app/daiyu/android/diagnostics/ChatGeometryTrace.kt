@@ -44,7 +44,7 @@ internal object ChatGeometryTrace {
         fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
             expanded: Boolean, closing: Boolean) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,
-            painted: Int, visible: Int, thoughtChars: Int)
+            painted: Int, visible: Int, thoughtChars: Int, thoughtId: Long?)
         // Eligibility is not paint. Only the existing step callback carries a draw receipt.
         fun preparing(id: Long, visible: Boolean, terminal: Boolean, missingTarget: Boolean,
             awaitingDispatch: Boolean, raw: Boolean, atCard: Boolean) {}

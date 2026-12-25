@@ -503,7 +503,10 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         BasicText(text, native.traceSelectionLeaf(text, paintOffset, "restored"), style, softWrap = softWrap)
         return
     }
-    val drawCursor = remember(ink, inkOffset) { ink?.let { MarkdownInkDrawCursor(it, inkOffset) } }
+    val thought = if (replayWorkflowSampling) LocalReplayThought.current else null
+    val drawCursor = remember(ink, inkOffset, thought) {
+        ink?.let { MarkdownInkDrawCursor(it, inkOffset, thought?.let(::ReplayThoughtLeaf)) }
+    }
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
     fun inkHeight(layout: TextLayoutResult): Int = when {
@@ -718,7 +721,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     val selectionEpoch = LocalSelectionSignal.current?.recovery?.epoch
     key(style, softWrap, density.density, density.fontScale, direction, selectionEpoch) {
         BasicText(nativeInput, nativeModifier.traceSelectionLeaf(nativeInput, paintOffset,
-            if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null),
+            if (clearance == null) "ink" else "clearance", if (clearance == null) nativeResult else null).then(drawCursor?.receipt?.placement ?: Modifier),
             style, softWrap = softWrap, onTextLayout = { nativeResult.value = it })
     }
 }

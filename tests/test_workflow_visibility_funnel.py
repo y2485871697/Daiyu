@@ -76,6 +76,23 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         for token in ('invalidate(', 'requestLayout(', 'postFrameCallback', 'prep.drawn =', 'activities ='):
             self.assertNotIn(token, paint + content)
 
+    def test_glyph_and_label_must_co_sign_the_existing_receipts(self):
+        ink = (CHAT / 'MarkdownInk.kt').read_text()
+        for frontier in ('end', 'whole'):
+            draw = ink.split(f'ink.reportDraw(offset, {frontier}, boundaries)', 1)[1].lstrip()
+            self.assertTrue(draw.startswith(f'drawCursor.receipt?.painted(layout, offset, {frontier}, density)'))
+        paint = (CHAT / 'ExpandedWorkflowPaint.kt').read_text()
+        self.assertIn('visible.contains(center)', paint)
+        self.assertIn('if (part != 0) ChatGeometryTrace.replayWorkflow?.content', paint)
+        self.assertIn('card.advancing.any { it in advancedInk }', PROBE)
+        self.assertIn('if (previous > 0 && chars > previous) advancedInk += id', PROBE)
+        self.assertIn('card.lastThought == thoughtId', PROBE)
+        self.assertEqual(2, CARD.count('.then(label?.modifier ?: Modifier)'))
+        draw = CARD.split('private fun Modifier.replayStepPaint(', 1)[1]
+        self.assertLess(draw.index('label?.drawn = false'), draw.index('drawContent()'))
+        self.assertLess(draw.index('drawContent()'), draw.index('label?.drawn == true'))
+        self.assertLess(draw.index('label?.drawn == true'), draw.index('replayWorkflow?.step('))
+
     def test_only_existing_qualified_draw_earns_paint(self):
         draw = CARD.split('private fun Modifier.replayStepPaint(', 1)[1].split('internal fun Modifier.toolCardPaintFeedback', 1)[0]
         for token in ('drawContent()', 'bounds.height >= size.height * .9f', 'bounds.width >= size.width * .5f'):
@@ -167,7 +184,7 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         row = CARD.split('internal fun WorkStepRow(', 1)[1]
         self.assertLess(row.index('if (!step.isVisibleInWorkflow) return'), row.index('rememberToolHeaderActivity('))
         self.assertIn('Text(stateLabel,', row)
-        self.assertIn('.toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount)', row)
+        self.assertIn('.toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount, label)', row)
 
     def test_preparing_before_admission_is_keyed_and_cannot_create_a_line(self):
         content = (CHAT / 'MessageContent.kt').read_text()
@@ -192,7 +209,7 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         self.assertIn('activity == ToolActivityUi.PREPARING && LocalChatPresentationActive.current', row)
         self.assertIn('Snapshot.withoutReadObservation', parent)
         self.assertIn('appearance.progress.value > 0f', parent)
-        self.assertIn('.replayStepPaint(step, activity, preparingMount)', row)
+        self.assertIn('.replayStepPaint(step, activity, preparingMount, label)', row)
         path = PROBE.split('override fun paintStage(', 1)[1].split('private var publicationTap', 1)[0]
         self.assertLess(path.index('if (bit == 0 || !focused()) return'), path.index('prep.entrance(bit,'))
         for stage in ('PARENT_CONNECTING', 'PARENT_ZERO_ALPHA', 'PARENT_POSITIVE_ALPHA'):

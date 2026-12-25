@@ -410,7 +410,8 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
 
 /** Keep earlier drawing layers independent of subsequent cursor steps. Include both ends
  * of the range so a real draw can acknowledge the exact boundary or hidden final newline. */
-internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val offset: Int) {
+internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val offset: Int,
+    val receipt: ReplayThoughtLeaf? = null) {
     private var end = Double.NaN
     private var cursor: State<Double>? = null
 
@@ -445,6 +446,7 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
                 if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
                 if (end > 0) {
                     ink.reportDraw(offset, end, boundaries)
+                    drawCursor.receipt?.painted(layout, offset, end, density)
                     if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, end)
                 }
             }
@@ -464,6 +466,7 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
         }
         if (!stopped && whole > 0) {
             ink.reportDraw(offset, whole, boundaries)
+            drawCursor.receipt?.painted(layout, offset, whole, density)
             if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, whole)
         }
     } finally {

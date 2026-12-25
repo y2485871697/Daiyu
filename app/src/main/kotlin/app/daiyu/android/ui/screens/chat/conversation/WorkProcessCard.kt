@@ -76,6 +76,21 @@ internal fun WorkStepUi.replayPreparing(paint: ChatGeometryTrace.WorkflowPaint, 
         activity == ToolActivityUi.PREPARING, atCard)
 }
 
+// Per header, per label. Only a text draw nested in this header pass can
+// co-sign its status; a previous pass or a different activity cannot do so.
+private class ReplayStatusLabel {
+    private var node: LayoutCoordinates? = null
+    var drawn = false
+    val modifier = Modifier.onPlaced { node = it }.drawWithContent {
+        drawContent()
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val bounds = node?.takeIf { it.isAttached }?.boundsInWindow()
+            drawn = bounds != null && size.width > 0f && size.height > 0f &&
+                bounds.height >= size.height * .9f && bounds.width >= size.width * .5f
+        }
+    }
+}
+
 private class WorkflowSurfaceTrace {
     val id = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     var kinds = 0
@@ -236,7 +251,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                     if (bounds.width >= node.size.width * .5f && visible >= header * .9f) {
                         trace.replayWorkflow?.surface(surfaceTrace.id, work.running, expanded,
                             fullyClosed && !contentMounted && finished, header, painted, visible.toInt(),
-                            reasoning.lastOrNull()?.text?.length ?: 0)
+                            reasoning.lastOrNull()?.text?.length ?: 0, trace.replayOwnerId(reasoning.lastOrNull()?.itemId))
                         replay?.closeStage(surfaceTrace.id, finishing, reasoningReady, workflowTextSettled,
                             expanded, !fullyClosed || contentMounted)
                         if (replay?.sampleHandoffTiming == true) reasoning.lastOrNull()?.let { thought ->
@@ -412,7 +427,8 @@ private fun rememberToolHeaderActivity(step: WorkStepUi, flowRunning: Boolean,
 }
 
 @Composable
-private fun Modifier.replayStepPaint(step: WorkStepUi, activity: ToolActivityUi, mount: ReplayMount?): Modifier {
+private fun Modifier.replayStepPaint(step: WorkStepUi, activity: ToolActivityUi, mount: ReplayMount?,
+    label: ReplayStatusLabel?): Modifier {
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     if (trace.replayWorkflow == null || !LocalChatPresentationActive.current) return this
     val frame = remember(step.renderKey) { ToolCardPaintFrame() }
@@ -426,15 +442,17 @@ private fun Modifier.replayStepPaint(step: WorkStepUi, activity: ToolActivityUi,
         frame.coordinates = it
         mount?.observe(ChatGeometryTrace.PaintStage.PLACED)
     }.drawWithContent {
+        label?.drawn = false
         drawContent()
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
             val node = frame.coordinates?.takeIf { it.isAttached }
             if (node != null) {
                 val bounds = node.boundsInWindow()
-                if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f)
-                    trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
+                if (size.width > 0f && size.height > 0f && bounds.height >= size.height * .9f && bounds.width >= size.width * .5f) {
+                    if (label?.drawn == true) trace.replayWorkflow?.step(checkNotNull(trace.replayOwnerId(step.toolCallId)),
                         activity.ordinal, step.hasScreenScreenshot)
-                else if (preparing) {
+                    else mount?.observe(ChatGeometryTrace.PaintStage.NO_INK)
+                } else if (preparing) {
                     mount?.missed(located = true, sized = size.width > 0f && size.height > 0f)
                     trace.replayWorkflow?.preparingHeader(checkNotNull(trace.replayOwnerId(step.toolCallId)), clipped = true)
                 }
@@ -544,11 +562,13 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
         Column(Modifier.weight(1f).testTag("tool-step-body:${step.toolCallId}").workflowToolAppearance(appearance)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.2f
+                val label = if (ChatGeometryTrace.replayWorkflow != null && LocalChatPresentationActive.current)
+                    remember(step.toolCallId, activity, stacked) { ReplayStatusLabel() } else null
                 Row(Modifier.fillMaxWidth().testTag("tool-step-header:${step.toolCallId}").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
                     .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }
-                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount), verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = 5.dp).toolCardPaintFeedback(step).replayStepPaint(step, activity, preparingMount, label), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ToolOperationIcons.operation(step.operationGlyph), null, Modifier.size(18.dp).testTag("tool-operation-icon:${step.toolCallId}"), tint = colors.accent)
                     Column(Modifier.weight(1f)) {
@@ -556,10 +576,10 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                             inlineContent = toolHeaderInlineContent(colors.text),
                             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (!isWait && stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth(), color = tint,
+                        if (!isWait && stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.fillMaxWidth().then(label?.modifier ?: Modifier), color = tint,
                             style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
                     }
-                    if (!isWait && !stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.widthIn(max = 88.dp).width(IntrinsicSize.Max), color = tint,
+                    if (!isWait && !stacked && stateLabel.isNotEmpty()) Text(stateLabel, Modifier.widthIn(max = 88.dp).width(IntrinsicSize.Max).then(label?.modifier ?: Modifier), color = tint,
                         style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 17.sp))
                     if (isWait) WaitStepElapsedTime(step)
                     Icon(DaiyuIcons.ChevronRight,

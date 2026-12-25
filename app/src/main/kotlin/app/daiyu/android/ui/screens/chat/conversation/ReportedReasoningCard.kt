@@ -274,26 +274,26 @@ internal fun ReportedReasoningCard(
                                 }
                             } else {
                                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
-                                val bodyModifier = Modifier.fillMaxWidth().replayContentPaint(summary.itemId, 0) {
-                                    minOf(displayed.length, display.reveal.limit(summary.itemId))
-                                }.then(if (!trace.active) Modifier else Modifier.drawWithContent {
-                                    drawContent()
-                                    val reveal = display.reveal
-                                    val ink = reveal.publication.inks[summary.itemId]
-                                    trace.sample("reply_text_draw", "owner" to reveal.diagnosticOwner, "part" to 0,
-                                        "lane" to "reasoning", "draw_source" to replyDrawSourceId(replyKey, "reasoning", summary.itemId),
-                                        "source_chars" to summary.text.length, "parsed_chars" to displayed.length,
-                                        "visible_chars" to reveal.limit(summary.itemId), "ink_cursor_chars" to ink?.position,
-                                        "detached_cursor" to ink?.detached)
-                                })
-                                RevealedMessageMarkdown(
-                                    displayed, projection?.blocksAt(0), display.reveal, summary.itemId, bodyModifier,
-                                    generationComplete = generationComplete && projection != null && displayed == summary.text,
-                                    deferBlockReveal = true, bodyPaintFeedback = (displayThinking || display.firstPresentation) && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
-                                        reasoningPaintFeedback(summary.activeSinceNanos != null && !generationComplete,
-                                            observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
-                                    sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
-                                )
+                                ReplayThoughtBody(summary.itemId) { receipt ->
+                                    val bodyModifier = Modifier.fillMaxWidth().then(receipt).then(if (!trace.active) Modifier else Modifier.drawWithContent {
+                                        drawContent()
+                                        val reveal = display.reveal
+                                        val ink = reveal.publication.inks[summary.itemId]
+                                        trace.sample("reply_text_draw", "owner" to reveal.diagnosticOwner, "part" to 0,
+                                            "lane" to "reasoning", "draw_source" to replyDrawSourceId(replyKey, "reasoning", summary.itemId),
+                                            "source_chars" to summary.text.length, "parsed_chars" to displayed.length,
+                                            "visible_chars" to reveal.limit(summary.itemId), "ink_cursor_chars" to ink?.position,
+                                            "detached_cursor" to ink?.detached)
+                                    })
+                                    RevealedMessageMarkdown(
+                                        displayed, projection?.blocksAt(0), display.reveal, summary.itemId, bodyModifier,
+                                        generationComplete = generationComplete && projection != null && displayed == summary.text,
+                                        deferBlockReveal = true, bodyPaintFeedback = (displayThinking || display.firstPresentation) && !paused && !stopped && parentExpanded && !manuallyCollapsed &&
+                                            reasoningPaintFeedback(summary.activeSinceNanos != null && !generationComplete,
+                                                observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
+                                        sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
+                                    )
+                                }
                             }
                         }
                     }

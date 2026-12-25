@@ -70,12 +70,23 @@ class MarkdownStreamProgressContract(unittest.TestCase):
 
     def test_resume_follow_accepts_displayed_streaming_prefix_without_relaxing_exact_readiness(self):
         chat = (BASE / 'ChatMessageList.kt').read_text()
-        self.assertIn('val resumeReady = !resumeFollowPending || tail == null ||', chat)
-        self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', chat)
-        self.assertEqual(2, chat.count('resumePlacementReady(tail)'))
-        self.assertIn('if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming &&', chat)
-        self.assertIn('if (resumeFollowPending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } &&', chat)
-        self.assertGreaterEqual(chat.count('(!projectionReady(tail) || !revealSettled(tail))'), 2)
+        # Placement of a running prefix and correction of a measured, settled
+        # tail have distinct gates. Check the call sites, not a duplicate count.
+        code = ' '.join(chat.split())
+        self.assertIn('fun resumePlacementReady(tail: ChatTurnUi.Assistant): Boolean { '
+                      'val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested && '
+                      '!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && '
+                      'tail.workProcess?.running != false return if (tail.isStreaming || runningWorkflow) '
+                      'resumeSectionsLaidOut(tail) else projectionReady(tail) }', code)
+        self.assertIn('val resumeReady = !resumeFollowPending || tail == null || '
+                      'layout.visibleItemsInfo.none { it.key == tail.listKey } || resumePlacementReady(tail)', code)
+        self.assertEqual(2, code.count('resumePlacementReady(tail)'))
+        self.assertIn('if (resumeFollowPending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } && '
+                      '!resumePlacementReady(tail)) { currentNestedTail.followDiagnostic = "wait-resume-format" '
+                      'motion.reset() return@collect }', code)
+        self.assertIn('if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming && '
+                      'layout.visibleItemsInfo.any { it.key == tail.listKey } && '
+                      '(!projectionReady(tail) || !revealSettled(tail))) return', code)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', chat)
         self.assertIn('onContentDisplayed(false)', chat)
         typing = (BASE / 'MarkdownTyping.kt').read_text()

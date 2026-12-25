@@ -602,7 +602,7 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
-    \/** Keep only tool category and rejection versus failure; never persist arguments or exception text. *\/
+    // Keep only tool category and rejection versus failure; never persist arguments or exception text.
     internal fun archiveToolFailure(toolName: String, failure: Exception) {
         val stage = when (toolName) {
             "context_archive_page" -> Stage.ARCHIVE_TOOL_PAGE_READ

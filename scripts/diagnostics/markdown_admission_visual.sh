@@ -52,7 +52,9 @@ def bounded(path):
     with Path(path).open('rb') as stream:
         return stream.read(131072).decode('utf-8', errors='replace').replace('\r\n', '\n')
 markers = ('WARNING: linker:', 'WARNING:', 'AndroidJUnitRunner', 'Time:', '.', 'OK (', expected_class + ':')
-known_reason = ('guarded_leaf_has_paint_debt', 'released_leaf_owes_actual_draw')
+known_reason = ('original_controller_not_ready', 'visual_controller_not_ready',
+                'guarded_leaf_has_paint_debt', 'released_leaf_owes_actual_draw',
+                'visual_activity_not_destroyed')
 def shape(text):
     lines = []
     for i, line in enumerate(text.split('\n'), 1):

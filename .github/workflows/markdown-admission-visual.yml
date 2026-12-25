@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: 已完成 5 路回放的隔离性能包运行号（仅复用此 APK，不重跑压力）
+        description: 已完成的隔离性能包运行号（仅复用此 APK，不运行压力）
         required: true
         type: string
       source_sha:
@@ -27,7 +27,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: 核对构建来源和已结束的 5 路采样
+      - name: 核对已结束的隔离包构建来源
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,8 +37,18 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           root="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
-          [[ "$(gh api "$root" --jq '.path+":"+.head_branch+":"+.head_sha')" == ".github/workflows/build.yml:main:$SOURCE_SHA" ]]
-          gh api "$root/jobs?per_page=100" --jq '[.jobs[] | select((.name == "隔离 Release 性能包" and .conclusion == "success") or (.name == "database-replay (workflow5, 5)" and .status == "completed" and any(.steps[]; .name == "API 34 数据库会话回放（仅云端模拟器）" and (.conclusion == "success" or .conclusion == "failure"))))] | length' | grep -Fxq 2
+          run=$(gh api "$root")
+          jq -e --arg sha "$SOURCE_SHA" '.path == ".github/workflows/build.yml" and
+            .head_branch == "main" and .head_sha == $sha and .status == "completed"' <<<"$run" >/dev/null
+          conclusion=$(jq -r .conclusion <<<"$run")
+          # A compile-only performance run is enough for this independent visual check.
+          # If replay was attempted and failed, still require an actual workflow5 attempt.
+          gh api "$root/jobs?per_page=100" | jq -e --arg conclusion "$conclusion" '
+            any(.jobs[]; .name == "隔离 Release 性能包" and .conclusion == "success") and
+            ($conclusion == "success" or ($conclusion == "failure" and any(.jobs[];
+              .name == "database-replay (workflow5, 5)" and .status == "completed" and
+              any(.steps[]; .name == "API 34 数据库会话回放（仅云端模拟器）" and
+                (.conclusion == "success" or .conclusion == "failure")))))' >/dev/null
           git merge-base --is-ancestor "$SOURCE_SHA" HEAD
           git diff --quiet "$SOURCE_SHA" HEAD -- app components core-domain gradle buildSrc gradlew gradlew.bat build.gradle.kts settings.gradle.kts gradle.properties THIRD_PARTY
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

@@ -166,6 +166,7 @@ class SyntheticPackageTests(unittest.TestCase):
         entries = [(path.name, name) for path in sources for name in
                    re.findall(r'^\s*fun\s+(test\w+)\s*\(\s*\)', path.read_text(), re.MULTILINE)]
         self.assertEqual([('HistoryRefreshPressureTest.kt', 'testTwoLongHistories'),
+                          ('MarkdownAdmissionVisualTest.kt', 'testReleaseWithoutResizingPaintsFullText'),
                           ('PersistentColdStartPerformanceTest.kt',
                            'testPreparePersistentColdStartDataset'),
                           ('PersistentColdStartPerformanceTest.kt',

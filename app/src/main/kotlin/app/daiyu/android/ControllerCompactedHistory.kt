@@ -54,7 +54,9 @@ internal fun retainedVideoModelRows(source: List<Message>): List<Message> {
             val segments = logical.subList(index, last + 1)
             require(segments.all { it.conversationId == row.conversationId && it.runId == row.runId &&
                 (it.role == Message.USER_ROLE || it.role == Message.ASSISTANT_ROLE && it.id == row.id) })
-            result += logical[last].copy(historySegments = segments.map {
+            // Keep the final payload, but anchor SegmentTimes to the first retained reply.
+            // The last row may be a later continuation after a dated supplement.
+            result += logical[last].copy(createdAt = row.createdAt, historySegments = segments.map {
                 MessageHistorySegment(it.id, it.role, it.blocks, it.protocolItems,
                     createdAt = it.createdAt, reportedReasoning = it.reportedReasoning)
             })

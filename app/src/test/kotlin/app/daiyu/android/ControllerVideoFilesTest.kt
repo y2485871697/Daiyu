@@ -335,6 +335,34 @@ class ControllerVideoFilesTest {
         assertEquals(baseline.inputs.map { it.owner to it.references }, stored.inputs.map { it.owner to it.references })
     }
 
+    @Test fun compactedTextTailKeepsReplyStartSeparateFromContinuationTime() {
+        val first = Message(MessageId("answer"), ConversationId("chat"), RunId("turn"), Message.ASSISTANT_ROLE,
+            listOf(MessageBlock.Text("start", "first")), RunStatus.COMPLETED, createdAt = 100L)
+        val extra = first.copy(id = MessageId("extra"), role = Message.USER_ROLE,
+            blocks = listOf(MessageBlock.Text("extra", "more")), createdAt = 200L)
+        val resumed = first.copy(blocks = listOf(MessageBlock.Text("end", "continued")), createdAt = 300L)
+        val summary = extra.copy(id = MessageId("summary-old"), runId = RunId("summary-old"),
+            blocks = listOf(MessageBlock.Text("summary", "earlier")), createdAt = null)
+        val tail = listOf(summary, first, extra, resumed)
+        val snapshot = ControllerVideoHistorySnapshot(first.conversationId, true, retainedVideoModelRows(tail))
+        assertTrue(snapshot.inputs.isEmpty())
+        assertEquals(2, snapshot.rows.size)
+        assertEquals(first.createdAt, snapshot.rows.last().createdAt)
+        assertEquals(resumed.blocks, snapshot.rows.last().blocks)
+        assertEquals(tail, MessageHistory.expand(snapshot.rows))
+        assertEquals(snapshot.rows, retainedVideoModelRows(snapshot.rows))
+        // A second cut starts at a continuation, not at the archived first response.
+        val suffix = listOf(resumed, extra.copy(id = MessageId("next"), createdAt = 400L),
+            resumed.copy(createdAt = 500L))
+        val repacked = retainedVideoModelRows(suffix)
+        assertEquals(resumed.createdAt, repacked.single().createdAt)
+        assertEquals(suffix, MessageHistory.expand(repacked))
+        val legacy = listOf(first, extra, resumed.copy(createdAt = first.createdAt))
+        assertEquals(legacy, MessageHistory.expand(retainedVideoModelRows(legacy)))
+        val bad = listOf(first, extra, resumed.copy(createdAt = 150L))
+        assertTrue(runCatching { retainedVideoModelRows(bad) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
     @Test fun revisionVideoCandidateIsExportedExactlyOnceOutsideItsRetainedPrefix() {
         val request = request()
         database.draft(request.text)

@@ -1,6 +1,9 @@
 package app.daiyu.android.model
 
 import android.graphics.Bitmap
+import app.daiyu.android.gui.GuiScreenToolFactory
+import app.daiyu.android.gui.GuiScreenshot
+import app.daiyu.android.media.ScreenToolImageStore
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
@@ -155,6 +158,57 @@ class ScreenToolImageInputTest {
         data.remove("observation_id")
         assertFalse(NativeScreenImage.isVisualFallback(data.put("nodes", JSONArray()).toString()))
     }
+    @Test fun virtualScreenshotFromTreeSendsOnlyFreshCaptureOnceAcrossProtocols() {
+        val root = java.nio.file.Files.createTempDirectory("virtual-screenshot").toFile()
+        try {
+            val store = ScreenToolImageStore(root)
+            val image = GuiScreenshot("fresh", 4, 3, png(), observationBound = false, visualPackage = "sample.app")
+            val inline = GuiScreenToolFactory.screenshotJson(image, null, virtualPrior = "tree")
+            val asset = store.receipt("c", "r", "call", image, inline)
+            val requestArgs = """{"operation":"screenshot","observation_id":"tree"}"""
+            for (output in listOf(inline, asset)) for (protocol in protocols) {
+                val input = rows(protocol, listOf(history(output, arguments = requestArgs)))
+                var reads = 0
+                fun project(pending: Set<String>) = ScreenToolImageInput.prepare(body(protocol, input), input,
+                    settings(protocol), true, emptyList(), { false }, { id, raw ->
+                        reads++; store.read("c", id, raw, "r")
+                    }, pending)
+                val current = project(setOf("call"))
+                assertEquals(TraceCode.SCREEN_IMAGE_SELECTED, current.screenDecision)
+                assertEquals(1, imageCount(current.request))
+                val wire = current.request.toString()
+                assertTrue(wire.contains("capture_id") && wire.contains("fresh") && wire.contains("image_attached"))
+                assertFalse(wire.contains("source_observation_id") || wire.contains("image_asset") || wire.contains("data_base64"))
+                assertEquals(0, imageCount(project(emptySet()).request))
+                assertEquals(if (output == asset) 1 else 0, reads)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun virtualScreenshotRequiresMatchingSourceAndDistinctVisualFrame() {
+        val image = GuiScreenshot("fresh", 4, 3, png(), observationBound = false, visualPackage = "sample.app")
+        val output = GuiScreenToolFactory.screenshotJson(image, null, virtualPrior = "tree")
+        val requestArgs = """{"operation":"screenshot","observation_id":"tree"}"""
+        fun reject(change: JSONObject.() -> Unit) {
+            assertNull(NativeScreenImage.metadata("screen", requestArgs, JSONObject(output).apply(change).toString()))
+        }
+        reject { remove("source_observation_id") }
+        reject { put("source_observation_id", "wrong") }
+        reject { remove("surface") }
+        reject { put("surface", "physical") }
+        reject { put("capture_id", "tree") }
+        reject { put("observation_id", "tree") }
+        reject { put("nodes", JSONArray()) }
+        reject { put("visual_actions_available", false) }
+        reject { remove("package_name") }
+        reject { put("screen_read_mode", "visual_fallback") }
+        assertNull(NativeScreenImage.metadata("screen", """{"operation":"screenshot"}""", output))
+        assertNull(NativeScreenImage.metadata("screen", requestArgs.replace("screenshot", "observe"), output))
+        val direct = GuiScreenToolFactory.screenshotJson(image)
+        assertNull(NativeScreenImage.metadata("screen", requestArgs, direct))
+        assertNotNull(NativeScreenImage.parse("screen", """{"operation":"screenshot"}""", direct))
+    }
+
     @Test fun explicitNodeBoundScreenshotUsesTheSameNativeImagePath() {
         protocols.forEach { protocol ->
             val output = JSONObject(receipt()).apply {

@@ -394,7 +394,8 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             val png = image(checkNotNull(reply.jpeg), source, width, height)
             admit()
             val receipt = GuiScreenToolFactory.screenshotReceipt(GuiScreenshot(id, width, height, png,
-                observationBound = false, visualPackage = pkg ?: "virtual-display"), failure, context, images)
+                observationBound = false, visualPackage = pkg ?: "virtual-display"), failure, context, images,
+                virtualPrior = if (screenshot) prior else null)
             RuntimeDiagnostics.screenTrace(Code.SCREEN_CAPTURE_READY, trace, (System.nanoTime() - started) / 1_000_000,
                 size = png.size.toLong())
             frame = Frame(id, captureRemote, pkg, emptyList(), width, height, true)

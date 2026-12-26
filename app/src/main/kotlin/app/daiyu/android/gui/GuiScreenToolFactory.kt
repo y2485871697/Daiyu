@@ -54,20 +54,28 @@ internal object GuiScreenToolFactory {
         }
     }
     internal fun screenshotJson(image: GuiScreenshot): String = screenshotJson(image, null)
-    internal fun screenshotJson(image: GuiScreenshot, nodeFailureCode: String?): String = screenshotMetadata(image, nodeFailureCode)
-        .put("data_base64", Base64.encodeToString(image.png, Base64.NO_WRAP)).toString()
+    internal fun screenshotJson(image: GuiScreenshot, nodeFailureCode: String?, virtualPrior: String? = null): String =
+        screenshotMetadata(image, nodeFailureCode, virtualPrior)
+            .put("data_base64", Base64.encodeToString(image.png, Base64.NO_WRAP)).toString()
 
     internal fun screenshotReceipt(image: GuiScreenshot, nodeFailureCode: String?, context: ToolExecutionContext,
-        images: ScreenToolImageStore?): String = if (images == null) screenshotJson(image, nodeFailureCode) else
-        images.receipt(context.owner.conversationId.value, context.owner.runId.value, context.invocation.id.value,
-            image, screenshotMetadata(image, nodeFailureCode).toString())
+        images: ScreenToolImageStore?, virtualPrior: String? = null): String =
+        if (images == null) screenshotJson(image, nodeFailureCode, virtualPrior) else
+            images.receipt(context.owner.conversationId.value, context.owner.runId.value, context.invocation.id.value,
+                image, screenshotMetadata(image, nodeFailureCode, virtualPrior).toString())
 
-    private fun screenshotMetadata(image: GuiScreenshot, nodeFailureCode: String?): JSONObject = JSONObject()
+    private fun screenshotMetadata(image: GuiScreenshot, nodeFailureCode: String?, virtualPrior: String?): JSONObject = JSONObject()
         .put(if (image.observationBound) "observation_id" else "capture_id", image.observationId)
         .put("width", image.width).put("height", image.height)
         .put("package_name", image.visualPackage ?: JSONObject.NULL)
         .put("visual_actions_available", image.visualPackage != null).put("mime_type", "image/png")
         .apply {
+            if (virtualPrior != null) {
+                require(!image.observationBound && nodeFailureCode == null && virtualPrior.isNotBlank() &&
+                    virtualPrior != image.observationId && !image.visualPackage.isNullOrBlank())
+                put("surface", "virtual")
+                put("source_observation_id", virtualPrior)
+            }
             if (nodeFailureCode != null) {
                 put("screen_read_mode", "visual_fallback")
                 put("node_tree_available", false)

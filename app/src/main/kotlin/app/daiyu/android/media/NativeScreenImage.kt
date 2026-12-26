@@ -48,7 +48,16 @@ internal class NativeScreenImage private constructor(
             if (data.opt("mime_type") != "image/png") return null
             val observation = data.opt("observation_id") as? String
             val capture = data.opt("capture_id") as? String
-            if (observation != null) {
+            // The virtual screen validates the old tree, then replaces it with a visual-only frame.
+            // Its source is proof of the request binding, never another usable action ID.
+            if (data.has("source_observation_id")) {
+                val prior = args.opt("observation_id") as? String ?: return null
+                if (args.opt("operation") != "screenshot" || data.opt("surface") != "virtual" ||
+                    prior.isBlank() || prior.length > 64 || data.opt("source_observation_id") != prior ||
+                    capture.isNullOrBlank() || capture == prior || data.has("observation_id") || data.has("nodes") ||
+                    data.has("screen_read_mode") || data.has("node_failure_code") || data.has("node_tree_available") ||
+                    data.opt("visual_actions_available") != true || (data.opt("package_name") as? String).isNullOrBlank()) return null
+            } else if (observation != null) {
                 if (observation.isBlank() || data.has("capture_id")) return null
                 if (args.has("observation_id") && args.opt("observation_id") != observation) return null
             } else if (data.has("observation_id") || capture.isNullOrBlank() || args.has("observation_id")) return null
@@ -62,6 +71,7 @@ internal class NativeScreenImage private constructor(
         private fun stripPixels(data: JSONObject): String {
             data.remove("data_base64")
             data.remove("image_asset")
+            data.remove("source_observation_id")
             return data.toString()
         }
 

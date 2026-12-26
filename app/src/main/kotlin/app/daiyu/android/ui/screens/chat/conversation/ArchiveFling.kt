@@ -36,6 +36,8 @@ internal class ArchiveFling(
     // into a delayed jump. A reversed drag or a new pointer invalidates the witness.
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
         if (source != NestedScrollSource.UserInput) return Offset.Zero
+        // Inner observer, before any spring or parent consumes the remainder.
+        ChatPageHostProbe.sampleMotion?.invoke("listDrag", consumed.y, available.y, list)
         if (available.y < 0 || consumed.y < 0 || list.canScrollBackward) drag = null
         if (available.y <= .5f) return Offset.Zero
         val witness = edge() ?: return Offset.Zero

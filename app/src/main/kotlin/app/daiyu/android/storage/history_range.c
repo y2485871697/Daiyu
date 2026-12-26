@@ -27,3 +27,75 @@ JNIEXPORT jint JNICALL Java_app_daiyu_android_storage_HistoryRange_identical(
     }
     return 1;
 }
+
+#include <stdint.h>
+
+// Projection only. Delete runs of printable ASCII *inside* direct string
+// elements of a segment's canonical protocol array. Keep every delimiter,
+// escape, control byte and UTF-8 sequence for the strict readers. Never join
+// two high bytes across removed ASCII (that could repair malformed UTF-8).
+// False negatives, including a key split across slabs, cost only time.
+static int plain_run(const unsigned char *p) {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    const uint64_t unit = UINT64_C(0x0101010101010101), high = unit * 128;
+    uint64_t quote = v ^ (unit * '"'), slash = v ^ (unit * '\\');
+    return !((v | (v - unit * 32) | ((quote - unit) & ~quote) |
+              ((slash - unit) & ~slash)) & high);
+}
+
+JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
+        JNIEnv *env, jobject self, jbyteArray buffer, jint offset, jint n, jint state) {
+    (void) self;
+    if (!buffer || offset < 0 || n <= 0 || n > 65536 ||
+            offset > (*env)->GetArrayLength(env, buffer) - n || state < 0) return -1;
+    jbyte *base = (*env)->GetPrimitiveArrayCritical(env, buffer, NULL);
+    if (!base) return -1;
+    unsigned char *p = (unsigned char *)base + offset;
+    enum { STRING = 1, ESCAPE = 2, PROTOCOL = 4, PLAIN = 8, DISABLED = 16 };
+    unsigned flags = (unsigned)state & 31, depth = (unsigned)state >> 5;
+    int out = 0, i = 0;
+    static const char key[] = "\"protocol\":[";
+    while (i < n) {
+        if (flags & DISABLED) {
+            memmove(p + out, p + i, (size_t)(n - i));
+            out += n - i;
+            break;
+        }
+        if ((flags & PLAIN) && n - i >= 8 && plain_run(p + i)) {
+            i += 8;
+            continue;
+        }
+        unsigned char c = p[i];
+        if (!(flags & STRING) && depth == 2 && c == '"' && n - i >= (int)sizeof(key) - 1 &&
+                !memcmp(p + i, key, sizeof(key) - 1)) {
+            memmove(p + out, p + i, sizeof(key) - 1);
+            i += sizeof(key) - 1;
+            out += sizeof(key) - 1;
+            flags = PROTOCOL;
+            depth++;
+            continue;
+        }
+        p[out++] = c;
+        i++;
+        if (flags & STRING) {
+            flags &= ~PLAIN;
+            if (flags & ESCAPE) {
+                flags &= ~ESCAPE;
+                // Preserve all four following hex digits, even if malformed or
+                // split across input buffers. Resume only on the next column.
+                if (c == 'u' && (flags & PROTOCOL)) flags = DISABLED;
+            } else if (c == '\\') flags |= ESCAPE;
+            else if (c == '"') flags &= ~STRING;
+            else if (depth == 3 && (flags & PROTOCOL) && c >= 32 && c < 128) flags |= PLAIN;
+        } else if (c == '"') flags |= STRING;
+        else if (c == '{' || c == '[') {
+            if (++depth > 256) flags = DISABLED;
+        } else if (c == '}' || c == ']') {
+            if (!depth) flags = DISABLED;
+            else if (--depth < 3) flags &= ~PROTOCOL;
+        }
+    }
+    (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, 0);
+    return ((jlong)((depth << 5) | flags) << 32) | out;
+}

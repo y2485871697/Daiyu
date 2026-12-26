@@ -161,7 +161,14 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     if (owner == target.id.value && !drawn) { drawn = true; mark("owner") }
                 })
                 ChatPageHostProbe.sampleMotion = { phase, used, rest, state ->
-                    if (phase == "step" || phase == "resume") consumed += used
+                    // Outer nested connections may both report the same delta. Use only
+                    // the list-adjacent drag and the single native fling scope.
+                    if (phase == "listDrag" || phase == "step" || phase == "resume") consumed += used
+                    if (phase == "start" || phase == "edge" || phase == "resume") {
+                        val layout = state.layoutInfo
+                        val first = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
+                        mark("margin,$phase,${first?.let { -it.offset }},${layout.totalItemsCount}")
+                    }
                     mark("$phase,$used,$rest,${state.layoutInfo.totalItemsCount},${state.firstVisibleItemIndex}," +
                         "${state.firstVisibleItemScrollOffset},${state.canScrollBackward}")
                 }

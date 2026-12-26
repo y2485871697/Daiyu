@@ -69,11 +69,12 @@ internal object SQLiteText {
     // The bound comes from this transaction (exact column or whole display row).
     // Never carry a statement or body across the index/display revision check.
     fun <T> readSegments(db: SQLiteDatabase, id: String, bound: Long, stats: IndexReadStats?,
+        displayProjection: Boolean = false,
         read: (java.io.Reader) -> T): T? {
         check(db.inTransaction())
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
-                indexStats = stats, read = read)?.value
+                indexStats = stats, displayProjection = displayProjection, read = read)?.value
         fun cancelled() {
             if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
                 throw java.util.concurrent.CancellationException()
@@ -94,7 +95,7 @@ internal object SQLiteText {
                     stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
                         query.readColumnBlob(0, slab, 0, count, offset)
                     }
-                }, read)
+                }, displayProjection, read)
             }
             if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
                 revision = field, size = size.toLong(), work = ::decode)
@@ -124,7 +125,7 @@ internal object SQLiteText {
                         val slab = ByteArray(64 * 1024)
                         readSlabs(bytes, slab, ::cancelled, { offset, count ->
                             query.readColumnBlob(0, slab, 0, count, offset)
-                        }, read)
+                        }, read = read)
                     }
                 } else {
                     val (length, first) = checkNotNull(firstChunk(db, "runtime_checkpoints", "payload",
@@ -168,8 +169,11 @@ internal object SQLiteText {
         maxBytes: Long = 64L * 1024 * 1024,
         beginHistory: (() -> PackedSqlBytes.Encoder.MatchedColumn)? = null,
         indexStats: IndexReadStats? = null,
+        displayProjection: Boolean = false,
         read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
+        check(!displayProjection || (table == "messages" && column == "history_segments" &&
+            key == "id" && witnessLimit == 0L && beginHistory == null))
         check(beginHistory == null || (table == "messages" && column == "history_segments" &&
             key == "id" && witnessLimit == 0L && cancellationSignal == null))
         val (length, first) = indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
@@ -185,7 +189,7 @@ internal object SQLiteText {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
                 if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-            }) { consumed ->
+            }, displayProjection) { consumed ->
                 indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
                     nextChunk(db, table, column, key, id, cancellationSignal, consumed)
                 }.also { part ->
@@ -214,12 +218,12 @@ internal object SQLiteText {
             check(n == count)
             packed = fold.append(slab, offset.toLong(), count, offset + count == length)
             n
-        }, read)
+        }, read = read)
         return Streamed(value, null, packed?.takeIf { it.size == length })
     }
 
     private fun <T> readSlabs(length: Int, slab: ByteArray, checkCancelled: () -> Unit,
-        load: (Int, Int) -> Int, read: (java.io.Reader) -> T): T {
+        load: (Int, Int) -> Int, displayProjection: Boolean = false, read: (java.io.Reader) -> T): T {
         val input = object : java.io.InputStream() {
             private var consumed = 0
             private var position = 0
@@ -244,7 +248,7 @@ internal object SQLiteText {
             }
         }
         return try {
-            java.io.InputStreamReader(input, strictDecoder()).use { source ->
+            java.io.InputStreamReader(if (displayProjection) HistoryRange.displayInput(input) else input, strictDecoder()).use { source ->
                 read(source).also { check(source.read() == -1); checkCancelled() }
             }
         } finally { slab.fill(0) }
@@ -437,7 +441,7 @@ internal object SQLiteText {
             checkCancelled()
             return text
         }
-        return chunkReader(length, first, checkCancelled, load).use { reader ->
+        return chunkReader(length, first, checkCancelled, load = load).use { reader ->
             val result = StringBuilder(length.toInt())
             val chars = CharArray(8192)
             while (true) {
@@ -461,10 +465,11 @@ internal object SQLiteText {
     }
 
     private fun chunkReader(length: Long, first: ByteArray, checkCancelled: () -> Unit,
+        displayProjection: Boolean = false,
         load: (Long) -> ByteArray): java.io.Reader {
         val source = chunkInput(length, first, checkCancelled, load)
         val decoder = strictDecoder()
-        return java.io.InputStreamReader(source, decoder)
+        return java.io.InputStreamReader(if (displayProjection) HistoryRange.displayInput(source) else source, decoder)
     }
 
     private fun strictDecoder() = Charsets.UTF_8.newDecoder()

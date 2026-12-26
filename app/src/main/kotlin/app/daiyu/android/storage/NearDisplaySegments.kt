@@ -36,7 +36,7 @@ internal class NearDisplaySegments {
         if (revision <= 0 || bytes < SQLiteText.CHUNK_BYTES || pending.size >= 4 ||
             (owner != null && owner !== db) || db === replaySeparateDb) return null
         return try {
-            val tree = SQLiteText.readSegments(db, id, bytes, timing) {
+            val tree = SQLiteText.readSegments(db, id, bytes, timing, displayProjection = true) {
                 val source = Budget(it)
                 MessageDisplayStore.stripProtocols(source, source)
             } ?: return null

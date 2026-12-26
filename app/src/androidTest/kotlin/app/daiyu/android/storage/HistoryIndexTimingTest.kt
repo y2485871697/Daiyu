@@ -8,6 +8,39 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testProtocolProjectionOnlySkipsDirectStringsAndKeepsInvalidInputInvalid() {
+        val text = "xy字🙂".repeat(75)
+        val body = "a".repeat(131_072)
+        val original = """[{"blocks":[{"protocol":["$text"]}],"protocol":["$body\"\\${body}字🙂","$body"],"message_id":"$text"}]"""
+        fun compact(bytes: ByteArray, size: Int = 8192): ByteArray {
+            val sink = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(size + 7)
+            HistoryRange.displayInput(bytes.inputStream()).use { stream ->
+                while (true) {
+                    val n = stream.read(buf, 7, size)
+                    if (n == -1) break
+                    check(n > 0)
+                    sink.write(buf, 7, n)
+                }
+            }
+            return sink.toByteArray()
+        }
+        val expected = MessageDisplayStore.stripProtocols(original.reader()).toString()
+        for (size in listOf(13, 137, 8192, 65536)) {
+            val bytes = compact(original.toByteArray(), size)
+            if (size == 8192) assertTrue(bytes.size < 8192)
+            assertEquals(expected, MessageDisplayStore.stripProtocols(bytes.decodeToString(throwOnInvalidSequence = true).reader()).toString())
+        }
+        val start = """[{"protocol":["$body""".toByteArray()
+        val end = """"]}]""".toByteArray()
+        val bad = start + byteArrayOf(0xc2.toByte()) + body.toByteArray() + byteArrayOf(0x80.toByte()) + end
+        assertTrue(runCatching { compact(bad).decodeToString(throwOnInvalidSequence = true) }.isFailure)
+        for (invalid in listOf("\\q", "\\u0xxd", "\n")) {
+            val bytes = compact(start + invalid.toByteArray() + end)
+            assertTrue(runCatching { MessageDisplayStore.stripProtocols(bytes.inputStream().reader()) }.isFailure)
+        }
+    }
+
     fun testBoundedNearDisplayTransferUsesFreshRevisionOrFallsBack() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +

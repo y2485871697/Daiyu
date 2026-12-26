@@ -1521,7 +1521,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
 
     internal fun nearChatHistoryIndex(id: ConversationId, before: Long, limit: Int, transfer: NearDisplaySegments? = null) =
-        recentIndexes.near(readableDatabase, id, before, limit, transfer)
+        transfer?.timing.measure(IndexReadStats.Phase.TOTAL) {
+            recentIndexes.near(readableDatabase, id, before, limit, transfer)
+        }
 
     internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
         transfer: NearDisplaySegments? = null): MessageDisplayWindow? {

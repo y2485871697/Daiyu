@@ -263,6 +263,12 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     private var sealedAtNanos: Long? = null
+    fun traceDrainFrame(now: Long, before: Double, filled: Boolean) {
+        val start = sealedAtNanos ?: return
+        app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_drain_frame",
+            "age_ms" to (now - start) / 1_000_000L, "from" to before.toInt(), "to" to position.toInt(),
+            "drawn" to lastDrawnProgress.toInt(), "spent" to tickFrontier, "filled" to filled)
+    }
     fun drain(sealed: Boolean, now: Long, end: Int): Boolean {
         if (!sealed) { sealedAtNanos = null; return false }
         if (position >= end) return false
@@ -421,6 +427,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                         appliedCutoff > 0 -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
                         else -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
                     }
+                    if (trace.active && currentSealed && bodyPaintFeedback) ink.traceDrainFrame(wake, cursorBefore, filled)
                     // Record the frame's actual eligibility, not another clock or a draw receipt.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
                         val limit = admission.value

@@ -702,6 +702,17 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             }
             val completePaint = actual != null && frame.layout?.let { actual.canPaintPrefixOf(it) } == true &&
                 inkHeight(actual) <= available + .01f && (!frozen || actual.layoutInput.text == frame.drawn?.layoutInput?.text)
+            if (ink != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                    if (ink.dynamicPlayback && ink.feedbackFrontier < ink.position) {
+                        app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_pending_leaf",
+                            "goal" to ink.position.toInt(), "offset" to inkOffset,
+                            "candidate" to candidateText.length, "native" to frame.rendered?.layoutInput?.text?.length,
+                            "selected" to selected?.layoutInput?.text?.length, "paint" to completePaint,
+                            "available" to available.toInt(), "height" to frame.layout?.let(::inkHeight))
+                    }
+                }
+            }
             // A pending tail line must not erase earlier, already painted lines when the edge moves.
             if (!completePaint) {
                 val previous = frame.drawn

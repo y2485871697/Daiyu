@@ -85,6 +85,11 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                 }
                 "reply_body_state" -> note("body=${row.optInt("body_chars")} complete=${row.optBoolean("request_complete")} " +
                     "history=${row.optBoolean("show_settled_history")} visible=${row.optBoolean("body_visible")}")
+                "reply_drain_frame" -> note("drain=${row.optInt("age_ms")}ms ${row.optInt("from")}->${row.optInt("to")} " +
+                    "drawn=${row.optInt("drawn")} spent=${row.optInt("spent")} filled=${row.optBoolean("filled")}")
+                "reply_pending_leaf" -> note("goal=${row.optInt("goal")} offset=${row.optInt("offset")} " +
+                    "candidate=${row.optInt("candidate")} native=${row.optInt("native")} selected=${row.optInt("selected")} " +
+                    "paint=${row.optBoolean("paint")} height=${row.optInt("height")} available=${row.optInt("available")}")
                 "reply_ink_wait" -> note("wait=${row.optString("phase")} drawn=${row.optDouble("last_drawn_chars")} " +
                     "admitted=${row.optInt("admitted_chars")} ready=${row.optBoolean("publication_ready")}")
                 "background_reply_handoff" -> note("handoff=${row.optString("phase")} cursor=${row.optInt("body_cursor")}")

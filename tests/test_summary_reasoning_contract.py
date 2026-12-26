@@ -30,9 +30,11 @@ class SummaryReasoningContract(unittest.TestCase):
         self.assertIn("opened.next(emptyList())", code)
     def test_other_errors_never_become_reasoning_retries(self):
         parser = (APP / "model/ProviderHttpFailure.kt").read_text()
-        self.assertIn("rejection == RequestRejection.UNSUPPORTED_VALUE", parser)
-        self.assertNotIn("RequestRejection.UNSUPPORTED_PARAMETER,", parser)
-        self.assertIn("reasoningRejected", parser)
+        # Media classification also handles unsupported parameters, independently of effort retry.
+        effort = parser.split("val effortField =", 1)[1].split("providerCode = providerCode(error))", 1)[0]
+        self.assertIn("val reasoningRejected = namesEffort && rejection == RequestRejection.UNSUPPORTED_VALUE", effort)
+        self.assertNotIn("RequestRejection.UNSUPPORTED_PARAMETER", effort)
+        self.assertIn("reasoningLevelRejected = reasoningRejected", effort)
         self.assertNotIn("providerMessage", (DOMAIN / "ModelEvent.kt").read_text())
     def test_manual_failure_uses_actual_service_event_without_duplicate_waiting(self):
         service = (APP / "context/ContextService.kt").read_text()

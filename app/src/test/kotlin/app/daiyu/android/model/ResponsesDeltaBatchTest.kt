@@ -171,5 +171,24 @@ class ResponsesDeltaBatchTest {
         assertEquals(listOf("甲乙", "甲乙丙丁"), seen.map { it.text })
         assertTrue(seen.all { it.cumulative })
         assertEquals(listOf(0L, 2L, 4L), batches.map { it.checkpoint.sequence })
+        assertEquals(listOf("甲乙", "甲乙丙丁"), batches.drop(1).map {
+            JSONObject(it.checkpoint.decoderState).getJSONObject("summaries").getJSONObject("r").getString("2")
+        })
+    }
+
+    @Test fun rejectedSlotCannotAbsorbPriorContentOrChangeTheAcknowledgedPrefix() {
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val batches = mutableListOf<ModelEventBatch>()
+        fun frame(seq: Int, slot: Int) = wire("response.output_text.delta", seq, JSONObject()
+            .put("item_id", "t").put("output_index", slot).put("delta", seq.toString()))
+        val failure = assertThrows(ModelRequestException::class.java) {
+            read(state, created() + frame(1, 0) + frame(2, 0) + frame(3, 1)) {
+                batches += it; ModelDeliveryAck.ACCEPTED
+            }
+        }
+        assertEquals(ModelFailure.PROTOCOL, failure.failure)
+        assertEquals(2L, batches.last().checkpoint.sequence)
+        assertEquals("12", (batches.last().events.single() as ModelEvent.TextFinal).text)
+        assertEquals("12", JSONObject(batches.last().checkpoint.decoderState).getJSONObject("parts").getJSONObject("t").getString("0"))
     }
 }

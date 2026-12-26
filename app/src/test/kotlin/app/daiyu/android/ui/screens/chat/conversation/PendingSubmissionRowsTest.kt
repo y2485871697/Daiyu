@@ -63,4 +63,15 @@ class PendingSubmissionRowsTest {
         val edit = preview.copy(replaceFromKey = old.listKey)
         assertEquals(listOf("draft"), submissionTurns(stream, edit).map { it.id })
     }
+
+    @Test fun equalTextCannotRetireAnotherReceiptInEitherList() {
+        val old = ChatTurnUi.User("old", "queued")
+        val fixed = listOf(old)
+        val live = StreamingTurns.join(fixed, 1, listOf(reply), owner)
+        for (rows in listOf(listOf(old, reply), live)) {
+            val updated = submissionTurns(rows, preview)
+            assertEquals(listOf("old", "reply", "draft"), updated.map { it.id })
+            assertSame(rows, submissionTurns(rows, preview.copy(text = "other", settledUserId = old.id)))
+        }
+    }
 }

@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.text.TextLayoutResult
 
+internal const val REPLY_DRAIN_MS = 200L
+
 /** Position is a fractional UTF-16 offset for drawing; the clock spends graphemes, not code units. */
 internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null,
     private val archiveMount: ArchiveProse.Mount? = null) {
@@ -254,8 +256,19 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return count
     }
 
-    var thoughtLane = false
-    var sealedAtNanos: Long? = null
+    // A deadline belongs to the retained cursor, not a row, popup or network chunk.
+    // Never fake a native draw: spend the skipped feedback frontier before publishing.
+    var dynamicPlayback = false
+    private var sealedAtNanos: Long? = null
+    fun drain(sealed: Boolean, now: Long, end: Int): Boolean {
+        if (!sealed) { sealedAtNanos = null; return false }
+        if (position >= end) return false
+        val start = sealedAtNanos ?: now.also { sealedAtNanos = it }
+        if (now - start < REPLY_DRAIN_MS * 1_000_000L) return false
+        restorePrefix(end)
+        return true
+    }
+
     private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String,
         batchLayout: Boolean = false, handoffEnd: Int = 0) {
         val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
@@ -272,10 +285,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         var scan = start
         var count = 0
         while (scan < admittedEnd && count < 49) { scan = boundaries.next(scan); count++ }
-        // Scan only a bounded prefix. Large thought bursts can accelerate before
-        // the transition, without changing ordinary prose or small deltas.
-        val peak = if (thoughtLane) 720.0 else 240.0
-        if (thoughtLane) while (scan < admittedEnd && count < 144) { scan = boundaries.next(scan); count++ }
+        // Bound the lookahead equally for live thoughts and prose. Small deltas keep their pace.
+        val peak = if (dynamicPlayback) 720.0 else 240.0
+        if (dynamicPlayback) while (scan < admittedEnd && count < 144) { scan = boundaries.next(scan); count++ }
         val normal = ((count - fraction) / .2).coerceIn(36.0, peak) * seconds.coerceIn(0.0, .05)
         // Spend at most four normal steps and 24 graphemes per drawn frame. Neither a leaf
         // boundary nor a slow frame can bank unused time for a later draw.
@@ -329,7 +341,12 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val stopped = LocalReplyPlayback.current?.control?.stopped == true
     val ink = remember(reveal, id, stopped) { reveal.inkFor(id, stopped) }
     val thought = LocalThoughtInk.current
-    SideEffect { ink.thoughtLane = thought }
+    val sealedBody = !thought && bodyPaintFeedback && reveal.sealedPart(id) && !reveal.renderIsBehindInk(id, ink)
+    val currentSealed by rememberUpdatedState(sealedBody)
+    SideEffect {
+        ink.dynamicPlayback = thought || bodyPaintFeedback
+        if (!thought && !ink.detached && !sealedBody) ink.drain(false, 0L, 0)
+    }
     val paused = ink.detached || LocalReplyCursorDetached.current || LocalReplyPlayback.current?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
     val busy by remember(ink, admission) { derivedStateOf { ink.position < admission.value.toDouble() } }
     val control = LocalReplyPlayback.current?.control
@@ -376,7 +393,9 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     val cutoff = handoffEnd
                     val appliedCutoff = if (allowed && cursorBefore < cutoff &&
                         currentClearance?.held != true && publication.ready) cutoff else 0
-                    if (allowed) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
+                    val filled = allowed && !ink.detached && currentSealed && admission.value == currentText.length &&
+                        ink.drain(true, System.nanoTime(), currentText.length)
+                    if (allowed && !filled) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
                     // Record the frame's actual eligibility, not another clock or a draw receipt.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
                         val limit = admission.value

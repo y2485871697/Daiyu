@@ -178,7 +178,7 @@ internal fun ReportedReasoningCard(
     val waitingForReveal = summaryDisplays.any { it.waitingForReveal }
     val needsDrain = draining && presenting && (!settled || waitingForReveal)
     if (needsDrain) LaunchedEffect(ownerKey, detailIds, revealResetEpoch) {
-        delay(200L)
+        delay(REPLY_DRAIN_MS)
         filled = true
     }
     val displayThinking = isThinking || (observedLive && !stopped && !paused && parentExpanded &&

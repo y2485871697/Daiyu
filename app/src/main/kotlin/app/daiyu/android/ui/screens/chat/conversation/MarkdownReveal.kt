@@ -393,6 +393,18 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
         receiptNanos = 0L
     }
 
+    // Workflow prose has no MarkdownInk. Spend only the admitted prefix; finishing
+    // it silently still leaves the publication/draw barrier in charge of the next step.
+    private var drainingPart: String? = null
+    private var drainingSince = 0L
+    fun narrationDue(expected: MarkdownTypingTarget, end: Int, sealed: Boolean, now: Long): Boolean {
+        if (target !== expected || !sealed) { drainingPart = null; return false }
+        val id = expected.parts.firstOrNull { expected.limit(it.source.id, end) >
+            expected.limit(it.source.id, visible(expected)) }?.source?.id ?: return false
+        if (drainingPart != id) { drainingPart = id; drainingSince = now }
+        return now - drainingSince >= REPLY_DRAIN_MS * 1_000_000L
+    }
+
     fun finish(expected: MarkdownTypingTarget, limit: Int = expected.total): Int {
         if (target !== expected) return expected.start
         val end = maxOf(visible(expected), expected.boundary(limit))

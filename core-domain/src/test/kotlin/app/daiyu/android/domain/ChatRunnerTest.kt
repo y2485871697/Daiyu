@@ -33,14 +33,20 @@ class ChatRunnerTest {
         assertEquals(RunStatus.FAILED,result.status)
         assertEquals("请求失败，请检查模型设置或网络",result.error)
     }
-    @Test fun reasoningWithoutExplicitEndWaitsForExactFrameBeforeBatteryExecution() {
+    @Test fun reasoningWithoutExplicitEndWaitsForExactFrameBeforeBatteryExecution() =
+        verifyToolBoundary(ModelEvent.ReasoningDelta("r", "考虑工具"))
+
+    @Test fun proseAloneAlsoWaitsForItsOwnFrameBeforeToolExecution() =
+        verifyToolBoundary(ModelEvent.TextDelta("t1", "先核对一下。"))
+
+    private fun verifyToolBoundary(event: ModelEvent) {
         val gate = app.daiyu.android.domain.runtime.ReplyAdmissionGate().apply { surface(Any(), initial().conversationId) }
         val published = CountDownLatch(1)
         val executed = CountDownLatch(1)
         val port = ModelPort { object : ModelSession {
             override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                 if (outputs.isEmpty()) {
-                    sink(ModelEvent.ReasoningDelta("r", "考虑工具"))
+                    sink(event)
                     sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("call"), "get_battery_status", "{}")))
                 } else sink(ModelEvent.TextDelta("t", "完成"))
             }

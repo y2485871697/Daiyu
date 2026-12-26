@@ -126,7 +126,7 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('remember(ownerKey, stopped, detailItems, backgroundCompletion) { ReasoningDetailPublication() }', card)
         self.assertIn('val detailItems = reported.map { it.itemId }', card)
         self.assertIn('remember(ownerKey, stopped, detailItems, backgroundCompletion) { MutableTransitionState(expanded) }', card)
-        self.assertIn('if (expanded) currentDetail else detailPublication.body ?: currentDetail', card)
+        self.assertIn('if (expanded || filled) currentDetail else detailPublication.body ?: currentDetail', card)
         self.assertIn('expanded || visibility.currentState || !visibility.isIdle', card)
         self.assertIn('drawnDetail.summaries.filter', card)
         self.assertIn('if (drawnDetail.staticExpansion)', card)

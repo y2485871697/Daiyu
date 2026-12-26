@@ -1765,7 +1765,16 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             assertTrue("Fixture must contain actual first-line ink", painted > 0)
             val openHeight = ui.onNodeWithTag(body).fetchSemanticsNode().boundsInRoot.height
             val beforeAdvances = advances
-            ui.onNodeWithTag(if (bodyClick) body else header).performClick()
+            if (bodyClick) {
+                ui.onNodeWithTag(body).performClick()
+                ui.mainClock.advanceTimeBy(300)
+                ui.onNodeWithText("思考全文").assertExists()
+                assertDisclosure(header, expanded = true)
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                ui.mainClock.advanceTimeBy(300)
+                ui.waitUntil(5000) { ui.onAllNodesWithText("思考全文").fetchSemanticsNodes().isEmpty() }
+            }
+            ui.onNodeWithTag(header).performClick()
             ui.mainClock.advanceTimeBy(48)
             awaitNativeWindowDraw(activity.window.decorView)
             val exiting = ui.onNodeWithTag(body).captureToImage().toPixelMap()

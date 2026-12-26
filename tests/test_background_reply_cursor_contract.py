@@ -54,7 +54,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         for token in ['readBackgroundReply = suppliedActions.readBackgroundReply',
                       'onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance',
-                      'private fun backgroundCursor( latest.value.readBackgroundReply(key) }']:
+                      'readBackgroundReply = { key -> latest.value.readBackgroundReply(key) }']:
             self.assertIn(token, screen)
         self.assertIn('(!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows', (CHAT / 'ChatMessageList.kt').read_text())
         main = (APP / 'MainActivity.kt').read_text().split('private fun backgroundCursor(', 1)[1].split('onInteractiveModeChange', 1)[0]

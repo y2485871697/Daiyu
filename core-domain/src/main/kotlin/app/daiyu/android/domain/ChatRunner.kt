@@ -1606,7 +1606,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 }
                 // The ready event is data, not permission to dispatch. No event/control lock
                 // is held here. The exact draw includes the reasoning disclosure's idle frame.
-                if (frameRevision != null && reasoningText.values.any { it.isNotBlank() }) {
+                if (frameRevision != null && (reasoningText.values.any { it.isNotBlank() } ||
+                        responseText.values.any { it.isNotBlank() })) {
                     options.replyAdmission?.awaitToolFrame(frameRevision) { stopped.get() || pauseRequested }
                 }
                 // New tool calls wait for resume; started calls still finish and persist their receipts.

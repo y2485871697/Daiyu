@@ -571,17 +571,22 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         ui.waitUntil(5000) { ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         val preview = ui.onNodeWithTag(tag, useUnmergedTree = true)
         assertTrue(preview.getUnclippedBoundsInRoot().height <= 100.dp)
+        fun capture(name: String) {
+            val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
+            val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                java.io.File(directory, "$name.png").outputStream().use {
+                    check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { screen.recycle() }
+        }
+        ui.waitForIdle()
+        capture("preview")
         preview.performClick()
         val content = ui.onNodeWithTag("tool-output-content", useUnmergedTree = true)
         content.assertIsDisplayed()
         ui.waitForIdle()
-        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
-        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-        try {
-            java.io.File(directory, "reader.png").outputStream().use {
-                check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-            }
-        } finally { screen.recycle() }
+        capture("reader")
         content.performTouchInput { swipeDown() }
         mainThread { thought = thought.copy(text = final) }
         val body = ui.onNodeWithTag("tool-output-text", useUnmergedTree = true)

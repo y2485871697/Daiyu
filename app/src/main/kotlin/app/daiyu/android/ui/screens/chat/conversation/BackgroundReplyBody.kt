@@ -334,7 +334,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                             val end = narrationPrefix + (narrationParts[item.itemId]?.length ?: 0)
                                             if (motion != null && narrationTarget != null && motion.visible(narrationTarget) < end) {
                                                 // Only real inter-step prose progress, never a new snapshot or a tool arrival.
-                                                motion.advance(narrationTarget, now, end) {
+                                                if (motion.narrationDue(narrationTarget, end,
+                                                        !stream || sectionComplete || workflowIndex < content.steps.lastIndex,
+                                                        System.nanoTime())) motion.finish(narrationTarget, end)
+                                                else motion.advance(narrationTarget, now, end) {
                                                     if (detachedAtAcquire && stream) viewportAdvance(now, false)
                                                 }
                                                 break
@@ -344,8 +347,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                         is MessageContentUi.Reasoning -> {
                                             val thought = reasoningInk[item.reported.itemId]
                                             if (thought != null && thought.kind == DetachedLane.ENDED_REASON && thought.hasRemaining()) {
-                                                val sealed = thought.ink.sealedAtNanos ?: now.also { thought.ink.sealedAtNanos = it }
-                                                if (now - sealed >= 200_000_000L) thought.ink.restorePrefix(thought.text.length)
+                                                thought.ink.drain(true, System.nanoTime(), thought.text.length)
                                             }
                                             pending = thought?.takeIf { it.hasRemaining() }
                                             if (pending != null || item.reported.activeSinceNanos != null) {
@@ -417,6 +419,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             previousInk = pending.ink
                             previousFrame = now
                             val seconds = (now - start).coerceIn(0L, 16_000_000L) / 1e9
+                            if (pending.kind == DetachedLane.BODY) {
+                                val sealed = sectionComplete || !stream || pending !== (answerInk.lastOrNull() ?: leadingInk.lastOrNull()) ||
+                                    (pending in leadingInk && content.steps.isNotEmpty())
+                                if (pending.ink.drain(sealed, System.nanoTime(), pending.text.length)) {
+                                    before = now
+                                    continue
+                                }
+                            }
                             val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds,
                                 viewportBody = detachedAtAcquire && turn.status == RunStatus.COMPLETED &&
                                     pending.kind == DetachedLane.BODY)
@@ -512,8 +522,8 @@ internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSour
         }
     }
     if (restored > 0) ink.restorePrefix(restored)
-    ink.thoughtLane = kind != DetachedLane.BODY
-    if (kind == DetachedLane.ACTIVE_REASON) ink.sealedAtNanos = null
+    ink.dynamicPlayback = true
+    if (kind == DetachedLane.ACTIVE_REASON) ink.drain(false, 0L, 0)
     ink.targetLength(text.length)
     return BackgroundInkPart(ink, text, kind)
 }

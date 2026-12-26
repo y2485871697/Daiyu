@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealHapticsTest {
+    @Test fun liveBodyAndThoughtSpendOneDeadlineAcrossDetachWithoutCreditingSkippedGlyphs() {
+        val text = "测😀".repeat(500)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true; detached = true }
+        assertTrue(ink.advanceDetachedGraphemes(text, bounds, .016) > 0)
+        assertTrue(ink.position > 12.0)
+        assertFalse(ink.drain(true, 1_000_000L, text.length))
+        ink.detached = false
+        assertFalse(ink.drain(true, 200_999_999L, text.length))
+        assertTrue(ink.position < text.length)
+        val cursor = ink.diagnosticDrawCursor
+        assertTrue(ink.drain(true, 201_000_000L, text.length))
+        assertEquals(cursor, ink.diagnosticDrawCursor, 0.0)
+        assertEquals(text.length, ink.feedbackFrontier)
+        var ticks = 0
+        ink.onGlyphDrawn = { ticks += it }
+        ink.reportDraw(0, text.length, bounds)
+        ink.reportDraw(0, text.length, bounds)
+        assertEquals(0, ticks)
+        ink.drain(false, 0L, 0)
+        assertFalse(ink.drain(true, 1_000_000_000L, text.length + 1))
+        ink.reportDraw(0, text.length + 1, MarkdownTextBoundaries(text + "新"))
+        assertEquals(1, ticks)
+    }
+
     @Test fun naturallyDrawingSummaryCanFinishButOpeningHistoryDoesNotRearm() {
         assertTrue(reasoningPaintFeedback(false, true, true, false))
         assertFalse(reasoningPaintFeedback(false, false, true, false))

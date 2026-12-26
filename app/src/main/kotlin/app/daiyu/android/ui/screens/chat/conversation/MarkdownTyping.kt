@@ -61,6 +61,9 @@ internal class MarkdownReveal(
 ) : MarkdownPresentation {
     override fun existingInk(id: String) = publication.inks[id]
     fun displayText(id: String) = target?.parts?.firstOrNull { it.source.id == id }?.displayed.orEmpty()
+    fun sealedPart(id: String): Boolean = exact && target != null &&
+        (target.terminal || target.parts.lastOrNull()?.source?.id != id)
+
     // Only the exact sealed projection can lend its backlog to a section handoff. Leave
     // half a second at the ordinary peak rate, including the original easing at the end.
     fun bodyHandoffEnd(bounds: MarkdownTextBoundaries): Int =
@@ -466,6 +469,8 @@ internal fun rememberMarkdownReveal(
                                     motion.visible(current)
                                 }
                                 currentAwaitPaintAdmission && !publication.ready -> motion.visible(current)
+                                presentationLane is WorkflowVisualAdmission && motion.narrationDue(current, end,
+                                    current.terminal || end < current.total, System.nanoTime()) -> motion.finish(current, end)
                                 else -> motion.advance(current, frameNanos, end, streamSnapshot) {
                                     // Document leaves report their own draw; other leaves still use the lane callback.
                                     if (!streamSnapshot && (publication.answerPaint.isEmpty() && publication.bodyInkIds.isEmpty() || current.parts.any { part ->

@@ -39,5 +39,10 @@ class CleanupSendNoticeTest(unittest.TestCase):
         source = (CHAT / 'ReplySegments.kt').read_text().split('val list = session.viewport()', 1)[1]
         order = [source.index(token) for token in ('!here.isAttached', '!list.isAttached',
                  'list.findRootCoordinates() !== here.findRootCoordinates() ||',
-                 'list.localPositionOf(here, Offset.Zero)', 'val child = build()', 'child.placeRelative(0, 0)')]
+                 'list.localPositionOf(here, Offset.Zero)')]
         self.assertEqual(order, sorted(order))
+        for size in ('child.height', 'known.height'):
+            branch = source.split(f'inPlacementRange(session, coordinates, {size}, margin)) {{', 1)[1].split('\n                }', 1)[0]
+            self.assertIn('child.placeRelative(0, 0)', branch)
+            if size == 'known.height':
+                self.assertLess(branch.index('val child = build()'), branch.index('child.placeRelative(0, 0)'))

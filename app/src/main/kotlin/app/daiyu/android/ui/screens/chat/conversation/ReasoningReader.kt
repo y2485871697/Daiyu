@@ -49,7 +49,9 @@ internal fun FollowThoughtTail(scroll: ScrollState) {
 // Measure the normal Markdown body without truncating the document. Only the
 // trailing three lines occupy chat space. The popup owns its own scroll state.
 internal fun Modifier.thoughtPreview() = clipToBounds().layout { measurable, constraints ->
-    val child = measurable.measure(constraints.copy(minHeight = 0))
+    // A finite parent (short screen or embedded workflow) can otherwise truncate
+    // the paragraph before we select its tail, clipping two half-lines instead.
+    val child = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
     val height = minOf(child.height, 26.sp.roundToPx() * 3).coerceIn(constraints.minHeight, constraints.maxHeight)
     layout(child.width, height) { child.placeRelative(0, height - child.height) }
 }

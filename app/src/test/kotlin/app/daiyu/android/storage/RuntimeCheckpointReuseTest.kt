@@ -529,6 +529,34 @@ class RuntimeCheckpointReuseTest {
             runId = RunId("r-$id")), context = base.context!!.copy(compactions = if (id == "b") 2 else 1))
     }
 
+    @Test fun preEntryClockStopsAtMonitorEvenAcrossVisitsAndOnRejectedAdmission() {
+        val clock = CheckpointPressure.EventClock()
+        assertEquals(0L, clock.beforeEntryNs())
+        clock.submitting()
+        val first = clock.beforeEntryNs()
+        Thread.sleep(2)
+        val second = clock.beforeEntryNs()
+        assertTrue(second > first)
+        clock.enter()
+        val entered = clock.beforeEntryNs()
+        assertTrue(entered >= second)
+        clock.prepared()
+        clock.acquired()
+        clock.end()
+        clock.endSubmission()
+        assertEquals(entered, clock.beforeEntryNs())
+        val previous = clock.snapshot()
+        assertEquals(1L, previous[2])
+        clock.submitting()
+        Thread.sleep(2)
+        clock.endSubmission()
+        val rejected = clock.beforeEntryNs()
+        assertTrue(rejected > entered)
+        clock.endSubmission()
+        assertEquals(rejected, clock.beforeEntryNs())
+        assertArrayEquals(previous, clock.snapshot())
+    }
+
     @Test fun speculativeWorkIsChargedBeforeMonitorAndFailureLeavesNoPendingAdmission() {
         val monitor = Any()
         val pressure = CheckpointPressure()

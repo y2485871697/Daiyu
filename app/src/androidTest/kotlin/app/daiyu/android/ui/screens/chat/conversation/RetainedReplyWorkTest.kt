@@ -50,7 +50,7 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         check(dir.mkdirs() || dir.isDirectory)
         val file = File(dir, "counts.csv")
         val fields = listOf("parts", "reply", "section", "workflow", "card", "gates", "clock", "settlement", "paint", "render",
-            "paintGate", "paintInstall")
+            "paintGate", "paintInstall", "newBody", "newInput", "newReceipt", "newBinding", "newScope", "newFlags", "sameBody")
         val counters = IntArray(fields.size)
         val clock = ScrollTextTiming()
         file.writeText("phase," + fields.joinToString(",") + ",reconnect_calls,reconnect_ns,workflow_calls,workflow_ns\n")

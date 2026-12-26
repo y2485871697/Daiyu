@@ -4309,6 +4309,23 @@ internal fun AssistantTurn(
     // Narrow the inputs BEFORE the reply restart scope. Rebinding the row must still
     // deliver all five existing gates to the current readers, even if the body skips.
     val bindings = rememberReplySectionBindings(replies, actions, onVisibleAdvance, dedicatedTool, toolContent)
+    AssistantTurn(turn, bindings, imageLoader, speaking, revealResetEpoch, onRevealSettled,
+        onContentDisplayed, showIdentity, showActions, actionTurn, onContentReady, onResumeSectionsLaidOut,
+        workflowContent, preparing, actionSlotOwner, onTerminalDrawn)
+}
+
+// Split parts share their parent's dispatchers, never a section snapshot or receipt.
+@androidx.compose.runtime.NonRestartableComposable
+@Composable
+internal fun AssistantTurn(
+    turn: ChatTurnUi.Assistant, bindings: ReplySectionBindings, imageLoader: MessageImageLoader?,
+    speaking: Boolean, revealResetEpoch: Long, onRevealSettled: (Boolean) -> Unit,
+    onContentDisplayed: (Boolean) -> Unit, showIdentity: Boolean, showActions: Boolean,
+    actionTurn: ChatTurnUi.Assistant, onContentReady: (Boolean) -> Unit,
+    onResumeSectionsLaidOut: (Boolean) -> Unit, workflowContent: AssistantWorkflowContent?,
+    preparing: Boolean, actionSlotOwner: Boolean, onTerminalDrawn: (Boolean) -> Unit,
+) {
+    val replies = SectionReplies(turn, actionTurn)
     val callbacks = key(turn.listKey, actionTurn.listKey) {
         rememberUpdatedState(ReplyReceiptCallbacks(onContentReady, onContentDisplayed, onRevealSettled,
             onTerminalDrawn, onResumeSectionsLaidOut))

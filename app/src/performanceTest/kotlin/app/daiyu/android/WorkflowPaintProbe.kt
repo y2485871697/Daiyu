@@ -310,6 +310,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var bodyStart = 0
     private var phaseStart = ""
     private var tickStart = 0
+    private var preEntryStart = 0L
     private var checkpointStart = LongArray(3)
     // Cumulative counters for all writers during the same visit, not lane latency.
     // Interval counters nest inside the write bucket and must not be summed into it.
@@ -378,6 +379,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         visit = round
         val stream = checkNotNull(sessions[lane].stream)
         windowStart = System.nanoTime(); sinkStart = stream.sinkNs()
+        preEntryStart = stream.checkpointClock.beforeEntryNs()
         checkpointStart = stream.checkpointClock.snapshot()
         writersAtStart = writerCosts()
         phaseStart = stream.phase; tickStart = stream.bodyTicks
@@ -701,6 +703,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val sink = stream.sinkNs() - sinkStart
         val window = System.nanoTime() - windowStart
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
+            .put("sink_pre_entry_ns", stream.checkpointClock.beforeEntryNs() - preEntryStart)
             .put("sink_checkpoint_wait_ns", checkpoint[0] - checkpointStart[0])
             .put("sink_checkpoint_held_ns", checkpoint[1] - checkpointStart[1])
             .put("sink_checkpoint_calls", checkpoint[2] - checkpointStart[2])

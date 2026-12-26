@@ -36,8 +36,13 @@ internal class SQLiteRuntimeStore private constructor(
         if (Thread.holdsLock(this)) return work()
         val id = value.message.conversationId
         val visible = streaming(value) && visibleReplies?.isVisible(id) == true
-        preparationGate.run(id.value, value.revision == 1L,
-            RuntimeDiagnostics.checkpointPressure?.replayEvent?.get()?.ticket, visible, work)
+        val clock = RuntimeDiagnostics.checkpointPressure?.replayEvent?.get()
+        clock?.submitting()
+        try {
+            preparationGate.run(id.value, value.revision == 1L, clock?.ticket, visible, work)
+        } finally {
+            clock?.endSubmission()
+        }
     }
     private fun streaming(value: RunCheckpoint) = value.revision > 1L &&
         value.phase == ExecutionPhase.STREAMING && value.message.status == RunStatus.RUNNING

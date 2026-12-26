@@ -82,50 +82,92 @@ private fun ReconnectedAssistantTurnContent(
     val resumeSections = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     // Share the exact comparison across the five gates. Render only the live publication.
     val parts = rememberReconnectReceiptSources(publication)
-    ReconnectGates(snapshot, NavigationInput(parts), ready, displayed, settled, terminalDrawn, resumeSections,
+    // Rebinding the page changes callbacks, not the cut list. Update the four dispatchers
+    // once per owner, outside the part loop. Admission changes still replace the bindings.
+    val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
+        dedicatedTool, toolContent)
+    val receipts = NavigationInput(parts)
+    ReconnectGates(snapshot, receipts, ready, displayed, settled, terminalDrawn, resumeSections,
         onContentReady, onContentDisplayed, onRevealSettled, onTerminalDrawn, onResumeSectionsLaidOut) { actionsReady ->
-        ChatPageHostProbe.sampleRebuild?.invoke("parts")
-        val identityIndex = current.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
-        val liveScope = LocalWorkflowVisualScope.current
-        val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
-        val coordinates = remember(turn.listKey) { arrayOfNulls<LayoutCoordinates>(1) }
-        ReconnectColumn(Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
-            drawContent()
-            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
-                app.daiyu.android.diagnostics.ChatGeometryTrace.record("reconnect_parts_draw",
-                    "owner" to traceOwner, "parts" to parts.parts.size, "cuts" to parts.placedIds.size,
-                    "running" to (turn.status == RunStatus.RUNNING), "stopped" to (turn.status == RunStatus.STOPPED),
-                    "source_units" to turn.reconnectSource?.content?.sumOf { item -> when (item) {
-                        is MessageContentUi.Text -> item.text.length.toLong()
-                        is MessageContentUi.Reasoning -> item.reported.text.length.toLong()
-                        else -> 1L
-                    } }, "top_px" to coordinates[0]?.takeIf { it.isAttached }?.positionInWindow()?.y,
-                    "height_px" to size.height)
-        }) {
-            current.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
-                val receipt = parts.parts[index]
-                // A reconnect changes the display key, not the presentation age of accepted content.
-                val partScope = if (part.after.isNotEmpty()) remember { WorkflowVisualScope(baseline = true) } else liveScope
-                CompositionLocalProvider(LocalWorkflowVisualScope provides partScope, LocalReasoningSourceWindows provides
-                    part.turn.content.filterIsInstance<MessageContentUi.Reasoning>().mapNotNull { item ->
-                        item.markdownWindow?.let { item.reported.itemId to it }
-                    }.toMap()) {
-                    AssistantTurn(part.turn, actions, imageLoader, dedicatedTool, toolContent, speaking,
-                        revealResetEpoch, onVisibleAdvance,
-                        onRevealSettled = { settled.recordReconnectReceipt(receipt, it) },
-                        onContentDisplayed = { displayed.recordReconnectReceipt(receipt, it) },
-                        onContentReady = { ready.recordReconnectReceipt(receipt, it) },
-                        onResumeSectionsLaidOut = { resumeSections.recordReconnectReceipt(receipt, it) },
-                        showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
-                        actionSlotOwner = index == parts.parts.lastIndex,
-                        workflowContent = part.workflow, preparing = preparing,
-                        onTerminalDrawn = { terminalDrawn.recordReconnectReceipt(receipt, it) })
-                }
-                part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
-            } }
-        }
+        ReconnectBody(snapshot, publication, receipts, bindings, imageLoader, speaking, revealResetEpoch,
+            preparing, actionsReady, ready, displayed, settled, terminalDrawn, resumeSections)
     }
     timing?.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, start, System.nanoTime())
+}
+
+// This restart scope deliberately takes no per-visit callbacks. The five gates above
+// remain subscribed even when this scope skips. A new owner or live publication always
+// invalidates the body, including equal-looking rows with different action targets.
+@Composable
+private fun ReconnectBody(
+    snapshot: ReplySnapshotKey, publication: NavigationInput<ReconnectParts>,
+    receipts: NavigationInput<ReconnectParts>, actions: ReplySectionBindings,
+    imageLoader: MessageImageLoader?, speaking: Boolean, revealResetEpoch: Long,
+    preparing: Boolean, actionsReady: Boolean,
+    ready: MutableMap<String, ReconnectPart>, displayed: MutableMap<String, ReconnectPart>,
+    settled: MutableMap<String, ReconnectPart>, terminalDrawn: MutableMap<String, ReconnectPart>,
+    resumeSections: MutableMap<String, ReconnectPart>,
+) {
+    val parts = receipts.value
+    val current = publication.value
+    val turn = snapshot.reply
+    ChatPageHostProbe.sampleRebuild?.invoke("parts")
+    val identityIndex = current.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
+    val liveScope = LocalWorkflowVisualScope.current
+    // Synthetic retained-row counter only: distinguish a new mount, a changed
+    // publication, and a restart with the very same rendering inputs. No text,
+    // identifiers, state observations or production-held diagnostic objects.
+    if (ChatPageHostProbe.sampleRebuild != null) {
+        val prior = remember { arrayOfNulls<Any>(8) }
+        val incoming = arrayOf<Any?>(turn, current, parts, actions, liveScope, imageLoader,
+            revealResetEpoch, (if (actionsReady) 1 else 0) + (if (preparing) 2 else 0) + (if (speaking) 4 else 0))
+        val cause = when {
+            prior[0] == null -> "newBody"
+            prior[0] !== turn || prior[1] !== current -> "newInput"
+            prior[2] !== parts -> "newReceipt"
+            prior[3] !== actions -> "newBinding"
+            prior[4] !== liveScope || prior[5] !== imageLoader -> "newScope"
+            prior[6] != incoming[6] || prior[7] != incoming[7] -> "newFlags"
+            else -> "sameBody"
+        }
+        SideEffect { incoming.copyInto(prior); ChatPageHostProbe.sampleRebuild?.invoke(cause) }
+    }
+    val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
+    val coordinates = remember(turn.listKey) { arrayOfNulls<LayoutCoordinates>(1) }
+    ReconnectColumn(Modifier.onGloballyPositioned { coordinates[0] = it }.drawWithContent {
+        drawContent()
+        if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+            app.daiyu.android.diagnostics.ChatGeometryTrace.record("reconnect_parts_draw",
+                "owner" to traceOwner, "parts" to parts.parts.size, "cuts" to parts.placedIds.size,
+                "running" to (turn.status == RunStatus.RUNNING), "stopped" to (turn.status == RunStatus.STOPPED),
+                "source_units" to turn.reconnectSource?.content?.sumOf { item -> when (item) {
+                    is MessageContentUi.Text -> item.text.length.toLong()
+                    is MessageContentUi.Reasoning -> item.reported.text.length.toLong()
+                    else -> 1L
+                } }, "top_px" to coordinates[0]?.takeIf { it.isAttached }?.positionInWindow()?.y,
+                "height_px" to size.height)
+    }) {
+        current.parts.forEachIndexed { index, part -> key(part.turn.listKey) {
+            val receipt = parts.parts[index]
+            // A reconnect changes the display key, not the presentation age of accepted content.
+            val partScope = if (part.after.isNotEmpty()) remember { WorkflowVisualScope(baseline = true) } else liveScope
+            CompositionLocalProvider(LocalWorkflowVisualScope provides partScope, LocalReasoningSourceWindows provides
+                part.turn.content.filterIsInstance<MessageContentUi.Reasoning>().mapNotNull { item ->
+                    item.markdownWindow?.let { item.reported.itemId to it }
+                }.toMap()) {
+                AssistantTurn(part.turn, actions, imageLoader, speaking, revealResetEpoch,
+                    onRevealSettled = { settled.recordReconnectReceipt(receipt, it) },
+                    onContentDisplayed = { displayed.recordReconnectReceipt(receipt, it) },
+                    onContentReady = { ready.recordReconnectReceipt(receipt, it) },
+                    onResumeSectionsLaidOut = { resumeSections.recordReconnectReceipt(receipt, it) },
+                    showIdentity = index == identityIndex, showActions = index == parts.parts.lastIndex && actionsReady, actionTurn = turn,
+                    actionSlotOwner = index == parts.parts.lastIndex,
+                    workflowContent = part.workflow, preparing = preparing,
+                    onTerminalDrawn = { terminalDrawn.recordReconnectReceipt(receipt, it) })
+            }
+            part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
+        } }
+    }
 }
 
 /** Only the footer permission is a render input. Publish the other receipt
@@ -178,7 +220,10 @@ internal fun rememberReconnectReceiptSources(publication: NavigationInput<Reconn
             result[index] = source
         }
     } }
-    return matched?.let { current.copy(parts = it) } ?: current
+    // Selection is keyed by each part above. On a callback-only rebind the live
+    // publication and its receipt sources are unchanged, including copied lists.
+    // Do not allocate a fresh wrapper and invalidate ReconnectBody in that case.
+    return remember(publication) { matched?.let { current.copy(parts = it) } ?: current }
 }
 
 internal fun MutableMap<String, ReconnectPart>.recordReconnectReceipt(part: ReconnectPart, granted: Boolean) {

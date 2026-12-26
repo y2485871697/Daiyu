@@ -168,8 +168,26 @@ internal class CheckpointPressure {
         private var ready = 0L
         private var acquired = 0L
         private var finish = 0L
+        // From submission to entry of the existing monitor timer. The replay
+        // samples both ends even when this call straddles a visit. No changes
+        // to the single-ticket tail trace or to wait/held semantics.
+        private var submitted = 0L
+        private var preEntryNs = 0L
+        @Synchronized fun submitting() { submitted = System.nanoTime() }
+        @Synchronized fun beforeEntryNs(): Long = preEntryNs +
+            if (submitted == 0L) 0L else System.nanoTime() - submitted
+        // A rejected ticket must not keep accruing time in later visits.
+        @Synchronized fun endSubmission() {
+            if (submitted != 0L) finishSubmission(System.nanoTime())
+        }
+        private fun finishSubmission(now: Long) {
+            if (submitted == 0L) return
+            preEntryNs += now - submitted
+            submitted = 0L
+        }
         @Synchronized fun enter() {
             enteredAt = System.nanoTime()
+            finishSubmission(enteredAt)
             begin = enteredAt
             count++
         }

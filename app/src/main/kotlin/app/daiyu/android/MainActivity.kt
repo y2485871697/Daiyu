@@ -6768,10 +6768,19 @@ class MainActivity : ComponentActivity() {
             val prepared = try {
                 val limit = ((suffix?.index?.rows?.size ?: 0) / 32).coerceAtLeast(4)
                 val transfer = app.daiyu.android.storage.NearDisplaySegments()
+                val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
+                val started = if (sample != null) System.nanoTime() else 0L
+                val cpu = if (sample != null) android.os.Debug.threadCpuTimeNanos() else 0L
                 controller.database.nearChatHistoryIndex(id, boundary, limit, transfer)?.let { slice ->
+                    if (sample != null) {
+                        sample("index", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
+                        transfer.timing?.diagnosticFields()?.forEach { (phase, value) -> sample(phase, (value as Number).toLong(), 0L) }
+                    }
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
                     val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: return@let null
-                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true, transfer = transfer)
+                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true, transfer = transfer).also {
+                        sample?.invoke("batch", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
+                    }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }

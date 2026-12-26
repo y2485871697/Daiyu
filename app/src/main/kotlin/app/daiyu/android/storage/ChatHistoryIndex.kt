@@ -73,7 +73,7 @@ class ChatHistoryIndex internal constructor(
 
         fun readNear(db: SQLiteDatabase, id: ConversationId, before: Long, limit: Int = NEAR_ROWS,
             previous: ChatHistoryIndex? = null, transfer: NearDisplaySegments? = null): ChatHistoryIndex? =
-            readSnapshot(db, id, previous, null, before, limit, transfer)
+            readSnapshot(db, id, previous, transfer?.timing, before, limit, transfer)
 
         private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
             stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS,
@@ -125,8 +125,10 @@ class ChatHistoryIndex internal constructor(
                                     }
                                     val segments = if (bytes <= 2) emptyList() else {
                                         if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
-                                        val shared = if (standalone && before != null) transfer?.scan(db, rowId, revision, bytes) else null
-                                        shared ?: stats.measure(IndexReadStats.Phase.SEGMENTS) { readSegments(db, rowId, bytes, stats) }
+                                        stats.measure(IndexReadStats.Phase.SEGMENTS) {
+                                            val shared = if (standalone && before != null) transfer?.scan(db, rowId, revision, bytes) else null
+                                            shared ?: readSegments(db, rowId, bytes, stats)
+                                        }
                                     }
                                     add(Row(seq, rowId, run, role, revision, segments,
                                         TimelineAnchor(id.value, run, segments.firstOrNull() ?: rowId, 0).listKey, bytes))

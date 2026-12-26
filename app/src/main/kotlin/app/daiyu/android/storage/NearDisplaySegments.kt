@@ -9,6 +9,8 @@ import org.json.JSONArray
 internal class NearDisplaySegments {
     private class Entry(val revision: Long, val segments: JSONArray)
     private val pending = HashMap<String, Entry>()
+    // Replay-only. Split SQL copying from decoding without exposing a row identifier.
+    val timing = onPhase?.let { IndexReadStats(timing = true) }
     private var owner: SQLiteDatabase? = null
 
     // Only try very small display trees in protocol-heavy rows. Gson may have one
@@ -34,7 +36,7 @@ internal class NearDisplaySegments {
         if (revision <= 0 || bytes < SQLiteText.CHUNK_BYTES || pending.size >= 4 ||
             (owner != null && owner !== db) || db === replaySeparateDb) return null
         return try {
-            val tree = SQLiteText.readSegments(db, id, bytes, null) {
+            val tree = SQLiteText.readSegments(db, id, bytes, timing) {
                 val source = Budget(it)
                 MessageDisplayStore.stripProtocols(source, source)
             } ?: return null
@@ -57,6 +59,7 @@ internal class NearDisplaySegments {
 
     companion object {
         @Volatile var replaySeparateDb: SQLiteDatabase? = null
+        @Volatile var onPhase: ((String, Long, Long) -> Unit)? = null
         @Volatile var onReuse: (() -> Unit)? = null
     }
 }

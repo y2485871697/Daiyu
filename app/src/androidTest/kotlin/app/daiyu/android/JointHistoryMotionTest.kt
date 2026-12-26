@@ -145,6 +145,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             controlMain {
                 check(prior == null && ChatPageHostProbe.sampleList == null && ChatPageHostProbe.sampleMotion == null)
                 ChatPageHostProbe.sampleAttach = { count, preview -> mark("attach,$count,$preview") }
+                NearDisplaySegments.onPhase = { phase, wall, cpu -> mark("work,$phase,$wall,$cpu") }
                 NearDisplaySegments.onReuse = { mark("reuse") }
                 host.paneHistoryIndexReader = { id, before, timestamps, preview ->
                     mark("read")
@@ -252,6 +253,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         } finally {
             controlMain {
                 ChatPageHostProbe.sampleAttach = null
+                NearDisplaySegments.onPhase = null
                 NearDisplaySegments.onReuse = null
                 host.paneHistoryIndexReader = reader
                 ChatPageHostProbe.observer = prior

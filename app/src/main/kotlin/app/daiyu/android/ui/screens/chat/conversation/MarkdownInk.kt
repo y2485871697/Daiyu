@@ -166,13 +166,14 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (end <= tickFrontier) return
         var start = (tickFrontier - offset).coerceAtLeast(0)
         tickFrontier = end
+        if (dynamicPlayback && end < linePacing.pulseAt) return
         val notify = onGlyphDrawn ?: run { HapticTrace.mark(HC.INK_NO_LISTENER); return }
         var count = 0
         while (start < whole && count < ReplyCharacterTicks.BURST) {
             start = boundaries.next(start)
             count++
         }
-        if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(count) }
+        if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(if (dynamicPlayback) 1 else count) }
     }
     private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
     val diagnosticDrawCursor: Double get() = lastDrawnProgress
@@ -247,24 +248,27 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (end <= tickFrontier) return 0
         var start = boundaries.floor(tickFrontier)
         tickFrontier = end
+        if (dynamicPlayback && end < linePacing.pulseAt) return 0
         var count = 0
         while (start < end && count < ReplyCharacterTicks.BURST) {
             val next = boundaries.next(start)
             if ((start until next).any { text[it] != '\uFFFC' }) count++
             start = next
         }
-        return count
+        return if (dynamicPlayback && count > 0) 1 else count
     }
 
     // A deadline belongs to the retained cursor, not a row, popup or network chunk.
     // Never fake a native draw: spend the skipped feedback frontier before publishing.
     var dynamicPlayback = false
+    val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     private var sealedAtNanos: Long? = null
     fun drain(sealed: Boolean, now: Long, end: Int): Boolean {
         if (!sealed) { sealedAtNanos = null; return false }
         if (position >= end) return false
         val start = sealedAtNanos ?: now.also { sealedAtNanos = it }
         if (now - start < REPLY_DRAIN_MS * 1_000_000L) return false
+        linePacing.reset()
         restorePrefix(end)
         return true
     }
@@ -275,6 +279,17 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         val catchingUp = position < handoffEnd && admittedEnd == text.length &&
             hasPaintedGlyph && lastDrawnProgress == position
         val leafIndex = leafEnds.binarySearch(position.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
+        val leafLimit = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd)
+        if (dynamicPlayback) {
+            val start = boundaries.floor(position.toInt())
+            val to = linePacing.next(text, boundaries, start, admittedEnd, leafLimit, leafEnds, seconds, detached)
+            if (to > position) {
+                lastAdvanceRoute = route
+                position = to.toDouble()
+                if (!batchLayout || to >= admittedEnd || to - published >= 16) published = position
+            }
+            return
+        }
         val end = if (detached) admittedEnd else minOf(admittedEnd, leafEnds.getOrNull(leafIndex) ?: admittedEnd,
             if (catchingUp) handoffEnd else admittedEnd)
         if (position >= end) return
@@ -285,10 +300,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         var scan = start
         var count = 0
         while (scan < admittedEnd && count < 49) { scan = boundaries.next(scan); count++ }
-        // Bound the lookahead equally for live thoughts and prose. Small deltas keep their pace.
-        val peak = if (dynamicPlayback) 720.0 else 240.0
-        if (dynamicPlayback) while (scan < admittedEnd && count < 144) { scan = boundaries.next(scan); count++ }
-        val normal = ((count - fraction) / .2).coerceIn(36.0, peak) * seconds.coerceIn(0.0, .05)
+        val normal = ((count - fraction) / .2).coerceIn(36.0, 240.0) * seconds.coerceIn(0.0, .05)
         // Spend at most four normal steps and 24 graphemes per drawn frame. Neither a leaf
         // boundary nor a slow frame can bank unused time for a later draw.
         var budget = (if (catchingUp) minOf(normal * 4, 24.0) else normal) + fraction

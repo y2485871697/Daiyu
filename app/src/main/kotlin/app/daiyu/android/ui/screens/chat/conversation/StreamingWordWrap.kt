@@ -10,6 +10,7 @@ private const val MEASURED_PREFIX_REFRESH_CHARS = 384
 internal class StreamingWordWrap(private val reuseMeasuredPrefix: Boolean = true) {
     private var previous = ""
     private var breaks = emptyList<Int>()
+    val lineBreaks: List<Int> get() = breaks
     private var measured: MeasuredPrefix? = null
 
     private data class MeasuredPrefix(

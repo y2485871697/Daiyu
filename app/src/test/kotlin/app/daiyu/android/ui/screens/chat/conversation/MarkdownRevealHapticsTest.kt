@@ -5,6 +5,46 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownRevealHapticsTest {
+    @Test fun measuredBacklogChangesModeAndOnlySpentDrawsPulse() {
+        val text = "中😀".repeat(24)
+        val bounds = MarkdownTextBoundaries(text)
+        for (lines in listOf(1, 2, 3, 9, 10, 12)) {
+            val ink = MarkdownInk(0).apply { dynamicPlayback = true }
+            ink.linePacing.measured(0, text.length, (1 until lines).map { it * 6 })
+            var ticks = 0
+            ink.onGlyphDrawn = { ticks += it }
+            ink.acknowledgeDraw(0, text.length)
+            ink.advance(text, bounds, text.length, .016)
+            val first = when (lines) { 1, 2 -> 1; 3, 9 -> 6; else -> 18 }
+            assertEquals(first, ink.position.toInt())
+            assertEquals(when (lines) { 1 -> "CHARACTER"; 2 -> "FAST"; 3, 9 -> "LINE"; else -> "BATCH" },
+                ink.linePacing.mode.name)
+            assertEquals(0, ticks)
+            repeat(3) { ink.reportDraw(0, first, bounds) }
+            assertEquals(1, ticks)
+            ink.acknowledgeDraw(0, text.length)
+            ink.advance(text, bounds, text.length, .016)
+            assertEquals(first, ink.position.toInt())
+        }
+    }
+
+    @Test fun hardBreakBatchCrossesOnlyAcknowledgedLeavesAndTicksOnce() {
+        val text = "字\n".repeat(12)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true; layoutLeaves((1..12).map { it * 2 }) }
+        var ticks = 0
+        ink.onGlyphDrawn = { ticks += it }
+        for (offset in listOf(0, 2, 4)) {
+            ink.advance(text, bounds, text.length, .016)
+            assertEquals(offset, ink.position.toInt())
+            ink.acknowledgeDraw(offset, 2)
+            ink.advance(text, bounds, text.length, .016)
+            assertEquals(offset + 2, ink.position.toInt())
+            ink.reportDraw(offset, 2, MarkdownTextBoundaries("字\n"))
+            assertEquals(if (offset == 4) 1 else 0, ticks)
+        }
+    }
+
     @Test fun liveBodyAndThoughtSpendOneDeadlineAcrossDetachWithoutCreditingSkippedGlyphs() {
         val text = "测😀".repeat(500)
         val bounds = MarkdownTextBoundaries(text)

@@ -867,6 +867,8 @@ private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedS
             output
         }
     }
+    val wrapEnds = plan.lineBreaks
+    SideEffect { ink.linePacing.measured(paintOffset, body.length, wrapEnds) }
     // Changing the admitted prefix must invalidate only the native text leaf,
     // not the scope that owns its width and wrap plan.
     MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)

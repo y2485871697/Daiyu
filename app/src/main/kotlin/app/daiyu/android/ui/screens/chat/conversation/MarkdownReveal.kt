@@ -395,6 +395,7 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
 
     // Workflow prose has no MarkdownInk. Spend only the admitted prefix; finishing
     // it silently still leaves the publication/draw barrier in charge of the next step.
+    var narration = false
     private var drainingPart: String? = null
     private var drainingSince = 0L
     fun narrationDue(expected: MarkdownTypingTarget, end: Int, sealed: Boolean, now: Long): Boolean {
@@ -436,6 +437,8 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
             onAdvance()
             return end
         }
+        if (narration && narrationDue(expected, end, expected.terminal || end < expected.total, System.nanoTime()))
+            return finish(expected, end)
         val arrived = (end - receivedEnd).coerceAtLeast(0)
         if (arrived > 0) {
             if (!resuming && arrivalFrame != 0L && frameNanos > arrivalFrame) {

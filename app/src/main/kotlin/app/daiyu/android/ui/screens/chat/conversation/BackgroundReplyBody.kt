@@ -272,7 +272,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         baseline.indices.sumOf { projection.displayTextAt(it).length }
                     }
                     if (!currentBackground() || currentPlayback.paused || currentRead(key) != turn) return false
-                    val motion = narrationLane?.motion
+                    val motion = narrationLane?.motion?.also { it.narration = false }
                     val narrationTarget = motion?.let {
                         it.receive(narration, System.nanoTime())
                         it.update(narrationParts.values.toList(), baselineLength, stream, !stream, live = stream)

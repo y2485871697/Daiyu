@@ -422,6 +422,7 @@ internal fun rememberMarkdownReveal(
             }
             if (!canAdvance) { motion.pause(current); return@withContext }
             val end = maxOf(shown, current.boundary(minOf(current.total, advanceLimit)))
+            motion.narration = presentationLane is WorkflowVisualAdmission
             if (shown < end) {
                 val controlWakeups = launch(start = CoroutineStart.UNDISPATCHED) {
                     snapshotFlow {
@@ -469,8 +470,6 @@ internal fun rememberMarkdownReveal(
                                     motion.visible(current)
                                 }
                                 currentAwaitPaintAdmission && !publication.ready -> motion.visible(current)
-                                presentationLane is WorkflowVisualAdmission && motion.narrationDue(current, end,
-                                    current.terminal || end < current.total, System.nanoTime()) -> motion.finish(current, end)
                                 else -> motion.advance(current, frameNanos, end, streamSnapshot) {
                                     // Document leaves report their own draw; other leaves still use the lane callback.
                                     if (!streamSnapshot && (publication.answerPaint.isEmpty() && publication.bodyInkIds.isEmpty() || current.parts.any { part ->

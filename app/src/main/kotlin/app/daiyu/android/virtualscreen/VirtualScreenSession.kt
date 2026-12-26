@@ -14,6 +14,11 @@ import app.daiyu.android.integration.tools.RunCatalogCloseResult
 import app.daiyu.android.mcp.McpSettingsStore
 import app.daiyu.android.media.NativeScreenImage
 import app.daiyu.android.media.ScreenToolImageStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -21,10 +26,25 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun interface ScreenHeartbeat {
+    fun start(intervalMs: Long, tick: () -> Unit): AutoCloseable
+}
+
+private val runHeartbeat = ScreenHeartbeat { intervalMs, tick ->
+    val job = CoroutineScope(Dispatchers.IO).launch {
+        while (isActive) {
+            delay(intervalMs)
+            tick()
+        }
+    }
+    AutoCloseable { job.cancel() }
+}
+
 /** Bound to one ordinary run. Only launch may create a display, never an observation. */
 internal class VirtualScreenSession(private val backend: ScreenBackend,
     private val valid: () -> Boolean, private val ownPackage: String,
-    private val scope: Pair<String, String>? = null) : AutoCloseable {
+    private val scope: Pair<String, String>? = null,
+    private val heartbeat: ScreenHeartbeat = runHeartbeat) : AutoCloseable {
     companion object {
         // A process-local match is only a hint. Never carry a lease or an observation to another run.
         @Volatile private var retained: Pair<Pair<String, String>, String>? = null
@@ -54,13 +74,14 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
     private var uncertain = false
     private var stopped = false
     private var phase = ScreenPhase.CONNECT
-    private var firstFailure: ScreenDiagnostic? = null
+    private var firstFailure: String? = null
+    private var pulse: AutoCloseable? = null
     private val closing = AtomicBoolean()
     private val drained = CompletableFuture<RunCatalogCloseResult>()
     private var current: () -> Boolean = { false }
     private fun admit() {
         if (closing.get() || !current() || !valid()) throw Denied("VIRTUAL_SCREEN_STOPPED")
-        if (stopped) throw Denied(firstFailure?.code ?: "VIRTUAL_SCREEN_STOPPED")
+        if (stopped) throw Denied(firstFailure ?: "VIRTUAL_SCREEN_STOPPED")
     }
     private fun request(name: String, purpose: String, args: JSONObject = JSONObject(), write: Boolean = false): ScreenReply {
         admit()
@@ -98,7 +119,46 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         uncertain = false
         return reply
     }
-    @Synchronized fun execute(live: () -> Boolean, operation: VirtualScreenSession.() -> String): ExecutionReceipt {
+    // Serialize with execute and cleanup. Never retain a tool context, its cancellation callback,
+    // the screenshot or a copy of the lease in the timer. Recheck run ownership before each RPC.
+    @Synchronized private fun heartbeatTick(runLive: () -> Boolean) {
+        if (closing.get() || stopped) { stopHeartbeat(); return }
+        current = runLive
+        try {
+            val own = display ?: return
+            val status = if (paired) {
+                awaitControl(waitForViewer = false) ?: return
+            } else {
+                val snapshot = request("get_status", "确认当前任务的小窗归属").data
+                if (snapshot.optInt("display_id", -1) <= 0) stopDisplay("VIRTUAL_SCREEN_CLOSED_BY_USER")
+                if (snapshot.opt("session_id") != own) stopDisplay("VIRTUAL_SCREEN_CHANGED")
+                checkController(snapshot)
+                snapshot
+            }
+            // Companion .11: get_status maintains the transport, but does not touch the lease.
+            // list_apps checks and touches only an existing token. Its own package is excluded by
+            // the server, so this exact filter returns no apps and does not replace the observation.
+            if (status.optLong("lease_remaining_ms", 0L) <= 180_000L) {
+                request("list_apps", "维持当前任务已有的虚拟屏控制权", JSONObject().put("package", SCREEN_PACKAGE))
+            }
+        } catch (failure: Denied) {
+            if (failure.code == "VIRTUAL_SCREEN_STOPPED") stopped = true
+            if (stopped) firstFailure = failure.code
+        } catch (failure: Exception) {
+            val error = screenDiagnostic(phase, failure)
+            // A missed read is not a user action. A later tick starts with fresh status, never
+            // replays a write and never reconnects with an expired or rejected identity.
+            if (error.issue !in setOf(ScreenIssue.TIMEOUT, ScreenIssue.IO, ScreenIssue.BUSY, ScreenIssue.UNREACHABLE)) {
+                stopped = true
+                firstFailure = error.code
+            }
+        } finally {
+            current = { false }
+            if (stopped || closing.get()) { frame = null; stopHeartbeat() }
+        }
+    }
+    private fun stopHeartbeat() { pulse?.close(); pulse = null }
+    @Synchronized fun execute(live: () -> Boolean, runLive: () -> Boolean = { true }, operation: VirtualScreenSession.() -> String): ExecutionReceipt {
         current = live
         try {
             admit()
@@ -123,9 +183,15 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
             stopped = true
             if (closing.get() || !runCatching { live() }.getOrDefault(false)) return ExecutionReceipt.NotExecuted("VIRTUAL_SCREEN_STOPPED")
             val diagnostic = screenDiagnostic(phase, failure)
-            firstFailure = diagnostic
+            firstFailure = diagnostic.code
             return ExecutionReceipt.NotExecuted(diagnostic.code)
-        } finally { current = { false } }
+        } finally {
+            current = { false }
+            if (stopped || closing.get()) stopHeartbeat()
+            else if (display != null && lease != null && pulse == null) {
+                pulse = heartbeat.start(60_000L) { heartbeatTick(runLive) }
+            }
+        }
     }
     private fun checkController(status: JSONObject) {
         val owner = status.opt("controller")
@@ -162,7 +228,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         lease = granted.getString("lease_token").also { require(it.isNotBlank()) }
         generation = next
     }
-    private fun awaitControl() {
+    private fun awaitControl(waitForViewer: Boolean = true): JSONObject? {
         val own = checkNotNull(display)
         var waiting = false
         var starting = 0
@@ -177,6 +243,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                     frame = null
                     freshReadRequired = true
                     returnNotice = true
+                    if (!waitForViewer) return null
                     waiting = true
                     starting = 0
                 }
@@ -185,9 +252,10 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
                     if (status.optString("preview_status") != "visible") throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
                     refreshReturnedLease(status)
                     previewPending = false
-                    return
+                    return status
                 }
                 "starting" -> {
+                    if (!waitForViewer) return null
                     waiting = false
                     if (++starting > 32) throw Denied("VIRTUAL_SCREEN_PREVIEW_NOT_READY")
                     Thread.sleep(125L)
@@ -417,6 +485,7 @@ internal class VirtualScreenSession(private val backend: ScreenBackend,
         backend.abort()
         CompletableFuture.runAsync {
             val result = synchronized(this) {
+                stopHeartbeat()
                 val startNs = System.nanoTime()
                 var prepare = CleanupStep.SKIPPED
                 var release = CleanupStep.SKIPPED

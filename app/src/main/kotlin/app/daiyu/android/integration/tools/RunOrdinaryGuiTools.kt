@@ -30,7 +30,7 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
     override val tools: List<RegisteredTool> = listOf(false, true).map { action -> object : RegisteredTool {
         override val definition = (if (action) GuiScreenToolFactory.actionDefinition(allowVisualCapture = true) else GuiScreenToolFactory.readDefinition(allowImplicitObservation = true))
             .let { original -> ToolDefinition(original.name, original.version, original.description +
-                (if (virtual == null) "" else " 后台仅操作虚拟屏。先 launch_app，再 observe；节点循环时自动尝试一次同应用截图。visual_fallback 只使用新 capture_id 和画面决定坐标操作，不复用节点、不重放动作。后续观察仍先读节点。截图始终生成新的 capture_id，旧观察失效。后台不支持全局按键和 ime_submit，禁止改用主屏。联动版全屏接管期间运行时自动等待，无需轮询。HANDOFF_REOBSERVE_REQUIRED 表示已交还且原操作未执行，先无参数 observe 确认现状再决策，不复用旧坐标或标识；CLOSED_BY_USER 后停止。任务结束只释放控制，保留虚拟屏；由用户把小窗拖到❌关闭。"),
+                (if (virtual == null) "" else " 后台仅操作虚拟屏。先 launch_app，再 observe；节点循环时自动尝试一次同应用截图。visual_fallback 只使用新 capture_id 和画面决定坐标操作，不复用节点、不重放动作。后续观察仍先读节点。截图始终生成新的 capture_id，旧观察失效。后台不支持全局按键和 ime_submit，禁止改用主屏。联动版全屏接管期间运行时自动等待，无需轮询。HANDOFF_REOBSERVE_REQUIRED 表示已交还且原操作未执行，先无参数 observe 确认现状再决策，不复用旧坐标或标识；CLOSED_BY_USER 后停止。STATUS_NOT_FOUND 是控制连接失效，不代表小窗关闭；同轮停止，勿要求关闭小窗。任务结束只释放控制，保留虚拟屏；由用户把小窗拖到❌关闭。"),
                 original.capability, original.effect, ToolSchema(original.schema.fields + targetField)) }
         override fun prepare(arguments: ToolArguments): PreparedTool {
             val requestedTarget = if (arguments.contains("target_package")) arguments.text("target_package") else null
@@ -133,7 +133,8 @@ internal class RunOrdinaryGuiTools(owner: RunExecutionOwner, authorization: Task
             (route as? TaskSurfaceDecision.NotExecuted)?.code ?: "TASK_SURFACE_NOT_READY")
         if (route.surface == TaskSurface.BACKGROUND) {
             val screen = virtual ?: return ExecutionReceipt.NotExecuted("TASK_SURFACE_BACKGROUND_UNSUPPORTED")
-            return screen.execute({ live() && !context.cancelled() }, background)
+            return screen.execute({ live() && !context.cancelled() },
+                runLive = { live() && location.isRunCurrent() }, operation = background)
         }
         current?.replacementRejection(owner, authorization)?.let { return ExecutionReceipt.NotExecuted(it.code) }
         val selectedTarget = if (observationId != null) {

@@ -32,6 +32,7 @@ internal class RunScreenLocation(private val owner: Any, store: TaskSurfaceStore
     private val frozen = store.freeze(owner, ownPackage)
     private val adapter = TaskSurfaceRouteAdapter(frozen, current)
     @Volatile private var question: Question? = null
+    fun isRunCurrent(): Boolean = current()
     fun route(target: String?, backgroundSupported: Boolean, cancelled: () -> Boolean): TaskSurfaceDecision {
         val request = TaskSurfaceRouteAdapter.Request(owner, target ?: "<external-unspecified>", backgroundSupported)
         var route = adapter.decision(request)

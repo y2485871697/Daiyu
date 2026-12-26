@@ -183,6 +183,7 @@ class GuiAppLaunchTest {
         var paired = false
         var retainPip = false
         var generation = 1L
+        var remaining = 300_000L
         var waits = 0
         var returned = false
         private val token get() = if (generation == 1L) "private" else "renewed"
@@ -229,6 +230,7 @@ class GuiAppLaunchTest {
                     result.put("display_id", 7).put("session_id", "own")
                 }
                 "get_status" -> {
+                    result.put("lease_remaining_ms", remaining)
                     if (paired) {
                         if (args.has("wait_phone_session")) {
                             assertEquals("own", args.getString("wait_phone_session"))
@@ -420,6 +422,96 @@ class GuiAppLaunchTest {
         assertEquals(0, platform.launches)
     }
     private fun pairedScreen() = External().apply { paired = true; preview = { "visible" } }
+    private class ManualHeartbeat : ScreenHeartbeat {
+        var period = 0L
+        lateinit var tick: () -> Unit
+        var cancelled = false
+        override fun start(intervalMs: Long, tick: () -> Unit): AutoCloseable {
+            assertEquals(0L, period)
+            period = intervalMs
+            this.tick = tick
+            return AutoCloseable { cancelled = true }
+        }
+    }
+    @Test fun virtualHeartbeatSurvivesLongThinkingWithoutReadingOrActingAndStopsAtClose() {
+        val timer = ManualHeartbeat()
+        val external = pairedScreen()
+        val backend = object : ScreenBackend by external {
+            override fun call(name: String, args: JSONObject, purpose: String, mutation: Boolean): ScreenReply {
+                if (external.active && name == "list_apps") {
+                    assertFalse(mutation)
+                    assertEquals(SCREEN_PACKAGE, args.getString("package"))
+                    assertTrue(external.remaining in 1L..180_000L)
+                    external.remaining = 300_000L
+                }
+                return external.call(name, args, purpose, mutation)
+            }
+        }
+        val session = VirtualScreenSession(backend, { true }, service.packageName, heartbeat = timer)
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = session)
+        assertEquals(0L, timer.period)
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        assertEquals(60_000L, timer.period)
+        val initial = external.calls.size
+        repeat(60) {
+            external.remaining -= timer.period
+            assertTrue(external.remaining > 0L)
+            timer.tick()
+        }
+        val idle = external.calls.drop(initial)
+        assertEquals(60, idle.count { it == "get_status" })
+        assertEquals(30, idle.count { it == "list_apps" })
+        assertEquals(90, idle.size)
+        assertTrue(f.callTool("screen", """{"operation":"observe"}""", "later") is DispatchOutcome.Confirmed)
+        f.scope.close(); assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        assertTrue(timer.cancelled); assertTrue(external.active)
+        val count = external.calls.size
+        timer.tick()
+        assertEquals(count, external.calls.size)
+        assertEquals(1, external.calls.count { it == "release_control" })
+    }
+    @Test fun virtualHeartbeatDoesNotStealPhoneControlOrReapplyActionAfterHandback() {
+        val timer = ManualHeartbeat()
+        val external = pairedScreen()
+        val session = VirtualScreenSession(external, { true }, service.packageName, heartbeat = timer)
+        val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = session)
+        assertTrue(f.call() is DispatchOutcome.Confirmed)
+        external.controller = "phone"; external.remaining = 10_000L
+        val initial = external.calls.size
+        repeat(8) { timer.tick() }
+        assertEquals(List(8) { "get_status" }, external.calls.drop(initial))
+        assertEquals(0, external.waits)
+        external.controller = "client"; external.generation++; external.remaining = 300_000L
+        timer.tick()
+        assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_HANDOFF_REOBSERVE_REQUIRED"), f.call("again"))
+        assertEquals(1, external.calls.count { it == "launch_app" })
+        val read = f.callTool("screen", """{"operation":"observe"}""", "fresh") as DispatchOutcome.Confirmed
+        assertEquals("returned_after_phone_takeover", JSONObject(read.payload).getString("virtual_control"))
+    }
+    @Test fun virtualHeartbeatStopsOnRevocationClosedWindowOrReplacement() {
+        for (cause in listOf("revoked", "closed", "changed")) {
+            val timer = ManualHeartbeat()
+            val external = pairedScreen()
+            val session = VirtualScreenSession(external, { true }, service.packageName, heartbeat = timer)
+            val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = session)
+            assertTrue(f.call() is DispatchOutcome.Confirmed)
+            external.remaining = 10_000L
+            val initial = external.calls.size
+            when (cause) {
+                "revoked" -> f.scope.markUnknown()
+                "closed" -> external.active = false
+                else -> external.currentSession = "other"
+            }
+            timer.tick(); timer.tick()
+            assertTrue(timer.cancelled)
+            assertEquals(if (cause == "revoked") emptyList<String>() else listOf("get_status"), external.calls.drop(initial))
+            if (cause != "revoked") {
+                val reason = if (cause == "closed") "CLOSED_BY_USER" else "CHANGED"
+                assertEquals(DispatchOutcome.NotExecuted("VIRTUAL_SCREEN_$reason"), f.call("again"))
+            }
+            f.scope.close(); assertTrue(external.closed.await(5, TimeUnit.SECONDS))
+        }
+    }
     @Test fun pairedScreenWaitsThenRejectsStaleActionAndReobservesBeforeInput() {
         val external = pairedScreen()
         val f = Fixture(TaskSurfacePreference.BACKGROUND, screen = external.session())

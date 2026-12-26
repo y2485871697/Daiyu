@@ -53,7 +53,8 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
     if (!base) return -1;
     unsigned char *p = (unsigned char *)base + offset;
     enum { STRING = 1, ESCAPE = 2, PROTOCOL = 4, PLAIN = 8, DISABLED = 16 };
-    unsigned flags = (unsigned)state & 31, depth = (unsigned)state >> 5;
+    unsigned flags = (unsigned)state & 31, depth = (unsigned)state >> 8;
+    unsigned hex_left = ((unsigned)state >> 5) & 7;
     int out = 0, i = 0;
     static const char key[] = "\"protocol\":[";
     while (i < n) {
@@ -80,11 +81,16 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
         i++;
         if (flags & STRING) {
             flags &= ~PLAIN;
-            if (flags & ESCAPE) {
+            // skipValue does not check every control on all runtimes. Never
+            // hand the shared projection a bad escape, including at slab seams.
+            if (c < 32) goto malformed;
+            if (hex_left) {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) goto malformed;
+                hex_left--;
+            } else if (flags & ESCAPE) {
                 flags &= ~ESCAPE;
-                // Preserve all four following hex digits, even if malformed or
-                // split across input buffers. Resume only on the next column.
-                if (c == 'u' && (flags & PROTOCOL)) flags = DISABLED;
+                if (c == 'u') hex_left = 4;
+                else if (!strchr("\"\\/bfnrt", c)) goto malformed;
             } else if (c == '\\') flags |= ESCAPE;
             else if (c == '"') flags &= ~STRING;
             else if (depth == 3 && (flags & PROTOCOL) && c >= 32 && c < 128) flags |= PLAIN;
@@ -97,5 +103,8 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
         }
     }
     (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, 0);
-    return ((jlong)((depth << 5) | flags) << 32) | out;
+    return ((jlong)((depth << 8) | (hex_left << 5) | flags) << 32) | out;
+malformed:
+    (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, JNI_ABORT);
+    return -2;
 }

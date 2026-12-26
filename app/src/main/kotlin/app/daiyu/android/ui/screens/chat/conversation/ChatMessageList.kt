@@ -1766,9 +1766,27 @@ private fun ChatMessageListContent(
     DisposableEffect(chatView, disclosureViewport) {
         // Run outside positioned callbacks; correction may synchronously remeasure the list.
         val observer = chatView.viewTreeObserver
+        var lastPrefix = -1
+        var lastTotal = -1
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             disclosureViewport.correctBeforeDraw()
             if (pageActive && presentationActive) {
+                // A wider live tail can replace already painted archive rows in place.
+                // Give newly live, completed replies one layout pass before that draw.
+                // No scroll mutation, delay, or repeated work on ordinary fling frames.
+                val prefix = currentHistoryPrefix
+                val layout = listState.layoutInfo
+                val prior = lastPrefix
+                val swapped = prior > prefix && lastTotal == layout.totalItemsCount
+                lastPrefix = prefix
+                lastTotal = layout.totalItemsCount
+                if (swapped && currentIndexedHistory?.preview == false && layout.visibleItemsInfo.any { item ->
+                        item.index in prefix until prior && currentAssistants[item.key]?.let { row ->
+                            !row.isStreaming && row.status == RunStatus.COMPLETED && !projectionReady(row)
+                        } == true
+                    }) {
+                    clearanceLayout.remeasurement?.forceRemeasure()
+                }
                 topEdge.beforeDraw()
                 ChatPageHostProbe.sampleList?.invoke(listState, currentHistoryPrefix, currentIndexedHistory,
                     currentTurns, visibleTop(listState.layoutInfo), listState.layoutInfo.viewportEndOffset - currentOcclusionPx, -1, false)

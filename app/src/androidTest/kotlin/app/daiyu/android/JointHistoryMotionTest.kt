@@ -21,6 +21,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     fun testLoad100() = runLoad(100)
     fun testLoad200() = runLoad(200)
     fun testLoad500() = runLoad(500)
+    fun testBurst500() = arm(500, separate = false, burst = true)
 
     private fun answer(i: Int, pairs: Int) = "**回答 $i**" + when {
                 i >= pairs - 6 -> ""
@@ -73,7 +74,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun arm(mb: Int, separate: Boolean) {
+    private fun arm(mb: Int, separate: Boolean, burst: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -113,7 +114,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     if (lap > 0) controlMain { activity.select(other) }
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
-                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"))
+                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"), burst)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
             } finally {
@@ -128,7 +129,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File) {
+    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean) {
         val events = ConcurrentLinkedQueue<String>()
         val start = System.nanoTime()
         fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
@@ -236,12 +237,14 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     val duration = (780 / kotlin.math.abs(speed)).coerceAtLeast(12)
                     val down = SystemClock.uptimeMillis()
                     mark("input,$speed,$distance,$duration,$h")
-                    for (i in 0..7) {
+                    // A slow UI runner can take half a second to execute eight
+                    // separate posts. Also measure a queued, full-rate touch packet
+                    // with the same event times; don't grant the reader that head start.
+                    if (burst) Thread.sleep(duration)
+                    fun dispatch(i: Int) {
                         val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
                         val at = down + duration * i / 7
-                        val delay = at - SystemClock.uptimeMillis()
-                        if (delay > 0) Thread.sleep(delay)
-                        controlMain {
+                        run {
                             val event = MotionEvent.obtain(down, at, action, root.width * .52f,
                                 root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
                             try {
@@ -249,6 +252,12 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                                 if (!root.dispatchTouchEvent(event)) mark("rejected,$i")
                             } finally { event.recycle() }
                         }
+                    }
+                    if (burst) controlMain { for (i in 0..7) dispatch(i) }
+                    else for (i in 0..7) {
+                        val delay = down + duration * i / 7 - SystemClock.uptimeMillis()
+                        if (delay > 0) Thread.sleep(delay)
+                        controlMain { dispatch(i) }
                     }
                 }
                 Thread.sleep(if (speed == 25 || speed == 5) 480 else 175)

@@ -25,6 +25,7 @@ internal object HistoryRange {
                     val n = super.read(b, off, minOf(len, 65536))
                     if (n <= 0 || state < 0) return n
                     val result = try { project(b, off, n, state) } catch (_: UnsatisfiedLinkError) { -1L }
+                    if (result == -2L) throw java.io.IOException("Invalid JSON string in history projection")
                     state = (result ushr 32).toInt()
                     if (result < 0) return n // unchanged; pass through the remainder
                     if (result.toInt() != 0) return result.toInt()

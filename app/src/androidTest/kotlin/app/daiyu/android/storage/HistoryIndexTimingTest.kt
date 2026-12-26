@@ -11,7 +11,7 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
     fun testProtocolProjectionOnlySkipsDirectStringsAndKeepsInvalidInputInvalid() {
         val text = "xy字🙂".repeat(75)
         val body = "a".repeat(131_072)
-        val original = """[{"blocks":[{"protocol":["$text"]}],"protocol":["$body\"\\${body}字🙂","$body"],"message_id":"$text"}]"""
+        val original = """[{"blocks":[{"protocol":["$text"]}],"protocol":["$body\"\\${body}字🙂\u4e2d","$body"],"message_id":"$text"}]"""
         fun compact(bytes: ByteArray, size: Int = 8192): ByteArray {
             val sink = java.io.ByteArrayOutputStream()
             val buf = ByteArray(size + 7)
@@ -36,8 +36,13 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
         val bad = start + byteArrayOf(0xc2.toByte()) + body.toByteArray() + byteArrayOf(0x80.toByte()) + end
         assertTrue(runCatching { compact(bad).decodeToString(throwOnInvalidSequence = true) }.isFailure)
         for (invalid in listOf("\\q", "\\u0xxd", "\n")) {
-            val bytes = compact(start + invalid.toByteArray() + end)
-            assertTrue(runCatching { MessageDisplayStore.stripProtocols(bytes.inputStream().reader()) }.isFailure)
+            for (size in listOf(17, 8192)) {
+                val failure = runCatching {
+                    val bytes = compact(start + invalid.toByteArray() + end, size)
+                    MessageDisplayStore.stripProtocols(bytes.inputStream().reader())
+                }.exceptionOrNull()
+                assertTrue("Invalid escape/control accepted at $size", failure is java.io.IOException)
+            }
         }
     }
 

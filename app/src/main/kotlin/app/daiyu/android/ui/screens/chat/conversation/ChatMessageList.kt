@@ -4929,20 +4929,35 @@ private fun SectionPaintColumn(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     ChatPageHostProbe.sampleRebuild?.invoke("paint")
-    // A settled receipt has no draw observer. Keep route changes out of this scope
-    // until the exact source/epoch needs an actual visible paint again.
-    val awaitingPaint = paintEligible && !terminalDrawn && LocalChatPresentationActive.current &&
-        app.daiyu.android.ui.navigation.LocalPageContentActive.current
-    val receiptModifier = if (!awaitingPaint) Modifier else Modifier
-        .onGloballyPositioned { paint.coordinates = it }
-        .drawWithContent {
-            drawContent()
-            val placed = paint.coordinates
-            if (placed != null && placed.isAttached && size.width > 0f && size.height > 0f &&
-                !placed.boundsInWindow().isEmpty && (hasNoBodyText || reveal.bodyInkComplete())) paint.drawn = true
+    // Do not detach and rebuild every pending position/draw modifier on cover and return.
+    // The authorization is read again during a real draw, not captured when installed.
+    val receiptModifier = if (!paintEligible || terminalDrawn) Modifier else {
+        val authorized = remember { mutableStateOf(false) }
+        BindSectionPaintRoute(paintEligible, terminalDrawn, authorized)
+        remember(paint, authorized, hasNoBodyText, reveal) {
+            ChatPageHostProbe.sampleRebuild?.invoke("paintInstall")
+            Modifier.onGloballyPositioned { paint.coordinates = it }
+                .drawWithContent {
+                    drawContent()
+                    val placed = paint.coordinates
+                    if (authorized.value && placed != null && placed.isAttached && size.width > 0f && size.height > 0f &&
+                        !placed.boundsInWindow().isEmpty && (hasNoBodyText || reveal.bodyInkComplete())) paint.drawn = true
+                }
         }
+    }
     Column(Modifier.fillMaxWidth().then(receiptModifier), verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content)
+}
+
+// A failed composition must not authorize a retained observer. Only changes to the
+// committed gate invalidate its draw. A settled section has no route subscription.
+@Composable
+private fun BindSectionPaintRoute(paintEligible: Boolean, terminalDrawn: Boolean,
+    authorized: androidx.compose.runtime.MutableState<Boolean>) {
+    ChatPageHostProbe.sampleRebuild?.invoke("paintGate")
+    val active = paintEligible && !terminalDrawn && LocalChatPresentationActive.current &&
+        app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    SideEffect { authorized.value = active }
 }
 
 private class SectionPaint {

@@ -266,6 +266,15 @@ class CheckpointScrollPressureTest : InstrumentationTestCase() {
             check(prefs.edit().putString("selected", c.id.value).commit())
         }).use { fixture ->
             awaitControl("fixture ready") { fixture.controller.ready }
+            // The host reads onboarding from the controller's isolated context. Model
+            // a returning visitor here, without changing app-wide running-mode settings.
+            val startup = fixture.controller.startupContext
+            val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            check(!ChatOnboarding(startup).needsGuide && !ChatOnboarding(startup).needsMode(false))
+            check(startup.getSharedPreferences("release-reminders", 0).edit()
+                .putBoolean("auto_check_releases", false).commit())
             val original = app.controller
             var host: MainActivity? = null
             try {

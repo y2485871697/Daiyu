@@ -311,6 +311,12 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var phaseStart = ""
     private var tickStart = 0
     private var checkpointStart = LongArray(3)
+    // Cumulative counters for all writers during the same visit, not lane latency.
+    // Interval counters nest inside the write bucket and must not be summed into it.
+    private fun writerCosts() = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.let {
+        it.timingSnapshot() + it.writeIntervals()
+    }
+    private var writersAtStart: LongArray? = null
     private var sinkStart = 0L
     private var windowStart = 0L
     private val ink = mutableMapOf<Long, Int>()
@@ -373,6 +379,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val stream = checkNotNull(sessions[lane].stream)
         windowStart = System.nanoTime(); sinkStart = stream.sinkNs()
         checkpointStart = stream.checkpointClock.snapshot()
+        writersAtStart = writerCosts()
         phaseStart = stream.phase; tickStart = stream.bodyTicks
         readyStart = stream.terminalReady.get(); dispatchStart = stream.dispatched.get(); producedStart = stream.produced.get()
         roundStart = stream.completed.get(); thoughtStart = stream.thinking.get(); bodyStart = sessions[lane].emitted.get()
@@ -697,6 +704,17 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("sink_checkpoint_wait_ns", checkpoint[0] - checkpointStart[0])
             .put("sink_checkpoint_held_ns", checkpoint[1] - checkpointStart[1])
             .put("sink_checkpoint_calls", checkpoint[2] - checkpointStart[2])
+            .apply {
+                val from = writersAtStart
+                val to = writerCosts()
+                if (from != null && to != null) {
+                    val names = listOf("wait", "held", "encode", "enter", "prior", "row", "write", "finish", "publish",
+                        "payload", "second", "columns", "update", "verify")
+                    val times = JSONObject()
+                    names.forEachIndexed { i, name -> times.put(name, to[i] - from[i]) }
+                    put("all_writers_us", times)
+                }
+            }
             .put("phase_start", phaseStart).put("phase_end", stream.phase)
             .put("body_ticks", stream.bodyTicks - tickStart).put("sink_ns", sink).put("window_ns", window)
             .put("draws", paintedCount).put("max_visible_px", pixels).put("opened", opened).put("closed", closed)

@@ -336,6 +336,70 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { pending.cancel(); other.cancel() }
     }
 
+    fun testAssistantMediaReadsReplacementAndRevocationWithoutChangingTheReply() {
+        val turn = ChatTurnUi.Assistant("saved", content = listOf(
+            MessageContentUi.Image(image), MessageContentUi.Video(video)))
+        val actions = ChatScreenActions()
+        val reads = CopyOnWriteArrayList<String>()
+        fun pixels(id: String, photo: Boolean): ImageBitmap {
+            val bitmap = android.graphics.Bitmap.createBitmap(if (photo) 2 else 32, if (photo) 2 else 24,
+                android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(if ((id == "first") == photo) 0xff275aae.toInt() else 0xffd45725.toInt())
+            return bitmap.asImageBitmap()
+        }
+        fun capture(phase: String) {
+            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/assistant-media")
+            check(dir.isDirectory || dir.mkdirs())
+            val bitmap = ui.onNodeWithTag("message-media-group:0", useUnmergedTree = true).captureToImage().asAndroidBitmap()
+            try { java.io.File(dir, "$phase.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            } } finally { bitmap.recycle() }
+        }
+        fun lease(id: String, available: Boolean) = object : MessageImageLoader {
+            override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference,
+                maxEdge: Int): ImageBitmap? {
+                assertEquals(owner, expectedOwner)
+                assertEquals(image.reference, reference)
+                reads.add("$id-image")
+                return if (available) pixels(id, true) else null
+            }
+            override suspend fun loadVideo(expectedOwner: MessageVideoOwner, reference: MessageVideoReference,
+                maxEdge: Int): ImageBitmap? {
+                assertEquals(videoOwner, expectedOwner)
+                assertEquals(video.reference, reference)
+                reads.add("$id-video")
+                return if (available) pixels(id, false) else null
+            }
+        }
+        var current by mutableStateOf<MessageImageLoader?>(lease("first", true))
+        val photo = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
+        val cover = ui.onNodeWithTag("message-video-thumbnail:2", useUnmergedTree = true)
+        fun ready() = photo.isDisplayed() && cover.isDisplayed()
+        fun unavailable() {
+            photo.assertDoesNotExist()
+            cover.assertDoesNotExist()
+            ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("视频封面不可用", useUnmergedTree = true).assertIsDisplayed()
+        }
+        show { AssistantTurn(turn, actions, imageLoader = current) }
+        ui.waitUntil(5_000) { ready() }
+        capture("first")
+        ui.runOnIdle { current = null }
+        unavailable()
+        capture("revoked")
+        ui.runOnIdle { current = lease("next", true) }
+        ui.waitUntil(5_000) { ready() }
+        capture("next")
+        ui.runOnIdle { current = lease("rejected", false) }
+        ui.waitUntil(5_000) { reads.size == 6 && !photo.isDisplayed() && !cover.isDisplayed() &&
+            ui.onAllNodesWithText("视频封面不可用", useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+            ui.onAllNodesWithTag("message-image-unavailable:1", useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        unavailable()
+        capture("rejected")
+        assertEquals(listOf("first-image", "first-video", "next-image", "next-video", "rejected-image", "rejected-video"),
+            reads.sorted())
+    }
+
     fun testSettingsReturnRetainsThumbnailUntilValidationCompletes() {
         val first = MessageImageLoader { _, _, _ -> ImageBitmap(2, 2) }
         val restored = CompletableDeferred<ImageBitmap>()

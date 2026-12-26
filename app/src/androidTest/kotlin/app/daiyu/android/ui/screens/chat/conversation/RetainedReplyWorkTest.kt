@@ -217,14 +217,24 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             val cold = height
             assertTrue("require all 34 workflows on cold mount", counts[2] >= 34 && cold > 0)
             capture("cold")
+            fun assertNoBodyRestart(phase: String) {
+                for (tag in listOf("reply", "section", "workflow", "card", "render")) {
+                    assertEquals("unexpected $tag restart: $phase", 0, counts[fields.indexOf(tag)])
+                }
+                assertEquals(cold, height)
+            }
             sample("idle") {}
             sample("lease-off") { loader = null }
+            assertNoBodyRestart("lease-off")
             sample("lease-on") { loader = lease(1) }
+            assertNoBodyRestart("lease-on")
             sample("cover-only") { covered = true }
             sample("return-only") { covered = false }
             repeat(2) { i ->
                 sample("cover-$i") { covered = true; loader = null }
+                assertNoBodyRestart("cover-$i")
                 sample("return-$i") { covered = false; loader = lease(i+2) }
+                assertNoBodyRestart("return-$i")
                 assertEquals(cold, height)
             }
             capture("return")

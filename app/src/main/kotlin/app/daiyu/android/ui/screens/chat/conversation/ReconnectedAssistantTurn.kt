@@ -86,10 +86,11 @@ private fun ReconnectedAssistantTurnContent(
     // once per owner, outside the part loop. Admission changes still replace the bindings.
     val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
         dedicatedTool, toolContent)
+    bindings.bindImages(imageLoader)
     val receipts = NavigationInput(parts)
     ReconnectGates(snapshot, receipts, ready, displayed, settled, terminalDrawn, resumeSections,
         onContentReady, onContentDisplayed, onRevealSettled, onTerminalDrawn, onResumeSectionsLaidOut) { actionsReady ->
-        ReconnectBody(snapshot, publication, receipts, bindings, imageLoader, speaking, revealResetEpoch,
+        ReconnectBody(snapshot, publication, receipts, bindings, speaking, revealResetEpoch,
             preparing, actionsReady, ready, displayed, settled, terminalDrawn, resumeSections)
     }
     timing?.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, start, System.nanoTime())
@@ -102,7 +103,7 @@ private fun ReconnectedAssistantTurnContent(
 private fun ReconnectBody(
     snapshot: ReplySnapshotKey, publication: NavigationInput<ReconnectParts>,
     receipts: NavigationInput<ReconnectParts>, actions: ReplySectionBindings,
-    imageLoader: MessageImageLoader?, speaking: Boolean, revealResetEpoch: Long,
+    speaking: Boolean, revealResetEpoch: Long,
     preparing: Boolean, actionsReady: Boolean,
     ready: MutableMap<String, ReconnectPart>, displayed: MutableMap<String, ReconnectPart>,
     settled: MutableMap<String, ReconnectPart>, terminalDrawn: MutableMap<String, ReconnectPart>,
@@ -119,6 +120,7 @@ private fun ReconnectBody(
     // identifiers, state observations or production-held diagnostic objects.
     if (ChatPageHostProbe.sampleRebuild != null) {
         val prior = remember { arrayOfNulls<Any>(8) }
+        val imageLoader = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { actions.images.value }
         val incoming = arrayOf<Any?>(turn, current, parts, actions, liveScope, imageLoader,
             revealResetEpoch, (if (actionsReady) 1 else 0) + (if (preparing) 2 else 0) + (if (speaking) 4 else 0))
         val cause = when {
@@ -155,7 +157,7 @@ private fun ReconnectBody(
                 part.turn.content.filterIsInstance<MessageContentUi.Reasoning>().mapNotNull { item ->
                     item.markdownWindow?.let { item.reported.itemId to it }
                 }.toMap()) {
-                AssistantTurn(part.turn, actions, imageLoader, speaking, revealResetEpoch,
+                AssistantTurn(part.turn, actions, speaking, revealResetEpoch,
                     onRevealSettled = { settled.recordReconnectReceipt(receipt, it) },
                     onContentDisplayed = { displayed.recordReconnectReceipt(receipt, it) },
                     onContentReady = { ready.recordReconnectReceipt(receipt, it) },

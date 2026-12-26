@@ -564,6 +564,16 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
 
     @Suppress("UNCHECKED_CAST")
     private fun realAcceptedFinishTransfersThumbnail(newConversation: Boolean) {
+        // The package mode is selected, but this fixture has fresh onboarding preferences.
+        // Reach the real, focused editor before importing or testing the IME/send path.
+        node("first-mode").assertDoesNotExist()
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
         if (!newConversation) {
             val conversation = controller.database.create("default")
             mainThread { activity.select(conversation) }

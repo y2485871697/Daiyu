@@ -3,6 +3,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 
@@ -18,6 +20,12 @@ internal class ReplySectionBindings(
     dedicated: State<@Composable (WorkStepUi) -> Boolean>,
     tool: State<@Composable (WorkStepUi) -> Unit>,
 ) {
+    // Revoke in the same composition, even if the retained reply body skips. Do not
+    // use the old loader as a proxy or hold a second copy after replacement.
+    private val lease = mutableStateOf<MessageImageLoader?>(null, referentialEqualityPolicy())
+    val images: State<MessageImageLoader?> get() = lease
+    fun bindImages(loader: MessageImageLoader?) { lease.value = loader }
+
     val onVisibleAdvance: () -> Unit = { advance.value() }
     val dedicatedTool: @Composable (WorkStepUi) -> Boolean = { step -> dedicated.value(step) }
     val toolContent: @Composable (WorkStepUi) -> Unit = { step -> tool.value(step) }
@@ -41,6 +49,13 @@ internal fun rememberReplySectionBindings(
             current, advance, dedicated, tool)
     }
 }
+
+// Classify the actual rendered list once per immutable publication. A folded card
+// has no detail to inspect. A new list, even under the same reply ID, is checked
+// again. Only mixed-media renderers subscribe to the actual capability.
+@Composable
+internal fun State<MessageImageLoader?>.forInlineMedia(items: List<MessageContentUi>): MessageImageLoader? =
+    if (remember(NavigationInput(items)) { items.any { it.isInlineMedia() } }) value else null
 
 /** The read must be inside its own restart scope, not the inline Column or section. */
 @Composable

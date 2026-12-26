@@ -4309,7 +4309,8 @@ internal fun AssistantTurn(
     // Narrow the inputs BEFORE the reply restart scope. Rebinding the row must still
     // deliver all five existing gates to the current readers, even if the body skips.
     val bindings = rememberReplySectionBindings(replies, actions, onVisibleAdvance, dedicatedTool, toolContent)
-    AssistantTurn(turn, bindings, imageLoader, speaking, revealResetEpoch, onRevealSettled,
+    bindings.bindImages(imageLoader)
+    AssistantTurn(turn, bindings, speaking, revealResetEpoch, onRevealSettled,
         onContentDisplayed, showIdentity, showActions, actionTurn, onContentReady, onResumeSectionsLaidOut,
         workflowContent, preparing, actionSlotOwner, onTerminalDrawn)
 }
@@ -4318,7 +4319,7 @@ internal fun AssistantTurn(
 @androidx.compose.runtime.NonRestartableComposable
 @Composable
 internal fun AssistantTurn(
-    turn: ChatTurnUi.Assistant, bindings: ReplySectionBindings, imageLoader: MessageImageLoader?,
+    turn: ChatTurnUi.Assistant, bindings: ReplySectionBindings,
     speaking: Boolean, revealResetEpoch: Long, onRevealSettled: (Boolean) -> Unit,
     onContentDisplayed: (Boolean) -> Unit, showIdentity: Boolean, showActions: Boolean,
     actionTurn: ChatTurnUi.Assistant, onContentReady: (Boolean) -> Unit,
@@ -4330,7 +4331,7 @@ internal fun AssistantTurn(
         rememberUpdatedState(ReplyReceiptCallbacks(onContentReady, onContentDisplayed, onRevealSettled,
             onTerminalDrawn, onResumeSectionsLaidOut))
     }
-    AssistantTurnContent(replies, bindings, callbacks, imageLoader, speaking, revealResetEpoch,
+    AssistantTurnContent(replies, bindings, callbacks, speaking, revealResetEpoch,
         showIdentity, showActions, workflowContent, preparing, actionSlotOwner)
 }
 
@@ -4371,7 +4372,6 @@ private fun AssistantTurnContent(
     replies: SectionReplies,
     actions: ReplySectionBindings,
     callbacks: State<ReplyReceiptCallbacks>,
-    imageLoader: MessageImageLoader?,
     speaking: Boolean,
     revealResetEpoch: Long,
     showIdentity: Boolean,
@@ -4462,7 +4462,8 @@ private fun AssistantTurnContent(
                 val archiveTurns = LocalArchiveTurnCount.current
                 val eligible = archiveTurns > 0 && (sections.size > 1 || archiveTurns > 1) &&
                     historicalSections && playbackControl == null &&
-                    (turn.status == RunStatus.COMPLETED || turn.staticInterruptedArchive(archiveTurns, section)) &&
+                    (turn.status == RunStatus.COMPLETED || turn.staticInterruptedArchive(archiveTurns, section) ||
+                        !last && remember(ReplySnapshotKey(turn), WorkflowSnapshotKey(section)) { turn.staticArchivePrefix(section) }) &&
                     !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed &&
                     section.work?.running == false && section.pending.isEmpty() &&
                     section.leading.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
@@ -4488,7 +4489,7 @@ private fun AssistantTurnContent(
                             if (!value) receipts.remove(index)
                             else if (receipts[index] !== receiptSources[index]) receipts[index] = receiptSources[index]
                         }
-                        AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, imageLoader, speaking, revealResetEpoch,
+                        AssistantTurnSection(SectionReplies(sectionTurn, actionTurn), actions, speaking, revealResetEpoch,
                             onRevealSettled = {
                                 update(settled, it)
                                 if (it && !last && index > passedThrough) passedThrough = index
@@ -4560,7 +4561,6 @@ internal fun SectionReplies.bodyBeforeWaitingSection(control: ReplyPresentationC
 private fun AssistantTurnSection(
     replies: SectionReplies,
     actions: ReplySectionBindings,
-    imageLoader: MessageImageLoader?,
     speaking: Boolean,
     revealResetEpoch: Long,
     onRevealSettled: (Boolean) -> Unit = {},
@@ -4900,7 +4900,7 @@ private fun AssistantTurnSection(
                 style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp))
         }
         AssistantTextContent(ReplySnapshotKey(turn), NavigationInput(ordered), bodyVisible, { answerReleased = true }, bodySources, projection, reveal, generationComplete,
-            revealResetEpoch, onVisibleAdvance, handoff, imageLoader, actions.dedicatedTool, actions.toolContent,
+            revealResetEpoch, onVisibleAdvance, handoff, actions.images, actions.dedicatedTool, actions.toolContent,
             firstReplyPart = showIdentity, replyEntranceAllowed = replyEntranceAllowed,
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
@@ -5015,7 +5015,7 @@ private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, s
 }
 
 @Composable
-private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownPresentation, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, imageLoader: MessageImageLoader?, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownPresentation, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, images: State<MessageImageLoader?>, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean,
     awaitingInterlude: Boolean, successorWaiting: Boolean) {
@@ -5066,6 +5066,7 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
     val currentVisibleAdvance = rememberUpdatedState(onVisibleAdvance)
     val notifyVisibleAdvance = remember { { currentVisibleAdvance.value() } }
     if (ordered.leading.isNotEmpty()) {
+        val imageLoader = images.forInlineMedia(ordered.leading)
         MessageContent(ordered.leading, imageLoader, markdown = true, imageOffset = imageOffset, textBody = textBody)
     }
     val leadingImages = remember(NavigationInput(ordered.leading)) {
@@ -5075,7 +5076,7 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
         val workflowEntrance = if (firstReplyPart) Modifier.replyEntrance(scope, ReplyEntrancePart.FirstWorkflow,
             eligible = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING && ordered.leading.all { it is MessageContentUi.Text && it.text.isBlank() },
             allowed = replyEntranceAllowed) else Modifier
-        AssistantWorkflow(it, ordered.steps, turn.listKey, imageLoader,
+        AssistantWorkflow(it, ordered.steps, turn.listKey, images,
             modifier = workflowEntrance,
             live = !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING, observedLive = observedLive,
             generationComplete = generationComplete, stopped = turn.reasoningStopped,
@@ -5103,6 +5104,7 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
         // Only this mounted body can spend the extra frame budget, never leading text or cards.
         val handoffBody = if (successorWaiting && generationComplete && reasoningReady) reveal else null
         CompositionLocalProvider(LocalBodyHandoff provides handoffBody) {
+            val imageLoader = images.forInlineMedia(ordered.body)
             MessageContent(ordered.body, imageLoader, markdown = true,
                 imageOffset = imageOffset + leadingImages + stepImages,
                 entryBody = { key, body ->
@@ -5233,7 +5235,7 @@ private fun scopeForArchivedDetails(): WorkflowVisualScope? {
 
 @Composable
 private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>, ownerKey: String,
-    imageLoader: MessageImageLoader?, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
+    images: State<MessageImageLoader?>, live: Boolean, observedLive: Boolean, generationComplete: Boolean,
     stopped: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff,
     entrances: WorkflowEntrances?, answerPending: Boolean, onAnswerReleased: () -> Unit,
     requestComplete: Boolean, requireWorkflowClose: Boolean, closeForQueuedUser: Boolean,
@@ -5316,6 +5318,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                 // Decide once per mount. Appending a step must not move existing disclosures.
                 val segmented = remember(ownerKey) { steps.size >= 12 } && LocalReplySegments.current != null
                 androidx.compose.runtime.CompositionLocalProvider(LocalSegmentedTimeline provides segmented) {
+                val imageLoader = images.forInlineMedia(steps)
                 MessageContent(steps, imageLoader, markdown = true, dedicatedTool = dedicatedTool,
                     workflowTimeline = true, entryVisible = narration.entryVisible, imageOffset = imageOffset,
                     toolContent = toolContent, flowRunning = work.running,

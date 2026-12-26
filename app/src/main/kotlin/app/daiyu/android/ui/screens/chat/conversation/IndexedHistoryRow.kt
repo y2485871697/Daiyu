@@ -38,6 +38,26 @@ internal fun ChatTurnUi.Assistant.staticInterruptedArchive(archiveTurns: Int, se
 private fun WorkProcessUi.inactiveForArchive() = !running &&
     (controlActivity == null || controlActivity == ToolActivityUi.INTERRUPTED)
 
+// On a stopped/failed archive only an earlier, closed tool group can borrow its own
+// measured size. Never defer the error/stop footer, an active or ambiguous step, a
+// delivery, or a live thought. This grants no receipt and does not affect pinning.
+internal fun ChatTurnUi.Assistant.staticArchivePrefix(section: AssistantWorkflowContent): Boolean {
+    if (status != RunStatus.STOPPED && status != RunStatus.FAILED || cleanupUnconfirmed ||
+        stopRequested || isStreaming || workflowPrefixSealed || workProcess?.running == true ||
+        workProcess?.controlActivity != null || section.work?.running != false ||
+        section.work.controlActivity != null || section.pending.isNotEmpty() || section.steps.isEmpty()) return false
+    if (section.leading.any { it !is MessageContentUi.Text || it.replyImageOwner != null || it.markdownWindow != null } ||
+        section.body.any { it !is MessageContentUi.Text || it.replyImageOwner != null || it.markdownWindow != null }) return false
+    return section.steps.all { item ->
+        item is MessageContentUi.Tool && with(item.step) {
+            !awaitingDispatch && !awaitingExecutionTarget && dedicatedKey == null && deliveryReceipt == null &&
+                waitStartedAtNanos == null && liveWaitElapsedMillis == null &&
+                (state == WorkStepState.OK && (activity == ToolActivityUi.SUCCESS || activity == ToolActivityUi.OUTPUT_READ) ||
+                    state == WorkStepState.FAILED && activity == ToolActivityUi.FAILED)
+        }
+    }
+}
+
 // The lazy item key belongs to the archive, not the individual message. Never pin a
 // bundle of turns just because their combined height exceeds the viewport.
 internal fun IndexedChatHistory.retainableReplyKey(index: Int): String? {

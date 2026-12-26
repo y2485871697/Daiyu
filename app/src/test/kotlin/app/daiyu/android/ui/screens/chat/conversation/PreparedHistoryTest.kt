@@ -48,6 +48,32 @@ class PreparedHistoryTest {
         for (i in 1..cases.size) assertNull(history.retainableReplyKey(i))
     }
 
+    @Test fun failedOrStoppedPrefixesNeedClosedUnambiguousToolSteps() {
+        val step = WorkStepUi("tool", "read", "done", WorkStepState.OK)
+        val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "done")
+        val text = MessageContentUi.Text("intro", "saved")
+        val section = AssistantWorkflowContent(work, listOf(MessageContentUi.Tool(step)), listOf(text))
+        for (status in listOf(RunStatus.FAILED, RunStatus.STOPPED)) {
+            val reply = ChatTurnUi.Assistant("row", workProcess = work, status = status)
+            assertTrue(reply.staticArchivePrefix(section))
+            for (excluded in listOf(reply.copy(stopRequested = true), reply.copy(isStreaming = true),
+                reply.copy(cleanupUnconfirmed = true), reply.copy(workflowPrefixSealed = true),
+                reply.copy(workProcess = work.copy(running = true)), reply.copy(status = RunStatus.RUNNING),
+                reply.copy(workProcess = work.copy(controlActivity = ToolActivityUi.PAUSED)))) {
+                assertFalse(excluded.staticArchivePrefix(section))
+            }
+            for (excluded in listOf(step.copy(state = WorkStepState.UNKNOWN), step.copy(activity = ToolActivityUi.PAUSING),
+                step.copy(awaitingDispatch = true), step.copy(dedicatedKey = "question"), step.copy(deliveryReceipt = "file"),
+                step.copy(liveWaitElapsedMillis = 1L))) {
+                assertFalse(reply.staticArchivePrefix(section.copy(steps = listOf(MessageContentUi.Tool(excluded)))))
+            }
+            assertFalse(reply.staticArchivePrefix(section.copy(work = work.copy(running = true))))
+            assertFalse(reply.staticArchivePrefix(section.copy(pending = listOf(text))))
+            assertFalse(reply.staticArchivePrefix(section.copy(steps = listOf(text))))
+            assertEquals(status, reply.status)
+        }
+    }
+
     @Test fun interruptedSectionsRequireAPreparedInactiveArchiveAndKeepTheirRealStatus() {
         val unknown = WorkStepUi("call", "tool", "no receipt", WorkStepState.UNKNOWN, activity = ToolActivityUi.INTERRUPTED)
         val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(unknown))), "中断")

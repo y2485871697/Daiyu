@@ -145,41 +145,46 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
     val diagnosticOwner = LocalWorkflowMotionOwner.current
     val nodes = visible.filter { items[it] is MessageContentUi.Tool || items[it] is MessageContentUi.Reasoning }
     val result = mutableMapOf<Int, WorkflowLineMotion>()
-    var cursor = 0
-    for (at in 1 until nodes.size) {
-        val from = nodes[at - 1]
-        val to = nodes[at]
-        if (!continuous && to != from + 1) continue
-        val edge = WorkflowEdge(items[from].workflowKey(from), items[to].workflowKey(to))
-        androidx.compose.runtime.key(edge) {
-            val animate = remember(owner, edge) { owner.connect(edge) }
-            val clock: State<Float> = if (!animate) {
-                remember(owner, edge) { SettledWorkflowLine() }
-            } else {
-                val upstream = rememberUpdatedState(result[from]?.incoming)
-                val progress = remember(owner, edge) { Animatable(0f) }
-                val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
-                LaunchedEffect(progress, enabled, alreadyReached) {
-                    if (!enabled || alreadyReached) progress.snapTo(1f)
-                    else if (progress.value < 1f) {
-                        snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
-                        WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)
-                        progress.animateTo(1f, tween(300, easing = LinearEasing))
+    // The loop emits one positional group per edge *outside* its key(edge).
+    // Bound those groups even when there are zero edges: inserting the first edge
+    // must not replace the next group's applied timeline and pending tool keys.
+    androidx.compose.runtime.key(owner) {
+        var cursor = 0
+        for (at in 1 until nodes.size) {
+            val from = nodes[at - 1]
+            val to = nodes[at]
+            if (!continuous && to != from + 1) continue
+            val edge = WorkflowEdge(items[from].workflowKey(from), items[to].workflowKey(to))
+            androidx.compose.runtime.key(edge) {
+                val animate = remember(owner, edge) { owner.connect(edge) }
+                val clock: State<Float> = if (!animate) {
+                    remember(owner, edge) { SettledWorkflowLine() }
+                } else {
+                    val upstream = rememberUpdatedState(result[from]?.incoming)
+                    val progress = remember(owner, edge) { Animatable(0f) }
+                    val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
+                    LaunchedEffect(progress, enabled, alreadyReached) {
+                        if (!enabled || alreadyReached) progress.snapTo(1f)
+                        else if (progress.value < 1f) {
+                            snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
+                            WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)
+                            progress.animateTo(1f, tween(300, easing = LinearEasing))
+                        }
                     }
+                    progress.asState()
                 }
-                progress.asState()
+                // Both sequences are sorted. Visit each intervening entry once, not once per edge.
+                while (cursor < visible.size && visible[cursor] <= from) cursor++
+                val begin = cursor
+                while (cursor < visible.size && visible[cursor] < to) cursor++
+                val count = cursor - begin + 2
+                val outgoing = WorkflowLinePart(clock, 0, count)
+                result[from] = result[from]?.copy(outgoing = outgoing) ?: WorkflowLineMotion(outgoing = outgoing)
+                for (index in begin until cursor) {
+                    result[visible[index]] = WorkflowLineMotion(through = WorkflowLinePart(clock, index - begin + 1, count))
+                }
+                result[to] = WorkflowLineMotion(incoming = WorkflowLinePart(clock, count - 1, count))
             }
-            // Both sequences are sorted. Visit each intervening entry once, not once per edge.
-            while (cursor < visible.size && visible[cursor] <= from) cursor++
-            val begin = cursor
-            while (cursor < visible.size && visible[cursor] < to) cursor++
-            val count = cursor - begin + 2
-            val outgoing = WorkflowLinePart(clock, 0, count)
-            result[from] = result[from]?.copy(outgoing = outgoing) ?: WorkflowLineMotion(outgoing = outgoing)
-            for (index in begin until cursor) {
-                result[visible[index]] = WorkflowLineMotion(through = WorkflowLinePart(clock, index - begin + 1, count))
-            }
-            result[to] = WorkflowLineMotion(incoming = WorkflowLinePart(clock, count - 1, count))
         }
     }
     // A real preparation can start and finish while the preceding text/thought still owns

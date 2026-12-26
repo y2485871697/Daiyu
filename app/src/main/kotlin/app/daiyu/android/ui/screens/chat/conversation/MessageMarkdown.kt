@@ -563,7 +563,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val measurements = remember(resolver, density, direction) { ClearanceMeasurements(resolver, density, direction) }
         val publication = LocalMarkdownPaintPublication.current
         val latestCandidateText by rememberUpdatedState(text)
-        val displayedText by remember(frame, playback, measurements, style, softWrap,
+        val displayedText by remember(frame, playback, measurements, style, softWrap, ink, inkOffset, inkControl, paintOffset,
             density.density, density.fontScale, direction) {
             derivedStateOf {
                 if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
@@ -578,6 +578,19 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     // Both outcomes would pass exactly this input to BasicText, including spans
                     // and links. Do not reuse the old layout or grant any paint from equality.
                     if (fallback == latestCandidateText) return@derivedStateOf latestCandidateText
+                    // The old leaf's height is not the space available after placement.
+                    // For a plain, scheduled terminal batch, prepare BasicText in the
+                    // same pass as its candidate. Placement still selects the prefix;
+                    // if it does not fit, only previously painted complete lines draw.
+                    if (ink != null && inkControl?.stopped != true && paintOffset != null &&
+                        ink.pendingDrainBatch(inkOffset + latestCandidateText.length) &&
+                        latestCandidateText.length > fallback.length &&
+                        latestCandidateText.text.startsWith(fallback.text) &&
+                        latestCandidateText.spanStyles.isEmpty() && latestCandidateText.paragraphStyles.isEmpty() &&
+                        latestCandidateText.getLinkAnnotations(0, latestCandidateText.length).isEmpty() &&
+                        latestCandidateText.subSequence(0, fallback.length) == fallback) {
+                        return@derivedStateOf latestCandidateText
+                    }
                     val coordinates = frame.coordinates?.takeIf { it.isAttached }
                     val available = clearance.availableHeight(coordinates)
                     if (available == Float.POSITIVE_INFINITY) latestCandidateText

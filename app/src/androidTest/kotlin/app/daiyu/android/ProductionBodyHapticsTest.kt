@@ -166,6 +166,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         }
         val session = fixture.session("后台完成后仍应继续逐字输出。".repeat(80), holdSeconds = 120)
         val states = java.util.ArrayDeque<String>()
+        val handoffs = java.util.ArrayDeque<String>()
         val draws = java.util.ArrayDeque<String>()
         val haptics = java.util.concurrent.ConcurrentHashMap<app.daiyu.android.diagnostics.RuntimeDiagnostics.Code,
             java.util.concurrent.atomic.AtomicInteger>()
@@ -178,12 +179,13 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         val observation = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
             val event = row.optString("event")
             val trace = when (event) {
+                "background_reply_handoff", "reply_drain_frame", "reply_pending_leaf" -> handoffs
                 "reply_text_draw" -> draws
                 "reply_presentation", "reply_reveal_source", "reply_body_state" -> states
                 else -> null
             }
             if (trace != null) {
-                if (trace.size == 80) trace.removeFirst()
+                if (trace.size == (if (trace === handoffs) 32 else 48)) trace.removeFirst()
                 trace.addLast(row.toString())
             }
         }
@@ -242,7 +244,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             mainThread {
                 val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
                 java.io.File(directory, "background-body-${android.os.Build.VERSION.SDK_INT}.jsonl")
-                    .writeText((states + draws).joinToString("\n", postfix = "\n"))
+                    .writeText((states + handoffs + draws).joinToString("\n", postfix = "\n"))
                 java.io.File(directory, "background-haptics-${android.os.Build.VERSION.SDK_INT}.json")
                     .writeText(org.json.JSONObject().put("codes", org.json.JSONObject(haptics.mapKeys { it.key.name }
                         .mapValues { it.value.get() })).put("before_resume_codes", org.json.JSONObject(resumeHaptics))

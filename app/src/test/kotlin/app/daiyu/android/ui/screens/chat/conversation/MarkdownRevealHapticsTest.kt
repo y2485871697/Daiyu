@@ -268,6 +268,40 @@ class MarkdownRevealHapticsTest {
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
+    @Test fun terminalNativeBatchMustMatchInkAndCannotCreditLayoutOrSilentFill() {
+        val text = "正".repeat(806)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true }
+        ink.linePacing.measured(0, text.length, (17 until text.length step 17).toList())
+        var ticks = 0
+        ink.onGlyphDrawn = { ticks += it }
+        ink.acknowledgeDraw(0, 1)
+        assertFalse(ink.drain(true, 0L, text.length))
+        ink.advance(text, bounds, text.length, .016)
+        assertTrue(ink.pendingDrainBatch(51))
+        assertFalse(ink.pendingDrainBatch(1))
+        assertFalse(ink.pendingDrainBatch(102))
+        assertEquals(51, ink.layoutEnd(text.length, false))
+        assertEquals(0, ticks)
+        ink.paintPosition(0, 1, false)
+        ink.reportDraw(0, 1, bounds)
+        assertFalse(ink.canStep(text, text.length))
+        assertEquals(0, ticks)
+        ink.paintPosition(0, 51, false)
+        ink.reportDraw(0, 51, bounds)
+        assertEquals(1, ticks)
+        assertFalse(ink.pendingDrainBatch(51))
+        ink.advance(text, bounds, text.length, .064)
+        assertTrue(ink.pendingDrainBatch(102))
+        ink.paintPosition(0, 102, false)
+        ink.reportDraw(0, 102, bounds)
+        assertEquals(2, ticks)
+        assertTrue(ink.drain(true, 200_000_000L, text.length))
+        assertFalse(ink.pendingDrainBatch(text.length))
+        ink.reportDraw(0, text.length, bounds)
+        assertEquals(2, ticks)
+    }
+
     @Test fun drawnBatchFiresBeforeSlowTraversalAndNeverReplaysTheSilentFill() {
         var time = 0L
         val pulses = mutableListOf<Long>()

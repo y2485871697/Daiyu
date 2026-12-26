@@ -263,6 +263,12 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     private var sealedAtNanos: Long? = null
+    // A native candidate can be prepared for this exact scheduled batch only.
+    // The viewport can still reject it at placement/draw. No receipt is issued here.
+    fun pendingDrainBatch(end: Int): Boolean = sealedAtNanos != null && dynamicPlayback && !detached &&
+        linePacing.mode == ReplyLinePacing.Mode.BATCH && end == linePacing.pulseAt &&
+        end > tickFrontier && layoutPosition == end.toDouble()
+
     fun traceDrainFrame(now: Long, before: Double, filled: Boolean) {
         val start = sealedAtNanos ?: return
         app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_drain_frame",

@@ -1239,6 +1239,67 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         assertTrue(motions.appear("tool:new")); assertFalse(motions.appear("tool:new"))
     }
 
+    fun testStableToolEntrySkipsUnrelatedTailPublicationsAndKeepsItsRail() {
+        rows = listOf(WorkStepUi("motion-a", "读取文件", "", WorkStepState.OK),
+            WorkStepUi("motion-b", "整理结果", "", WorkStepState.OK))
+        val motions = WorkflowNodeMotions(content())
+        val scope = WorkflowVisualScope(true)
+        val firstEntries = java.util.concurrent.atomic.AtomicInteger()
+        val publications = java.util.concurrent.atomic.AtomicInteger()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                density = LocalDensity.current
+                background = conversationColors().surface.copy(alpha = 1f)
+                success = conversationColors().success
+                lineContrast = distance(conversationColors().line.compositeOver(background), background)
+                Column(Modifier.safeDrawingPadding()) {
+                    Box(Modifier.width(300.dp).background(background).testTag("motion-raster")) {
+                        CompositionLocalProvider(LocalWorkflowNodeMotions provides motions, LocalWorkflowVisualScope provides scope) {
+                            val snapshot = content()
+                            androidx.compose.runtime.SideEffect { publications.incrementAndGet() }
+                            MessageContent(snapshot, null, markdown = false, flowRunning = true, workflowTimeline = true,
+                                entryBody = { key, body ->
+                                    if (key == "tool:motion-a") androidx.compose.runtime.SideEffect { firstEntries.incrementAndGet() }
+                                    body()
+                                })
+                        }
+                    }
+                }
+            } } }
+            ui.waitForIdle()
+            val raster = ui.onNodeWithTag("motion-raster")
+            val initial = raster.captureToImage()
+            val before = firstEntries.get()
+            val started = publications.get()
+            assertTrue(before > 0)
+            repeat(12) { revision ->
+                change(listOf(rows.first().copy(), rows.last().copy(detail = "revision-$revision")))
+            }
+            assertTrue(publications.get() >= started + 12)
+            assertEquals("unrelated receipts must not re-enter the unchanged tool wrapper", before, firstEntries.get())
+            val after = raster.captureToImage()
+            assertEquals(initial.width, after.width)
+            assertEquals(initial.height, after.height)
+            assertEquals(line(initial.toPixelMap()), line(after.toPixelMap()))
+            assertTrue(green(after.toPixelMap()) > 0f)
+            change(rows + WorkStepUi("motion-c", "写入摘要", "", WorkStepState.OK))
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.waitForIdle()
+            val appended = raster.captureToImage()
+            assertTrue(appended.height > after.height)
+            assertTrue(coverage(appended.toPixelMap(), success, "tool-step:motion-c") > 0f)
+            android.util.Log.i("DaiyuWorkflowEntry", "publications=${publications.get() - started} first_extra=${firstEntries.get() - before}")
+            val dir = java.io.File(requireNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/workflow-prefix")
+            check(dir.mkdirs() || dir.isDirectory)
+            for ((name, image) in listOf("initial" to initial, "updated" to after, "appended" to appended)) {
+                java.io.File(dir, "$name.png").outputStream().use { out ->
+                    check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+                }
+            }
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testInitialHistoryIsAlreadyComplete() {
         rows = listOf(first.copy(state = WorkStepState.OK), second)
         ui.mainClock.autoAdvance = false

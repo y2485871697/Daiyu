@@ -90,6 +90,46 @@ class SQLiteTextChunksTest {
         }
     }
 
+    @Test fun measuredHistoryUsesOneSlabAndPublishesOnlyExactCompleteBytes() {
+        val width = 64 * 1024
+        val text = "a".repeat(width - 1) + "🙂\u0000" + "中🙂e\u0301".repeat(180_000) + "   "
+        val raw = text.toByteArray()
+        var held: ByteArray? = null
+        var offset = 0
+        fun decode(bytes: ByteArray, limit: Long, short: Boolean = false, cancel: Boolean = false,
+            partial: Boolean = false): SQLiteText.Streamed<String> {
+            held = null
+            offset = 0
+            return try {
+                SQLiteText.streamHistorySlabs(bytes.size, limit, {
+                    if (cancel && offset >= width * 2) throw CancellationException()
+                }, { slab, start, count ->
+                    if (held != null) assertSame(held, slab)
+                    held = slab
+                    assertEquals(width, slab.size)
+                    assertEquals(offset, start)
+                    assertEquals(minOf(width, bytes.size - start), count)
+                    bytes.copyInto(slab, 0, start, start + count)
+                    offset += count
+                    if (short && offset == bytes.size) count - 1 else count
+                }) { if (partial) it.read().toChar().toString() else it.readText() }
+            } finally { assertTrue(held!!.all { it == 0.toByte() }) }
+        }
+        val limit = raw.size.toLong()
+        val exact = decode(raw, limit)
+        assertEquals(text, exact.value)
+        assertArrayEquals(raw, exact.witness)
+        assertEquals(raw.size, offset)
+        val cold = decode(raw, limit - 1)
+        assertEquals(text, cold.value)
+        assertNull(cold.witness)
+        assertTrue(runCatching { decode(raw, limit, short = true) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { decode(raw, limit, partial = true) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { decode(raw, limit, cancel = true) }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { decode(raw + byteArrayOf(-16, -97, -103), limit + 3) }
+            .exceptionOrNull() is java.nio.charset.CharacterCodingException)
+    }
+
     @Test fun nativeColumnSlabsKeepExactBoundariesAndCannotReturnAPartialDecode() {
         val firstSize = SQLiteText.CHUNK_BYTES
         val slabSize = 64 * 1024

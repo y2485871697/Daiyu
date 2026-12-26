@@ -12,7 +12,8 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         self.assertNotIn('Arrangement.spacedBy(10.dp)', main)
         entry = source[source.index('private fun SpacedMessageEntry('):source.index('internal fun MessageImage(')]
         self.assertIn('entryBody(current.workflowKey(index)) {', entry)
-        self.assertIn('val spacingAfter = if (lastIndex < lastVisibleIndex) 10.dp else 0.dp', entry)
+        self.assertIn('val spacingAfter = if (range.last < lastVisibleIndex) 10.dp else 0.dp', main)
+        self.assertIn('spacingAfter: androidx.compose.ui.unit.Dp', entry)
         self.assertIn('WorkflowTimelineItem(current, lineMotion, spacingAfter)', entry)
         self.assertIn('lastVisibleIndex = visibleIndices.lastOrNull() ?: -1', main)
         self.assertIn('leadingConnector = connector.before', entry)
@@ -42,7 +43,7 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         helper = (CHAT / 'WorkflowConnectors.kt').read_text()
         self.assertIn('workflowTimeline: Boolean = false', source)
         self.assertIn('workflowConnectors(visibleContent, workflowTimeline)', source)
-        self.assertIn('showConnector = (connectors[index] ?: WorkflowConnector(false, false, false)).after', source)
+        self.assertIn('showConnector = connector.after', source)
         self.assertIn('through = continuous && !node && index > first && index < last', helper)
         host = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('workflowTimeline = true', host)
@@ -63,7 +64,7 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         wrapper = (CHAT / 'WorkTimelineEntry.kt').read_text()
         self.assertIn('fillWidth: Boolean = true', source)
         self.assertIn('fillWidth: Boolean = true', wrapper)
-        self.assertEqual(2, source.count('SpacedMessageEntry(index, content, (connectors[index] ?: WorkflowConnector(false, false, false)), entryBody, fillWidth'))
+        self.assertEqual(2, source.count('SpacedMessageEntry(index, block, connector, entryBody, fillWidth, spacingAfter, lineMotions[index]'))
         self.assertIn('fillWidth = fillWidth,', source)
         self.assertIn('Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier).drawBehind', wrapper)
         self.assertIn('WorkflowTimelineColumn(workflowTimeline) {', source)
@@ -226,7 +227,7 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         for token in ('LaunchedEffect(progress, enabled, alreadyReached)',
                       'owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)',
                       'if (!enabled || alreadyReached) progress.snapTo(1f)',
-                      'else if (animate && progress.value < 1f)',
+                      'else if (progress.value < 1f)',
                       'snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }',
                       'val animate = remember(owner, edge) { owner.connect(edge) }',
                       'val visibleMotion = if (LocalWorkflowNodeMotionEnabled.current) motion else null',

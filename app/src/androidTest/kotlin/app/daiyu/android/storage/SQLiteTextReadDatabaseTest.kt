@@ -289,6 +289,56 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         } finally { db.endTransaction() }
     }
 
+    fun testMeasuredHistoryKeepsSqlSpellingWithoutChunkCursorsOn35() {
+        var cursors = 0
+        val factory = SQLiteDatabase.CursorFactory { _, driver, table, query ->
+            cursors++
+            SQLiteCursor(driver, table, query)
+        }
+        withDatabase(factory) { db ->
+            db.execSQL("ALTER TABLE messages ADD COLUMN history_segments TEXT")
+            db.execSQL("ALTER TABLE messages ADD COLUMN protocol TEXT")
+            val text = "a".repeat(65535) + "🙂数\u0000" + "数🙂".repeat(505_000) + "  \n"
+            val raw = text.toByteArray()
+            val size = raw.size.toLong()
+            db.beginTransactionNonExclusive()
+            try {
+                db.execSQL("INSERT INTO messages(id,history_segments,protocol) VALUES('m',CAST(? AS TEXT),CAST(? AS TEXT))",
+                    arrayOf(raw, raw))
+                cursors = 0
+                val reference = checkNotNull(SQLiteText.readStream(db, "messages", "history_segments", "id", "m", size) { it.readText() })
+                val previous = cursors
+                assertEquals((raw.size + SQLiteText.CHUNK_BYTES - 1) / SQLiteText.CHUNK_BYTES, previous)
+                cursors = 0
+                val next = SQLiteText.readMeasuredHistory(db, "m", size, size) { it.readText() }
+                val after = cursors
+                assertEquals(if (android.os.Build.VERSION.SDK_INT >= 35) 0 else previous, after)
+                assertEquals(text, next.value)
+                assertEquals(reference.value, next.value)
+                assertTrue(raw.contentEquals(checkNotNull(next.witness)))
+                assertTrue(raw.contentEquals(checkNotNull(reference.witness)))
+                android.util.Log.i("DaiyuMeasuredHistory", "bytes=$size legacy_cursors=$previous measured_cursors=$after")
+                val cold = SQLiteText.readMeasuredHistory(db, "m", size, size - 1) { it.readText() }
+                assertNull(cold.witness)
+                assertEquals(text, cold.value)
+                assertEquals(text, SQLiteText.read(db, "messages", "protocol", "id", "m"))
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    assertTrue(runCatching { SQLiteText.readMeasuredHistory(db, "m", size + 1, size) { it.readText() } }
+                        .exceptionOrNull() is IllegalStateException)
+                }
+                val broken = raw + byteArrayOf(-16, -97, -103)
+                db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT),protocol=CAST(? AS TEXT) WHERE id='m'",
+                    arrayOf(broken, broken))
+                assertTrue(runCatching { SQLiteText.readMeasuredHistory(db, "m", size + 3, size + 3) { it.readText() } }
+                    .exceptionOrNull() is java.nio.charset.CharacterCodingException)
+                assertTrue(runCatching { SQLiteText.read(db, "messages", "protocol", "id", "m") }
+                    .exceptionOrNull() is java.nio.charset.CharacterCodingException)
+                assertTrue(db.inTransaction())
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testTransactionalRuntimeColumnPreservesUtf8AndRejectsDamagedTail() = withDatabase { db ->
         db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
         val text = "a".repeat(SQLiteText.CHUNK_BYTES - 1) + "🙂数\u0000" + "数🙂".repeat(340_000) + " \n"

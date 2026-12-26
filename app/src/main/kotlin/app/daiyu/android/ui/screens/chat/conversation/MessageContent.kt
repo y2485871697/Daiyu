@@ -81,7 +81,12 @@ internal fun MessageContent(
     val timelineIndices = visibleIndices.filter { (content[it] as? MessageContentUi.Tool)?.step?.dedicatedKey == null }
     val visibleContent = timelineIndices.map { content[it] }
     val visibleConnectors = remember(visibleContent, workflowTimeline) { workflowConnectors(visibleContent, workflowTimeline) }
-    val connectors = timelineIndices.zip(visibleConnectors).toMap()
+    // Row lambdas must not capture the whole connector map (recreated for each
+    // publication), the full message or a changing last index for earlier tools.
+    val connectors = remember(timelineIndices, visibleConnectors) {
+        buildMap { timelineIndices.forEachIndexed { at, index -> put(index, visibleConnectors[at]) } }
+    }
+    val lastVisibleIndex = visibleIndices.lastOrNull() ?: -1
     val lineMotions = rememberWorkflowLineMotions(content, timelineIndices, workflowTimeline, flowRunning)
     // This column deliberately has no width derived from media. Long text measures against
     // the bubble's normal constraints, even when a narrow portrait is its only attachment.
@@ -93,17 +98,19 @@ internal fun MessageContent(
             if (source is MessageContentUi.Tool && !source.step.isVisibleInWorkflow) return@forEach
             val block = key(source.workflowKey(index)) { rememberWorkflowItem(source) }
             val visible = precedingReady && entryVisible(block.workflowKey(index))
+            val connector = connectors[index] ?: NoWorkflowConnector
+            val spacingAfter = if (range.last < lastVisibleIndex) 10.dp else 0.dp
             key(block.workflowKey(index)) {
                 if (block is MessageContentUi.Tool) {
                     key(block.step.renderKey) {
                         // Keep the dedicated interaction's callsite while a prior thought closes.
                         val dedicated = dedicatedTool(block.step)
-                        if (visible && !dedicated) SpacedMessageEntry(index, content, (connectors[index] ?: WorkflowConnector(false, false, false)), entryBody, fillWidth, lastVisibleIndex = visibleIndices.lastOrNull() ?: -1, lineMotion = lineMotions[index]) {
-                            WorkStepRow(block.step, showConnector = (connectors[index] ?: WorkflowConnector(false, false, false)).after, toolContent = toolContent, flowRunning = flowRunning)
+                        if (visible && !dedicated) SpacedMessageEntry(index, block, connector, entryBody, fillWidth, spacingAfter, lineMotions[index]) {
+                            WorkStepRow(block.step, showConnector = connector.after, toolContent = toolContent, flowRunning = flowRunning)
                         }
                     }
                 } else if (visible && (block !is MessageContentUi.Text || block.text.isNotBlank())) {
-                    SpacedMessageEntry(index, content, (connectors[index] ?: WorkflowConnector(false, false, false)), entryBody, fillWidth, lastIndex = range.last, lastVisibleIndex = visibleIndices.lastOrNull() ?: -1, lineMotion = lineMotions[index]) {
+                    SpacedMessageEntry(index, block, connector, entryBody, fillWidth, spacingAfter, lineMotions[index]) {
                         when (block) {
                             is MessageContentUi.Text -> {
                                 val textModifier = Modifier.testTag("message-content-text:$index")
@@ -115,7 +122,7 @@ internal fun MessageContent(
                                     GeneratedImageCard(owner, block.itemId, mediaInteractive)
                                 }
                             }
-                            is MessageContentUi.Reasoning -> reasoningBody(block.reported, (connectors[index] ?: WorkflowConnector(false, false, false)).after)
+                            is MessageContentUi.Reasoning -> reasoningBody(block.reported, connector.after)
                             is MessageContentUi.Image, is MessageContentUi.Video -> MessageMediaGroup(
                                 content, range, imageNumbers, imageLoader, mediaInteractive,
                                 Modifier.then(if (workflowTimeline) Modifier.padding(start = 18.dp) else Modifier)
@@ -133,18 +140,17 @@ internal fun MessageContent(
 
 internal fun MessageContentUi.isInlineMedia() = this is MessageContentUi.Image || this is MessageContentUi.Video
 
+private val NoWorkflowConnector = WorkflowConnector(false, false, false)
+
 @Composable
 private fun SpacedMessageEntry(
-    index: Int, content: List<MessageContentUi>, connector: WorkflowConnector,
+    index: Int, current: MessageContentUi, connector: WorkflowConnector,
     entryBody: @Composable (String, @Composable () -> Unit) -> Unit,
     fillWidth: Boolean,
-    lastIndex: Int = index,
-    lastVisibleIndex: Int = content.lastIndex,
-    lineMotion: WorkflowLineMotion? = null,
+    spacingAfter: androidx.compose.ui.unit.Dp,
+    lineMotion: WorkflowLineMotion?,
     body: @Composable () -> Unit,
 ) {
-    val current = content[index]
-    val spacingAfter = if (lastIndex < lastVisibleIndex) 10.dp else 0.dp
     WorkflowTimelineItem(current, lineMotion, spacingAfter) {
         entryBody(current.workflowKey(index)) {
             WorkflowLineScope(lineMotion, spacingAfter) {

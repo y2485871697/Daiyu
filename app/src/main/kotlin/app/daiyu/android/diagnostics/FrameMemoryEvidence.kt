@@ -60,9 +60,15 @@ internal class FrameMemoryEvidence(
     private val read: (String) -> Long? = { Debug.getRuntimeStat(it)?.toLongOrNull() },
     private val clock: () -> Long = System::nanoTime,
     private val nativeAllocated: () -> Long = Debug::getNativeHeapAllocatedSize,
+    private val pressure: () -> CheckpointPressure? = { RuntimeDiagnostics.checkpointPressure },
 ) {
     private val counters = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
         "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+    // Actual array lengths at selected allocation/reuse sites, not total allocation,
+    // retained heap or attribution to one frame. Same bracketing as the ART counters.
+    private val buffers = arrayOf("new_payload", "reused_payload", "new_column", "reused_column",
+        "new_restore", "reused_restore", "history_slab", "history_witness")
+    private var bufferEpoch: Any? = null
     private var capture = -1L
     private var runtime = -1L
     private var previous: LongArray? = null
@@ -80,9 +86,24 @@ internal class FrameMemoryEvidence(
         val slow = frame.totalNs >= CHAT_SCROLL_STALL_US * 1000L
         val prior = previous
         if (prior != null && now - sampledAt < (if (slow) 50_000_000L else 250_000_000L)) return
-        val values = LongArray(counters.size) { i ->
-            try { read(counters[i])?.takeIf { it >= 0 } ?: -1L } catch (_: RuntimeException) { -1L }
+        val current = pressure()
+        val sameBuffers = current != null && current.frameBufferEpoch === bufferEpoch
+        val base = counters.size
+        val values = LongArray(if (current == null) base else base + buffers.size)
+        for (i in counters.indices) {
+            values[i] = try { read(counters[i])?.takeIf { it >= 0 } ?: -1L } catch (_: RuntimeException) { -1L }
         }
+        if (current != null) {
+            values[base] = current.freshPayloadBytes.get()
+            values[base + 1] = current.reusedPayloadBytes.get()
+            values[base + 2] = current.freshColumnBytes.get()
+            values[base + 3] = current.reusedColumnBytes.get()
+            values[base + 4] = current.freshScratchBytes.get()
+            values[base + 5] = current.reusedScratchBytes.get()
+            values[base + 6] = current.measuredHistorySlabBytes.get()
+            values[base + 7] = current.measuredHistoryWitnessBytes.get()
+        }
+        bufferEpoch = current?.frameBufferEpoch
         val before = sampledAt
         val beforeEnd = sampleEndedAt
         val sampleEnd = clock()
@@ -108,6 +129,15 @@ internal class FrameMemoryEvidence(
             for (i in counters.indices) if (prior[i] >= 0 && values[i] >= prior[i])
                 delta.put(counters[i], values[i] - prior[i])
             if (delta.length() > 0) info.put("process_delta", delta)
+            if (sameBuffers && prior.size == values.size) {
+                val bytes = JSONObject()
+                for (i in buffers.indices) {
+                    val start = prior[base + i]
+                    val end = values[base + i]
+                    if (start >= 0 && end >= start) bytes.put(buffers[i], end - start)
+                }
+                if (bytes.length() > 0) info.put("selected_buffer_bytes_delta", bytes)
+            }
         }
         frame.memoryEvidence = info
     }

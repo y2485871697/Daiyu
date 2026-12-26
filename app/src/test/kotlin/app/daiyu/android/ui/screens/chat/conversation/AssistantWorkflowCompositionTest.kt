@@ -300,6 +300,49 @@ class AssistantWorkflowCompositionTest {
         } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
     }
 
+    @Test fun historicalEdgesKeepDistinctClocksAndStableIdentityAcrossTailPublications() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val baseline = listOf(MessageContentUi.Tool(WorkStepUi("a", "a", "", WorkStepState.OK)),
+            MessageContentUi.Text("body", "first"), MessageContentUi.Tool(WorkStepUi("b", "b", "", WorkStepState.OK)),
+            MessageContentUi.Tool(WorkStepUi("c", "c", "", WorkStepState.OK)))
+        val owner = WorkflowNodeMotions(baseline)
+        val items = mutableStateOf<List<MessageContentUi>>(baseline)
+        var graph = emptyMap<Int, WorkflowLineMotion>()
+        try {
+            composition.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(LocalWorkflowNodeMotions provides owner) {
+                    val rows = items.value
+                    val lines = rememberWorkflowLineMotions(rows, rows.indices.toList(), true)
+                    SideEffect { graph = lines }
+                }
+            }
+            val first = graph.getValue(0).outgoing!!.progress
+            val second = graph.getValue(2).outgoing!!.progress
+            assertNotSame(first, second)
+            assertSame(first, graph.getValue(1).through!!.progress)
+            assertSame(first, graph.getValue(2).incoming!!.progress)
+            assertSame(second, graph.getValue(3).incoming!!.progress)
+            assertEquals(1f, first.value, 0f)
+            assertEquals(1f, second.value, 0f)
+            val old = graph
+            items.value = baseline + MessageContentUi.Text("tail", "tail")
+            withTimeout(5_000) {
+                Snapshot.sendApplyNotifications()
+                do {
+                    yield()
+                    if (clock.hasAwaiters) clock.sendFrame(System.nanoTime())
+                    yield()
+                } while (old === graph || recomposer.hasPendingWork || clock.hasAwaiters)
+            }
+            assertSame(first, graph.getValue(0).outgoing!!.progress)
+            assertSame(second, graph.getValue(3).incoming!!.progress)
+            assertEquals(old, graph)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+    }
+
     @Test fun equalToolSnapshotsRetainTheirRowWhileReasoningAppends() = runBlocking {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)

@@ -108,6 +108,10 @@ private object WorkflowMotionReplayTrace {
 }
 
 
+// Layout matches each edge by clock identity. Never share a single 1f state
+// between unrelated completed edges, even when both belong to the same owner.
+private class SettledWorkflowLine : State<Float> { override val value = 1f }
+
 internal data class WorkflowLinePart(val progress: State<Float>, val index: Int, val count: Int) {
     fun fraction() = (progress.value * count - index).coerceIn(0f, 1f)
 }
@@ -142,33 +146,40 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
     val nodes = visible.filter { items[it] is MessageContentUi.Tool || items[it] is MessageContentUi.Reasoning }
     val result = mutableMapOf<Int, WorkflowLineMotion>()
     var cursor = 0
-    nodes.zipWithNext().forEach { (from, to) ->
-        if (!continuous && to != from + 1) return@forEach
+    for (at in 1 until nodes.size) {
+        val from = nodes[at - 1]
+        val to = nodes[at]
+        if (!continuous && to != from + 1) continue
         val edge = WorkflowEdge(items[from].workflowKey(from), items[to].workflowKey(to))
         androidx.compose.runtime.key(edge) {
-            val upstream = rememberUpdatedState(result[from]?.incoming)
             val animate = remember(owner, edge) { owner.connect(edge) }
-            val progress = remember(owner, edge) { Animatable(if (animate) 0f else 1f) }
-            val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
-            if (animate) LaunchedEffect(progress, enabled, alreadyReached) {
-                if (!enabled || alreadyReached) progress.snapTo(1f)
-                else if (animate && progress.value < 1f) {
-                    snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
-                    WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)
-                    progress.animateTo(1f, tween(300, easing = LinearEasing))
+            val clock: State<Float> = if (!animate) {
+                remember(owner, edge) { SettledWorkflowLine() }
+            } else {
+                val upstream = rememberUpdatedState(result[from]?.incoming)
+                val progress = remember(owner, edge) { Animatable(0f) }
+                val alreadyReached = owner.reachedInBackground(edge.from) && owner.reachedInBackground(edge.to)
+                LaunchedEffect(progress, enabled, alreadyReached) {
+                    if (!enabled || alreadyReached) progress.snapTo(1f)
+                    else if (progress.value < 1f) {
+                        snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }
+                        WorkflowMotionReplayTrace.started(diagnosticOwner, edge, "connector", owner)
+                        progress.animateTo(1f, tween(300, easing = LinearEasing))
+                    }
                 }
+                progress.asState()
             }
             // Both sequences are sorted. Visit each intervening entry once, not once per edge.
             while (cursor < visible.size && visible[cursor] <= from) cursor++
             val begin = cursor
             while (cursor < visible.size && visible[cursor] < to) cursor++
-            val middle = visible.subList(begin, cursor)
-            val count = middle.size + 2
-            result[from] = (result[from] ?: WorkflowLineMotion()).copy(outgoing = WorkflowLinePart(progress.asState(), 0, count))
-            middle.forEachIndexed { index, item ->
-                result[item] = WorkflowLineMotion(through = WorkflowLinePart(progress.asState(), index + 1, count))
+            val count = cursor - begin + 2
+            val outgoing = WorkflowLinePart(clock, 0, count)
+            result[from] = result[from]?.copy(outgoing = outgoing) ?: WorkflowLineMotion(outgoing = outgoing)
+            for (index in begin until cursor) {
+                result[visible[index]] = WorkflowLineMotion(through = WorkflowLinePart(clock, index - begin + 1, count))
             }
-            result[to] = (result[to] ?: WorkflowLineMotion()).copy(incoming = WorkflowLinePart(progress.asState(), count - 1, count))
+            result[to] = WorkflowLineMotion(incoming = WorkflowLinePart(clock, count - 1, count))
         }
     }
     // A real preparation can start and finish while the preceding text/thought still owns
@@ -240,7 +251,7 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
 }
 
 internal fun Modifier.workflowToolAppearance(appearance: WorkflowToolAppearance?): Modifier {
-    if (appearance == null) return this
+    if (appearance == null || appearance.settled) return this
     val paint = Paint()
     return drawWithContent {
         val fraction = appearance.progress.value.coerceIn(0f, 1f)
@@ -258,15 +269,16 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
     val owner = LocalWorkflowNodeMotions.current ?: return this
     val enabled = LocalWorkflowNodeMotionEnabled.current
     val diagnosticOwner = LocalWorkflowMotionOwner.current
-    val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
     val alreadyReached = owner.reachedInBackground(key)
     val animate = remember(owner, key, complete, failed, enabled, alreadyReached) {
         val fresh = if (failed) owner.fail(key) else complete && owner.complete(key)
         fresh && enabled
     }
     val sharedAppearance = remember(owner, key, complete, failed, enabled, appearance) { appearance?.takeUnless { it.settled } }
-    val progress = remember(owner, key, complete, failed, enabled, alreadyReached) { Animatable(if (animate) 0f else 1f) }
+    if (!animate && sharedAppearance == null) return this
+    val progress = sharedAppearance?.progress ?: remember(owner, key, complete, failed, enabled, alreadyReached) { Animatable(0f) }
     if (animate && sharedAppearance == null) {
+        val incoming = rememberUpdatedState(LocalWorkflowLineMotion.current.incoming)
         LaunchedEffect(progress) {
             snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }
             WorkflowMotionReplayTrace.started(diagnosticOwner, key, if (failed) "failure" else "completion", owner)
@@ -274,7 +286,7 @@ internal fun Modifier.workflowCompletion(key: String, complete: Boolean, failed:
         }
     }
     return graphicsLayer {
-        val fraction = sharedAppearance?.progress?.value ?: progress.value
+        val fraction = progress.value
         alpha = fraction.coerceIn(0f, 1f)
         scaleX = .65f + .35f * fraction
         scaleY = scaleX

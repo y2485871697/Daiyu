@@ -158,9 +158,12 @@ internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -
             naturalTop += child.height
         }
         if (enabled) {
-            val outgoingRows = itemLayouts.withIndex().mapNotNull { (index, item) ->
-                item?.motion?.outgoing?.progress?.let { it to index }
-            }.toMap()
+            // Match by the same per-edge clock used below, without a list of
+            // IndexedValues, pairs and a second collection on every measure.
+            val outgoingRows = java.util.IdentityHashMap<androidx.compose.runtime.State<Float>, Int>(itemLayouts.size)
+            itemLayouts.forEachIndexed { index, item ->
+                item?.motion?.outgoing?.progress?.let { outgoingRows[it] = index }
+            }
             itemLayouts.forEachIndexed { targetIndex, target ->
                 val incoming = target?.motion?.incoming ?: return@forEachIndexed
                 val sourceIndex = outgoingRows[incoming.progress] ?: return@forEachIndexed

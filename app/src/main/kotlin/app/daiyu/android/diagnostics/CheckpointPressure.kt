@@ -418,6 +418,10 @@ internal class CheckpointPressure {
     val projectedHits = AtomicLong()
     // Exact array lengths, not live heap or disk bytes. Only the regular stable
     // checkpoint/column writer and packed restore scratch participate here.
+    // The frame worker keeps the token, never the counter owner or its probes.
+    internal val frameBufferEpoch = Any()
+    internal val measuredHistorySlabBytes = AtomicLong()
+    internal val measuredHistoryWitnessBytes = AtomicLong()
     val freshPayloadBytes = AtomicLong()
     val reusedPayloadBytes = AtomicLong()
     val freshColumnBytes = AtomicLong()

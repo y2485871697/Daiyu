@@ -670,8 +670,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val coldTerminal = streamed && decodeReuse == null && metadata.role == Message.ASSISTANT_ROLE &&
             (metadata.status == RunStatus.STOPPED.name || metadata.status == RunStatus.COMPLETED.name)
         val receipts = decodeReuse?.historyReceipts ?: if (coldTerminal) ScreenHistoryReceiptReuse(maxEntries = 1) else null
-        val history = bound ?: if (streamed && verified == null) requireNotNull(SQLiteText.readStream(db, "messages", historyColumn,
-            "id", messageId, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, receipts) }) else null
+        val history = bound ?: if (streamed && verified == null) SQLiteText.readMeasuredHistory(db, messageId,
+            metadata.historyBytes, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, receipts) } else null
         if (coldTerminal && history != null) {
             val segment = history.value.singleOrNull()
             if (segment != null && segment.role == metadata.role && segment.messageId.value == messageId) {

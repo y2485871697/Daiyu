@@ -56,7 +56,9 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('else appearance.progress.snapTo(1f)', appearance)
         self.assertNotIn('delay(', appearance)
         self.assertIn('appearance?.takeUnless { it.settled }', motion)
-        self.assertIn('sharedAppearance?.progress?.value ?: progress.value', motion)
+        self.assertIn('val progress = sharedAppearance?.progress ?: remember(', motion)
+        self.assertIn('val fraction = progress.value', motion)
+        self.assertIn('if (!animate && sharedAppearance == null) return this', motion)
         body = motion[motion.index('internal fun Modifier.workflowToolAppearance'):motion.index('internal fun Modifier.workflowCompletion')]
         self.assertNotIn('translationY', body)
         self.assertIn('return drawWithContent {', body)
@@ -128,14 +130,16 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertIn('val upstream = rememberUpdatedState(result[from]?.incoming)', lines)
         wait = 'snapshotFlow { upstream.value?.fraction() ?: 1f }.first { it >= 1f }'
         self.assertLess(lines.index(wait), lines.index('progress.animateTo(1f, tween('))
-        self.assertIn('(result[from] ?: WorkflowLineMotion()).copy(outgoing =', lines)
-        self.assertIn('(result[to] ?: WorkflowLineMotion()).copy(incoming =', lines)
+        self.assertIn('result[from]?.copy(outgoing = outgoing) ?: WorkflowLineMotion(outgoing = outgoing)', lines)
+        self.assertIn('val outgoing = WorkflowLinePart(clock, 0, count)', lines)
+        self.assertIn('remember(owner, edge) { SettledWorkflowLine() }', lines)
+        self.assertIn('result[to] = WorkflowLineMotion(incoming = WorkflowLinePart(clock, count - 1, count))', lines)
         regression = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowNodeMotionTest.kt').read_text()
         self.assertIn('fun testNewEdgesWaitForUpstreamIncoming', regression)
 
     def test_motion_check_keeps_an_exact_contract_and_jvm_scope(self):
         workflow = (ROOT / '.github/workflows/chat-workflow-checks.yml').read_text()
-        self.assertIn('options: [workflow-node-motion,', workflow)
+        self.assertIn('workflow-node-motion', workflow.split('check_scope:', 1)[1].split('options: [', 1)[1].split(']', 1)[0].split(', '))
         self.assertIn("if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-node-motion':\n              patterns = ('test_reasoning_workflow_contract.py', 'test_work_timeline_connector_contract.py',", workflow)
         self.assertIn('if [[ "$WORKFLOW_CHECK_SCOPE" == workflow-node-motion ]]; then\n            classes=(WorkflowConnectorsTest WorkflowNarrationCompositionTest MarkdownRevealTest ReasoningHandoffTest AssistantWorkflowCompositionTest)\n            filters=()', workflow)
         self.assertIn("if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-node-motion':\n              expected = {'WorkflowConnectorsTest', 'WorkflowNarrationCompositionTest', 'MarkdownRevealTest', 'ReasoningHandoffTest', 'AssistantWorkflowCompositionTest'}", workflow)
@@ -185,7 +189,7 @@ class ReasoningWorkflowContractTest(unittest.TestCase):
         self.assertEqual(1, content.count('dedicatedTool(block.step)'))
         self.assertIn('key(block.step.renderKey)', content)
         self.assertIn('val dedicated = dedicatedTool(block.step)', content)
-        self.assertIn('if (visible && !dedicated) SpacedMessageEntry(index, content, (connectors[index] ?: WorkflowConnector(false, false, false)), entryBody, fillWidth, lastVisibleIndex = visibleIndices.lastOrNull() ?: -1, lineMotion = lineMotions[index]) {', content)
+        self.assertIn('if (visible && !dedicated) SpacedMessageEntry(index, block, connector, entryBody, fillWidth, spacingAfter, lineMotions[index]) {', content)
         self.assertEqual(1, content.count('WorkStepRow('))
         self.assertLess(content.index('val dedicated = dedicatedTool(block.step)'),
                         content.index('if (visible && !dedicated) SpacedMessageEntry'))

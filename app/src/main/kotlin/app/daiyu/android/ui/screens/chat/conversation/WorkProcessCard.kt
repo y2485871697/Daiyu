@@ -531,12 +531,13 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
             }
         }
     }
-    val running = activity in setOf(ToolActivityUi.RUNNING, ToolActivityUi.PREPARING, ToolActivityUi.PAUSING, ToolActivityUi.PAUSED)
+    val running = activity == ToolActivityUi.RUNNING || activity == ToolActivityUi.PREPARING ||
+        activity == ToolActivityUi.PAUSING || activity == ToolActivityUi.PAUSED
     val tint = when {
         step.state == WorkStepState.FAILED -> colors.error
         step.state == WorkStepState.OK -> colors.success
         running -> colors.accent
-        activity in setOf(ToolActivityUi.WAITING, ToolActivityUi.UNKNOWN) -> colors.warning
+        activity == ToolActivityUi.WAITING || activity == ToolActivityUi.UNKNOWN -> colors.warning
         else -> colors.muted
     }
     val stateLabel = when (activity) {

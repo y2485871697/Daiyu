@@ -28,7 +28,7 @@ internal object SQLiteText {
             // Never change snapshots or replace a signal-aware SQL continuation with an
             // uncancellable statement. Only large, transactional runtime fields qualify.
             if (initial.first > CHUNK_BYTES && cancellationSignal == null &&
-                (table == "runtime_checkpoints" || table == "messages" && (column == "blocks" || column == "history_segments")) &&
+                (table == "runtime_checkpoints" || table == "messages" && (column == "blocks" || column == "history_segments" || column == "protocol")) &&
                 android.os.Build.VERSION.SDK_INT >= 35 && db.inTransaction()) {
                 cancelled()
                 return db.createRawStatement("SELECT CAST($column AS BLOB) FROM $table WHERE $key=?").use { query ->
@@ -137,6 +137,53 @@ internal object SQLiteText {
                 }
             }
         } finally { RuntimeDiagnostics.slow(RuntimeDiagnostics.Stage.SQL_TEXT_READ, started, 4) }
+    }
+
+    // Only the ordinary message decoder has already measured this precise field in
+    // its transaction. The index, cancellable readers and receipt folding keep their
+    // own contracts. Never substitute a parsed tree for the persisted byte witness.
+    internal fun <T> readMeasuredHistory(db: SQLiteDatabase, id: String, bytes: Long, witnessLimit: Long,
+        read: (java.io.Reader) -> T): Streamed<T> {
+        check(db.inTransaction())
+        require(bytes in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) {
+            return requireNotNull(readStream(db, "messages", "history_segments", "id", id, witnessLimit, read = read))
+        }
+        fun cancelled() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        cancelled()
+        return db.createRawStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use { query ->
+            query.bindText(1, id)
+            check(query.step() && query.getColumnLength(0).toLong() == bytes)
+            val field = diagnosticField("messages", "history_segments")
+            RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), bytes)
+            RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = field, size = bytes) {
+                streamHistorySlabs(bytes.toInt(), witnessLimit, ::cancelled, { slab, offset, count ->
+                    query.readColumnBlob(0, slab, 0, count, offset)
+                }, read)
+            }
+        }
+    }
+
+    internal fun <T> streamHistorySlabs(length: Int, witnessLimit: Long, checkCancelled: () -> Unit,
+        load: (ByteArray, Int, Int) -> Int, read: (java.io.Reader) -> T): Streamed<T> {
+        require(length in CHUNK_BYTES..64 * CHUNK_BYTES)
+        checkCancelled()
+        val witness = if (length.toLong() <= witnessLimit) ByteArray(length) else null
+        val slab = ByteArray(64 * 1024)
+        RuntimeDiagnostics.checkpointPressure?.let { counters ->
+            counters.measuredHistorySlabBytes.addAndGet(slab.size.toLong())
+            if (witness != null) counters.measuredHistoryWitnessBytes.addAndGet(length.toLong())
+        }
+        val value = readSlabs(length, slab, checkCancelled, { offset, count ->
+            val n = load(slab, offset, count)
+            check(n == count)
+            witness?.let { slab.copyInto(it, offset, 0, n) }
+            n
+        }, read = read)
+        // readSlabs requires strict UTF-8 through EOF and wipes the scratch even on failure.
+        return Streamed(value, witness)
     }
 
     /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */

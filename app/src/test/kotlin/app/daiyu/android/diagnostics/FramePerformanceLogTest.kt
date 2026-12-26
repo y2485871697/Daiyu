@@ -1061,6 +1061,46 @@ class FramePerformanceLogTest {
         assertFalse(next.getJSONObject("process_delta").has("native_heap_allocated_bytes"))
     }
 
+    @Test fun selectedBuffersRequireBracketingSamplesAndTheSamePressureOwner() {
+        var now = 1_000_000_000L
+        var owner: CheckpointPressure? = CheckpointPressure()
+        val evidence = FrameMemoryEvidence(FrameWorkHistory(), read = { null }, clock = { now },
+            nativeAllocated = { -1L }, pressure = { owner })
+        fun report(age: Long = 60_000_000L, epoch: Long = 1L): org.json.JSONObject {
+            val frame = memoryFrame(now - age)
+            evidence.observe(epoch, 8, "chat/chat-scroll=drag", frame)
+            return checkNotNull(frame.memoryEvidence)
+        }
+        val key = "selected_buffer_bytes_delta"
+        assertFalse(report().has(key))
+        now += 150_000_000L
+        checkNotNull(owner).apply {
+            freshPayloadBytes.addAndGet(513)
+            reusedColumnBytes.addAndGet(202)
+            freshScratchBytes.addAndGet(83)
+            measuredHistorySlabBytes.addAndGet(65536)
+            measuredHistoryWitnessBytes.addAndGet(2345678)
+        }
+        val frame = report()
+        assertFalse(frame.has("process_delta"))
+        val sums = frame.getJSONObject(key)
+        assertEquals(513L, sums.getLong("new_payload"))
+        assertEquals(202L, sums.getLong("reused_column"))
+        assertEquals(83L, sums.getLong("new_restore"))
+        assertEquals(65536L, sums.getLong("history_slab"))
+        assertEquals(2345678L, sums.getLong("history_witness"))
+        now += 150_000_000L
+        assertFalse(report(age = 160_000_000L).has(key))
+        now += 150_000_000L
+        owner = CheckpointPressure().apply { freshPayloadBytes.set(10000) }
+        assertFalse(report().has(key))
+        now += 150_000_000L
+        assertFalse(report(epoch = 2L).has(key))
+        now += 150_000_000L
+        owner = null
+        assertFalse(report(epoch = 2L).has(key))
+    }
+
     @Test fun frameMemorySamplesBracketTheFrameAndOnlyEmitMonotonicProcessCounters() {
         val history = FrameWorkHistory()
         history.start(7, 1_020_000_000L, RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, 4096, 3)!!.end = 1_060_000_000L

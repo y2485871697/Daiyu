@@ -40,15 +40,39 @@ class ReplyAdmissionGate {
     /** Visibility is independent of whether the reply still needs a draw receipt. */
     fun isVisible(id: ConversationId): Boolean = synchronized(lock) { conversation == id }
 
-    fun publish(message: Message) {
-        synchronized(lock) {
+    fun publish(message: Message): Long {
+        val expected = synchronized(lock) {
             val sources = snapshotSources(message)
             target = Target(++revision, message.conversationId, message.runId, message.id, sources)
             completed = surface == null || conversation != message.conversationId ||
                 sources.none { row -> row.blocks.any { it !is MessageBlock.Text || it.text.isNotBlank() } ||
                     row.reasoning.any { it.second.isNotBlank() } }
+            revision
         }
         wake()
+        return expected
+    }
+
+    /** A tool waits only for its own revision. A timeout never manufactures a draw
+     * or spends the independent receipt needed by a queued user. */
+    fun awaitToolFrame(expected: Long, budgetMillis: Long = 1200L, cancelled: () -> Boolean): Boolean {
+        val thread = Thread.currentThread()
+        val start = System.nanoTime()
+        waiters.add(thread)
+        try {
+            while (!cancelled()) {
+                if (thread.isInterrupted) throw InterruptedException()
+                synchronized(lock) {
+                    val frame = target ?: return false
+                    if (frame.revision != expected || frame.conversation != conversation) return false
+                    if (completed) return true
+                }
+                val left = budgetMillis * 1_000_000L - (System.nanoTime() - start)
+                if (left <= 0L) return false
+                LockSupport.parkNanos(minOf(left, 25_000_000L))
+            }
+            return false
+        } finally { waiters.remove(thread) }
     }
     /** A queued user needs the additional receipt for the closed card, even if normal ink was already drawn. */
     fun requireWorkflowClosure(message: Message): Boolean {

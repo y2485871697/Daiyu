@@ -12,6 +12,22 @@ class ReplyAdmissionGateTest {
     private val answer = Message(MessageId("answer"), ConversationId("conversation"), RunId("run"),
         Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", "shown")), RunStatus.RUNNING)
 
+    @Test fun toolTimeoutDoesNotForgeDrawOrConsumeReplacement() {
+        val gate = ReplyAdmissionGate()
+        val owner = Any()
+        gate.surface(owner, answer.conversationId)
+        val first = gate.publish(answer)
+        assertFalse(gate.awaitToolFrame(first, 1) { false })
+        assertTrue(gate.pending())
+        val next = gate.publish(answer)
+        assertFalse(gate.awaitToolFrame(first) { false })
+        assertFalse(gate.awaitToolFrame(next) { true })
+        assertTrue(gate.complete(next))
+        assertTrue(gate.awaitToolFrame(next) { false })
+        val last = gate.publish(answer)
+        gate.detach(owner)
+        assertFalse(gate.awaitToolFrame(last) { false })
+    }
     @Test fun queuedUserRequiresASeparateClosedWorkflowReceiptEvenAfterInkReceipt() {
         val gate = ReplyAdmissionGate().apply { surface(Any(), answer.conversationId) }
         val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "read", "{}"), "result")

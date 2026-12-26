@@ -69,7 +69,8 @@ internal fun toolDocumentTitle(title: String): String = when (title) {
 
 @Composable
 internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
-    titleOverride: String? = null, plainText: Boolean = false, onOutsideDismiss: () -> Unit = onDismiss) {
+    titleOverride: String? = null, plainText: Boolean = false, onOutsideDismiss: () -> Unit = onDismiss,
+    thoughtState: String? = null) {
     val owner = LocalToolOutputContext.current
     val dark = conversationColors().dark
     val colors = toolOutputColors(dark)
@@ -78,12 +79,12 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
     val buttonLine = if (dark) Color(0xFF4B435E) else colors.line
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    var copied by remember(document) { mutableStateOf(false) }
+    var copied by remember(if (thoughtState == null) document else null) { mutableStateOf(false) }
     val title = titleOverride ?: when (document.title) {
         "执行命令", "终端输入", "终端输出" -> document.title
         else -> owner?.operation?.let { "$it · 输出" } ?: "完整输出"
     }
-    val meta = "${document.text.count { it == '\n' } + 1} 行" + (owner?.state?.let { " · $it" } ?: "")
+    val meta = thoughtState ?: "${document.text.count { it == '\n' } + 1} 行" + (owner?.state?.let { " · $it" } ?: "")
     PreviewDialog(onDismiss, scrimColor = Color(0xCC16101F), scrimBlurRadius = 4f, onOutsideDismiss = onOutsideDismiss) {
         val viewportHeight = maxHeight
         val shape = RoundedCornerShape(18.dp)
@@ -96,10 +97,12 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
                 Text(meta, Modifier.testTag("tool-output-meta"), fontSize = 12.sp, lineHeight = 18.sp, color = colors.muted)
             }
             val contentShape = RoundedCornerShape(10.dp)
+            val scroll = rememberScrollState()
+            if (thoughtState != null) FollowThoughtTail(scroll)
             SelectionContainer(Modifier.weight(1f, fill = false)) {
                 Box(Modifier.fillMaxWidth().heightIn(max = viewportHeight * .58f).clip(contentShape)
                     .background(colors.surface).border(1.dp, colors.line, contentShape)
-                    .testTag("tool-output-content").verticalScroll(rememberScrollState()).padding(12.dp)) {
+                    .testTag("tool-output-content").verticalScroll(scroll).padding(12.dp)) {
                     Text(document.text, Modifier.fillMaxWidth().testTag("tool-output-text"),
                         style = MiuixTheme.textStyles.footnote1.copy(fontFamily = if (plainText) FontFamily.Default else FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp),
                         color = colors.text)
@@ -119,7 +122,7 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
                     }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(DaiyuIcons.Copy, null, Modifier.size(16.dp), tint = buttonText)
-                    Text("复制全文", fontSize = 13.sp, lineHeight = 20.sp, color = buttonText)
+                    Text(if (thoughtState != null && thoughtState != "已思考") "复制当前内容" else "复制全文", fontSize = 13.sp, lineHeight = 20.sp, color = buttonText)
                 }
             }
         }

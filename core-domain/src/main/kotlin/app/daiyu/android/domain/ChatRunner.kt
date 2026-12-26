@@ -1567,7 +1567,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 round++
                 synchronized(terminalLock) { setPhase(ExecutionPhase.BOUNDARY) }
                 checkpoint()
-                options.replyAdmission?.publish(current)
+                val frameRevision = options.replyAdmission?.publish(current)
                 options.onRequestCompletedBoundary()
                 require(pending.none { it.name == "ask_user" } || pending.size == 1) { "ask_user必须独占工具批次" }
                 options.validateBatch(pending.toList())
@@ -1603,6 +1603,11 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         return current
                     }
                     continue
+                }
+                // The ready event is data, not permission to dispatch. No event/control lock
+                // is held here. The exact draw includes the reasoning disclosure's idle frame.
+                if (frameRevision != null && reasoningText.values.any { it.isNotBlank() }) {
+                    options.replyAdmission?.awaitToolFrame(frameRevision) { stopped.get() || pauseRequested }
                 }
                 // New tool calls wait for resume; started calls still finish and persist their receipts.
                 awaitPause()

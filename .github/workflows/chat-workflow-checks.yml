@@ -18,7 +18,7 @@ on:
       check_scope:
         description: 工作流程、环境圆点、发送状态、表格样式、冷启动、任务滚动、附件弹层、权限界面、终端输出、工具回执或长期记忆的定向检查范围
         type: choice
-        options: [workflow-node-motion, workflow-collapse, workflow, environment-dots, composer-send, markdown-table, cold-start, session-switch, task-scroll, attachment-contracts, permission-contracts, terminal-output, tool-receipts, page-performance, rendering, legacy-restore, search-history, conversation-date, ime, message-actions, question-card, assistant-memory]
+        options: [reasoning-playback, workflow-node-motion, workflow-collapse, workflow, environment-dots, composer-send, markdown-table, cold-start, session-switch, task-scroll, attachment-contracts, permission-contracts, terminal-output, tool-receipts, page-performance, rendering, legacy-restore, search-history, conversation-date, ime, message-actions, question-card, assistant-memory]
         default: workflow
 permissions:
   contents: read
@@ -204,6 +204,9 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] in ('task-scroll', 'workflow'):
               patterns += ('test_typewriter_haptics_contract.py',
                            'test_r77_candidate_repairs_contract.R77CandidateRepairsContract.test_spacing_keeps_original_wait_and_geometry_oracle_with_last_sample_diagnostics')
+          if os.environ['WORKFLOW_CHECK_SCOPE'] == 'reasoning-playback':
+              patterns = ('test_typewriter_haptics_contract.py', 'test_reasoning_typewriter_contract.py',
+                          'test_background_reply_cursor_contract.py', 'test_formal_followup_receipts_contract.py')
           for pattern in patterns:
               suite = (unittest.TestLoader().discover('tests', pattern=pattern) if pattern.endswith('.py')
                        else unittest.TestLoader().loadTestsFromName(pattern))
@@ -331,11 +334,19 @@ jobs:
             classes=(WorkflowConnectorsTest WorkflowNarrationCompositionTest MarkdownRevealTest ReasoningHandoffTest AssistantWorkflowCompositionTest)
             filters=()
           fi
+          if [[ "$WORKFLOW_CHECK_SCOPE" == reasoning-playback ]]; then
+            classes=(MarkdownRevealHapticsTest ReasoningHandoffTest ReasoningRevealHapticsTest MarkdownRevealTest)
+            filters=()
+          fi
           for class in "${classes[@]}"; do
             filters+=(--tests "app.daiyu.android.ui.screens.chat.conversation.$class")
           done
           robolectric_init=()
           domain_tasks=()
+          if [[ "$WORKFLOW_CHECK_SCOPE" == reasoning-playback ]]; then
+            domain_tasks=(:core-domain:test --tests app.daiyu.android.domain.ChatRunnerTest
+              --tests app.daiyu.android.domain.ReplyAdmissionGateTest --tests app.daiyu.android.domain.haptics.HapticEngineTest)
+          fi
           if [[ "$WORKFLOW_CHECK_SCOPE" == task-scroll || "$WORKFLOW_CHECK_SCOPE" == workflow-node-motion ]]; then
             cat > "$RUNNER_TEMP/daiyu-robolectric-mirror.init.gradle" <<'GRADLE'
           gradle.projectsEvaluated {
@@ -429,6 +440,8 @@ jobs:
           if os.environ['WORKFLOW_CHECK_SCOPE'] == 'workflow-node-motion':
               expected = {'WorkflowConnectorsTest', 'WorkflowNarrationCompositionTest', 'MarkdownRevealTest', 'ReasoningHandoffTest', 'AssistantWorkflowCompositionTest'}
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          if os.environ['WORKFLOW_CHECK_SCOPE'] == 'reasoning-playback':
+              expected = {'MarkdownRevealHapticsTest', 'ReasoningHandoffTest', 'ReasoningRevealHapticsTest', 'MarkdownRevealTest'}
           names = {suite.attrib['name'].rsplit('.', 1)[-1] for suite in suites}
           assert names == expected, (names, expected)
           assert all(int(s.attrib['tests']) > 0 for s in suites)
@@ -474,6 +487,14 @@ jobs:
               record['domain_checks'] = dict(tests=sum(int(s.attrib['tests']) for s in domain_suites),
                                            classes=sorted(s.attrib['name'] for s in domain_suites),
                                            task_outcome=domain_task.group(1) or 'EXECUTED')
+          if record['check_scope'] == 'reasoning-playback':
+              domain_suites = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
+              domain_names = {s.attrib['name'] for s in domain_suites}
+              assert domain_names == {'app.daiyu.android.domain.ChatRunnerTest', 'app.daiyu.android.domain.ReplyAdmissionGateTest',
+                                      'app.daiyu.android.domain.haptics.HapticEngineTest'}, domain_names
+              assert all(int(s.attrib['tests']) > 0 for s in domain_suites)
+              assert all(int(s.attrib.get(k, 0)) == 0 for s in domain_suites for k in ('failures', 'errors', 'skipped'))
+              record['domain_checks'] = dict(tests=sum(int(s.attrib['tests']) for s in domain_suites), classes=sorted(domain_names))
           if record['check_scope'] == 'workflow':
               domain_suites = [ET.parse(p).getroot() for p in Path('core-domain/build/test-results/test').glob('TEST-*.xml')]
               domain_names = {s.attrib['name'] for s in domain_suites}

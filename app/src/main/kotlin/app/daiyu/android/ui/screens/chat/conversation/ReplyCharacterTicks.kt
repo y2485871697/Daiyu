@@ -9,35 +9,34 @@ internal class ReplyCharacterTicks(private val now: () -> Long,
     private val post: (Runnable, Long) -> Unit, private val remove: (Runnable) -> Unit,
     private val tick: () -> Unit) : Runnable {
     companion object { const val BURST = 3; const val PERIOD = 50L }
-    private var credits = 0
     private var due = 0L
     private var offered = 0L
     private var scheduled = false
     private var closed = false
 
+    // Coalesce one drawn frame; never schedule another pulse without a new glyph.
     fun offer(count: Int) {
         if (closed || count <= 0) return
+        val time = now()
+        if (time < due) return
         HapticTrace.mark(HC.TICK_OFFER, count)
-        offered = now()
-        credits = (credits + count.coerceAtMost(BURST)).coerceAtMost(BURST)
-        schedule()
-    }
-    private fun schedule() {
-        if (!scheduled && credits > 0) {
+        offered = time
+        if (!scheduled) {
             scheduled = true
-            post(this, maxOf(now(), due))
+            post(this, time)
         }
     }
     override fun run() {
         scheduled = false
-        if (closed || credits == 0) return
-        val time = now()
-        if (time - offered > BURST * PERIOD) { HapticTrace.mark(HC.TICK_EXPIRED, credits); credits = 1 }
-        credits--
+        if (closed) return
+        if (now() - offered >= PERIOD) { HapticTrace.mark(HC.TICK_EXPIRED, 1); return }
         HapticTrace.mark(HC.TICK_FIRE)
         tick()
         due = now() + PERIOD
-        schedule()
     }
-    fun close() { if (credits > 0) HapticTrace.mark(HC.TICK_DISPOSED, credits); closed = true; credits = 0; remove(this) }
+    fun close() {
+        if (scheduled) HapticTrace.mark(HC.TICK_DISPOSED, 1)
+        closed = true
+        remove(this)
+    }
 }

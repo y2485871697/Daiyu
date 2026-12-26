@@ -26,7 +26,8 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 /** Production AssistantTurn rendering, offline component host only. */
 class ReportedReasoningCardTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount"
+    override val requiresWindowDraw get() = name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount" ||
+        name == "testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought" || name == "testLiveSummaryTenthsAutoCollapseAndBodyTap"
 
     private fun prepareSummaries(vararg sources: String) {
         runBlocking {
@@ -556,6 +557,41 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         }
     }
 
+    fun testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought() {
+        val first = (1..52).joinToString("\n") { "第${it}行，核对这一步的实时输出。" }
+        val final = first + "\n已经完成核对。"
+        prepareSummaries(first, final)
+        var thought by mutableStateOf(ReportedReasoning("reader", first, 0L, 0L))
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                ReportedReasoningCard("reader-host", listOf(thought))
+            }
+        } }
+        val tag = "reported-reasoning-content:reader-host"
+        ui.waitUntil(5000) { ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        val preview = ui.onNodeWithTag(tag, useUnmergedTree = true)
+        assertTrue(preview.getUnclippedBoundsInRoot().height <= 100.dp)
+        preview.performClick()
+        val content = ui.onNodeWithTag("tool-output-content", useUnmergedTree = true)
+        content.assertIsDisplayed()
+        ui.waitForIdle()
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            java.io.File(directory, "reader.png").outputStream().use {
+                check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { screen.recycle() }
+        content.performTouchInput { swipeDown() }
+        mainThread { thought = thought.copy(text = final) }
+        val body = ui.onNodeWithTag("tool-output-text", useUnmergedTree = true)
+        ui.waitUntil(5000) { body.fetchSemanticsNode().config[SemanticsProperties.Text].first().text.endsWith("已经完成核对。") }
+        mainThread { thought = ReportedReasoning("reader", final, 5300L) }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("复制全文").fetchSemanticsNodes().isNotEmpty() }
+        body.assertTextEquals(final)
+        ui.onNodeWithText("思考全文").assertIsDisplayed()
+    }
+
     fun testLiveSummaryTenthsAutoCollapseAndBodyTap() {
         prepareSummaries("live body")
         ui.mainClock.autoAdvance = false
@@ -580,14 +616,16 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             }
             ui.onNodeWithText("live body").performTouchInput { click() }
             ui.mainClock.advanceTimeBy(300)
-            ui.onNodeWithText("live body").assertDoesNotExist()
-            ui.onNodeWithTag("reported-reasoning-header:lifecycle").performClick()
-            ui.mainClock.advanceTimeBy(300)
-            ui.onNodeWithText("live body").assertIsDisplayed()
+            ui.onNodeWithText("思考全文").assertExists()
+            ui.onNodeWithTag("tool-output-text", useUnmergedTree = true).assertTextEquals("live body")
             mainThread { reported = listOf(ReportedReasoning("r", "live body", 5_400L)); generationComplete = true }
             ui.mainClock.advanceTimeBy(300)
-            ui.onNodeWithText("已思考").assertExists()
+            ui.onNodeWithTag("tool-output-meta", useUnmergedTree = true).assertTextEquals("已思考")
             ui.onNodeWithText("5.4s").assertExists()
+            ui.onNodeWithText("复制全文").assertExists()
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            ui.mainClock.advanceTimeBy(300)
+            ui.waitUntil(5000) { ui.onAllNodesWithText("思考全文").fetchSemanticsNodes().isEmpty() }
             ui.onNodeWithText("live body").assertDoesNotExist()
             mainThread { now = 99_000_000_000L }
             ui.mainClock.advanceTimeBy(300)
@@ -598,7 +636,7 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithText("live body").assertIsDisplayed()
             val expandedHeight = card.getUnclippedBoundsInRoot().height
-            ui.onNodeWithText("live body").performTouchInput { click() }
+            ui.onNodeWithTag("reported-reasoning-header:lifecycle").performClick()
             ui.mainClock.advanceTimeBy(80)
             val closingHeight = card.getUnclippedBoundsInRoot().height
             assertTrue("Completed body taps must retain an intermediate exit extent", closingHeight > collapsedHeight + 1.dp)

@@ -943,6 +943,8 @@ private fun ChatMessageListContent(
     headerTopInset: Dp,
     messageBackdrop: ChatMessageBackdrop?,
 ) {
+    val reader = remember { ReasoningReader() }
+    reader.Window()
     val listWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(LocalView.current.context)?.navigationWork?.begin(NavigationStage.LIST)
     val listInputs = remember { NavigationWork.Inputs() }
     val inputFlags = if (listWork == null) 0 else listInputs.changes(listWork.capture, publication.turns, actions, turnExtras)
@@ -1522,7 +1524,10 @@ private fun ChatMessageListContent(
     // Give the same tail cursor to exactly one owner in either detached mode.
     // Local function references compare equal across row changes even when they
     // capture different derived states. Keep layout out of the Activity callback.
-    val activityBackground = { !scrollResumed && pageInputOwned && !currentRetainingRows }
+    val activityBackground = {
+        (!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows &&
+            tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null
+    }
     fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
         // A lazy row can disappear while the Activity is still resumed. The same retained
@@ -1530,13 +1535,13 @@ private fun ChatMessageListContent(
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
             revealResetEpoch, background = activityBackground,
             read = { key ->
-                if (!scrollResumed) actions.readBackgroundReply(key)
+                if (activityBackground()) actions.readBackgroundReply(key)
                 else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&
                     it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
                 else null
             },
             onAdvance = { key, reasoning ->
-                if (!scrollResumed) actions.onBackgroundTextAdvance(key, reasoning)
+                if (activityBackground()) actions.onBackgroundTextAdvance(key, reasoning)
                 else if (detachedBody.value) {
                     HapticTrace.mark(HC.DETACHED_ADVANCE)
                     if (tailAssistant.status == RunStatus.RUNNING) actions.onVisibleTextAdvance(key)
@@ -3028,7 +3033,7 @@ private fun ChatMessageListContent(
         }
         return keys
     }
-    // Only new-user admission consumes this receipt. Tool continuations never wait here.
+    // The runner may also wait for this exact frame before starting a tool batch.
     val replyDraw = remember { mutableStateOf<ReplyAdmissionFrame?>(null) }
     fun admissionFrame(): ReplyAdmissionFrame? {
         val revision = actions.replyAdmissionRevision ?: return null
@@ -3998,6 +4003,7 @@ private fun ChatMessageListContent(
                             val detachedControlsReady = turn.listKey == tailOwner && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
                             androidx.compose.runtime.CompositionLocalProvider(
+                            LocalReasoningReader provides reader,
                             LocalSealedBodies provides (if (turn.workflowPrefixSealed) sealedBodies?.ready.orEmpty() else emptyList()),
                             LocalCompressionBoundary provides boundary,
                             LocalGeneratedReplyKey provides turn.listKey,

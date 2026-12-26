@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+internal val LocalThoughtInk = androidx.compose.runtime.staticCompositionLocalOf { false }
 internal val LocalReasoningSourceWindows = androidx.compose.runtime.staticCompositionLocalOf<Map<String, app.daiyu.android.MarkdownSourceWindow>> { emptyMap() }
 
 private const val ReasoningDisclosureDurationMillis = 220
@@ -94,6 +98,11 @@ internal fun ReportedReasoningCard(
     val currentOverride = expandedOverride.takeIf { overridePhase == isThinking && overrideStopped == stopped }
     val manuallyCollapsed = currentOverride == false
     val staticExpansion = !isThinking && currentOverride == true
+    val detailIds = reported.map { it.itemId }
+    // The deadline belongs to the segment, not to the network snapshot or popup.
+    val draining = !isThinking && !stopped && arrived && parentExpanded && !manuallyCollapsed &&
+        !staticExpansion && !paused && !detached
+    var filled by remember(ownerKey, detailIds, revealResetEpoch, isThinking) { mutableStateOf(false) }
     val summaryDisplays = reported.map { summary ->
         key(ownerKey, summary.itemId) {
             val text = summary.text.takeIf(::hasReportedReasoningText).orEmpty()
@@ -106,7 +115,7 @@ internal fun ReportedReasoningCard(
             val playback = LocalReplyPlayback.current
             // A hidden foreground composition may coexist with the detached cursor owner.
             SideEffect {
-                if (!detached && (!revealGate || staticExpansion)) playback?.control?.skipLane(presentationLane,
+                if (!detached && (!revealGate || staticExpansion || filled)) playback?.control?.skipLane(presentationLane,
                     if (staticExpansion) ReplyLaneSkip.REASONING_STATIC else ReplyLaneSkip.REASONING_HIDDEN)
             }
             val restored = visualScope?.reopenedThought(replyKey, summary.itemId)
@@ -141,12 +150,12 @@ internal fun ReportedReasoningCard(
                         streaming = isThinking && revealEnabled && !paused, terminal = !isThinking,
                         resetEpoch = revealResetEpoch,
                         onVisibleAdvance = onVisibleAdvance,
-                        enabled = revealEnabled && !paused,
+                        enabled = revealEnabled && !paused && !filled,
                         allowBaselinePrefix = false,
                         live = isThinking || firstPresentation,
                         paceTerminal = firstPresentation,
                         initialBaseline = if (firstPresentation || queuedEmptyBaseline) emptyList() else null,
-                        presentationLane = presentationLane.takeIf { revealGate && !staticExpansion },
+                        presentationLane = presentationLane.takeIf { revealGate && !staticExpansion && !filled },
                         awaitPaintAdmission = true,
                         streamSnapshot = true,
                         reopenedSources = listOfNotNull(restoredSource),
@@ -158,15 +167,20 @@ internal fun ReportedReasoningCard(
             val fullyDisplayed = !isThinking && !paused && revealEnabled && reveal.publication.active && reveal.settled
             // Shrinking the disclosure must not invalidate text already fully drawn for this source.
             SideEffect { if (fullyDisplayed) displayedCompletion = true }
-            val displaySettled = settledBeforeEntry || staticExpansion || displayedCompletion || reveal.settled
+            val displaySettled = filled || settledBeforeEntry || staticExpansion || displayedCompletion || reveal.settled
             ReasoningSummaryDisplay(summary, projection, reveal, firstPresentation, displaySettled, completedOffscreen, completedAtEntry,
-                waitingForReveal = !staticExpansion && (firstPresentation && projection?.sources != listOf(text) ||
+                waitingForReveal = !filled && !staticExpansion && (firstPresentation && projection?.sources != listOf(text) ||
                     revealEnabled && (observedDisplayLive || firstPresentation) && !displaySettled))
         }
     }
     val settled = summaryDisplays.all { it.displaySettled }
     val presenting = observedLive || summaryDisplays.any { it.firstPresentation }
     val waitingForReveal = summaryDisplays.any { it.waitingForReveal }
+    val needsDrain = draining && presenting && (!settled || waitingForReveal)
+    if (needsDrain) LaunchedEffect(ownerKey, detailIds, revealResetEpoch) {
+        delay(200L)
+        filled = true
+    }
     val displayThinking = isThinking || (observedLive && !stopped && !paused && parentExpanded &&
         !manuallyCollapsed && arrived && waitingForReveal)
     val displayPaused = paused
@@ -185,9 +199,36 @@ internal fun ReportedReasoningCard(
     val visibility = remember(ownerKey, stopped, detailItems, backgroundCompletion) { MutableTransitionState(expanded) }
     visibility.targetState = expanded
     val detailPublication = remember(ownerKey, stopped, detailItems, backgroundCompletion) { ReasoningDetailPublication() }
-    val currentDetail = ReasoningDetailSnapshot(summaryDisplays, staticExpansion)
+    val currentDetail = ReasoningDetailSnapshot(summaryDisplays, staticExpansion || filled)
+    val sharedReader = LocalReasoningReader.current
+    val reader = sharedReader ?: remember(ownerKey) { ReasoningReader() }
+    if (sharedReader == null) reader.Window()
+    val latestDetail = rememberUpdatedState(currentDetail)
+    val latestStatus = rememberUpdatedState(when {
+        stopped -> "已停止"
+        paused -> "已暂停"
+        isThinking || needsDrain -> "正在思考…"
+        else -> "已思考"
+    })
+    val page = remember(ownerKey, detailIds, revealResetEpoch) {
+        derivedStateOf {
+            val state = latestStatus.value
+            val body = latestDetail.value.summaries.joinToString("\n\n") { display ->
+                val item = display.reported
+                if (state == "已思考" || state == "已停止" || display.displaySettled) item.text
+                else {
+                    // The layout limit can already include the entire network buffer.
+                    // Use the acknowledged ink offset in its *projected* string, not raw Markdown.
+                    val text = display.reveal.displayText(item.itemId)
+                    val cursor = display.reveal.existingInk(item.itemId)?.diagnosticDrawCursor ?: 0.0
+                    text.take(MarkdownTextBoundaries(text).floor(cursor.toInt()))
+                }
+            }
+            ThoughtPage(body, state)
+        }
+    }
     // Closing changes the reveal lane immediately, but its last body must finish the exit.
-    val drawnDetail = if (expanded) currentDetail else detailPublication.body ?: currentDetail
+    val drawnDetail = if (expanded || filled) currentDetail else detailPublication.body ?: currentDetail
     SideEffect {
         detailPublication.body = drawnDetail.takeIf { expanded || visibility.currentState || !visibility.isIdle }
     }
@@ -254,12 +295,9 @@ internal fun ReportedReasoningCard(
         WorkflowAnimatedDetail(visibility, disclosure, animateOpening = manualExpansion) {
             Column(Modifier.fillMaxWidth()) {
                 if (!embedded) HorizontalDivider(thickness = 1.dp, color = colors.line)
-                Column(Modifier.testTag("reported-reasoning-content:$ownerKey")
-                    .conversationClickable(onClickLabel = "收起思考摘要") {
-                        disclosure.toggle(opening = false)
-                        overridePhase = isThinking; overrideStopped = stopped; expandedOverride = false
-                    }
-                    .padding(start = if (embedded) 0.dp else 11.dp, end = if (embedded) 0.dp else 11.dp, top = 8.dp, bottom = 10.dp),
+                Column(Modifier.fillMaxWidth().testTag("reported-reasoning-content:$ownerKey")
+                    .conversationClickable(onClickLabel = "查看思考全文") { reader.page = page }
+                    .padding(start = if (embedded) 0.dp else 11.dp, end = if (embedded) 0.dp else 11.dp, top = 8.dp, bottom = 10.dp).thoughtPreview(),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     drawnDetail.summaries.filter { it.projection?.sources?.any(::hasReportedReasoningText) == true }.forEach { display ->
                         key(ownerKey, display.reported.itemId) {
@@ -268,7 +306,9 @@ internal fun ReportedReasoningCard(
                             val displayed = projection?.sources?.singleOrNull() ?: summary.text
                             if (drawnDetail.staticExpansion) {
                                 CompositionLocalProvider(LocalStreamingTextClearance provides null) {
-                                    ProjectedMessageMarkdown(displayed, projection?.blocksAt(0), Modifier.fillMaxWidth(),
+                                    if (filled && displayed != summary.text) {
+                                        Text(summary.text, fontSize = 16.sp, lineHeight = 26.sp, color = colors.text)
+                                    } else ProjectedMessageMarkdown(displayed, projection?.blocksAt(0), Modifier.fillMaxWidth(),
                                         generationComplete = displayed == summary.text,
                                         sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId])
                                 }
@@ -285,6 +325,7 @@ internal fun ReportedReasoningCard(
                                             "visible_chars" to reveal.limit(summary.itemId), "ink_cursor_chars" to ink?.position,
                                             "detached_cursor" to ink?.detached)
                                     })
+                                    CompositionLocalProvider(LocalThoughtInk provides true) {
                                     RevealedMessageMarkdown(
                                         displayed, projection?.blocksAt(0), display.reveal, summary.itemId, bodyModifier,
                                         generationComplete = generationComplete && projection != null && displayed == summary.text,
@@ -293,6 +334,7 @@ internal fun ReportedReasoningCard(
                                                 observedLive || display.firstPresentation, display.waitingForReveal, manualExpansion),
                                         sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId],
                                     )
+                                    }
                                 }
                             }
                         }

@@ -254,6 +254,8 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return count
     }
 
+    var thoughtLane = false
+    var sealedAtNanos: Long? = null
     private fun step(text: String, boundaries: MarkdownTextBoundaries, limit: Int, seconds: Double, route: String,
         batchLayout: Boolean = false, handoffEnd: Int = 0) {
         val admittedEnd = boundaries.floor(limit.coerceIn(0, text.length))
@@ -270,7 +272,11 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         var scan = start
         var count = 0
         while (scan < admittedEnd && count < 49) { scan = boundaries.next(scan); count++ }
-        val normal = ((count - fraction) / .2).coerceIn(36.0, 240.0) * seconds.coerceIn(0.0, .05)
+        // Scan only a bounded prefix. Large thought bursts can accelerate before
+        // the transition, without changing ordinary prose or small deltas.
+        val peak = if (thoughtLane) 720.0 else 240.0
+        if (thoughtLane) while (scan < admittedEnd && count < 144) { scan = boundaries.next(scan); count++ }
+        val normal = ((count - fraction) / .2).coerceIn(36.0, peak) * seconds.coerceIn(0.0, .05)
         // Spend at most four normal steps and 24 graphemes per drawn frame. Neither a leaf
         // boundary nor a slow frame can bank unused time for a later draw.
         var budget = (if (catchingUp) minOf(normal * 4, 24.0) else normal) + fraction
@@ -322,6 +328,8 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val admission = reveal.visibility(id)
     val stopped = LocalReplyPlayback.current?.control?.stopped == true
     val ink = remember(reveal, id, stopped) { reveal.inkFor(id, stopped) }
+    val thought = LocalThoughtInk.current
+    SideEffect { ink.thoughtLane = thought }
     val paused = ink.detached || LocalReplyCursorDetached.current || LocalReplyPlayback.current?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
     val busy by remember(ink, admission) { derivedStateOf { ink.position < admission.value.toDouble() } }
     val control = LocalReplyPlayback.current?.control

@@ -584,6 +584,18 @@ class HapticEngineTest {
         assertTrue(f.port.requests.all { it.background })
     }
 
+    @Test fun coveredForegroundUsesOnlyActualCursorAndNoNetworkDebt() {
+        val f = Fixture()
+        f.engine.pacedOutput(f.owner, true)
+        f.engine.lifecycle(f.owner, resumed = true, visible = false)
+        f.engine.backgroundOutput(f.owner, 500, true)
+        assertEquals(0, f.engine.pendingCount())
+        assertEquals(HapticDelivery.PLAYED, f.engine.pacedAdvance(f.owner, true))
+        f.advance(400L)
+        f.engine.lifecycle(f.owner, resumed = true, visible = true)
+        assertNull(f.engine.pacedAdvance(f.owner, true))
+        assertEquals(1, f.port.requests.size)
+    }
     @Test fun pacedBackgroundReportsWhyAnAdvanceCannotReachTheMotor() {
         val f = Fixture()
         val skips = mutableListOf<HapticEngine.TickSkip>()

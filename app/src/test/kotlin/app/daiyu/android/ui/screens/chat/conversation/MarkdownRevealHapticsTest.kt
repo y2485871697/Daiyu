@@ -148,13 +148,11 @@ class MarkdownRevealHapticsTest {
         val pacer = ReplyCharacterTicks({ time }, { r, at -> assertNull(next); next = r to at }, { next = null }) { pulses += time }
         fun fire() { val (r, at) = checkNotNull(next); next = null; time = maxOf(time, at); r.run() }
         pacer.offer(1); fire(); time = 120; pacer.offer(1); fire()
-        time = 250; repeat(300) { pacer.offer(10) }; fire(); fire(); fire(); assertNull(next)
-        assertEquals(listOf(0L, 120L, 250L, 300L, 350L), pulses)
-        pacer.offer(20); time += 500; fire(); assertNull(next)
-        assertEquals(listOf(0L, 120L, 250L, 300L, 350L, 850L), pulses)
+        time = 250; repeat(300) { pacer.offer(10) }; fire(); assertNull(next)
+        assertEquals(listOf(0L, 120L, 250L), pulses)
+        pacer.offer(20); assertNull(next)
         time += 120; pacer.offer(1); time += 192; fire(); assertNull(next)
-        assertEquals(1162L, pulses.last())
-        assertEquals(7, pulses.size)
+        assertEquals(3, pulses.size)
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
@@ -173,7 +171,10 @@ class MarkdownRevealHapticsTest {
             r.run()
         }
         pacer.offer(3)
-        fire(); fire(); fire()
+        fire(); assertNull(next)
+        time = 61; pacer.offer(1); assertNull(next)
+        time = 62; pacer.offer(1); fire()
+        time = 124; pacer.offer(1); fire()
         assertEquals(listOf(12L, 74L, 136L), pulses)
         assertTrue(pulses.zipWithNext().all { (a, b) -> b - a >= ReplyCharacterTicks.PERIOD })
         assertNull(next)

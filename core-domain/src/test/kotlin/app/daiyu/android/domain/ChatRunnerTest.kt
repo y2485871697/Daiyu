@@ -33,6 +33,33 @@ class ChatRunnerTest {
         assertEquals(RunStatus.FAILED,result.status)
         assertEquals("请求失败，请检查模型设置或网络",result.error)
     }
+    @Test fun reasoningWithoutExplicitEndWaitsForExactFrameBeforeBatteryExecution() {
+        val gate = app.daiyu.android.domain.runtime.ReplyAdmissionGate().apply { surface(Any(), initial().conversationId) }
+        val published = CountDownLatch(1)
+        val executed = CountDownLatch(1)
+        val port = ModelPort { object : ModelSession {
+            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                if (outputs.isEmpty()) {
+                    sink(ModelEvent.ReasoningDelta("r", "考虑工具"))
+                    sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("call"), "get_battery_status", "{}")))
+                } else sink(ModelEvent.TextDelta("t", "完成"))
+            }
+            override fun cancel() {}
+        } }
+        val runner = ChatRunner(port, object : ConversationStore { override fun save(message: Message) {} },
+            BatteryTool { executed.countDown(); "{}" }, RunnerOptions(replyAdmission = gate,
+                onRequestCompletedBoundary = { published.countDown() })) {}
+        val task = FutureTask { runner.run(initial(), emptyList()) }
+        Thread(task).start()
+        assertTrue(published.await(5, TimeUnit.SECONDS))
+        val expected = checkNotNull(gate.target()).revision
+        assertFalse(gate.complete(expected - 1))
+        assertFalse(executed.await(75, TimeUnit.MILLISECONDS))
+        assertTrue(gate.complete(expected))
+        assertTrue(executed.await(1, TimeUnit.SECONDS))
+        assertEquals(RunStatus.COMPLETED, task.get(5, TimeUnit.SECONDS).status)
+    }
+
     @Test fun orderedToolContinuationAndDuplicateIdentity() {
         val writes = mutableListOf<Message>(); var executions = 0; var rounds = 0
         val call = ToolInvocation(ToolCallId("call"), "get_battery_status", "{}")

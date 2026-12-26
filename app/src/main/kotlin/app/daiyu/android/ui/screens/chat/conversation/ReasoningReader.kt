@@ -1,0 +1,55 @@
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collectLatest
+
+// Keep the window outside the lazy row and the disclosure exit. There is intentionally
+// no second reveal, no typing feedback and no admission receipt in this reader.
+internal val LocalReasoningReader = staticCompositionLocalOf<ReasoningReader?> { null }
+internal data class ThoughtPage(val text: String, val state: String)
+internal class ReasoningReader {
+    var page by mutableStateOf<State<ThoughtPage>?>(null)
+}
+
+@Composable
+internal fun ReasoningReader.Window() {
+    val source = page ?: return
+    key(source) {
+        val snapshot = source.value
+        ToolOutputDialog(ToolDisclosureUi("思考全文", snapshot.text), onDismiss = { page = null },
+            titleOverride = "思考全文", plainText = true, thoughtState = snapshot.state)
+    }
+}
+
+// A change in the scroll range is NOT a user scroll. Only user movement can
+// drop the tail lock. Never start overlapping smooth scrolls on token arrival.
+@Composable
+internal fun FollowThoughtTail(scroll: ScrollState) {
+    val dragging by scroll.interactionSource.collectIsDraggedAsState()
+    var follow by remember(scroll) { mutableStateOf(true) }
+    LaunchedEffect(scroll) {
+        var previous = scroll.value
+        snapshotFlow { Triple(scroll.value, scroll.maxValue, dragging || scroll.isScrollInProgress) }
+            .collectLatest { (offset, end, touching) ->
+                if (end == Int.MAX_VALUE) return@collectLatest
+                if (offset >= end) follow = true
+                else if (offset < previous || touching && dragging) follow = false
+                previous = offset
+                if (!touching && follow && offset < end) scroll.scrollTo(end)
+            }
+    }
+}
+
+// Measure the normal Markdown body without truncating the document. Only the
+// trailing three lines occupy chat space. The popup owns its own scroll state.
+internal fun Modifier.thoughtPreview() = clipToBounds().layout { measurable, constraints ->
+    val child = measurable.measure(constraints.copy(minHeight = 0))
+    val height = minOf(child.height, 26.sp.roundToPx() * 3).coerceIn(constraints.minHeight, constraints.maxHeight)
+    layout(child.width, height) { child.placeRelative(0, height - child.height) }
+}

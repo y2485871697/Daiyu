@@ -54,13 +54,13 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         for token in ['readBackgroundReply = suppliedActions.readBackgroundReply',
                       'onBackgroundTextAdvance = suppliedActions.onBackgroundTextAdvance',
-                      'readBackgroundReply = { key -> latest.value.readBackgroundReply(key) }']:
+                      'private fun backgroundCursor( latest.value.readBackgroundReply(key) }']:
             self.assertIn(token, screen)
-        self.assertIn('!scrollResumed && pageInputOwned && !currentRetainingRows', (CHAT / 'ChatMessageList.kt').read_text())
-        main = (APP / 'MainActivity.kt').read_text().split('readBackgroundReply = { key ->', 1)[1].split('onInteractiveModeChange', 1)[0]
+        self.assertIn('(!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows', (CHAT / 'ChatMessageList.kt').read_text())
+        main = (APP / 'MainActivity.kt').read_text().split('private fun backgroundCursor(', 1)[1].split('onInteractiveModeChange', 1)[0]
         self.assertNotIn('store.read().backgroundOn', main)
         self.assertIn('HC.BACKGROUND_CURSOR', body)
-        for token in ['!voiceForeground', 'editorGeneration == renderedEditorGeneration', 'tail?.listKey == key',
+        for token in ['voiceForeground && retainedPage', 'editorGeneration != renderedEditorGeneration', 'shownTail.listKey != key', 'active.id.value != shownTail.ownerMessageId', 'val revision = playbackRevision',
                       'hapticsHost?.backgroundAdvance(renderedConversation, reasoning)']:
             self.assertIn(token, main)
 
@@ -103,7 +103,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
     def test_mounted_tail_cannot_replace_narration_while_background_owns_the_cursor(self):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('::detachedReplyOwnsCursor', chat)
-        self.assertIn('val activityBackground = { !scrollResumed && pageInputOwned && !currentRetainingRows }', chat)
+        self.assertIn('tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null', chat)
         self.assertIn('fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()', chat)
         self.assertIn('revealResetEpoch, background = activityBackground,', chat)
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
@@ -123,7 +123,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
                       'it.owner === owner && it.background && it.toolId == null',
                       'if (host.pacedOutput || !allowed(host, reasoning) || backgroundVisible(host.conversation)) return',
                       'if (!host.pacedOutput) { skipped?.invoke(TickSkip.NOT_PACED); return null }',
-                      'if (foreground) { skipped?.invoke(TickSkip.FOREGROUND); return null }',
+                      'if (foreground && host.visible && host.resumed) { skipped?.invoke(TickSkip.FOREGROUND); return null }',
                       'if (!allowed(host, reasoning)) { skipped?.invoke(TickSkip.NOT_ALLOWED); return null }']:
             self.assertIn(token, engine)
         binding = (APP / 'haptics/HapticsHostBinding.kt').read_text()

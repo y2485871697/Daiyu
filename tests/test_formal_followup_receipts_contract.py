@@ -11,7 +11,9 @@ class FormalFollowupReceiptsContract(unittest.TestCase):
     def test_tick_spacing_starts_after_the_actual_callback(self):
         source = (CHAT / "ReplyCharacterTicks.kt").read_text()
         body = source.split('override fun run()', 1)[1].split('fun close()', 1)[0]
-        tokens = ['HapticTrace.mark(HC.TICK_FIRE)', 'tick()', 'due = now() + PERIOD', 'schedule()']
+        tokens = ['HapticTrace.mark(HC.TICK_FIRE)', 'tick()', 'due = now() + PERIOD']
+        self.assertNotIn('schedule()', body)
+        self.assertNotIn('post(', body)
         self.assertEqual(sorted(body.index(t) for t in tokens), [body.index(t) for t in tokens])
         unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/MarkdownRevealHapticsTest.kt').read_text()
         self.assertIn('callbackWorkCannotShortenTheNextMotorInterval', unit)

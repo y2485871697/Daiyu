@@ -260,12 +260,11 @@ class MainActivity : ComponentActivity() {
     }
     private var hapticsHost: app.daiyu.android.haptics.HapticsActivityHost? = null
     private fun syncHaptics() {
-        // The drawer is an overlay, not a page change. Keep foreground ownership
-        // so pending network text cannot tick. Draw callbacks still check !sidebarVisible;
-        // the background cursor only runs for an uncovered chat.
-        val chatSurface = retainedPage == "chat"
+        // A covered chat has no foreground glyphs. Keep its retained cursor,
+        // never the transport queue, as the source of generation feedback.
+        val chatSurface = retainedPage == "chat" && !sidebarVisible
         hapticsHost?.sync(selected?.id?.value, chatSurface, retainedPage == "haptics")
-        hapticsHost?.pacedOutput(selected?.id?.value, chatSurface && !sidebarVisible)
+        hapticsHost?.pacedOutput(selected?.id?.value, true)
     }
     private val retainedData by lazy { RetainedConversationData(controller.database, ContextService(applicationContext, controller.database)) }
     private val assistantStore get() = controller.assistantStore
@@ -2384,6 +2383,7 @@ class MainActivity : ComponentActivity() {
     // One invalidation, not a queue of Messages. Never retain the covered run graph.
     private class DeferredStream(val owner: ConversationId, val editor: Long, val version: Long)
     private var deferredStream: DeferredStream? = null
+    private var playbackRevision by mutableStateOf(0L)
     private fun chatBodyVisibleOn(route: String) = when (route) {
         "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
         "conversation-search", "message-search", "usage", "permission-check",
@@ -2400,6 +2400,7 @@ class MainActivity : ComponentActivity() {
     private fun streamChanged(batch: Map<ConversationId, Long>) {
         val owner = selected?.id ?: return
         val revision = batch[owner] ?: return
+        playbackRevision++
         if (!activityUsable()) return
         val route = if (retainedPage == "assistant-edit") assistantEditReturnPage else retainedPage
         // Keep the live drawer, sheets, accessibility and active voice surfaces current.
@@ -4200,24 +4201,36 @@ class MainActivity : ComponentActivity() {
         val onBackgroundTextAdvance: (String, Boolean) -> Unit,
     )
 
-    private fun backgroundCursor(renderedConversation: String?, renderedEditorGeneration: Long) = BackgroundCursor(
-        readBackgroundReply = { key ->
-            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                controller.activeForKey(renderedConversation)?.let { controller.runState(it)?.pauseRequested } != true) {
-                (chatState.turns.lastOrNull() as? ChatTurnUi.Assistant)?.takeIf { it.listKey == key &&
-                    !it.stopRequested && it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
-            } else null
-        },
-        onBackgroundTextAdvance = { key, reasoning ->
-            val tail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant
-            if (activityUsable() && !voiceForeground && retainedPage == "chat" && !sidebarVisible &&
-                selected?.id?.value == renderedConversation && editorGeneration == renderedEditorGeneration &&
-                tail?.listKey == key && !tail.stopRequested && tail.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED))
-                hapticsHost?.backgroundAdvance(renderedConversation, reasoning) ?: HapticTrace.mark(HC.BINDING_GONE)
+    private fun backgroundCursor(renderedConversation: String?, renderedEditorGeneration: Long): BackgroundCursor {
+        // Hidden stream notifications intentionally defer the expensive page refresh.
+        // Project just the selected live reply, once per revision, not once per tick.
+        var cachedRevision = -1L
+        var cachedMessage: Message? = null
+        var cachedTail: ChatTurnUi.Assistant? = null
+        fun current(key: String): ChatTurnUi.Assistant? {
+            if (!activityUsable() || voiceForeground && retainedPage == "chat" && !sidebarVisible ||
+                selected?.id?.value != renderedConversation || editorGeneration != renderedEditorGeneration) return null
+            val revision = playbackRevision
+            val active = controller.activeForKey(renderedConversation)
+            if (active != null && (controller.runState(active)?.pauseRequested == true || !controller.isRunUnfenced(active))) return null
+            val shownTail = chatState.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return null
+            if (shownTail.listKey != key || shownTail.stopRequested) return null
+            if (active == null || active.status != RunStatus.RUNNING) return shownTail.takeIf { it.status == RunStatus.COMPLETED }
+            if (active.id.value != shownTail.ownerMessageId) return null
+            if (cachedRevision != revision || active !== cachedMessage) {
+                cachedTail = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(active)), active)
+                    .lastOrNull() as? ChatTurnUi.Assistant
+                cachedMessage = active
+                cachedRevision = revision
+            }
+            return cachedTail?.takeIf { it.listKey == key && !it.stopRequested }
+        }
+        return BackgroundCursor(::current) { key, reasoning ->
+            if (current(key) != null) hapticsHost?.backgroundAdvance(renderedConversation, reasoning)
+                ?: HapticTrace.mark(HC.BINDING_GONE)
             else HapticTrace.mark(HC.BACKGROUND_HOST_REJECTED)
-        },
-    )
+        }
+    }
 
     private fun indexRevealTurns(turns: List<ChatTurnUi>) = StreamingTurns.replies(turns)
 

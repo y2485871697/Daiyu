@@ -184,7 +184,7 @@ class HapticEngine(private val clock: HapticClock) {
     fun pacedAdvance(owner: Owner, reasoning: Boolean, skipped: ((TickSkip) -> Unit)? = null): HapticDelivery? {
         val host = hosts[owner] ?: run { skipped?.invoke(TickSkip.NO_OWNER); return null }
         if (!host.pacedOutput) { skipped?.invoke(TickSkip.NOT_PACED); return null }
-        if (foreground) { skipped?.invoke(TickSkip.FOREGROUND); return null }
+        if (foreground && host.visible && host.resumed) { skipped?.invoke(TickSkip.FOREGROUND); return null }
         if (!allowed(host, reasoning)) { skipped?.invoke(TickSkip.NOT_ALLOWED); return null }
         return cursorTick(host, skipped)
     }

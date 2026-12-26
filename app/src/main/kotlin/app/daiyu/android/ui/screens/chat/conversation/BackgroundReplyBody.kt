@@ -342,7 +342,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                             narrationPrefix = end
                                         }
                                         is MessageContentUi.Reasoning -> {
-                                            pending = reasoningInk[item.reported.itemId]?.takeIf { it.hasRemaining() }
+                                            val thought = reasoningInk[item.reported.itemId]
+                                            if (thought != null && thought.kind == DetachedLane.ENDED_REASON && thought.hasRemaining()) {
+                                                val sealed = thought.ink.sealedAtNanos ?: now.also { thought.ink.sealedAtNanos = it }
+                                                if (now - sealed >= 200_000_000L) thought.ink.restorePrefix(thought.text.length)
+                                            }
+                                            pending = thought?.takeIf { it.hasRemaining() }
                                             if (pending != null || item.reported.activeSinceNanos != null) {
                                                 waitForSource = pending == null
                                                 break
@@ -420,7 +425,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                     viewportDiagnostic(HC.VIEWPORT_REPLY_ADVANCING, pending.text.length - pending.ink.position.toInt())
                                     HapticTrace.mark(HC.BACKGROUND_CURSOR, pending.ink.position.toInt())
                                 }
-                                if (pending.kind.pulses(turn.status) || pending.continuesLiveReason(detachedAtAcquire, turn.status)) {
+                                if (pending.kind.pulses(turn.status) || pending.continuesLiveReason(detachedAtAcquire || activityBackground(), turn.status)) {
                                     val reasoningPulse = pending.kind != DetachedLane.BODY
                                     if (reasoningTick != reasoningPulse) {
                                         ticks.close()
@@ -507,6 +512,8 @@ internal fun backgroundInkPart(lane: ReplyTypingLane, source: MarkdownTypingSour
         }
     }
     if (restored > 0) ink.restorePrefix(restored)
+    ink.thoughtLane = kind != DetachedLane.BODY
+    if (kind == DetachedLane.ACTIVE_REASON) ink.sealedAtNanos = null
     ink.targetLength(text.length)
     return BackgroundInkPart(ink, text, kind)
 }

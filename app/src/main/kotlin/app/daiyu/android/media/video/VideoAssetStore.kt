@@ -493,7 +493,7 @@ class VideoAssetStore internal constructor(
     companion object {
         private const val ORIGINAL = "original.video"
         private const val RECORD = "metadata.json"
-        private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        private fun hex(bytes: ByteArray) = bytes.toHexString()
     }
 }
 

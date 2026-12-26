@@ -386,6 +386,7 @@ internal class VideoChatHost internal constructor(
             publish()
             return false
         }
+        expected.forEach { if (it !in next) draftCovers.remove(it) }
         selected.items.clear()
         next.forEach { selected.items.add(Item.Ready(it.id, it)) }
         advance(selected)
@@ -500,6 +501,7 @@ internal class VideoChatHost internal constructor(
         advance(target)
         if (item is Item.Ready) target.pendingDeletes.add(item.video)
         val saved = persist()
+        if (saved && item is Item.Ready) draftCovers.remove(item.video)
         signal?.let { runCatching { it.cancel() } }
         if (saved) cleanup(target.owner)
         publish()

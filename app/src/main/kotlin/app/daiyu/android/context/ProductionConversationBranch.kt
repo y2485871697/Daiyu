@@ -71,7 +71,7 @@ internal class ProductionConversationBranch(private val store: ConversationDatab
                 if (bytes != null) digest.update(bytes)
             }
             field(it.assistantId); field(it.name); field(it.avatarPng)
-            digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
+            digest.digest().toHexString()
         }
         fun readSource(sql: SQLiteDatabase): Pair<List<Message>, String?> {
             checkCancelled(); authorize(sql)

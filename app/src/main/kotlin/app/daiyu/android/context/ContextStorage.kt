@@ -149,7 +149,7 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
             }
             require(total == expectedBytes) { "原文或附件损坏" }
         }
-        require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
+        require(sha.digest().toHexString() == hash) { "原文或附件损坏" }
     }
 
     internal fun readArchive(hash: String, current: List<Message>): ArchiveCodec.Document {
@@ -159,7 +159,7 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
         return RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.ARCHIVE_READ, size = size) {
             val sha = MessageDigest.getInstance("SHA-256")
             val document = source.inputStream().use { input -> ArchiveCodec.readDocument(DigestInputStream(input, sha), current) }
-            require(sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash) { "原文或附件损坏" }
+            require(sha.digest().toHexString() == hash) { "原文或附件损坏" }
             document
         }
     }
@@ -171,7 +171,7 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
     companion object {
         const val MAX_BLOB = 96L * 1024 * 1024
         fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
+            .toHexString()
     }
 }
 

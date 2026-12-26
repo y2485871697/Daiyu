@@ -17,15 +17,42 @@ internal object GenerationAttemptCodec {
     private const val MAX_URL_BYTES = 16 * 1024
 
     fun encode(value: Submission): ByteArray {
-        val bytes = ByteArrayOutputStream()
+        // Stream only metadata. Record each inline payload at the metadata offset
+        // following its length, charging it against the wire limit immediately.
         val bounded = object : OutputStream() {
+            private val metadata = ByteArrayOutputStream()
+            private var inserts: ArrayList<Pair<Int, GenerationSource.Inline>>? = null
             private var count = 0
             override fun write(b: Int) {
-                check(count < MAX_ENCODED_BYTES); bytes.write(b); count++
+                check(count < MAX_ENCODED_BYTES); metadata.write(b); count++
             }
             override fun write(b: ByteArray, off: Int, len: Int) {
                 check(len >= 0 && count <= MAX_ENCODED_BYTES - len)
-                bytes.write(b, off, len); count += len
+                metadata.write(b, off, len); count += len
+            }
+
+            fun defer(source: GenerationSource.Inline) {
+                check(count <= MAX_ENCODED_BYTES - source.byteCount)
+                val pending = inserts ?: ArrayList<Pair<Int, GenerationSource.Inline>>(1).also { inserts = it }
+                pending.add(metadata.size() to source)
+                count += source.byteCount
+            }
+
+            fun finish(): ByteArray {
+                val headers = metadata.toByteArray()
+                val pending = inserts ?: return headers
+                val result = ByteArray(count)
+                var from = 0
+                var at = 0
+                for ((end, source) in pending) {
+                    headers.copyInto(result, at, from, end)
+                    at += end - from
+                    source.copyBytesInto(result, at)
+                    at += source.byteCount
+                    from = end
+                }
+                headers.copyInto(result, at, from)
+                return result
             }
         }
         DataOutputStream(bounded).use { out ->
@@ -43,9 +70,8 @@ internal object GenerationAttemptCodec {
                         when (val source = item.source) {
                             is GenerationSource.Inline -> {
                                 out.writeByte(1); out.text(source.mimeType, 256)
-                                val data = source.bytes
-                                require(data.isNotEmpty() && data.size <= MAX_INLINE_BYTES)
-                                out.writeInt(data.size); out.write(data)
+                                require(source.byteCount in 1..MAX_INLINE_BYTES)
+                                out.writeInt(source.byteCount); bounded.defer(source)
                             }
                             is GenerationSource.Remote -> {
                                 out.writeByte(2); out.text(source.url, MAX_URL_BYTES); out.writeBoolean(source.authenticated)
@@ -63,7 +89,7 @@ internal object GenerationAttemptCodec {
                 is Submission.NotExecuted -> { out.writeByte(4); out.text(value.reason.name, 128) }
             }
         }
-        return bytes.toByteArray()
+        return bounded.finish()
     }
 
     fun decode(bytes: ByteArray): Submission {

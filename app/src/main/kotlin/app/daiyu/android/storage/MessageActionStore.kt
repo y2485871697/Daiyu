@@ -194,7 +194,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         MessageHistory.validate(rows)
         return ActionProjection(rows, revision, rowRevisions, calls,
             if (branchOnly || branchAuthorization || mutation) null else MessageEditBaseline.fromRows(baseline, rows.none { it.status == RunStatus.RUNNING }),
-            metadata?.digest()?.joinToString("") { "%02x".format(it.toInt() and 255) })
+            metadata?.digest()?.toHexString())
     }
 
     private fun authorizeProjection(db: SQLiteDatabase, target: MessageActionTarget): List<Message> {
@@ -279,7 +279,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
                 scalar(reason.elapsedMillis); scalar(reason.blockOffset?.toLong())
             }
         }
-        return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return hash.digest().toHexString()
     }
 
     private fun deleteTurnStreamed(db: SQLiteDatabase, target: MessageActionTarget) {

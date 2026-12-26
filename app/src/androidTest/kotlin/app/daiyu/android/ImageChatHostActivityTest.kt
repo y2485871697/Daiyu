@@ -201,8 +201,14 @@ class ImageChatHostActivityTest : ComposeActivityTestCase() {
         val before = host().session.attachments.state.value.ready.toList()
         val owner = host().session.owner
         val survivors = before.drop(1).map { it.attachment }
+        val removed = before.first().attachment
+        ui.waitUntil(10_000) { before.all { host().cachedDraftThumbnail(it.attachment) != null } }
+        val borrowed = checkNotNull(host().cachedDraftThumbnail(removed))
         node("image_attachments_remove:${before.first().key.id}").performClick()
         waitImages(2)
+        assertNull(host().cachedDraftThumbnail(removed))
+        assertFalse(borrowed.asAndroidBitmap().isRecycled)
+        survivors.forEach { assertNotNull(host().cachedDraftThumbnail(it)) }
         assertEquals(survivors, host().session.attachments.state.value.ready.map { it.attachment })
         assertEquals(survivors, ImageHostDraftStore(controller.preferences).read().single { it.owner == owner }.images)
         node("image_attachments_item:${before.first().key.id}").assertDoesNotExist()

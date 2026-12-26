@@ -96,6 +96,13 @@ sealed class GenerationSource {
     class Inline(bytes: ByteArray, val mimeType: String) : GenerationSource() {
         private val snapshot = bytes.copyOf()
         val bytes: ByteArray get() = snapshot.copyOf()
+
+        // Let the ledger fill its final array without exposing the mutable snapshot.
+        internal val byteCount: Int get() = snapshot.size
+        internal fun copyBytesInto(destination: ByteArray, offset: Int) {
+            snapshot.copyInto(destination, offset)
+        }
+
         override fun toString(): String = "Inline(<redacted>)"
     }
     class Remote internal constructor(val url: String, internal val authenticated: Boolean = false) : GenerationSource() {

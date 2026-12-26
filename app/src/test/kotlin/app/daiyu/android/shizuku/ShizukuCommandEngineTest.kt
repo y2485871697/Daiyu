@@ -57,6 +57,28 @@ class ShizukuCommandEngineTest {
             val last = engine.page("large", 262140, 65536); assertEquals(4, last.bytes.size); assertEquals(262144, last.nextOffset)
         }
     }
+    @Test fun pagesAreIndependentAndStopAtWrittenBytes() {
+        val data = ByteArray(16_387) { (it % 251).toByte() }
+        ShizukuCommandEngine { Child(data, exit = 7) }.use { engine ->
+            engine.submit("pages", "x".toByteArray(), 5000)
+            waitPage(engine, "pages") { it.outcome is ShizukuOutcome.Completed }
+            val tail = engine.page("pages", 16_383, 65_536)
+            assertArrayEquals(data.copyOfRange(16_383, data.size), tail.bytes)
+            assertEquals(16_383, tail.offset)
+            assertEquals(data.size, tail.nextOffset)
+            assertEquals(data.size, tail.retainedBytes)
+            assertEquals(ShizukuOutcome.Completed(7), tail.outcome)
+            assertTrue(tail.outputComplete)
+            assertFalse(tail.truncated)
+            tail.bytes.fill(0)
+            assertArrayEquals(data, engine.page("pages", 0, 65_536).bytes)
+            val eof = engine.page("pages", data.size, 1)
+            assertTrue(eof.bytes.isEmpty())
+            assertEquals(data.size, eof.nextOffset)
+            assertThrows(IllegalArgumentException::class.java) { engine.page("pages", data.size + 1, 1) }
+            assertThrows(IllegalArgumentException::class.java) { engine.page("pages", Int.MAX_VALUE, 1) }
+        }
+    }
     @Test fun timeoutIsUnknownAndNeverReruns() {
         val child = Child(done = false); val starts = AtomicInteger()
         ShizukuCommandEngine { starts.incrementAndGet(); child }.use { engine ->

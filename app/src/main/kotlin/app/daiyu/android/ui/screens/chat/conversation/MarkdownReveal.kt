@@ -185,10 +185,15 @@ internal data class MarkdownTypingPart(val source: MarkdownTypingSource, val len
 )
 
 internal fun markdownTypingAppends(previous: List<MarkdownTypingSource>, next: List<MarkdownTypingSource>): Boolean {
-    if (previous.isEmpty()) return true
-    // Parsing mode changes the AST, not the identity of the text being revealed.
-    if (!markdownWindowsAppend(previous.map { it.window?.copy(streaming = false) }.takeIf { it.any { window -> window != null } }.orEmpty(),
-            next.map { it.window?.copy(streaming = false) }.takeIf { it.any { window -> window != null } }.orEmpty())) return false
+    if (previous.isEmpty() || previous === next) return true
+    // Most route rebindings have no mapped windows. Do not allocate two lists
+    // of nulls (or copy settled windows) just to establish compatibility.
+    if (previous.any { it.window != null } || next.any { it.window != null }) {
+        fun windows(items: List<MarkdownTypingSource>) = items.map { item ->
+            item.window?.let { if (it.streaming) it.copy(streaming = false) else it }
+        }.takeIf { it.any { window -> window != null } }.orEmpty()
+        if (!markdownWindowsAppend(windows(previous), windows(next))) return false
+    }
     if (previous.all { it.text.isEmpty() }) return true
     if (next.size < previous.size) return false
     return previous.indices.all { index ->
@@ -272,8 +277,11 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
     fun receive(sources: List<MarkdownTypingSource>, nowNanos: Long, paused: Boolean = false) {
         observesReceipts = true
         val previous = receivedSources
-        receivedSources = sources.toList()
-        if (!markdownTypingAppends(previous, sources)) {
+        // Retain the immutable snapshot on cover/return. Identical receipts
+        // still have to pause or reanchor the clock even with no new text.
+        val same = previous == sources
+        if (!same) receivedSources = sources.toList()
+        if (!same && !markdownTypingAppends(previous, sources)) {
             activeReceiptNanos = null
             receiptNanos = 0L
             receiptRate = sources.sumOf { it.text.length.toLong() } / .12
@@ -282,7 +290,7 @@ internal class MarkdownTypingState(private val baseline: List<MarkdownTypingSour
             receiptHasLiveRate = false
             return
         }
-        val added = sources.sumOf { it.text.length.toLong() } - previous.sumOf { it.text.length.toLong() }
+        val added = if (same) 0L else sources.sumOf { it.text.length.toLong() } - previous.sumOf { it.text.length.toLong() }
         if (paused) {
             activeReceiptNanos = null
             receiptPaused = true

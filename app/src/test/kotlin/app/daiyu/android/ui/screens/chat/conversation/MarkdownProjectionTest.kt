@@ -53,7 +53,7 @@ class MarkdownProjectionTest {
     @Test fun unchangedSourcesReuseThePreviousAstEvenWhenTheWholeProjectionExceedsTheCacheBudget() = runBlocking {
         val calls = mutableListOf<String>()
         val parser: (String) -> List<app.daiyu.android.MarkdownBlock> = { calls += it; MarkdownParser.parse(it) }
-        val cache = MarkdownProjectionCache(maxSourceChars = 2)
+        val cache = MarkdownProjectionCache(maxSourceChars = 2, constrained = { false })
         val first = projectMarkdown(listOf("AAAA", "BBB"), parser, cache)
         val next = projectMarkdown(listOf("AAAA", "BBBx"), parser, cache, first)
         assertEquals(1, calls.count { it == "AAAA" })
@@ -106,7 +106,7 @@ class MarkdownProjectionTest {
     }
 
     @Test fun sameTextTerminalParseCannotReuseProvisionalCacheEntries() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         for (source in listOf("正文\n-", "**未闭合", "`code")) {
             val pending = projectMarkdown(listOf(source), streamingMarkdownParser, cache)
             assertEquals(MarkdownParser.parseStreaming(source), pending.blocks.getValue(source))
@@ -120,7 +120,7 @@ class MarkdownProjectionTest {
     }
 
     @Test fun finalWarmCacheCannotReplaceTheStreamingAstForIdenticalText() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val source = "**未闭合"
         val terminal = projectMarkdown(listOf(source), defaultMarkdownParser, cache)
         val pending = projectMarkdown(listOf(source), streamingMarkdownParser, cache)
@@ -208,7 +208,7 @@ class MarkdownProjectionTest {
             }
             MarkdownParser.parse(text)
         }
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val old = async(start = CoroutineStart.UNDISPATCHED) { projectMarkdown(listOf(bulk), parser, cache) }
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
@@ -239,7 +239,7 @@ class MarkdownProjectionTest {
                 MarkdownParser.parse(text)
             }
             val job = launch {
-                collectMarkdownProjections(requests.receiveAsFlow(), parser, MarkdownProjectionCache()) { published.trySend(it) }
+                collectMarkdownProjections(requests.receiveAsFlow(), parser, MarkdownProjectionCache(constrained = { false })) { published.trySend(it) }
             }
             try {
                 requests.send(listOf("first"))
@@ -276,7 +276,7 @@ class MarkdownProjectionTest {
                 MarkdownParser.parse(text)
             }
             val job = launch {
-                collectMarkdownProjections(requests.receiveAsFlow(), parser, MarkdownProjectionCache()) { published.trySend(it) }
+                collectMarkdownProjections(requests.receiveAsFlow(), parser, MarkdownProjectionCache(constrained = { false })) { published.trySend(it) }
             }
             try {
                 requests.send(listOf("old")); entered.receive()

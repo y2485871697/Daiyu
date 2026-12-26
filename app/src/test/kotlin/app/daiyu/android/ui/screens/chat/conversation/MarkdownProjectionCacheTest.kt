@@ -110,27 +110,58 @@ class MarkdownProjectionCacheTest {
         assertEquals(8, read("b"))
     }
 
+    // Cache-hit assertions require a known pressure state, not leftover allocations
+    // from unrelated tests in the Gradle worker. Exercise both admission paths.
+    @Test fun pressureDropsBothCachesAndNormalAdmissionCanResume() {
+        var pressure = false
+        val projections = MarkdownProjectionCache(constrained = { pressure })
+        val documents = MarkdownDocumentCache(constrained = { pressure })
+        val old = "旧段落"
+        val next = "新增内容"
+        fun store(text: String) {
+            projections.put(projection(text))
+            documents.put(text, parser, false, MarkdownParser.parseDocument(text))
+        }
+        store(old)
+        val borrowed = requireNotNull(projections.get(listOf(old), parser))
+        val mapped = requireNotNull(documents.get(old, parser, false))
+        pressure = true
+        store(next)
+        for (source in listOf(old, next)) {
+            assertNull(projections.get(listOf(source), parser))
+            assertNull(documents.get(source, parser, false))
+        }
+        assertEquals(0L, projections.sourceCharge())
+        assertEquals(borrowed.blocks[old], mapped.window(0, old.length))
+        pressure = false
+        store(next)
+        assertNotNull(projections.get(listOf(next), parser))
+        assertNotNull(documents.get(next, parser, false))
+    }
+
     @Test fun trimReleasesBothCachesWithoutInvalidatingBorrowedOrArchivedDocuments() {
+        val projections = MarkdownProjectionCache(constrained = { false })
+        val documents = MarkdownDocumentCache(constrained = { false })
         val source = "**历史消息** 一段完整正文"
         val projection = projection(source)
         val mapped = MarkdownParser.parseDocument(source)
         val turn = ChatTurnUi.Assistant("id", finalText = source,
             finalContent = listOf(MessageContentUi.Text("body", source)))
         val archive = PreparedHistoryMarkdown(listOf(turn)) {}
-        markdownProjectionCache.put(projection)
-        MarkdownDocuments.put(source, parser, false, mapped)
-        assertNotNull(markdownProjectionCache.get(listOf(source), parser))
-        assertSame(mapped, MarkdownDocuments.get(source, parser, false))
-        trimMarkdownCaches()
-        assertEquals(0L, markdownProjectionCache.sourceCharge())
-        assertNull(markdownProjectionCache.get(listOf(source), parser))
-        assertNull(MarkdownDocuments.get(source, parser, false))
+        projections.put(projection)
+        documents.put(source, parser, false, mapped)
+        assertNotNull(projections.get(listOf(source), parser))
+        assertSame(mapped, documents.get(source, parser, false))
+        trimMarkdownCaches(projections, documents)
+        assertEquals(0L, projections.sourceCharge())
+        assertNull(projections.get(listOf(source), parser))
+        assertNull(documents.get(source, parser, false))
         assertEquals(projection.blocks[source], mapped.window(0, source.length))
         assertEquals(mapped.blocks, archive.projection(listOf(source), emptyList())?.blocksAt(0))
     }
 
     @Test fun exactCompletedProjectionReturnsWithoutReparsing() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val calls = AtomicInteger()
         val parse: (String) -> List<MarkdownBlock> = { calls.incrementAndGet(); parser(it) }
         val sources = listOf("**first**", "second")
@@ -153,7 +184,7 @@ class MarkdownProjectionCacheTest {
                 override fun iterator(): Iterator<MarkdownBlock> { reads.incrementAndGet(); return blocks.iterator() }
             }
         }
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val source = "Stable **paragraph**.\n\nH1 | H2\n--- | ---\na | b\n\nTail"
         val projected = projectMarkdown(listOf(source), parse, cache)
         val before = reads.get()
@@ -172,7 +203,7 @@ class MarkdownProjectionCacheTest {
             override fun equals(other: Any?) = other is EqualParser
             override fun hashCode() = 1
         }
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val first = EqualParser()
         val second = EqualParser()
         assertEquals(MarkdownParserIdentity(first), MarkdownParserIdentity(first))
@@ -188,7 +219,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun entryLimitEvictsLeastRecentlyUsedProjection() {
-        val cache = MarkdownProjectionCache(maxEntries = 2, maxSourceChars = 100)
+        val cache = MarkdownProjectionCache(maxEntries = 2, maxSourceChars = 100, constrained = { false })
         cache.put(projection("a")); cache.put(projection("b"))
         assertNotNull(cache.get(listOf("a"), parser))
         cache.put(projection("c"))
@@ -198,7 +229,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun sourceBudgetCountsReplacementOnceAndRejectsOversizedProjection() {
-        val cache = MarkdownProjectionCache(maxEntries = 10, maxSourceChars = 5)
+        val cache = MarkdownProjectionCache(maxEntries = 10, maxSourceChars = 5, constrained = { false })
         cache.put(projection("aa")); cache.put(projection("aa")); cache.put(projection("bbb"))
         assertNotNull(cache.get(listOf("aa"), parser))
         cache.put(projection("cc"))
@@ -210,7 +241,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun retainedSourceListIsASnapshot() {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val sources = mutableListOf("original")
         cache.put(MarkdownProjection(sources, mapOf("original" to parser("original")), parser))
         sources[0] = "replacement"
@@ -219,7 +250,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun cancelledOrFailedParseCannotPublishIntoCache() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val blocked: (String) -> List<MarkdownBlock> = {
@@ -244,7 +275,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun appendedMixedSourcesReuseOnlyExactCompletedSegments() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val calls = mutableListOf<String>()
         val parse: (String) -> List<MarkdownBlock> = { calls += it; parser(it) }
         val first = projectMarkdown(listOf("a"), parse, cache)
@@ -259,7 +290,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun segmentLookupUsesParserIdentityAndTheExistingLruBudget() {
-        val cache = MarkdownProjectionCache(maxEntries = 2, maxSourceChars = 4)
+        val cache = MarkdownProjectionCache(maxEntries = 2, maxSourceChars = 4, constrained = { false })
         val other: (String) -> List<MarkdownBlock> = { parser(it) }
         cache.put(projection("aa")); cache.put(projection("bb"))
         assertNull(cache.getBlocks("aa", other))
@@ -273,7 +304,7 @@ class MarkdownProjectionCacheTest {
     }
 
     @Test fun failureDoesNotCacheFreshSegmentsFromAnIncompleteProjection() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val calls = mutableListOf<String>()
         val parse: (String) -> List<MarkdownBlock> = {
             calls += it
@@ -295,7 +326,7 @@ class MarkdownProjectionCacheTest {
 
 
     @Test fun cancellationDoesNotPublishFreshSegmentsBeforeTheWholeProjectionCompletes() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val calls = AtomicInteger()

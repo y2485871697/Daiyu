@@ -12,6 +12,7 @@ internal class MarkdownParserIdentity(private val parser: (String) -> List<Markd
 internal class MarkdownProjectionCache(
     private val maxEntries: Int = 64,
     private val maxSourceChars: Int = app.daiyu.android.storage.ChatCacheBudget.MARKDOWN_CHARS,
+    private val constrained: () -> Boolean = app.daiyu.android.storage.ChatCacheBudget::constrained,
 ) {
     private data class Key(val sources: List<String>, val parser: MarkdownParserIdentity, val windows: List<MarkdownSourceWindow?> = emptyList())
 
@@ -81,7 +82,7 @@ internal class MarkdownProjectionCache(
 
     @Synchronized
     fun put(projection: MarkdownProjection) {
-        if (app.daiyu.android.storage.ChatCacheBudget.constrained()) {
+        if (constrained()) {
             clear()
             return
         }

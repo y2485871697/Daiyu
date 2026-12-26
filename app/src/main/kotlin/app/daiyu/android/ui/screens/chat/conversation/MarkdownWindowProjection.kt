@@ -8,10 +8,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Only source-mapped documents live here; ordinary AST cache entries cannot stand in for a map. */
-internal object MarkdownDocuments {
+internal val MarkdownDocuments = MarkdownDocumentCache()
+
+internal class MarkdownDocumentCache(
+    private val constrained: () -> Boolean = app.daiyu.android.storage.ChatCacheBudget::constrained,
+) {
     private data class Key(val source: String, val parser: MarkdownParserIdentity, val streaming: Boolean)
     private val entries = LinkedHashMap<Key, MarkdownSourceDocument>(16, .75f, true)
-    private const val MAX_UNITS = 2_097_152L
+    private companion object { const val MAX_UNITS = 2_097_152L }
     private var units = 0L
 
     @Synchronized fun clear() { entries.clear(); units = 0L }
@@ -22,7 +26,7 @@ internal object MarkdownDocuments {
 
     @Synchronized
     fun put(source: String, parser: (String) -> List<MarkdownBlock>, streaming: Boolean, document: MarkdownSourceDocument) {
-        if (app.daiyu.android.storage.ChatCacheBudget.constrained()) {
+        if (constrained()) {
             clear()
             return
         }
@@ -59,7 +63,10 @@ internal suspend fun windowMarkdownBlocks(window: MarkdownSourceWindow,
 
 /** Drop only opportunistic references, never an open archive, a pending
  * scroll request or a document already borrowed by a reader. */
-internal fun trimMarkdownCaches() {
-    markdownProjectionCache.clear()
-    MarkdownDocuments.clear()
+internal fun trimMarkdownCaches(
+    projections: MarkdownProjectionCache = markdownProjectionCache,
+    documents: MarkdownDocumentCache = MarkdownDocuments,
+) {
+    projections.clear()
+    documents.clear()
 }

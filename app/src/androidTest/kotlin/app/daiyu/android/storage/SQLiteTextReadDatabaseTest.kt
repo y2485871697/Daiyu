@@ -6,6 +6,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.test.InstrumentationTestCase
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.MessageId
+import app.daiyu.android.domain.RunId
+import app.daiyu.android.domain.RunStatus
 
 @Suppress("DEPRECATION")
 class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
@@ -122,6 +128,59 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
             }
             db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(? AS TEXT)", arrayOf(data))
             assertEquals(value, readBlob(data.size).getString("v"))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun testCheckpointEscapedLeafReadUsesExactObjectsWithoutTrustingCaller() = withDatabase { db ->
+        val values = List(6) { "$it:" + "段落🙂\"\\\n".repeat(120_000) }
+        val owner = Message(MessageId("m"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            values.mapIndexed { i, value -> MessageBlock.Text("t$i", value) }, RunStatus.RUNNING)
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        // Assemble in SQLite so the measurement does not need an additional full JSON string.
+        db.execSQL("INSERT INTO runtime_checkpoints VALUES('m', ?)", arrayOf("{\"values\":["))
+        values.forEachIndexed { i, v -> db.execSQL("UPDATE runtime_checkpoints SET payload=payload||?",
+            arrayOf((if (i == 0) "" else ",") + org.json.JSONObject.quote(v))) }
+        db.execSQL("UPDATE runtime_checkpoints SET payload=payload||']}'")
+        val bytes = db.compileStatement("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints").use {
+            it.simpleQueryForLong().toInt()
+        }
+        val directory = java.io.File(instrumentation.targetContext.getExternalFilesDir(null),
+            "visual-diagnostics/checkpoint-leaves").apply { check(isDirectory || mkdirs()) }
+        val report = java.io.File(directory, "reads.csv")
+        report.writeText("pass,borrow,bytes,allocated,gc,ns,shared\n")
+        fun stat(k: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$k")?.toLongOrNull())
+        db.beginTransactionNonExclusive()
+        try {
+            listOf(false, true, true, false).forEachIndexed { pass, borrow ->
+                val gc = stat("gc-count")
+                val before = stat("bytes-allocated")
+                val start = System.nanoTime()
+                val items = SQLiteText.withCheckpointReader(db, "m", bytes) { source ->
+                    RunCheckpointCodec.parseStorage(source, if (borrow) owner else null)
+                }.getJSONArray("values")
+                val ns = System.nanoTime() - start
+                val allocated = stat("bytes-allocated") - before
+                val cycles = stat("gc-count") - gc
+                assertEquals(values.size, items.length())
+                var shared = 0
+                values.forEachIndexed { i, expected ->
+                    val actual = items.getString(i)
+                    assertTrue("leaf $i differs", expected == actual)
+                    if (expected === actual) shared++
+                }
+                assertEquals(if (borrow) values.size else 0, shared)
+                report.appendText("$pass,$borrow,$bytes,$allocated,$cycles,$ns,$shared\n")
+            }
+            // Same size, change the very last character of the final string, not its header.
+            val wrong = owner.copy(blocks = listOf(MessageBlock.Text("t", values.last().dropLast(1) + "!")))
+            val result = SQLiteText.withCheckpointReader(db, "m", bytes) { RunCheckpointCodec.parseStorage(it, wrong) }
+            assertTrue(result.getJSONArray("values").getString(values.lastIndex) == values.last())
+            db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(payload||X'FF' AS TEXT)")
+            assertTrue(runCatching { SQLiteText.withCheckpointReader(db, "m", bytes + 1) {
+                RunCheckpointCodec.parseStorage(it, owner)
+            } }.isFailure)
+            assertTrue(db.inTransaction())
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

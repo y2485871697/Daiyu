@@ -182,12 +182,12 @@ private fun MessageMediaCard(block: MessageContentUi, imageNumber: Int, videoNum
             val result by rememberMessageImageResult(block.image, loader)
             val display = inlineThumbnailFrame(block.image, loader, result)
             MessageImageThumbnail(block.image, imageNumber, display, compact = false,
-                modifier = Modifier.traceInlineMediaDraw(display), interactive = interactive && display === result)
+                modifier = Modifier.traceInlineMediaDraw(display, result, loader != null), interactive = interactive && display === result)
         }
         is MessageContentUi.Video -> {
             val result by rememberMessageVideoResult(block.video, loader)
             val display = inlineThumbnailFrame(block.video, loader, result)
-            MessageVideo(block.video, videoNumber, Modifier.traceInlineMediaDraw(display), display, interactive && display === result)
+            MessageVideo(block.video, videoNumber, Modifier.traceInlineMediaDraw(display, result, loader != null), display, interactive && display === result)
         }
         else -> Unit
     }
@@ -195,15 +195,21 @@ private fun MessageMediaCard(block: MessageContentUi, imageNumber: Int, videoNum
 
 /** Composition and drawing can happen in lookahead, before the card enters the viewport. */
 @Composable
-private fun Modifier.traceInlineMediaDraw(result: MessageImageLoadResult): Modifier {
+private fun Modifier.traceInlineMediaDraw(display: MessageImageLoadResult, result: MessageImageLoadResult,
+    bound: Boolean,
+): Modifier {
     if (!ChatGeometryTrace.active) return this
     val trace = remember { InlineMediaDrawTrace(ChatGeometryTrace.newId()) }
-    val state = result.traceState()
+    val state = display.traceState()
+    val borrowed = display !== result
     return drawWithContent {
         drawContent()
-        if (ChatGeometryTrace.active && trace.last != state) {
+        if (ChatGeometryTrace.active && (trace.last != state || trace.borrowed != borrowed || trace.bound != bound)) {
             trace.last = state
+            trace.borrowed = borrowed
+            trace.bound = bound
             ChatGeometryTrace.sample("inline_media_draw", "group" to trace.id,
+                "bound" to bound, "borrowed" to borrowed, "resolved" to result.traceState(),
                 "loading" to if (state == "loading") 1 else 0, "ready" to if (state == "ready") 1 else 0,
                 "unavailable" to if (state == "unavailable") 1 else 0)
         }
@@ -212,6 +218,8 @@ private fun Modifier.traceInlineMediaDraw(result: MessageImageLoadResult): Modif
 
 private class InlineMediaDrawTrace(val id: Long) {
     var last: String? = null
+    var borrowed = false
+    var bound = false
 }
 
 private fun MessageImageLoadResult.traceState(): String = when (this) {
@@ -243,18 +251,25 @@ private suspend inline fun traceInlineMediaLoad(kind: String, initial: MessageIm
 private class InlineThumbnailFrame {
     var ready: MessageImageLoadResult.Ready? = null
     var paused = false
+    var cover: MessageImageLoader.ThumbnailCover? = null
 }
 
 @Composable
 private fun inlineThumbnailFrame(media: Any, loader: MessageImageLoader?, result: MessageImageLoadResult): MessageImageLoadResult {
     val frame = remember(media) { InlineThumbnailFrame() }
-    // Only bridge a covered page and its first returning loader, not arbitrary loader changes.
-    val returning = remember(media, loader) { frame.paused }
-    val paused = loader == null && result === MessageImageLoadResult.Loading
-    val display = if (result === MessageImageLoadResult.Loading && (paused || returning)) frame.ready ?: result else result
+    // Input can come back one lazy layout before the row receives its loader.
+    // A null binding during that handoff is NOT a failed read. Unplaced rows
+    // can even skip the null binding, so also observe the old lease's cover bit.
+    val returning = remember(media, loader) { frame.paused || frame.cover?.covered == true }
+    val paused = loader == null && (result === MessageImageLoadResult.Loading ||
+        frame.ready != null && (frame.paused || returning))
+    // A real resolution, including Unavailable, always wins. Borrowed pixels
+    // never enable a click (the caller requires display === result).
+    val display = if (paused || returning && result === MessageImageLoadResult.Loading) frame.ready ?: result else result
     SideEffect {
         frame.ready = display as? MessageImageLoadResult.Ready
         frame.paused = paused
+        frame.cover = if (frame.ready == null) null else loader?.thumbnailCover
     }
     return display
 }

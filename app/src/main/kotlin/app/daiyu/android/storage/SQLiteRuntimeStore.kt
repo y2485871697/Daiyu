@@ -164,7 +164,16 @@ internal class SQLiteRuntimeStore private constructor(
         val priors = recoverable(database.readableDatabase)
         priors.forEach { prepareQuestionRecovery(it, beforeQuestionRecovery) }
         transactions.run { db ->
-            check(recoverable(db) == priors) { "恢复准备后检查点已变化" }
+            // Recheck the exact ordered set and every complete row before any reconciliation.
+            // Only one new graph is needed at a time; never hold a second list of payloads.
+            val ids = recoverableIds(db)
+            check(ids.size == priors.size) { "恢复准备后检查点已变化" }
+            priors.forEachIndexed { index, prior ->
+                val id = ids[index]
+                check(id == prior.value.message.id.value && read(db, id, borrowFrom = prior.value.message) == prior) {
+                    "恢复准备后检查点已变化"
+                }
+            }
             priors.forEach { reconcile(db, it) }
             preparations.recover(db)
             app.daiyu.android.model.usage.SQLiteAdditionalUsageStore.recover(db, processOwner)
@@ -349,7 +358,7 @@ internal class SQLiteRuntimeStore private constructor(
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
                     else {
                         if (frameWrite != null) pressure?.linkedCold?.incrementAndGet()
-                        val previous = requireNotNull(read(db, m.id.value)).value
+                        val previous = requireNotNull(read(db, m.id.value, borrowFrom = m)).value
                         preparations.preserve(previous, checkpoint)
                         if (supplement == null && m.status == RunStatus.RUNNING) decodedPrior = previous.message
                     }
@@ -478,17 +487,17 @@ internal class SQLiteRuntimeStore private constructor(
         sameIdentity(prior.value.message, checkpoint.message)
         prepareQuestionRecovery(prior, beforeQuestionRecovery)
         return transactions.run { db ->
-            check(read(db, checkpoint.message.id.value) == prior) { "恢复准备后检查点已变化" }
+            check(read(db, checkpoint.message.id.value, borrowFrom = prior.value.message) == prior) { "恢复准备后检查点已变化" }
             reconcile(db, prior)
         }
     }
     private data class Stored(val value: RunCheckpoint, val processOwner: String, val recoverySourceOwner: String? = null)
-    private fun recoverable(db: SQLiteDatabase): List<Stored> {
-        val ids = db.rawQuery(
+    private fun recoverableIds(db: SQLiteDatabase): List<String> =
+        db.rawQuery(
             "SELECT message_id FROM runtime_checkpoints WHERE phase!='TERMINAL' ORDER BY message_id", null
         ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-        return ids.map { requireNotNull(read(db, it)) }
-    }
+    private fun recoverable(db: SQLiteDatabase): List<Stored> =
+        recoverableIds(db).map { requireNotNull(read(db, it)) }
     private fun prepareQuestionRecovery(prior: Stored, beforeQuestionRecovery: ((QuestionIdentity) -> Unit)?) {
         val saved = prior.value
         if (saved.phase == ExecutionPhase.TERMINAL) return
@@ -629,7 +638,9 @@ internal class SQLiteRuntimeStore private constructor(
         internal fun readQuestionCheckpoint(db: SQLiteDatabase, messageId: String): Pair<RunCheckpoint, String?>? =
             read(db, messageId, ReadWork.FRAME_QUESTION)?.let { it.value to it.recoverySourceOwner }
 
-        private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored? {
+        private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL,
+            borrowFrom: Message? = null,
+        ): Stored? {
             val ownTransaction = !db.inTransaction()
             if (ownTransaction) {
                 // Keep every payload chunk in one snapshot without taking a writer lock on API35+.
@@ -645,7 +656,9 @@ internal class SQLiteRuntimeStore private constructor(
                 } } ?: return null
                 val bytes = metadata[6].toInt()
                 val payload = if (bytes >= SQLiteText.CHUNK_BYTES) {
-                    SQLiteText.withCheckpointReader(db, messageId, bytes, RunCheckpointCodec::parseStorage)
+                    SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->
+                        RunCheckpointCodec.parseStorage(reader, borrowFrom)
+                    }
                 } else {
                     val text = requireNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", messageId,
                         maxBytes = bytes.toLong()))

@@ -36,7 +36,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
 
     def test_all_payload_queries_share_a_transaction_and_outer_ownership_is_preserved(self):
         text = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/SQLiteRuntimeStore.kt').read_text()
-        read = text.split('private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored?', 1)[1].split('private val leases', 1)[0]
+        read = text.split('private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL,\n            borrowFrom: Message? = null,\n        ): Stored?', 1)[1].split('private val leases', 1)[0]
         self.assertIn('val ownTransaction = !db.inTransaction()', read)
         self.assertIn('db.beginTransactionReadOnly()', read)
         self.assertIn('else db.beginTransactionNonExclusive()', read)
@@ -44,7 +44,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertLess(read.index('SQLiteText.read('), read.index('if (ownTransaction) db.endTransaction()'))
         sequence = ['val raw = try', 'length(CAST(payload AS BLOB))', 'val bytes = metadata[6].toInt()',
                     'if (bytes >= SQLiteText.CHUNK_BYTES)',
-                    'SQLiteText.withCheckpointReader(db, messageId, bytes, RunCheckpointCodec::parseStorage)',
+                    'SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->\n                        RunCheckpointCodec.parseStorage(reader, borrowFrom)',
                     'SQLiteText.read(', 'RunCheckpointCodec.parseText(text)',
                     'RunCheckpointCodec.decodeWithRecovery(payload, bytes)',
                     'RunningHistoryFrame.read(db, messageId, key, logical, limit)', 'metadata to decoded',

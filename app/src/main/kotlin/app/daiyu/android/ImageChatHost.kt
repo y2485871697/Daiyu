@@ -187,6 +187,9 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             // Stop, editor replacement and host close still cancel the exact attempt.
             cancelTransient(session)
         }
+        // Only navigation coverage is a handoff. Owner replacement and host
+        // disposal still revoke without making an ordinary miss resumable.
+        if (thumbnailsChanged && !showThumbnails) lease.thumbnailCover.markCovered()
         if (thumbnailsChanged && showThumbnails) {
             renewPreviews(conversation)
         } else {
@@ -776,7 +779,9 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             }
         }
     }
+    val thumbnailCover = MessageImageLoader.ThumbnailCover()
     val historyLoader = object : MessageImageLoader {
+        override val thumbnailCover = this@PreviewLease.thumbnailCover
         override fun verifiedInlineImage(expectedOwner: app.daiyu.android.domain.MessageImageOwner,
             reference: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
             synchronized(this@PreviewLease) {

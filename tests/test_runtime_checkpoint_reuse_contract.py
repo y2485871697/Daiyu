@@ -22,7 +22,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertEqual(2, diag.count('CheckpointPressure() else null'))
         self.assertIn('code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)', diag)
         self.assertLess(STORE.index('val preserved = prior.second'), STORE.index('pressure?.prior('))
-        self.assertLess(STORE.index('pressure?.prior('), STORE.index('val previous = requireNotNull(read(db, m.id.value)).value'))
+        self.assertLess(STORE.index('pressure?.prior('), STORE.index('val previous = requireNotNull(read(db, m.id.value, borrowFrom = m)).value'))
         metrics = (APP / 'diagnostics/CheckpointPressure.kt').read_text()
         self.assertLess(metrics.index('pressure.entering()'), metrics.index('try { beforeLock()'))
         self.assertLess(metrics.index('try { beforeLock()'), metrics.index('return synchronized(monitor)'))
@@ -39,7 +39,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("SQLiteCursor(driver, table, query)", commit)
         self.assertIn("checkpointReuse.preservation(stamp, c.getInt(6) == 1)", commit)
         checks = ['val preserved = prior.second', 'if (preserved != null) preparations.preserve(preserved, checkpoint)',
-                  'else {', 'val previous = requireNotNull(read(db, m.id.value)).value', 'preparations.preserve(previous, checkpoint)',
+                  'else {', 'val previous = requireNotNull(read(db, m.id.value, borrowFrom = m)).value', 'preparations.preserve(previous, checkpoint)',
                   'decodedPrior = previous.message','database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)']
         offset = 0
         for token in checks:
@@ -106,7 +106,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         codec = (APP / "storage/RunCheckpointCodec.kt").read_text()
         self.assertIn("fun decode(text: String): RunCheckpoint = decodeWithRecovery(text).checkpoint", codec)
         self.assertIn(".also(::validate), recoveryOwner)", codec)
-        read = STORE.split("private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL): Stored?", 1)[1].split("return Stored", 1)[0]
+        read = STORE.split("private fun read(db: SQLiteDatabase, messageId: String, purpose: ReadWork = ReadWork.FRAME_GENERAL,\n            borrowFrom: Message? = null,\n        ): Stored?", 1)[1].split("return Stored", 1)[0]
         self.assertIn("RunningHistoryFrame.read(db, messageId, key, logical, limit)", read)
         self.assertLess(read.index("metadata to decoded"), read.index("if (ownTransaction) db.endTransaction()"))
         self.assertIn("val (metadata, decoded) = raw", read)
@@ -122,8 +122,17 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         for forbidden in ['readText(', 'JSONTokener(', 'catch (']:
             self.assertNotIn(forbidden, stream)
         large = read.split('if (bytes >= SQLiteText.CHUNK_BYTES)', 1)[1].split('} else {', 1)[0]
-        self.assertIn('SQLiteText.withCheckpointReader(db, messageId, bytes, RunCheckpointCodec::parseStorage)', large)
+        self.assertIn('SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->\n                        RunCheckpointCodec.parseStorage(reader, borrowFrom)', large)
         self.assertNotIn('SQLiteText.read(', large)
+        self.assertEqual(1, large.count('SQLiteText.withCheckpointReader('))
+        self.assertEqual(1, large.count('RunCheckpointCodec.parseStorage('))
+        self.assertIn('HistoryStringReader.Scratch(checkpoint = CheckpointReadStrings(borrowFrom))', stream)
+        recovery = STORE.split('fun recoverPending(beforeQuestionRecovery:', 1)[1].split('recovered = true', 1)[0]
+        gates = ['val priors = recoverable(database.readableDatabase)', 'priors.forEach { prepareQuestionRecovery',
+                 'transactions.run { db ->', 'val ids = recoverableIds(db)', 'check(ids.size == priors.size)',
+                 'priors.forEachIndexed', 'id == prior.value.message.id.value && read(db, id, borrowFrom = prior.value.message) == prior',
+                 'priors.forEach { reconcile(db, it) }']
+        self.assertEqual([recovery.index(g) for g in gates], sorted(recovery.index(g) for g in gates))
         self.assertIn("decoded.recoverySourceOwner", read)
         self.assertNotIn("JSONObject(payload)", read)
         for field in ["value.message.id.value == messageId", "value.message.conversationId.value == metadata[0]",

@@ -12,7 +12,9 @@ import java.util.concurrent.CancellationException
 internal class HistoryStringReader(private val source: Reader, private val scratch: Scratch = Scratch()) : Reader() {
     // Private to one synchronous history traversal. Not a proof or result cache.
     // Reset before reuse; neither a token ordinal nor a source escapes this reader.
-    internal class Scratch(val hint: String? = null, val sendBudget: SendHistoryBudget? = null) {
+    internal class Scratch(val hint: String? = null, val sendBudget: SendHistoryBudget? = null,
+        val checkpoint: CheckpointReadStrings? = null,
+    ) {
         val input = CharArray(8192)
         var spare: StringBuilder? = null
         var completedLongStrings = 0
@@ -44,12 +46,15 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
 
         fun copyOrShare(text: StringBuilder): String {
             if (text.length >= 64 * 1024) {
+                checkpoint?.exact(text)?.let { return it }
                 // StringBuilder is private and cannot change during comparison.
                 body?.let { if (it.length == text.length && it.contentEquals(text)) return it }
                 item?.let { if (it.length == text.length && it.contentEquals(text)) return it }
             }
             sendBudget?.checkSpace()
-            return text.toString()
+            val value = text.toString()
+            checkpoint?.add(value)
+            return value
         }
     }
     private val input = scratch.input
@@ -121,7 +126,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     }
 
     // A write may already own an immutable long string. Compare the decoded
-    // input in place, without materializing a second UTF-16 buffer. For sends,
+    // input in place, without materializing a second UTF-16 buffer. For sends and checkpoints,
     // consume the same simple escapes as collect(), but only after they match.
     // Leave Unicode escapes, controls and malformed sequences to Gson.
     // A mismatch must give the parser exactly the matched prefix, not a hint
@@ -137,7 +142,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 at++
             }
             if (at != stop) {
-                if (scratch.sendBudget == null || input[at] != '\\') break
+                if ((scratch.sendBudget == null && scratch.checkpoint == null) || input[at] != '\\') break
                 if (at + 1 == end) extend()
                 if (at + 1 == end || simple(input[at + 1]) != hint[n]) break
                 at += 2
@@ -161,8 +166,8 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         pending = opened
         // Do not take a partial escape. Unicode, control characters, bad
         // escapes, and any oversized suffix remain with the strict parser.
-        val limit = 4 * 1024 * 1024
-        val hint = scratch.candidate(input[at])
+        val limit = CheckpointReadStrings.MAX_CHARS
+        val hint = scratch.checkpoint?.candidate(input, at, end) ?: scratch.candidate(input[at])
         if (hint != null && hint.length in (64 * 1024)..limit && tryPlain(hint, text)) {
             matched = hint
             return
@@ -176,7 +181,8 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 at++
             }
             if (at > start) {
-                if (scratch.sendBudget == null && text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
+                if (scratch.sendBudget == null && scratch.checkpoint == null &&
+                    text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
                     text.ensureCapacity(1536 * 1024)
                 }
                 if (at - start > text.capacity() - text.length)
@@ -232,11 +238,15 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         if (suffix.isNotEmpty()) scratch.sendBudget?.checkSpace()
         val result = when {
             suffix.isEmpty() -> scratch.copyOrShare(text)
+            scratch.checkpoint != null && suffix.length <= text.capacity() - text.length -> scratch.copyOrShare(text.append(suffix))
             suffix.length <= text.capacity() - text.length -> text.append(suffix).toString()
             else -> buildString(text.length + suffix.length) { append(text); append(suffix) }
         }
         if (text.length >= 1024 * 1024) scratch.completedLongStrings++
-        if (text.capacity() > 2 * 1024 * 1024) prefix = null else text.setLength(0)
+        // The streamed checkpoint may still contain many other fields. Do not keep
+        // a multi-megabyte scratch buffer beside the immutable result until EOF.
+        val retain = if (scratch.checkpoint != null) 256 * 1024 else 2 * 1024 * 1024
+        if (text.capacity() > retain) prefix = null else text.setLength(0)
         return result
     }
 

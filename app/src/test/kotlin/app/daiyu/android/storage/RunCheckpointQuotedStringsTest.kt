@@ -309,6 +309,46 @@ open class RunCheckpointQuotedStringsTest {
         }
     }
 
+    @Test fun streamedReadSharesOnlyCompleteImmutableLeavesInOneTraversal() {
+        val original = "x".repeat(8185) + "\n\"\\/中文🙂".repeat(12_000)
+        val near = original.dropLast(2) + "AB"
+        val row = checkpoint().message.copy(blocks = listOf(MessageBlock.Text("x", original)),
+            protocolItems = listOf(near))
+        fun wire(v: String) = JSONObject().put("v", v).toString()
+        fun read(s: String) = RunCheckpointCodec.parseStorage(s.reader(), row).getString("v")
+        // First escape straddles an 8192-char slab. The same long header is not proof.
+        assertSame(original, read(wire(original)))
+        assertSame(near, read(wire(near)))
+        for (changed in listOf(original.dropLast(2), original + "!", original.dropLast(2) + "CD",
+            original.take(80_000) + "\u0000", original.take(77_000) + "\t\\")) {
+            val actual = read(wire(changed))
+            assertEquals(changed, actual)
+            assertNotSame(original, actual)
+        }
+        val repeated = JSONObject().put("a", original).put("b", original).toString()
+        val parsed = RunCheckpointCodec.parseStorage(repeated.reader())
+        assertSame(parsed.getString("a"), parsed.getString("b"))
+        assertNotSame(original, parsed.getString("a"))
+        val another = RunCheckpointCodec.parseStorage(repeated.reader())
+        assertNotSame(another.getString("a"), parsed.getString("a"))
+        val truncated = wire(original).dropLast(2)
+        for (bad in listOf(truncated, truncated + "\\x\"}", wire(original) + "{}",
+            wire(original).dropLast(1) + ",\"v\":true}")) reject { read(bad) }
+    }
+
+    @Test fun pooledStorageCanBorrowTheMessageButCannotTrustItsValue() {
+        val output = "first:" + "正文🙂\\\n\"".repeat(25_000)
+        val value = checkpoint(output)
+        val encoded = RunCheckpointCodec.encodeUtf8(value, CheckpointJsonWriter())
+        val candidate = (value.message.blocks.first() as MessageBlock.Tool).result!!
+        val root = RunCheckpointCodec.parseStorage(encoded.inputStream().reader(Charsets.UTF_8), value.message)
+        assertSame(candidate, root.getJSONArray("strings").getString(0))
+        assertEquals(value, RunCheckpointCodec.decodeWithRecovery(root, encoded.size).checkpoint)
+        val wrong = checkpoint(output.dropLast(1) + "X")
+        val actual = RunCheckpointCodec.parseStorage(encoded.inputStream().reader(Charsets.UTF_8), wrong.message)
+        assertEquals(value, RunCheckpointCodec.decodeWithRecovery(actual, encoded.size).checkpoint)
+    }
+
     @Test fun actualCheckpointLargePoolRestoresLegacyAndNewFormatsWithoutChangingTools() {
         val value = checkpoint(output = "screenshot 中文🙂".repeat(100_000))
         val writer = CheckpointJsonWriter()

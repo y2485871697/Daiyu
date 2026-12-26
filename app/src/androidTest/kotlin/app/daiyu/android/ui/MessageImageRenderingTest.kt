@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.WiredActivityTestCase
@@ -234,6 +237,103 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             imageReady.cancel()
             videoReady.cancel()
         }
+    }
+
+    fun testInputReturnsBeforeLoaderKeepsBothDrawnTilesReadOnly() {
+        val second = image.copy(reference = reference.copy(id = "00000000-0000-0000-0000-000000000003"))
+        val content = listOf(MessageContentUi.Image(image), MessageContentUi.Image(second))
+        fun fixture(base: Int, accent: Int): ImageBitmap {
+            val bitmap = android.graphics.Bitmap.createBitmap(96, 128, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(base)
+            val paint = android.graphics.Paint().apply { color = accent }
+            canvas.drawCircle(32f, 30f, 15f, paint)
+            canvas.drawRect(10f, 96f, 86f, 116f, paint)
+            return bitmap.asImageBitmap()
+        }
+        val blue = fixture(0xff2859ab.toInt(), 0xffbfe6ff.toInt())
+        val orange = fixture(0xffd35725.toInt(), 0xffffe5bc.toInt())
+        fun pixels(ref: MessageImageReference) = if (ref == reference) blue else orange
+        val reads = AtomicInteger()
+        val resume = CompletableDeferred<Unit>()
+        var input by mutableStateOf(true)
+        var loader by mutableStateOf<MessageImageLoader?>(MessageImageLoader { _, ref, _ ->
+            reads.incrementAndGet(); pixels(ref)
+        })
+        val next = MessageImageLoader { _, ref, _ -> reads.incrementAndGet(); resume.await(); pixels(ref) }
+        val frames = (1..2).map { ui.onNodeWithTag("message-image:$it", useUnmergedTree = true) }
+        val strip = ui.onNodeWithTag("message-media-group:0", useUnmergedTree = true)
+        val output = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/thumbnail-return")
+        try {
+            show {
+                CompositionLocalProvider(LocalPageInputOwned provides input) {
+                    MessageContent(content, loader, markdown = false)
+                }
+            }
+            ui.waitUntil(5_000) { (1..2).all { ui.onNodeWithContentDescription("消息图片 $it", useUnmergedTree = true).isDisplayed() } }
+            val bounds = frames.map { it.fetchSemanticsNode().boundsInRoot }
+            fun verify(stage: String, enabled: Boolean) {
+                frames.forEachIndexed { i, frame ->
+                    ui.onNodeWithTag("message-image-unavailable:${i + 1}", true).assertDoesNotExist()
+                    ui.onNodeWithContentDescription("消息图片 ${i + 1}", useUnmergedTree = true).assertIsDisplayed()
+                    if (enabled) frame.assertIsEnabled() else frame.assertIsNotEnabled()
+                    assertEquals(bounds[i], frame.fetchSemanticsNode().boundsInRoot)
+                }
+                val shot = strip.captureToImage()
+                try {
+                    val map = shot.toPixelMap()
+                    val left = map[map.width / 4, map.height / 2]
+                    val right = map[map.width * 3 / 4, map.height / 2]
+                    check(output.isDirectory || output.mkdirs())
+                    java.io.File(output, "$stage.png").outputStream().use {
+                        check(shot.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    assertTrue("$stage: first tile lost its pixels", left.blue > left.red + .3f)
+                    assertTrue("$stage: second tile lost its pixels", right.red > right.blue + .3f)
+                } finally { shot.asAndroidBitmap().recycle() }
+            }
+            verify("1-ready", true)
+            ui.runOnIdle { input = false; loader = null }
+            verify("2-covered", false)
+            ui.runOnIdle { input = true }
+            verify("3-input-only", false)
+            assertEquals(2, reads.get())
+            ui.runOnIdle { loader = next }
+            ui.waitUntil(5_000) { reads.get() == 4 }
+            verify("4-validating", false)
+            resume.complete(Unit)
+            ui.waitUntil(5_000) { ui.onAllNodes(hasTestTag("message-image:1") and isEnabled(), true)
+                .fetchSemanticsNodes().size == 1 && ui.onAllNodes(hasTestTag("message-image:2") and isEnabled(), true)
+                .fetchSemanticsNodes().size == 1 }
+            verify("5-verified", true)
+            assertEquals(4, reads.get())
+        } finally { resume.cancel() }
+    }
+
+    fun testSkippedCoverBridgesOnlyFirstReplacementAndNeverMasksFailure() {
+        val signal = MessageImageLoader.ThumbnailCover()
+        val first = object : MessageImageLoader {
+            override val thumbnailCover = signal
+            override suspend fun load(expectedOwner: MessageImageOwner, reference: MessageImageReference, maxEdge: Int) = ImageBitmap(2, 2)
+        }
+        val pending = CompletableDeferred<ImageBitmap?>()
+        val other = CompletableDeferred<ImageBitmap?>()
+        var loader by mutableStateOf<MessageImageLoader?>(first)
+        val thumbnail = ui.onNodeWithContentDescription("消息图片 1", useUnmergedTree = true)
+        val error = ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true)
+        val frame = ui.onNodeWithTag("message-image:1", useUnmergedTree = true)
+        try {
+            show { MessageContent(listOf(MessageContentUi.Image(image)), loader, markdown = false) }
+            ui.waitUntil(5_000) { thumbnail.isDisplayed() }
+            // An unplaced LazyRow can miss every covered frame, even the null binding.
+            ui.runOnIdle { signal.markCovered(); loader = MessageImageLoader { _, _, _ -> pending.await() } }
+            thumbnail.assertIsDisplayed(); frame.assertIsNotEnabled(); error.assertDoesNotExist()
+            ui.runOnIdle { loader = MessageImageLoader { _, _, _ -> other.await() } }
+            thumbnail.assertDoesNotExist()
+            other.complete(null)
+            ui.waitUntil(5_000) { error.isDisplayed() }
+            thumbnail.assertDoesNotExist()
+        } finally { pending.cancel(); other.cancel() }
     }
 
     fun testSettingsReturnRetainsThumbnailUntilValidationCompletes() {

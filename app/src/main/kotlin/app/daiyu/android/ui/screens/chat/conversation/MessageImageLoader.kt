@@ -23,6 +23,15 @@ fun interface MessageImageLoader {
     fun cachedVideo(expectedOwner: app.daiyu.android.media.video.MessageVideoOwner,
         reference: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): ImageBitmap? = null
 
+    // The retained tile may miss the entire unplaced composition. This one-way
+    // bit can outlive a covered lease, but cannot keep the host or its cache alive.
+    class ThumbnailCover internal constructor() {
+        @Volatile var covered = false
+            private set
+        internal fun markCovered() { covered = true }
+    }
+    val thumbnailCover: ThumbnailCover? get() = null
+
     val keepPreparedPreviewOnUnavailable: Boolean get() = false
 
     // History only: an exact bitmap from a still-current verified cache can serve as the final inline result.

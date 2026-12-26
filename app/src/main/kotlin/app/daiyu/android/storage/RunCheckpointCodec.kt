@@ -154,8 +154,10 @@ internal object RunCheckpointCodec {
 
     // The query owns the strict UTF-8 reader. Close the token reader before
     // resolving any linked rows; a parser failure must not trigger a second read.
-    internal fun parseStorage(source: java.io.Reader): JSONObject {
-        val tokens = HistoryStringReader(source)
+    internal fun parseStorage(source: java.io.Reader): JSONObject = parseStorage(source, null)
+
+    internal fun parseStorage(source: java.io.Reader, borrowFrom: Message?): JSONObject {
+        val tokens = HistoryStringReader(source, HistoryStringReader.Scratch(checkpoint = CheckpointReadStrings(borrowFrom)))
         return JsonReader(tokens).use { reader ->
             reader.strictness = Strictness.STRICT
             val parsed = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE,

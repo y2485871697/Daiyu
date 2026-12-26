@@ -120,7 +120,7 @@ internal class MarkdownSourceDocument(
 
 /** Optional tracing for the existing parser. String transformations retain exact source origins. */
 internal class MarkdownSourceTrace(private val source: String) {
-    private data class Text(val origins: IntArray, val end: Int)
+    private data class Text(val origins: IntArray, val end: Int, val offset: Int)
     private val texts = IdentityHashMap<String, Text>()
     private val nodes = IdentityHashMap<Any, MarkdownOrigins>()
     private val rules = mutableListOf<Int>()
@@ -135,9 +135,11 @@ internal class MarkdownSourceTrace(private val source: String) {
         }
     }
 
-    private fun remember(value: String, origins: IntArray, end: Int): String {
-        val key = String(value.toCharArray())
-        texts[key] = Text(origins, end)
+    private fun remember(value: String, origins: IntArray, end: Int, offset: Int = 0): String {
+        // Equal text can have different coordinates. Only duplicate reused identities
+        // (notably the empty substring), never overwrite an earlier mapping.
+        val key = if (value.isEmpty() || texts.containsKey(value)) String(value.toCharArray()) else value
+        texts[key] = Text(origins, end, offset)
         return key
     }
 
@@ -165,14 +167,14 @@ internal class MarkdownSourceTrace(private val source: String) {
     fun slice(text: String, start: Int, end: Int = text.length): String {
         val mapped = checkNotNull(texts[text]) { "Untracked Markdown source transformation" }
         if (start == 0 && end == text.length) return text
-        return remember(text.substring(start, end), mapped.origins.copyOfRange(start, end),
-            mapped.origins.getOrElse(end) { mapped.end })
-    }
-
-    fun trim(text: String): String {
-        val start = text.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) text.length else it }
-        val end = text.indexOfLast { !it.isWhitespace() } + 1
-        return slice(text, start, end.coerceAtLeast(start))
+        // Slices borrow the immutable map only while parsing. A nested slice ending
+        // at its parent boundary must inherit that boundary, including CRLF.
+        val boundary = if (end == text.length) mapped.end else mapped.origins[mapped.offset + end]
+        val value = text.substring(start, end)
+        // Short table cells often need the same dense map for both the leaf and cell.
+        if (value.length < 32) return remember(value,
+            mapped.origins.copyOfRange(mapped.offset + start, mapped.offset + end), boundary)
+        return remember(value, mapped.origins, boundary, mapped.offset + start)
     }
 
     fun join(lines: List<String>): String {
@@ -185,15 +187,23 @@ internal class MarkdownSourceTrace(private val source: String) {
         for ((index, line) in lines.withIndex()) {
             if (index > 0) { origins[value.length] = lastEnd; value.append('\n') }
             val mapped = checkNotNull(texts[line])
-            mapped.origins.copyInto(origins, value.length)
+            mapped.origins.copyInto(origins, value.length, mapped.offset, mapped.offset + line.length)
             value.append(line)
             lastEnd = mapped.end
         }
         return remember(value.toString(), origins, lastEnd)
     }
 
-    fun positions(text: String): IntArray = checkNotNull(texts[text]).origins
-    fun at(text: String, index: Int): Int = checkNotNull(texts[text]).let { mapped -> mapped.origins.getOrElse(index) { mapped.end } }
+    // A retained leaf must not pin its parent's entire coordinate array.
+    fun positions(text: String): IntArray {
+        val mapped = checkNotNull(texts[text])
+        return if (text.length == mapped.origins.size) mapped.origins
+        else mapped.origins.copyOfRange(mapped.offset, mapped.offset + text.length)
+    }
+    fun at(text: String, index: Int): Int {
+        val mapped = checkNotNull(texts[text])
+        return if (index in text.indices) mapped.origins[mapped.offset + index] else mapped.end
+    }
     fun record(node: Any, origins: IntArray) { nodes[node] = MarkdownOrigins.take(origins) }
     fun recordList(nodes: List<MarkdownInline>, text: String) { record(nodes, positions(text)) }
     fun rule(line: String) { rules += at(line, line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)) }

@@ -46,7 +46,13 @@ internal object MarkdownParser {
         val trace: MarkdownSourceTrace? = null,
     ) {
         fun slice(text: String, start: Int, end: Int = text.length): String = trace?.slice(text, start, end) ?: text.substring(start, end)
-        fun trim(text: String): String = trace?.trim(text) ?: text.trim()
+        fun trimmedCell(line: String, start: Int, end: Int): String {
+            var from = start
+            var until = end
+            while (from < until && line[from].isWhitespace()) from++
+            while (until > from && line[until - 1].isWhitespace()) until--
+            return slice(line, from, until)
+        }
         fun join(lines: List<String>): String = trace?.join(lines) ?: lines.joinToString("\n")
         var openRootFence: String? = null
         private var remaining = 1024
@@ -390,7 +396,7 @@ internal object MarkdownParser {
                     i = runEnd; continue
                 }
                 '|' -> {
-                    cells += cancel.trim(cancel.slice(line, start, i)); start = i + 1
+                    cells += cancel.trimmedCell(line, start, i); start = i + 1
                     if (firstPipe < 0) firstPipe = i
                     lastPipe = i
                 }
@@ -398,7 +404,7 @@ internal object MarkdownParser {
             i++
         }
         if (firstPipe < 0) return null
-        cells += cancel.trim(cancel.slice(line, start))
+        cells += cancel.trimmedCell(line, start, line.length)
         if (line.substring(0, firstPipe).isBlank()) cells.removeAt(0)
         val terminated = line.substring(lastPipe + 1).isBlank()
         if (terminated) cells.removeAt(cells.lastIndex)

@@ -48,6 +48,15 @@ class WorkflowRenderIsolationContract(unittest.TestCase):
         self.assertIn('renderKey', (CHAT / 'ChatScreenModels.kt').read_text())
         self.assertEqual(1, content.count('dedicatedTool(block.step)'))
 
+    def test_detail_wrapper_tracks_admission_and_not_the_publishing_snapshot(self):
+        host = (CHAT / 'ChatMessageList.kt').read_text().split('private fun AssistantWorkflow(', 1)[1]
+        detail, wrapper = host.split('internal fun rememberWorkflowDetailEntry(', 1)
+        self.assertIn('entryBody = rememberWorkflowDetailEntry(detailEntrances, stopped)', detail)
+        wrapper = wrapper.split('internal fun ChatTurnUi.Assistant.workflowDisclosureToolOutput', 1)[0]
+        self.assertIn('remember(detailEntrances, stopped, onEntryCommitted)', wrapper)
+        self.assertIn('WorkflowEntry(key, detailEntrances, animate = false, stopped = stopped, content = body)', wrapper)
+        self.assertNotIn('MessageContentUi', wrapper)
+
     def test_chevron_frames_are_read_only_in_graphics_layer(self):
         reasoning = (CHAT / 'ReportedReasoningCard.kt').read_text()
         settings = (ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/settings/SettingsDisclosureMotion.kt').read_text()

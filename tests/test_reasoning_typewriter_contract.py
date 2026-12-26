@@ -35,7 +35,7 @@ class ReasoningTypewriterContract(unittest.TestCase):
         outer = section(source, 'WorkProcessCard(work, ownerKey,', 'content = { expanded ->')
         self.assertIn('revealResetEpoch = revealResetEpoch', outer)
         self.assertIn('onVisibleAdvance = onVisibleAdvance', outer)
-        reasoning = section(source, 'reasoningBody = { reported, connector ->', 'entryBody = { key, body ->')
+        reasoning = section(source, 'reasoningBody = { reported, connector ->', '}, entryBody = ')
         self.assertIn('ReasoningStepRow(ownerKey, reported, connector,', reasoning)
         self.assertIn('revealResetEpoch = revealResetEpoch', reasoning)
         self.assertIn('onVisibleAdvance = { if (expanded) onVisibleAdvance() }', reasoning)

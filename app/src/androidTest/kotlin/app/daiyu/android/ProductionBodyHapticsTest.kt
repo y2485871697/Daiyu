@@ -106,6 +106,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
     fun testCompletedTransportStillTicksWhilePaintingButScrollingSettledBodyIsSilent() {
         val session = fixture.session("长段落继续逐字显示。".repeat(80) + "正文结束标记", holdSeconds = 120)
         val probe = PaintProbe("terminal")
+        val automatic = ui.mainClock.autoAdvance
         try {
             setDraft("正文收尾触感")
             val send = node("chat-send")
@@ -114,22 +115,41 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             ui.waitUntil(10_000) { session.entered.count == 0L }
             awaitTextSendResult(activity)
             node("chat-control").assertExists()
+            // Do not drain synthetic frames while the model thread publishes
+            // completion. The native window has its own independent draw clock.
+            ui.mainClock.autoAdvance = false
             probe.note("release")
             session.release.countDown()
-            ui.waitUntil(10_000) { fixture.controller.active == null }
+            ui.waitUntil(10_000) {
+                if (fixture.controller.active != null) ui.mainClock.advanceTimeByFrame()
+                fixture.controller.active == null
+            }
             val before = times.size
             probe.note("transport-finished")
-            try { ui.waitUntil(10_000) { times.size >= before + 2 } }
+            try {
+                ui.waitUntil(10_000) {
+                    ui.mainClock.advanceTimeByFrame()
+                    times.size >= before + 2
+                }
+            }
             catch (failure: ComposeTimeoutException) {
                 throw AssertionError("Terminal ticks $before -> ${times.size}, control=${ui.onAllNodesWithTag("chat-control").fetchSemanticsNodes().size}, marker=${ui.onAllNodesWithText("正文结束标记", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size}", failure)
             }
-            ui.waitUntil(20_000) { ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
+            ui.mainClock.autoAdvance = automatic
+            ui.waitUntil(20_000) {
+                if (!ui.mainClock.autoAdvance) ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1
+            }
             val settled = times.size
             node("chat-messages").performTouchInput { swipeDown() }
             node("chat-messages").performTouchInput { swipeUp() }
             ui.waitForIdle()
             assertEquals("Scrolling settled body must not replay generation ticks", settled, times.size)
-        } finally { session.release.countDown(); probe.close() }
+        } finally {
+            ui.mainClock.autoAdvance = automatic
+            session.release.countDown()
+            probe.close()
+        }
     }
 
     fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel() {
@@ -251,6 +271,10 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                     "receipt=${pending?.result?.javaClass?.simpleName}, active=${fixture.controller.active != null}, " +
                     "modelOpens=${fixture.opens.get()}, persistedDraftMatches=${fixture.database.draft() == draft}", failure)
             }
+            // A model open is not the Activity send receipt. Otherwise the entire
+            // first burst can be mounted as an already-present history baseline.
+            awaitTextSendResult(activity)
+            node("chat-control").assertExists()
             val send = checkNotNull(session.sink.get())
             repeat(4) { n ->
                 val marker = "正文第${n}段"

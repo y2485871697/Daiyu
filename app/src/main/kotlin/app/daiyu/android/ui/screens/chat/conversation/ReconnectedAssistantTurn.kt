@@ -64,14 +64,34 @@ private fun ReconnectedAssistantTurnContent(
     onTerminalDrawn: (Boolean) -> Unit,
 ) {
     val turn = snapshot.reply
+    val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
+        dedicatedTool, toolContent)
+    bindings.bindImages(imageLoader)
+    BoundAssistantTurn(snapshot, publication, bindings, speaking, preparing, revealResetEpoch,
+        onRevealSettled, onContentDisplayed, onContentReady, onResumeSectionsLaidOut, onTerminalDrawn)
+}
+
+// Indexed and ordinary rows share the render and gate paths. The former have
+// no outer playback callbacks; the five independent gates inside still run.
+@androidx.compose.runtime.NonRestartableComposable
+@Composable
+internal fun BoundAssistantTurn(
+    snapshot: ReplySnapshotKey, publication: NavigationInput<ReconnectParts>,
+    bindings: ReplySectionBindings, speaking: Boolean, preparing: Boolean,
+    revealResetEpoch: Long = 0L,
+    onRevealSettled: (Boolean) -> Unit = {}, onContentDisplayed: (Boolean) -> Unit = {},
+    onContentReady: (Boolean) -> Unit = {}, onResumeSectionsLaidOut: (Boolean) -> Unit = {},
+    onTerminalDrawn: (Boolean) -> Unit = {},
+) {
+    val turn = snapshot.reply
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing != null) System.nanoTime() else 0L
     val current = publication.value
     if (current.parts.isEmpty()) {
-        AssistantTurn(turn, actions, imageLoader, dedicatedTool, toolContent, speaking, revealResetEpoch,
-            onVisibleAdvance, onRevealSettled, onContentDisplayed, onContentReady = onContentReady,
-            onResumeSectionsLaidOut = onResumeSectionsLaidOut,
-            preparing = preparing, onTerminalDrawn = onTerminalDrawn)
+        AssistantTurn(turn, bindings, speaking, revealResetEpoch, onRevealSettled, onContentDisplayed,
+            showIdentity = true, showActions = true, actionTurn = turn, onContentReady = onContentReady,
+            onResumeSectionsLaidOut = onResumeSectionsLaidOut, workflowContent = null, preparing = preparing,
+            actionSlotOwner = true, onTerminalDrawn = onTerminalDrawn)
         timing?.add(ScrollDrawTiming.Kind.PLAIN_COMPOSE, start, System.nanoTime())
         return
     }
@@ -82,11 +102,6 @@ private fun ReconnectedAssistantTurnContent(
     val resumeSections = remember(turn.listKey) { mutableStateMapOf<String, ReconnectPart>() }
     // Share the exact comparison across the five gates. Render only the live publication.
     val parts = rememberReconnectReceiptSources(publication)
-    // Rebinding the page changes callbacks, not the cut list. Update the four dispatchers
-    // once per owner, outside the part loop. Admission changes still replace the bindings.
-    val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
-        dedicatedTool, toolContent)
-    bindings.bindImages(imageLoader)
     val receipts = NavigationInput(parts)
     ReconnectGates(snapshot, receipts, ready, displayed, settled, terminalDrawn, resumeSections,
         onContentReady, onContentDisplayed, onRevealSettled, onTerminalDrawn, onResumeSectionsLaidOut) { actionsReady ->

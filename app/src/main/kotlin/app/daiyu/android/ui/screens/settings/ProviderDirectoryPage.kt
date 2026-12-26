@@ -123,6 +123,9 @@ internal fun ProviderDirectoryPage(
     // the real first composition of the prefix and rows inside list measurement.
     val view = LocalView.current
     val timing = remember(view) { WindowFramePerformance.forContext(view.context) }
+    // Separate the page shell from lazy first compositions. The flag distinguishes
+    // a pending registry from a published one; never record search or model data.
+    val directoryWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_DIRECTORY)
     val measureRow = remember(timing) {
         if (timing == null || !timing.recordingPageFrames()) Modifier else Modifier.layout { child, constraints ->
             val span = timing.navigationWork.begin(NavigationStage.PROVIDER_MEASURE)
@@ -134,6 +137,7 @@ internal fun ProviderDirectoryPage(
     val filter = directory.filter
     val order = directory.order
     var sorting by remember { mutableStateOf(false) }
+    val projection = timing?.navigationWork?.begin(NavigationStage.PROVIDER_PROJECTION)
     val providers = registry?.providers.orEmpty()
     val activeCount = remember(registry) { providers.count { it.enabled } }
     val current = remember(registry, currentProviderSlotId) {
@@ -155,6 +159,7 @@ internal fun ProviderDirectoryPage(
             else -> filtered
         }
     }
+    projection?.finish(if (registry == null) 0 else 1)
     val empty = registry != null && rows.isEmpty()
     if (sorting) OptionSelectionSheet("排序方式", onDismiss = { sorting = false }) {
         listOf("默认顺序", "按名称排序", "按模型数量从多到少", "最近添加优先").forEachIndexed { index, name ->
@@ -223,7 +228,7 @@ internal fun ProviderDirectoryPage(
                         ProviderHero(brand, current?.name.orEmpty(), card?.current)
                     }
                 }
-                itemWork?.finish()
+                itemWork?.finish(if (registry == null) 0 else 1)
             }
             item("provider-search") {
                 val itemWork = timing?.navigationWork?.begin(NavigationStage.PROVIDER_SEARCH)
@@ -349,6 +354,7 @@ internal fun ProviderDirectoryPage(
             }
         }
     }
+    directoryWork?.finish(if (registry == null) 0 else 1)
 }
 
 @Composable

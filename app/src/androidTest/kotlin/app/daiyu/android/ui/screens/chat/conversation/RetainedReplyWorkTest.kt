@@ -56,7 +56,8 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         check(dir.mkdirs() || dir.isDirectory)
         val file = File(dir, "counts.csv")
         val fields = listOf("parts", "reply", "section", "workflow", "card", "gates", "clock", "settlement", "paint", "render",
-            "paintGate", "paintInstall", "newBody", "newInput", "newReceipt", "newBinding", "newScope", "newFlags", "sameBody")
+            "paintGate", "paintInstall", "newBody", "newInput", "newReceipt", "newBinding", "newScope", "newFlags", "sameBody",
+            "indexedTurns", "foldedArchive")
         val counters = IntArray(fields.size)
         val clock = ScrollTextTiming()
         file.writeText("phase," + fields.joinToString(",") + ",reconnect_calls,reconnect_ns,workflow_calls,workflow_ns\n")
@@ -168,7 +169,8 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/indexed-motion")
         check(dir.mkdirs() || dir.isDirectory)
         val csv = File(dir, "counts.csv")
-        val fields = listOf("reply", "section", "workflow", "card", "render", "clock", "settlement", "paint")
+        val fields = listOf("reply", "section", "workflow", "card", "render", "clock", "settlement", "paint",
+            "indexedTurns", "foldedArchive")
         val counts = IntArray(fields.size)
         val timing = ScrollTextTiming()
         val previous = RuntimeDiagnostics.enabled
@@ -216,9 +218,11 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             }
             val cold = height
             assertTrue("require all 34 workflows on cold mount", counts[2] >= 34 && cold > 0)
+            assertTrue("require indexed turn composition", counts[fields.indexOf("indexedTurns")] > 0)
+            assertTrue("exercise the folded detail path", counts[fields.indexOf("foldedArchive")] > 0)
             capture("cold")
             fun assertNoBodyRestart(phase: String) {
-                for (tag in listOf("reply", "section", "workflow", "card", "render")) {
+                for (tag in listOf("indexedTurns", "reply", "section", "workflow", "card", "render")) {
                     assertEquals("unexpected $tag restart: $phase", 0, counts[fields.indexOf(tag)])
                 }
                 assertEquals(cold, height)
@@ -229,7 +233,9 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             sample("lease-on") { loader = lease(1) }
             assertNoBodyRestart("lease-on")
             sample("cover-only") { covered = true }
+            assertNoBodyRestart("cover-only")
             sample("return-only") { covered = false }
+            assertNoBodyRestart("return-only")
             repeat(2) { i ->
                 sample("cover-$i") { covered = true; loader = null }
                 assertNoBodyRestart("cover-$i")
@@ -256,6 +262,57 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             ui.mainClock.autoAdvance = true
         }
     }
+
+    fun testIndexedRebindKeepsOneReconnectFooterAndLiveDeliveryOwner() {
+        val owner = TimelineAnchor("archive", "run", "answer", 0)
+        val line = ChatTimelineEntry.Reconnect("cut", owner, 1L, "succeeded", 10L, "network", 0,
+            "model", ReconnectPosition(6L))
+        val text = listOf(MessageContentUi.Text("text", "beforeafter"))
+        val reply = ChatTurnUi.Assistant("answer", content = text,
+            reconnectSource = ReconnectSourceUi(owner, 0L, text))
+        assertEquals(2, reconnectParts(reply, listOf(line)).parts.size)
+        // A separate receipt-bearing turn must not inherit the reconnect owner's footer.
+        val step = WorkStepUi("file", "交付", "完成", WorkStepState.OK, deliveryReceipt = "{}")
+        val delivery = ChatTurnUi.Assistant("file-owner", content = listOf(MessageContentUi.Tool(step)),
+            workProcess = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "完成"))
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(listOf(ChatTurnUi.User("user", "问题"), reply, delivery),
+                listOf(line), emptyMap(), emptyList(), 100L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        var generation by mutableIntStateOf(0)
+        var covered by mutableStateOf(false)
+        val clicks = mutableListOf<String>()
+        var extras: Pair<Int, ChatTurnUi.Assistant>? = null
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val version = generation
+                val actions = ChatScreenActions(messageActionsCovered = covered,
+                    onCopy = { clicks.add("$version:$it") }, onEditUser = { clicks.add("edit:$version:$it") })
+                IndexedHistoryRow(history, 0, actions, null, {}, null, null, null, null,
+                    { snapshot -> SideEffect { extras = version to snapshot.reply } }, null) {}
+            }
+        } }
+        val copy = ui.onNode(hasContentDescription("复制回答") and hasAnyAncestor(hasTestTag("chat-turn:answer")))
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("after").fetchSemanticsNodes().size == 1 }
+        ui.onAllNodesWithTag("timeline:cut").assertCountEquals(1)
+        ui.onNodeWithText("before").assertExists()
+        copy.assertIsEnabled()
+        assertSame(delivery, extras?.second)
+        ui.runOnIdle { covered = true; generation++ }
+        copy.assertIsNotEnabled()
+        ui.onNodeWithContentDescription("编辑").assertIsNotEnabled()
+        ui.runOnIdle { covered = false; generation++ }
+        copy.assertIsEnabled().performClick()
+        ui.onNodeWithContentDescription("编辑").assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf("2:answer", "edit:2:user"), clicks)
+            assertEquals(2, extras?.first)
+            assertSame(delivery, extras?.second)
+        }
+    }
+
     /** Same immutable input, fresh size book on each side. The initial measurement
      * is deliberately real. Move the existing row by placement alone, including
      * a reversal and a jump over untouched sections. No source chat or DB. */

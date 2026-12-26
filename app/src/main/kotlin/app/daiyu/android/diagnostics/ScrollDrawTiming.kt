@@ -5,8 +5,10 @@ package app.daiyu.android.diagnostics
  * No content, identifiers, coordinates or references to composables. */
 internal class ScrollDrawTiming {
     enum class Kind { COMPLETE_INK, PARTIAL_INK, WORKFLOW_INK, GEOMETRY, CARD_INSIDE, CARD_OUTSIDE,
-        PLAIN_COMPOSE, RECONNECT_COMPOSE, RECONNECT_MEASURE, RECONNECT_PLACE, WORKFLOW_COMPOSE }
-    class Sample(val draws: LongArray?, val cards: LongArray?, val rows: LongArray?, val uiRows: LongArray?)
+        PLAIN_COMPOSE, RECONNECT_COMPOSE, RECONNECT_MEASURE, RECONNECT_PLACE, WORKFLOW_COMPOSE,
+        INDEXED_TURNS, CARD_HEADER }
+    class Sample(val draws: LongArray?, val cards: LongArray?, val rows: LongArray?, val uiRows: LongArray?,
+        val uiComposition: LongArray?)
     private val starts = LongArray(1024)
     private val ends = LongArray(starts.size)
     private val kinds = IntArray(starts.size)
@@ -41,21 +43,35 @@ internal class ScrollDrawTiming {
         var surfaces = if (partial) group(rows - cards) else null
         // Retain the full window for compatibility. A backlogged frame can include
         // the previous dispatch and a subsequent one; clip UI work independently.
-        var uiRows = if (partial && split) group(Kind.entries.size - rows) else null
-        var phases = if (partial) group(Kind.entries.size - rows) else null
+        val composition = Kind.INDEXED_TURNS.ordinal
+        var uiRows = if (partial && split) group(composition - rows) else null
+        var phases = if (partial) group(composition - rows) else null
+        // Keep the existing phase layout (including its lost bit) unchanged.
+        // Subcomposition slices are inclusive and restricted to the UI interval.
+        var uiComposition = if (partial && split) group(Kind.entries.size - composition) else null
         for (i in 0 until size) {
             val index = (next - 1 - i + starts.size) % starts.size
             if (ends[index] <= from) break
             val elapsed = minOf(until, ends[index]) - maxOf(from, starts[index])
             if (elapsed <= 0) continue
             val kind = kinds[index]
+            if (kind >= composition) {
+                if (!split) continue
+                val overlap = minOf(drawEnd, ends[index]) - maxOf(input, starts[index])
+                if (overlap <= 0) continue
+                val ui = uiComposition ?: group(Kind.entries.size - composition).also { uiComposition = it }
+                val at = (kind - composition) * 2
+                ui[at]++
+                ui[at + 1] += overlap
+                continue
+            }
             val start = when {
                 kind >= rows -> rows
                 kind >= cards -> cards
                 else -> 0
             }
             val row = when (start) {
-                rows -> phases ?: group(Kind.entries.size - rows).also { phases = it }
+                rows -> phases ?: group(composition - rows).also { phases = it }
                 cards -> surfaces ?: group(rows - cards).also { surfaces = it }
                 else -> ink ?: group(cards).also { ink = it }
             }
@@ -63,7 +79,7 @@ internal class ScrollDrawTiming {
             row[at]++
             row[at + 1] += elapsed
             if (split && kind >= rows) {
-                val ui = uiRows ?: group(Kind.entries.size - rows).also { uiRows = it }
+                val ui = uiRows ?: group(composition - rows).also { uiRows = it }
                 val overlap = minOf(drawEnd, ends[index]) - maxOf(input, starts[index])
                 if (overlap > 0) {
                     ui[at]++
@@ -71,7 +87,7 @@ internal class ScrollDrawTiming {
                 }
             }
         }
-        return Sample(ink, surfaces, phases, uiRows)
+        return Sample(ink, surfaces, phases, uiRows, uiComposition)
     }
 
     companion object {

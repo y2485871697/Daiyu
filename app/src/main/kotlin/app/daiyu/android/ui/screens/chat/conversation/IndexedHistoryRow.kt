@@ -10,8 +10,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -19,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.navigationDetail
+import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
@@ -85,7 +88,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
         }
     }
     val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
-    val preparedLoader = remember(imageLoader, history.media) {
+    val preparedLoader = remember(NavigationInput(imageLoader), NavigationInput(history.media)) {
         val source = imageLoader
         val previews = history.media
         if (source == null || previews == null) source else object : MessageImageLoader by source {
@@ -99,7 +102,12 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
         }
     }
     val markdown = history.markdown(index)
-    val archived = actions
+    // Revoke callbacks and media in the same composition, even when the turn
+    // loop skips. This state must not follow a recycled slot to another row.
+    val bindings = key(history, index) {
+        rememberSectionDispatchers(actions, {}, { false }, toolContent)
+    }
+    bindings.bindImages(preparedLoader)
     val target = request?.targetIndex(content.turns) ?: -1
     if (request?.snapToTarget == true) LaunchedEffect(request.serial, target) {
         RuntimeDiagnostics.historySearchJump(if (target < 0) HC.HISTORY_HIT_ARCHIVE_SEGMENT_MISSING
@@ -138,6 +146,30 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             onTargetPlaced(request.serial)
         }
     }
+    IndexedHistoryTurns(NavigationInput(content), bindings, details, markdown, plan, unplanned, parts, fallback,
+        mount, landing, target, requester, speechKey, speechPreparingKey, onComposed,
+        rememberUpdatedState(turnExtras), replySegments, modifier)
+    // Flags describe the lookup, not the row identity or any delivery receipt.
+    rowWork?.finish(if (plan == null) 0 else 1)
+}
+
+// A page cover changes input authority, not the archive publication. Subscribe
+// to current actions only in actual consumers (user controls / reply footer).
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IndexedHistoryTurns(
+    publication: NavigationInput<IndexedChatHistory.Content>, bindings: ReplySectionBindings,
+    details: ArchivedToolDetailLoader, markdown: PreparedHistoryMarkdown?, plan: ArchiveRenderPlan?,
+    unplanned: UnplannedArchiveRow?, parts: Map<String, ReconnectParts>, fallback: Map<String, List<ChatTimelineEntry>>,
+    mount: ScrollTextTiming.IndexedMount, landing: SidebarLandingWork.Detail?, target: Int,
+    requester: BringIntoViewRequester?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
+    turnExtras: State<@Composable (ReplySnapshotKey) -> Unit>, replySegments: ReplySegments?, modifier: Modifier,
+) {
+    val work = navigationDetail(NavigationStage.INDEXED_TURNS)
+    val timing = ScrollTextTiming.active?.draws
+    val start = if (timing != null) System.nanoTime() else 0L
+    ChatPageHostProbe.sampleRebuild?.invoke("indexedTurns")
+    val content = publication.value
     Column(modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         content.turns.forEachIndexed { ordinal, turn -> key(turn.listKey) {
@@ -146,7 +178,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             Column(anchored) {
                 if (onComposed != null) SideEffect { onComposed(turn.listKey) }
                 when (turn) {
-                    is ChatTurnUi.User -> UserTurn(turn, archived, preparedLoader)
+                    is ChatTurnUi.User -> IndexedUserTurn(turn, bindings)
                     is ChatTurnUi.Assistant -> {
                         val scope = remember { WorkflowVisualScope(baseline = true) }
                         CompositionLocalProvider(LocalScrollTextOrigin provides remember(landing, mount) {
@@ -158,10 +190,10 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                             LocalReplySegments provides replySegments,
                             LocalArchiveTurnCount provides (if (replySegments != null && markdown != null &&
                                 parts[turn.listKey]?.parts.isNullOrEmpty()) content.turns.size else 0)) {
-                            ReconnectedAssistantTurn(turn, parts[turn.listKey] ?: noReconnectParts,
-                                archived, preparedLoader, toolContent = toolContent, speaking = turn.matchesKey(speechKey.orEmpty()),
-                                preparing = turn.matchesKey(speechPreparingKey.orEmpty()))
-                            if (hasDeliveries(turn)) turnExtras(ReplySnapshotKey(turn))
+                            val snapshot = ReplySnapshotKey(turn)
+                            BoundAssistantTurn(snapshot, NavigationInput(parts[turn.listKey] ?: noReconnectParts), bindings,
+                                speaking = turn.matchesKey(speechKey.orEmpty()), preparing = turn.matchesKey(speechPreparingKey.orEmpty()))
+                            if (hasDeliveries(turn)) IndexedTurnExtras(turnExtras, snapshot)
                         }
                     }
                 }
@@ -169,8 +201,19 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
             }
         } }
     }
-    // Flags describe the lookup, not the row identity or any delivery receipt.
-    rowWork?.finish(if (plan == null) 0 else 1)
+    timing?.add(ScrollDrawTiming.Kind.INDEXED_TURNS, start, System.nanoTime())
+    work?.finish()
+}
+
+@Composable
+private fun IndexedUserTurn(turn: ChatTurnUi.User, bindings: ReplySectionBindings) {
+    val images = if (turn.pending) bindings.images.value else bindings.images.forInlineMedia(turn.content)
+    UserTurn(turn, bindings.current.value, images)
+}
+
+@Composable
+private fun IndexedTurnExtras(extras: State<@Composable (ReplySnapshotKey) -> Unit>, snapshot: ReplySnapshotKey) {
+    extras.value(snapshot)
 }
 
 private val noReconnectParts = ReconnectParts(emptyList(), emptySet())

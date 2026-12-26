@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.ScrollDrawTiming
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -140,15 +142,19 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val disclosure = rememberWorkflowDisclosureMotion(ownerKey, visibility, collapseUp = true,
         targetExpanded = expanded, animationIdle = detailExtent.idle(expanded),
         pendingCardHeight = remember(detailExtent) { detailExtent::pendingHeight })
-    LaunchedEffect(detailExtent, expanded, if (expanded) detailExtent.fullHeight else 0) {
+    val fullyClosed = visibility.isIdle && !visibility.currentState && !visibility.targetState
+    var contentMounted by remember(ownerKey) { mutableStateOf(false) }
+    // Only skip the detail machinery of a settled archive. A restored open
+    // card, reversal or exiting child still owns the original transition.
+    val dormant = deferredArchive != null && fullyClosed && !contentMounted
+    if (dormant) ChatPageHostProbe.sampleRebuild?.invoke("foldedArchive")
+    if (!dormant) LaunchedEffect(detailExtent, expanded, if (expanded) detailExtent.fullHeight else 0) {
         detailExtent.animate(expanded, disclosure.closingDetailHeight, disclosure.upwards) { from, to ->
             val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
             if (trace.active) disclosure.trace("workflow_extent_animation_start", "row" to trace.replayOwnerId(ownerKey),
                 "scope" to visualScope?.diagnosticId, "expanded" to expanded, "from_px" to from, "to_px" to to)
         }
     }
-    val fullyClosed = visibility.isIdle && !visibility.currentState && !visibility.targetState
-    var contentMounted by remember(ownerKey) { mutableStateOf(false) }
     val paused = work.controlActivity == ToolActivityUi.PAUSED || work.controlActivity == ToolActivityUi.PAUSING
     val disclosureHandoffReady = reasoningReady && fullyClosed && !contentMounted && !(work.running && paused)
     androidx.compose.runtime.SideEffect {
@@ -306,6 +312,10 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                 onDispose { }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().onSizeChanged { headerHeight.intValue = it.height }) {
+                // This is a separate subcomposition during measure, not part of
+                // the outer card's initial composition or its text layout.
+                val timing = ScrollTextTiming.active?.draws
+                val start = if (timing != null) System.nanoTime() else 0L
                 val summaryWidth = maxWidth * .56f
                 val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.2f
                 Row(Modifier.fillMaxWidth().testTag("work-process-header").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
@@ -331,9 +341,10 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
                     Icon(DaiyuIcons.ChevronRight,
                         if (expanded) "收起$title" else "展开$title", Modifier.size(14.dp).settingsDisclosureRotation(expanded), tint = colors.muted)
                 }
+                timing?.add(ScrollDrawTiming.Kind.CARD_HEADER, start, System.nanoTime())
             }
         }
-        AnimatedVisibility(visibility, enter = fadeIn(), exit = ExitTransition.None) {
+        if (!dormant) AnimatedVisibility(visibility, enter = fadeIn(), exit = ExitTransition.None) {
             DisposableEffect(ownerKey) {
                 contentMounted = true
                 onDispose { contentMounted = false }

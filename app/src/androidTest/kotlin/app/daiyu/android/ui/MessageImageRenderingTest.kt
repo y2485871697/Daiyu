@@ -336,7 +336,11 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
         } finally { pending.cancel(); other.cancel() }
     }
 
-    fun testAssistantMediaReadsReplacementAndRevocationWithoutChangingTheReply() {
+    fun testAssistantMediaReadsReplacementAndRevocationWithoutChangingTheReply() = checkAssistantLease(false)
+
+    fun testIndexedMediaReadsReplacementAndRevocationWithoutChangingTheReply() = checkAssistantLease(true)
+
+    private fun checkAssistantLease(indexed: Boolean) {
         val turn = ChatTurnUi.Assistant("saved", content = listOf(
             MessageContentUi.Image(image), MessageContentUi.Video(video)))
         val actions = ChatScreenActions()
@@ -381,7 +385,14 @@ class MessageImageRenderingTest : WiredActivityTestCase() {
             ui.onNodeWithTag("message-image-unavailable:1", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithText("视频封面不可用", useUnmergedTree = true).assertIsDisplayed()
         }
-        show { AssistantTurn(turn, actions, imageLoader = current) }
+        if (indexed) {
+            val row = app.daiyu.android.storage.ChatHistoryIndex.Row(1L, "saved", "run", "assistant", 0, emptyList(), "bundle")
+            val index = app.daiyu.android.storage.ChatHistoryIndex(ConversationId(owner.conversationId), listOf(row))
+            val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+                IndexedChatHistory.Content(listOf(turn), emptyList(), emptyMap(), emptyList(), 100L)
+            }, detail = { _, _ -> error("unexpected detail") })
+            show { IndexedHistoryRow(history, 0, actions, current, {}, null, null, null, null, {}, null) {} }
+        } else show { AssistantTurn(turn, actions, imageLoader = current) }
         ui.waitUntil(5_000) { ready() }
         capture("first")
         ui.runOnIdle { current = null }

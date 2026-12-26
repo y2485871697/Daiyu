@@ -482,6 +482,11 @@ class FramePerformanceLogTest {
         timing.draws.add(ScrollDrawTiming.Kind.GEOMETRY, 98, 106)
         timing.draws.add(ScrollDrawTiming.Kind.CARD_OUTSIDE, 104, 109)
         timing.draws.add(ScrollDrawTiming.Kind.RECONNECT_COMPOSE, 99, 110)
+        // Only [106, 109) belongs to this UI interval, not the previous dispatch.
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_HEADER, 100, 106)
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_HEADER, 105, 107)
+        timing.draws.add(ScrollDrawTiming.Kind.INDEXED_TURNS, 105, 111)
+        timing.draws.add(ScrollDrawTiming.Kind.CARD_HEADER, 109, 112)
         batch.add(2, "chat/chat-scroll=drag", frame(100).apply {
             scrollText = timing.sample(100, 200, countMeasureInputs = true, uiStagesNs = longArrayOf(6, 0, 1, 0, 2))
             scrollStacks = index.overlaps(2, 100, 200)
@@ -492,6 +497,8 @@ class FramePerformanceLogTest {
             "scroll_stack_frame_seq_dispatch_offset_ns_sample_offset_ns_stage").toString())
         assertEquals("[[0,\"indexed\",-30,0,1,0,0,0]]", summary.getJSONArray(
             "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same").toString())
+        assertEquals("[[0,1,3,1,1,0]]", summary.getJSONArray(
+            "scroll_ui_compose_frame_indexed_turns_calls_ns_card_header_calls_ns_lost").toString())
         assertEquals("[[0,0,0,1,3,0,0,0,0,0,0,0]]", summary.getJSONArray("scroll_ui_rows").toString())
         assertEquals("[[0,0,0,1,10,0,0,0,0,0,0,0]]", summary.getJSONArray(
             "scroll_row_frame_calls_ns_plain_compose_reconnect_compose_measure_place_workflow_compose_lost").toString())
@@ -817,7 +824,8 @@ class FramePerformanceLogTest {
 
     @Test fun retainedAndProviderWorkStayInRouteDetailAndDoNotCountAsFrames() {
         val stages = listOf(NavigationWork.Stage.RETAINED_MEASURE, NavigationWork.Stage.INDEXED_ROW,
-            NavigationWork.Stage.PROVIDER_HERO, NavigationWork.Stage.PROVIDER_SEARCH,
+            NavigationWork.Stage.INDEXED_TURNS, NavigationWork.Stage.PROVIDER_DIRECTORY,
+            NavigationWork.Stage.PROVIDER_PROJECTION, NavigationWork.Stage.PROVIDER_HERO, NavigationWork.Stage.PROVIDER_SEARCH,
             NavigationWork.Stage.PROVIDER_FILTER, NavigationWork.Stage.PROVIDER_ROW,
             NavigationWork.Stage.PROVIDER_MEASURE)
         var epoch = 7L

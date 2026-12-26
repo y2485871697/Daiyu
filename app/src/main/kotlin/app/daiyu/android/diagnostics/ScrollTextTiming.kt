@@ -25,7 +25,7 @@ internal class ScrollTextTiming {
         val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null,
         val uiMeasures: IntArray? = null, val cardDrawStats: LongArray? = null,
         val rowPhaseStats: LongArray? = null, val uiRowPhaseStats: LongArray? = null,
-        val indexedUiFirst: IntArray? = null)
+        val indexedUiFirst: IntArray? = null, val uiComposition: LongArray? = null)
 
     // Optional on a single isolated replay only. The bounded frame ring may wrap
     // before one large UI traversal ends. No text, row keys, or UI references.
@@ -241,7 +241,7 @@ internal class ScrollTextTiming {
         }
         val slices = draws.sample(from, until, input, if (uiMeasures == null) input else drawEnd)
         return FrameSample(totals, measure, counts, changedOffsets, largest, slices.draws, measureNs, uiMeasures,
-            slices.cards, slices.rows, slices.uiRows, indexedUiFirst)
+            slices.cards, slices.rows, slices.uiRows, indexedUiFirst, slices.uiComposition)
     }
 
     companion object {

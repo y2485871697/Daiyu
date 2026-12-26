@@ -39,12 +39,24 @@ internal fun rememberReplySectionBindings(
     dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit,
 ): ReplySectionBindings = key(replies.section.listKey, replies.owner.listKey) {
+    rememberSectionDispatchers(actions, onVisibleAdvance, dedicatedTool, toolContent)
+}
+
+// An indexed row can contain many turns, but all their host callbacks and the
+// media capability are identical. Share only dispatch, never reply/receipt state.
+@Composable
+internal fun rememberSectionDispatchers(
+    actions: ChatScreenActions,
+    onVisibleAdvance: () -> Unit,
+    dedicatedTool: @Composable (WorkStepUi) -> Boolean,
+    toolContent: @Composable (WorkStepUi) -> Unit,
+): ReplySectionBindings {
     // Keys scope the dispatchers only. Rendering still receives both exact snapshots.
     val current = rememberUpdatedState(actions)
     val advance = rememberUpdatedState(onVisibleAdvance)
     val dedicated = rememberUpdatedState(dedicatedTool)
     val tool = rememberUpdatedState(toolContent)
-    remember(actions.replyAdmissionKeys, actions.workflowClosingKeys) {
+    return remember(actions.replyAdmissionKeys, actions.workflowClosingKeys) {
         ReplySectionBindings(actions.replyAdmissionKeys, actions.workflowClosingKeys,
             current, advance, dedicated, tool)
     }

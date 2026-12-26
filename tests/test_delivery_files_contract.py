@@ -73,7 +73,11 @@ class DeliveryFilesContract(unittest.TestCase):
             self.assertIn(token, model)
         for token in ('step.owner?.conversationId != owner', 'step.deliveredFiles', 'DeliveryAction.INSTALL'):
             self.assertIn(token, card)
-        self.assertIn('if (hasDeliveries(turn)) turnExtras(ReplySnapshotKey(turn))', (CHAT / 'IndexedHistoryRow.kt').read_text())
+        history = (CHAT / 'IndexedHistoryRow.kt').read_text()
+        self.assertIn('val snapshot = ReplySnapshotKey(turn)', history)
+        self.assertIn('if (hasDeliveries(turn)) IndexedTurnExtras(turnExtras, snapshot)', history)
+        self.assertIn('rememberUpdatedState(turnExtras)', history)
+        self.assertIn('extras.value(snapshot)', history.split('private fun IndexedTurnExtras(', 1)[1])
         self.assertIn('DeliveryCard(turnKey, step, pageState.conversationKey', (SRC / 'MainActivity.kt').read_text())
 
     def test_file_actions_use_attachment_style_without_dismiss_buttons(self):

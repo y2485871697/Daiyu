@@ -473,6 +473,7 @@ internal class PerformanceFrameBatch(
             val cardDrawStats = JSONArray()
             val rowPhases = JSONArray()
             val uiRowPhases = JSONArray()
+            val uiComposition = JSONArray()
             val firstGroups = JSONArray()
             val stacks = JSONArray()
             val textHits = JSONArray()
@@ -482,6 +483,9 @@ internal class PerformanceFrameBatch(
                 sample.drawStats?.let { values -> drawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 sample.cardDrawStats?.let { values ->
                     cardDrawStats.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
+                }
+                sample.uiComposition?.let { values ->
+                    uiComposition.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
                 }
                 sample.uiRowPhaseStats?.let { values ->
                     uiRowPhases.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
@@ -518,6 +522,8 @@ internal class PerformanceFrameBatch(
             if (cardDrawStats.length() > 0) summary.put(
                 "scroll_card_draw_frame_inside_calls_ns_outside_calls_ns_lost", cardDrawStats)
             // Inclusive callback intervals. Workflow composition can nest inside either row.
+            if (uiComposition.length() > 0) summary.put(
+                "scroll_ui_compose_frame_indexed_turns_calls_ns_card_header_calls_ns_lost", uiComposition)
             if (uiRowPhases.length() > 0) summary.put("scroll_ui_rows", uiRowPhases)
             if (rowPhases.length() > 0) summary.put(
                 "scroll_row_frame_calls_ns_plain_compose_reconnect_compose_measure_place_workflow_compose_lost", rowPhases)
@@ -828,6 +834,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                     "Oldest windows rotate out; recording itself adds overhead.")
                 .put("windows", windows).put("workflow_motion", workflowMotion)
                 .put("workflow_motion_max_retained_bytes", motionFileBytes * 3)
+                .put("scroll_ui_compose_note", "Input through draw only: indexed turn loop and workflow header subcomposition. Includes nested work; not text measurement, CPU time or presented frames. Never add to row phases.")
                 .put("scroll_ui_rows_note", "Same row phase columns as scroll_row_frame, clipped to input through draw only. A zero row means all measured work fell outside this interval. Inclusive nested durations, not additive or CPU time.")
                 .put("scroll_text_samples_note", "[frame_index, [[zero_based_index_in_frame_scroll_stack, phase, fixed_path]]]. Phase at sample time: before input, input, anim, layout, draw, after draw or unknown. Overlap only, not CPU cost. Deduplicate by seq and absolute sample time.")
                 .put("chat_scroll_stalls", scrollStalls).put("chat_scroll_stalls_max_retained_bytes", motionFileBytes * 3)

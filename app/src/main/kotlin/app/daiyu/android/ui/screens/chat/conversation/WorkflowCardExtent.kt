@@ -13,7 +13,11 @@ import kotlin.math.roundToInt
 
 /** One pixel-space animation owns both the visible extent and its content placement. */
 internal class WorkflowCardExtent(private val initiallyExpanded: Boolean) {
-    private val geometry = Animatable(Offset.Zero, Offset.VectorConverter)
+    // A cold folded card has literal zero geometry. Don't allocate an animation
+    // (or subscribe to its state) to prove that until a real detail needs it.
+    private val geometry by lazy(LazyThreadSafetyMode.NONE) {
+        Animatable(Offset.Zero, Offset.VectorConverter)
+    }
     private var initialized = false
     private var finished by mutableStateOf<Boolean?>(if (initiallyExpanded) null else false)
     private var placedGeometry by mutableStateOf<Offset?>(if (initiallyExpanded) null else Offset.Zero)
@@ -25,7 +29,7 @@ internal class WorkflowCardExtent(private val initiallyExpanded: Boolean) {
 
     fun keepsContent(expanded: Boolean): Boolean = expanded || finished != false || placedGeometry != Offset.Zero
 
-    fun idle(expanded: Boolean): Boolean = finished == expanded && !geometry.isRunning &&
+    fun idle(expanded: Boolean): Boolean = finished == expanded && (!initialized || !geometry.isRunning) &&
         placedGeometry == if (expanded) Offset(fullHeight.toFloat(), 0f) else Offset.Zero
 
     private fun layoutHeight(expanded: Boolean, settledExpanded: Boolean): Int = when {
@@ -40,7 +44,8 @@ internal class WorkflowCardExtent(private val initiallyExpanded: Boolean) {
     }
 
     fun pendingHeight(expanded: Boolean, closingLimit: Int?): Int? =
-        visibleHeight(expanded, closingLimit, finished == true && !geometry.isRunning).takeIf { it != measuredHeight }
+        if (!initialized && !initiallyExpanded && !expanded && measuredHeight == 0) null
+        else visibleHeight(expanded, closingLimit, finished == true && !geometry.isRunning).takeIf { it != measuredHeight }
 
     fun measure(expanded: Boolean, closingLimit: Int?): Int {
         val settledExpanded = finished == true && !geometry.isRunning

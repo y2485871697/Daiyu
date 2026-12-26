@@ -51,11 +51,9 @@ internal fun MessageActionBar(
     val canBranch = interactionEnabled && branchEnabled && actions.messageBranchEnabled
     val actionTint = colors.muted.copy(alpha = if (actionsEnabled) 1f else .38f)
     var copied by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1_400)
-            copied = false
-        }
+    if (copied) LaunchedEffect(id) {
+        delay(1_400)
+        copied = false
     }
     Row(
         modifier = modifier.fillMaxWidth().padding(top = if (endAligned) 5.dp else 3.dp),

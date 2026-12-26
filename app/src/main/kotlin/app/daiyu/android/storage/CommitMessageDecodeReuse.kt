@@ -235,6 +235,9 @@ internal class CommitMessageDecodeReuse(
     }
 
     private var closed = false
+    internal var oversizedProofs: Int = 0
+        private set
+    internal fun recordOversizedProof() { oversizedProofs++ }
     internal var decodeCount: Int = 0
         private set
     internal val retainedCharacters: Long get() = characters + extra
@@ -705,7 +708,8 @@ internal class CommitMessageDecodeReuse(
         return SQLiteText.Streamed(segments, bytes)
     }
 
-    internal val historyWitnessLimit: Long get() = minOf(maxCharacters, 8L * 1024 * 1024, HistoryMemoryBudget.current().pageBytes)
+    internal companion object { const val MAX_WITNESS_BYTES = 8L * SQLiteText.CHUNK_BYTES }
+    internal val historyWitnessLimit: Long get() = minOf(maxCharacters, MAX_WITNESS_BYTES, HistoryMemoryBudget.current().pageBytes)
 
     internal fun readUncached(id: String, decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed)

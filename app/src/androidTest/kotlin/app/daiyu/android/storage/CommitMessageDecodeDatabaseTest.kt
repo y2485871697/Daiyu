@@ -197,6 +197,68 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(original, rows().last())
     }
 
+    fun testOversizedRunningRowUsesThreeIndependentProofsAndRejectsTriggerDamage() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return // Older SQLite retains the strict chunk decoder.
+        val db = database.writableDatabase
+        val text = "界".repeat(1_050_000) + "\u0000\"</🙂"
+        val blocks = List(6) { MessageBlock.Text("part-$it", "$it:$text") }
+        val protocol = listOf("{\"name\":\"alpha\"}")
+        val original = assistant.copy(blocks = blocks.take(3), protocolItems = protocol,
+            historySegments = listOf(MessageHistorySegment(assistant.id, "assistant", blocks, protocol,
+                createdAt = assistant.createdAt)))
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        fun column(name: String, tree: org.json.JSONArray) {
+            val bytes = writer.writeRunningColumnUtf8(tree, RunCheckpointCodec.MAX_BYTES)
+            db.compileStatement("UPDATE messages SET $name=CAST(? AS TEXT) WHERE id='assistant'").use {
+                it.bindBlob(1, bytes); assertEquals(1, it.executeUpdateDelete())
+            }
+        }
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        db.beginTransaction()
+        try {
+            column("blocks", database.encodeStoredBlocks(original.blocks))
+            column("history_segments", MessageHistoryCodec.encode(original.historySegments))
+            db.execSQL("UPDATE messages SET protocol=? WHERE id='assistant'", arrayOf<Any>(org.json.JSONArray(protocol).toString()))
+            val size = db.compileStatement("SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE id='assistant'")
+                .use { it.simpleQueryForLong() }
+            assertTrue(size > CommitMessageDecodeReuse.MAX_WITNESS_BYTES)
+            CommitMessageDecodeReuse().use { reuse ->
+                fun measured(hint: Boolean) {
+                    val startBytes = allocated()
+                    val start = System.nanoTime()
+                    val row = if (hint) database.runtimeMessage(db, original, reuse, original, writer)
+                        else database.runtimeMessage(db, original, reuse)
+                    val elapsed = System.nanoTime() - start
+                    val delta = allocated() - startBytes
+                    assertEquals(original, row)
+                    assertNotSame(original, row)
+                    assertNotSame(original.historySegments, row.historySegments)
+                    assertEquals(0, reuse.retainedEntries)
+                    android.util.Log.i("DyOversize", "history=$size hint=$hint allocated=$delta ns=$elapsed")
+                }
+                for (hint in listOf(false, true, true, false)) measured(hint)
+                assertEquals(2, reuse.oversizedProofs)
+                val prior = database.runtimeMessage(db, original, reuse, original, writer)
+                database.writeRuntimeMessage(db, original, reuse, writer, allowUnchanged = true, beforeCheckpoint = prior)
+                assertEquals(5, reuse.oversizedProofs)
+                // A same-length edit after the first read must not become an unchanged write.
+                db.execSQL("UPDATE messages SET protocol=replace(protocol,'alpha','omega') WHERE id='assistant'")
+                database.writeRuntimeMessage(db, original, reuse, writer, allowUnchanged = true, beforeCheckpoint = prior)
+                assertEquals(6, reuse.oversizedProofs)
+                assertEquals(org.json.JSONArray(protocol).toString(), db.compileStatement(
+                    "SELECT protocol FROM messages WHERE id='assistant'").use { it.simpleQueryForString() })
+                // Corruption in the very last byte (after a valid prefix) must take
+                // the independent decoder and fail. A failed write must roll back.
+                db.execSQL("CREATE TRIGGER damage_large AFTER UPDATE OF blocks ON messages BEGIN " +
+                    "UPDATE messages SET history_segments=CAST(substr(CAST(history_segments AS BLOB),1,length(CAST(history_segments AS BLOB))-1) AS TEXT) || '!' WHERE id=NEW.id; END")
+                val changed = original.copy(blocks = original.blocks + MessageBlock.Text("tail", "more"))
+                rejected { database.writeRuntimeMessage(db, changed, reuse, writer, allowUnchanged = true, beforeCheckpoint = prior) }
+                assertEquals(7, reuse.oversizedProofs)
+            }
+        } finally { db.endTransaction(); writer.clear() }
+        assertEquals(assistant, rows().last())
+    }
+
     fun testTwoNativeReceiptsShareContextBudgetWithoutSkippingProofs() {
         val one = nativeHistoryMessage()
         val first = one.blocks.single() as MessageBlock.Tool

@@ -161,7 +161,8 @@ class SidebarSelectionContractTest(unittest.TestCase):
         order = ['paneSelectionRequest !== request', 'editorGeneration != editor', 'revision != currentPaneRevision()',
                  'snapshot.timeline.revision != controller.timelineVersion(snapshot.conversation.id)', 'select(snapshot.conversation, snapshot)',
                  'fun attachHistory(', 'paneSelectionRequest !== request', 'historyTimeline != controller.timelineVersion(snapshot.conversation.id)',
-                 'indexedHistory = history', 'request.offer { attachHistory(near) }', 'val full = try',
+                 'indexedHistory = history', 'if (pendingNear.getAndSet(near) == null) selection.launch',
+                  'val latest = pendingNear.getAndSet(null)', 'request.offer { attachHistory(latest) }', 'val full = try',
                  'request.finish()', 'if (full != null) attachHistory(full)', 'request.beforeExpansion()',
                  'paneSelectionRequest !== request', 'displayWindow !== firstWindow',
                  'val expanded =', 'paneSelectionRequest === request',
@@ -316,7 +317,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
             self.assertLess(attach.index(check), attach.index('indexedHistory = history'))
         self.assertIn('val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)
         self.assertIn('chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)', attach)
-        self.assertIn('if (paneSelectionRequest === request) request.offer { attachHistory(near) }', host)
+        self.assertIn('if (latest != null && paneSelectionRequest === request) request.offer { attachHistory(latest) }', host)
         self.assertIn('if (full != null) attachHistory(full)', host)
         self.assertNotIn('publishChat(', attach)
 

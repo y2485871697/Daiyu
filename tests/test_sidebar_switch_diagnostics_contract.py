@@ -190,7 +190,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)', host)
         self.assertIn('LocalSidebarSwitchListDraw provides listDraw', host)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        list_draw = messages.split('LazyColumn(state = listState, userScrollEnabled', 1)[1]
+        list_draw = messages.split('LazyColumn(state = listState, flingBehavior = archiveFling, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive', 1)[1]
         drawn = list_draw.split('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', 1)[1]
         paint = drawn.split('if (!initialPositionPending) {', 1)[1]
         self.assertLess(paint.index('switchListDraw?.invoke'), paint.index('val receipt = replyDraw.value'))
@@ -255,7 +255,8 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
                   'traceHistoryPublication("recent")', 'fun attachHistory(', 'val prefix = history.prefixSize(',
                   'if (history.preview && prefix <= chatState.indexedPrefixSize) return', 'indexedHistory = history', 'chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)',
                   'if (history.preview) "near" else "index"', 'traceHistoryPublication(stage)',
-                  'request.offer { attachHistory(near) }', 'request.finish()', 'attachHistory(full)', 'displayWindow = expanded.display',
+                  'if (pendingNear.getAndSet(near) == null) selection.launch',
+                  'val latest = pendingNear.getAndSet(null)', 'request.offer { attachHistory(latest) }', 'request.finish()', 'attachHistory(full)', 'displayWindow = expanded.display',
                   'publishChat()', 'traceHistoryPublication("expanded")']
         positions = [source.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))

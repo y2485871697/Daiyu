@@ -26,6 +26,56 @@ internal object RuntimeRowRead {
         }
     }
 
+    // A running history larger than the entire witness limit cannot use the
+    // lease cache. Compare its canonical spelling against fresh SQL instead.
+    // This comparison owns no row, and no statement or byte proof survives a
+    // trigger. Only immutable leaves of the verified trees may be shared.
+    @android.annotation.TargetApi(35)
+    internal fun matchesOversized(db: SQLiteDatabase, id: String, historySize: Long,
+        body: org.json.JSONArray, protocol: org.json.JSONArray, history: org.json.JSONArray): Boolean {
+        check(db.inTransaction())
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        val expected = ByteArray(64 * 1024)
+        val actual = ByteArray(expected.size)
+        fun active() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        fun matches(column: String, tree: org.json.JSONArray): Boolean {
+            active()
+            // Keep just one column in SQLite at a time. Caller has just read
+            // the row identity and timestamp in this same transaction.
+            val sql = "SELECT CAST($column AS BLOB) FROM messages WHERE id=? AND error IS NULL " +
+                "AND typeof(created_at) IN ('integer','null')"
+            return db.createRawStatement(sql).use { query ->
+                query.bindText(1, id)
+                if (!query.step()) return@use false
+                val size = query.getColumnLength(0)
+                if (size !in 2..64 * SQLiteText.CHUNK_BYTES ||
+                    (column == "history_segments" && size.toLong() != historySize)) return@use false
+                writer.matchesChunks(tree, expected, ::active) { offset, count, last ->
+                    active()
+                    val remaining = size - offset - count
+                    if (remaining < 0 || (!last && remaining == 0L)) return@matchesChunks false
+                    check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
+                    if (!java.util.Arrays.equals(expected, 0, count, actual, 0, count)) return@matchesChunks false
+                    if (!last || remaining == 0L) return@matchesChunks true
+                    // Protocol is never padded. A running array may end with just
+                    // enough ASCII spaces for its last column bucket, even when
+                    // the JSON itself ends exactly on a comparison boundary.
+                    if (column == "protocol" || remaining >= CheckpointJsonWriter.COLUMN_BUCKET ||
+                        size % CheckpointJsonWriter.COLUMN_BUCKET != 0) return@matchesChunks false
+                    val padding = remaining.toInt()
+                    check(query.readColumnBlob(0, actual, 0, padding, size - padding) == padding)
+                    (0 until padding).all { actual[it] == 32.toByte() }
+                }
+            }
+        }
+        return try {
+            (matches("protocol", protocol) && matches("blocks", body) && matches("history_segments", history))
+                .also { active() }
+        } finally { expected.fill(0); actual.fill(0) }
+    }
+
     fun read(db: SQLiteDatabase, id: String, conversation: String, point: Point,
         written: Written? = null): StoredMessageColumns? {
         check(db.inTransaction())

@@ -374,7 +374,8 @@ internal class SQLiteRuntimeStore private constructor(
                 // full message UPDATE and trigger semantics. A revision is always committed.
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
                     checkpointJsonWriter.withColumnPrefix(columnPrefix, encoded) {
-                        database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true)
+                        database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true,
+                            beforeCheckpoint = persisted)
                     }
                 } else {
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)

@@ -571,9 +571,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun storedMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse? = null, strictBlocks: Boolean = false,
-        compactRead: Boolean = false, runtimePoint: RuntimeRowRead.Point? = null): Message =
+        compactRead: Boolean = false, runtimePoint: RuntimeRowRead.Point? = null,
+        proofSource: Message? = null): Message =
         readMessageRow(db, conversation, messageId, decodeReuse, strictBlocks, compactRead, null,
-            runtimePoint = runtimePoint)
+            runtimePoint = runtimePoint, updated = proofSource)
 
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
@@ -639,6 +640,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 if (c.isNull(3)) null else c.getLong(3), c.getLong(4))
         }
         val streamed = db.inTransaction() && metadata.historyBytes >= SQLiteText.CHUNK_BYTES
+        // The preceding checkpoint, pre-trigger row or proposed UPDATE is a
+        // source of candidate trees only, never a substitute for reading SQL.
+        val hint = decodedPrior ?: updated
+        if (streamed && !strictBlocks && decodeReuse != null && hint != null &&
+            android.os.Build.VERSION.SDK_INT >= 35 && metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES &&
+            metadata.historyBytes <= 64L * SQLiteText.CHUNK_BYTES && hint.id.value == messageId &&
+            hint.conversationId == conversation && hint.runId.value == metadata.runId &&
+            metadata.role == Message.ASSISTANT_ROLE && hint.role == metadata.role &&
+            metadata.status == RunStatus.RUNNING.name && hint.status == RunStatus.RUNNING &&
+            hint.createdAt == metadata.createdAt && hint.error == null && hint.historySegments.isNotEmpty()) {
+            readOversizedRunning(db, hint, metadata.historyBytes, decodeReuse,
+                runtimePoint ?: RuntimeRowRead.Point.AFTER_MESSAGE)?.let { return it }
+        }
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
             decodeReuse?.takeWrittenPair(db, messageId, boundHistory, boundBlocks, textHint, priorWriter, writtenText)
@@ -698,6 +712,36 @@ class ConversationDatabase internal constructor(context: Context, private val af
             else decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
+    @android.annotation.TargetApi(35)
+    private fun readOversizedRunning(db: SQLiteDatabase, hint: Message, historySize: Long,
+        reuse: CommitMessageDecodeReuse, point: RuntimeRowRead.Point): Message? {
+        if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        val receipts = reuse.historyReceipts
+        val history = try { MessageHistoryCodec.encode(hint.historySegments, receipts) }
+            catch (_: IllegalArgumentException) { return null }
+        val body = encodeStoredBlocks(hint.blocks)
+        val protocol = JSONArray(hint.protocolItems)
+        val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF,
+            revision = point.ordinal.toLong(), size = historySize) {
+            RuntimeRowRead.matchesOversized(db, hint.id.value, historySize, body, protocol, history)
+        }
+        if (!same) return null
+        // Rebuild lists and run exactly the ordinary validators, including
+        // externally backed media. Do not publish a witness or cache this row.
+        val result = reuse.readUncached(hint.id.value, {
+            RuntimeDiagnostics.checkpointPressure?.decodingRow(point.ordinal)
+            Message(hint.id, hint.conversationId, hint.runId, hint.role, decode(body), RunStatus.RUNNING,
+                null, jsonStrings(protocol), MessageHistoryCodec.decode(history, receipts), createdAt = hint.createdAt)
+        }, { row ->
+            MessageHistoryCodec.validate(row, receipts)
+            MessageImages.validate(row)
+        })
+        reuse.recordOversizedProof()
+        RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF, RuntimeDiagnostics.Code.OVERSIZED_ROW_VERIFIED,
+            size = historySize, count = point.ordinal.toLong())
+        return result
+    }
+
     // Exact single-text grammar only; never accept a candidate based on a
     // prefix, a hash or a caller's unverified message. Only ASCII space padding.
     internal fun provenPlainText(raw: String, candidate: MessageBlock.Text): org.json.JSONArray? {
@@ -912,7 +956,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     writtenText = writtenText, runtimePoint = RuntimeRowRead.Point.AFTER_MESSAGE, candidate = candidate,
                     updated = written)
             else storedMessage(db, id, messageId, decodeReuse = decodeReuse, compactRead = messageId != writtenId && writtenId != null,
-                runtimePoint = if (messageId == writtenId) RuntimeRowRead.Point.AFTER_MESSAGE else null)
+                runtimePoint = if (messageId == writtenId) RuntimeRowRead.Point.AFTER_MESSAGE else null,
+                proofSource = written?.takeIf { it.id.value == messageId })
         })
     }
     /** Preserve the independent composer for child receipts and historical-message revisions.
@@ -1070,12 +1115,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
-        allowUnchanged: Boolean = false) {
+        allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val pressure = RuntimeDiagnostics.checkpointPressure
             val secondStart = pressure?.mark() ?: 0L
             val prior = storedMessage(db, message.conversationId, message.id.value, decodeReuse = decodeReuse,
-                runtimePoint = RuntimeRowRead.Point.AFTER_CHECKPOINT)
+                runtimePoint = RuntimeRowRead.Point.AFTER_CHECKPOINT, proofSource = beforeCheckpoint)
             check(prior.createdAt == message.createdAt) { "消息创建时间不可更改" }
             check(prior.runId == message.runId && prior.role == Message.ASSISTANT_ROLE && prior.status == RunStatus.RUNNING) {
                 "运行消息已结束，拒绝迟到检查点"
@@ -1085,7 +1130,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             // The checkpoint may have fired SQL triggers. Only the second, fresh read above
             // can prove this row unchanged; even here revalidate all run / supplement rows.
             if (allowUnchanged && db.inTransaction() && prior == message) {
-                validateRunHistory(db, message.conversationId, message.runId, decodeReuse)
+                validateRunHistory(db, message.conversationId, message.runId, decodeReuse, written = prior)
                 if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
                     RuntimeDiagnostics.Code.MESSAGE_UNCHANGED, size = 0, count = 0)
                 return@measure

@@ -99,7 +99,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('it.serial != consumedSerial', policy)
         self.assertIn('it.followBottom && it.messageId == null && it.listKey == null', policy)
         self.assertIn('} ?: followBottom', policy)
-        list_draw = chat.split('LazyColumn(state = listState, userScrollEnabled', 1)[1].split('.then(if (initialPositionPending)', 1)[0]
+        list_draw = chat.split('LazyColumn(state = listState, flingBehavior = archiveFling, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive', 1)[1].split('.then(if (initialPositionPending)', 1)[0]
         self.assertIn('.drawWithContent {', list_draw)
         draw = list_draw.split('.drawWithContent {', 1)[1]
         self.assertIn('if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }', draw)

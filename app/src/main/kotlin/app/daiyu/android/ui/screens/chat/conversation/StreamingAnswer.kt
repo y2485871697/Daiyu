@@ -101,8 +101,10 @@ internal fun StreamingAnswer(source: String, streaming: Boolean, id: String, rev
     val ticks = remember(receipt, streaming, frozen) {
         val handler = Handler(Looper.getMainLooper())
         ReplyCharacterTicks(SystemClock::uptimeMillis, { task, time -> handler.postAtTime(task, time) },
-            { handler.removeCallbacks(it) }) {
-            if (!frozen && playback?.let { it.paused || it.control.stopped } != true) latestAdvance.value()
+            { handler.removeCallbacks(it) }, inMainDraw = { handler.looper.isCurrentThread }) {
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                if (!frozen && playback?.let { it.paused || it.control.stopped } != true) latestAdvance.value()
+            }
         }
     }
     DisposableEffect(ticks) { onDispose { ticks.close() } }

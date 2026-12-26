@@ -7,6 +7,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
 /** Main-thread only. One pending callback regardless of network or frame rate. */
 internal class ReplyCharacterTicks(private val now: () -> Long,
     private val post: (Runnable, Long) -> Unit, private val remove: (Runnable) -> Unit,
+    private val inMainDraw: () -> Boolean = { false },
     private val tick: () -> Unit) : Runnable {
     companion object { const val BURST = 3; const val PERIOD = 50L }
     private var due = 0L
@@ -23,7 +24,10 @@ internal class ReplyCharacterTicks(private val now: () -> Long,
         offered = time
         if (!scheduled) {
             scheduled = true
-            post(this, time)
+            // The leaf already drew. Posting from a main-thread draw can put
+            // the pulse behind a slow traversal, beyond its freshness window.
+            // Use the same delivery and post-callback spacing on both routes.
+            if (inMainDraw()) run() else post(this, time)
         }
     }
     override fun run() {

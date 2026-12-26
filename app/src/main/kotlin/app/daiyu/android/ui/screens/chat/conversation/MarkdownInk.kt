@@ -374,9 +374,13 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     if (bodyPaintFeedback) DisposableEffect(ink, paused, publication, id) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val ticks = ReplyCharacterTicks(android.os.SystemClock::uptimeMillis,
-            { task, time -> handler.postAtTime(task, time) }, { handler.removeCallbacks(it) }) {
-            if (!paused && currentPlayback?.let { it.paused || it.control.stopped } != true) latestFeedback()
-            else HapticTrace.mark(HC.INK_CALLBACK_BLOCKED)
+            { task, time -> handler.postAtTime(task, time) }, { handler.removeCallbacks(it) },
+            inMainDraw = { handler.looper.isCurrentThread }) {
+            // Do not subscribe a drawing layer to viewport/lifecycle reads in feedback.
+            Snapshot.withoutReadObservation {
+                if (!paused && !ink.detached && currentPlayback?.let { it.paused || it.control.stopped } != true) latestFeedback()
+                else HapticTrace.mark(HC.INK_CALLBACK_BLOCKED)
+            }
         }
         publication.bodyInkIds.add(id)
         ink.onGlyphDrawn = if (paused) null else ticks::offer

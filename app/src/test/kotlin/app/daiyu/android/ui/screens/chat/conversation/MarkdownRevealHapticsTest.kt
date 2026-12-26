@@ -268,6 +268,36 @@ class MarkdownRevealHapticsTest {
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
+    @Test fun drawnBatchFiresBeforeSlowTraversalAndNeverReplaysTheSilentFill() {
+        var time = 0L
+        val pulses = mutableListOf<Long>()
+        val ticks = ReplyCharacterTicks({ time }, { _, _ -> fail("Already drawing on main") }, {},
+            inMainDraw = { true }) { pulses += time }
+        val text = "字\n".repeat(30)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true; onGlyphDrawn = ticks::offer }
+        ink.acknowledgeDraw(0, text.length)
+        ink.advance(text, bounds, text.length, .016)
+        assertTrue(pulses.isEmpty())
+        ink.reportDraw(0, 6, bounds)
+        assertEquals(listOf(0L), pulses)
+        time = 40L
+        ticks.offer(1)
+        time = 162L
+        ink.reportDraw(0, 6, bounds)
+        assertEquals(listOf(0L), pulses)
+        ink.acknowledgeDraw(0, text.length)
+        ink.advance(text, bounds, text.length, .162)
+        ink.reportDraw(0, 12, bounds)
+        assertEquals(listOf(0L, 162L), pulses)
+        ink.restorePrefix(text.length)
+        time = 240L
+        ink.reportDraw(0, text.length, bounds)
+        ticks.close()
+        ticks.offer(1)
+        assertEquals(2, pulses.size)
+    }
+
     @Test fun callbackWorkCannotShortenTheNextMotorInterval() {
         var time = 0L
         var next: Pair<Runnable, Long>? = null

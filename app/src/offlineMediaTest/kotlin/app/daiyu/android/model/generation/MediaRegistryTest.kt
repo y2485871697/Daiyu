@@ -44,6 +44,71 @@ class MediaRegistryTest {
         rejected { MediaRegistryIndex.parse(raw.replace("\"version\":1", "\"version\":1,\"version\":1")) }
         rejected { MediaRegistryIndex.parse(raw.replace("\"model_count\":2", "\"model_count\":1")) }
     }
+    private fun inventory(vararg ids: String): MediaRegistryIndex {
+        val root = JSONObject(raw)
+        val rows = JSONArray()
+        for (id in ids) {
+            val mode = id.substringAfterLast('/')
+            val original = root.getJSONArray("models").getJSONObject(if (mode.endsWith("video")) 0 else 1)
+            rows.put(original.put("endpoint_id",id).put("category",mode))
+        }
+        return MediaRegistryIndex.parse(root.put("models",rows).put("model_count",ids.size)
+            .put("live_model_count",ids.size).toString())
+    }
+
+    @Test fun completeCoreSurvivesDecorationsAcrossAllModes() {
+        val modes = listOf("text-to-image", "image-to-image", "text-to-video", "image-to-video")
+        val index = inventory(*modes.map { "maker/nova-v3.1/fast/$it" }.toTypedArray())
+        for (mode in modes) {
+            val t = target(settings).copy(video=mode.endsWith("video"),hasImage=mode.startsWith("image"))
+            for (model in listOf("【限时特价】nova-3.1-fast", "Nova 3.1 [Fast]（高清版）", "pool-nova-3.1-fast-0.8元/每次",
+                "nova-3.1-fast[官方]", "nova-3.1-fast-￥2/次", "[VIP]nova-3.1-fast", "maker/nova-v3.1/fast/$mode-特价")) {
+                assertEquals(model, "maker/nova-v3.1/fast/$mode", index.find(t.copy(model=model)).id)
+            }
+        }
+    }
+
+    @Test fun namespaceCanPrecedeAnExactUniqueAliasButNeverDecideATie() {
+        val t = target(settings).copy(model="Minmax-H3-0.8元/每次")
+        val base = "minimax/h3/text-to-video"
+        val other = "second/h3/text-to-video"
+        val index = inventory(base,"minimax/h3-max/text-to-video","minimax/h3-max-turbo/text-to-video")
+        assertEquals(base,index.find(t).id)
+        assertEquals("minimax/h3-max-turbo/text-to-video",index.find(t.copy(model="Minmax-H3-Max-Turbo（高清版）")).id)
+        val ambiguous = inventory(base,other)
+        val failure = runCatching { ambiguous.find(t) }.exceptionOrNull()
+        assertTrue(failure is MediaLookupFailure && failure.message.orEmpty().contains("多个"))
+        assertEquals(other,ambiguous.find(t.copy(model="【限时】$other")).id)
+        assertEquals(base,ambiguous.find(t.copy(model="minimax-h3[官方]")).id)
+    }
+
+    @Test fun unknownVersionsVariantsAndConflictingModesCannotFallBackToBase() {
+        val index = inventory("cloud/demo/text-to-video", "cloud/demo-v1.5/text-to-video", "cloud/demo-v1.5/pro/text-to-video")
+        val t = target(settings)
+        assertEquals("cloud/demo-v1.5/pro/text-to-video",index.find(t.copy(model="demo-1.5[PRO]（高清版）")).id)
+        for (model in listOf("demo-15[官方]", "demo-1.50[官方]", "demo-1.5.1", "demo-1.5-turbo[官方]",
+            "demo-1.5（极速版）", "demo-1.5-i2v[官方]", "demo-1.5【图生视频】", "demo-1.5/other-2",
+            "prodemo-1.5", "demo-1.5[Fast]", "demo-1.5..", "demo-1.5//", "demo-1.5-pro-max")) {
+            assertTrue(model,runCatching { index.find(t.copy(model=model)) }.exceptionOrNull() is MediaLookupFailure)
+        }
+        rejected { index.find(t.copy(model="cloud/demo-v1.5/text-to-video-0.8元/每次",hasImage=true)) }
+    }
+
+    @Test fun lookupKeysNeverReplaceRelayIdentity() {
+        val id = "【官方】demo-1.5-0.8元/每次"
+        val s = settings.copy(model=id, protocol=ProviderProtocol.CHAT_COMPLETIONS)
+        val t = target(s)
+        assertEquals(id,t.model)
+        assertNotEquals(t.cacheKey,target(s.copy(model="demo-1.5")).cacheKey)
+        val plan = MediaWirePlan.resolve(t,option,s,null,MediaRegistryWire(fields(s),null))
+        rejected { plan.newSend(s.copy(model="demo-1.5")) }
+        val body = JSONObject().put("model",id).put("messages",JSONArray().put(
+            JSONObject().put("role","user").put("content",option.instruction)))
+        plan.newSend(s).apply(s,body)
+        assertEquals(id,body.getString("model"))
+        assertEquals("5s",body.getString("duration"))
+    }
+
     @Test fun undeclaredPathsPreserveWireTypesAndConsumeOnePermit() {
         for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS)) {
             val s = settings.copy(protocol=protocol)

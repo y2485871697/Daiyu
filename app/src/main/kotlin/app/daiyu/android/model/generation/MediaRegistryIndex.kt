@@ -15,16 +15,44 @@ internal class MediaRegistryIndex private constructor(private val entries: List<
             t.hasImage -> "image-to-image"
             else -> "text-to-image"
         }
-        val model = t.model.removePrefix("models/")
-        val exact = entries.singleOrNull { it.id == model }
-        if (exact != null) {
+        fun byId(id: String): Entry? {
+            val exact = entries.firstOrNull { it.id == id } ?: return null
             if (exact.category != mode) throw MediaLookupFailure("模型接口与${mediaInputMode(t.video,t.hasImage)}模式不符")
             return exact
         }
-        val key = normalize(model, mode)
-        val matched = entries.filter { it.category == mode && key.isNotEmpty() && key in it.aliases }
-        return matched.singleOrNull() ?: throw MediaLookupFailure(if (matched.isEmpty())
-            "未收录该型号的${mediaInputMode(t.video,t.hasImage)}参数" else "有多个同名接口，无法确定型号")
+        fun byAlias(key: String): Entry? {
+            if (key.isEmpty()) return null
+            var match: Entry? = null
+            for (entry in entries) {
+                if (entry.category != mode || key !in entry.aliases) continue
+                if (match != null) throw MediaLookupFailure("有多个同名接口，无法确定型号")
+                match = entry
+            }
+            return match
+        }
+
+        // Only the inventory sees these keys. Never rewrite the service ID, request or cache key.
+        val model = t.model.removePrefix("models/")
+        byId(model)?.let { return it }
+        byAlias(normalize(model, mode))?.let { return it }
+        val clean = withoutNotes(model, mode).removePrefix("models/")
+        val untagged = channel.replace(clean, " ").trim(' ', '-', '_', '/')
+        for (candidate in linkedSetOf(clean, untagged)) {
+            if (candidate == model || candidate.isEmpty()) continue
+            byId(candidate)?.let { return it }
+            byAlias(normalize(candidate, mode))?.let { return it }
+        }
+        val key = normalize(untagged, mode)
+
+        // Allow one relay/namespace word before a complete, versioned registry alias.
+        // Never drop a trailing token: an unknown version/variant must not become the base model.
+        val prefix = key.substringBefore('-')
+        val core = key.substringAfter('-', "")
+        if (prefix.matches(namespace) && prefix !in qualifiers && core.isNotEmpty() && core.first() in 'a'..'z' &&
+            core.any { it in '0'..'9' } && entries.none { it.category == mode && prefix in it.aliases }) {
+            byAlias(core)?.let { return it }
+        }
+        throw MediaLookupFailure("未收录该型号的${mediaInputMode(t.video,t.hasImage)}参数")
     }
 
     companion object {
@@ -32,6 +60,26 @@ internal class MediaRegistryIndex private constructor(private val entries: List<
             "text-to-video" to "t2v", "image-to-video" to "i2v")
         private val split = Regex("[ /_.-]+")
         private val valid = Regex("[A-Za-z0-9][A-Za-z0-9 /_.-]{1,199}")
+        private val namespace = Regex("[a-z]{2,40}")
+        private val qualifiers = setOf("pro", "fast", "turbo", "max", "lite", "ultra", "mini", "plus", "standard", "v")
+        private val chineseModes = mapOf("文生图" to "t2i", "图生图" to "i2i", "文生视频" to "t2v", "图生视频" to "i2v")
+        private val brackets = Regex("""[\[\]()（）【】]""")
+        private val variantNote = Regex("专业版|标准版|极速版|快速版|轻量版|增强版|基础版|精简版|参考图|首尾帧")
+        private val han = Regex("[一-鿿]+")
+        private val price = Regex(
+            """(?i)(?:^|[ _/-])(?:[¥￥${'$'}] *[0-9]+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)? *(?:元|块|积分|USD|CNY))(?: *(?:/|每) *每?(?:次|秒|张|条|个|call|s))?(?=${'$'}|[ _/-]|[一-鿿])"""
+        )
+        private val channel = Regex("""(?i)(?:^|[ _/-])(?:official|relay|channel|api|vip)(?=${'$'}|[ _/-])""")
+
+        private fun withoutNotes(model: String, mode: String): String {
+            if (model.length !in 2..512 || ".." in model || "//" in model || model.any { it.isISOControl() }) return ""
+            if (variantNote.containsMatchIn(model)) return ""
+            if (chineseModes.any { (label, code) -> label in model && code != modes[mode] }) return ""
+            // Brackets are boundaries, not a license to erase [Pro], (1.5) or an input mode.
+            val priced = price.replace(brackets.replace(model, " "), " ")
+            return han.replace(priced, " ").trim(' ', '-', '_', '/')
+        }
+
         // Match a complete ID or title. Preserve numeric boundaries (1.5 != 15), variants and qualifiers.
         private fun normalize(text: String, mode: String): String {
             if (!valid.matches(text)) return ""

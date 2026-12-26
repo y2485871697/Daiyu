@@ -59,6 +59,16 @@ class MediaRecognitionSceneTest {
             val video = name.endsWith("video")
             val hasImage = name.startsWith("image")
             log.appendText("$name selectable=${ids.size}\n")
+            // Optional live regression for the reported relay spelling. Keep random coverage below.
+            val reported = "minimax/h3/$name"
+            if (video && reported in ids) {
+                val relay = ModelSettings("https://relay.example.org/v1","Minmax-H3-0.8元/每次","",false,
+                    generationOutput=CatalogOutput.VIDEO)
+                val target = requireNotNull(MediaTarget.from(run,relay,hasImage))
+                val hit = index.find(target)
+                check(hit.id == reported && hit.fields != null && target.model == relay.model)
+                log.appendText("$name priceExample=${hit.id} originalIdKept=true\n")
+            }
             val candidates = ids.map { id ->
                 val s = ModelSettings("https://relay.example.org/v1",id,"",false,
                     protocol=if (i%2 == 0) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS,
@@ -70,10 +80,16 @@ class MediaRecognitionSceneTest {
                 MediaWirePlan.resolve(t, choice, s, null, MediaRegistryWire(fields,null)).newSend(s)
                 s to a
             }
-            if (i == 0) candidates.filter { (_,a) -> "竖版 9:16" in a.resolutions && a.resolutions.size <= 8 }
+            val sample = if (i == 0) candidates.filter { (_,a) -> "竖版 9:16" in a.resolutions && a.resolutions.size <= 8 }
                 .random(random).first
             else candidates.filter { (_,a) -> a.ratios.isNotEmpty() && a.resolutions.isNotEmpty() && a.resolutions.size <= 5 }
                 .ifEmpty { candidates }.random(random).first
+            val decorated = sample.copy(model="【官方】${sample.model}-0.8元/每次")
+            val decoratedTarget = requireNotNull(MediaTarget.from(run,decorated,hasImage))
+            check(index.find(decoratedTarget).id == sample.model)
+            check(decoratedTarget.model == decorated.model)
+            log.appendText("$name decoratedLookup=true originalIdKept=true\n")
+            decorated
         }
         val ref = AtomicReference<MediaParameterState?>()
         ui.runOnUiThread { ui.activity.setContent {

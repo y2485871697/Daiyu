@@ -172,6 +172,7 @@ internal object MarkdownParser {
             if (line.isBlank()) { i++; continue }
             // A temporary EOF dash can still become the next list item, not a Setext heading.
             if (pendingTail && !tailLineTerminated && i == lines.lastIndex && setext.matches(line)) break
+            if (depth == 0) cancel.trace?.rootBlock(result.size, line)
             val opening = openingFence(line)
             if (opening != null) {
                 val delimiter = opening.groupValues[1]

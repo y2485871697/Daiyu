@@ -30,13 +30,20 @@ class ReasoningProgressContractTest(unittest.TestCase):
         self.assertIn("if (event.cumulative) event.text else", budget)
         self.assertIn("if (event.cumulative) event.text else old + event.text", haptics)
 
-    def test_disclosure_completion_invalidates_live_override_and_body_collapses(self):
+    def test_disclosure_completion_invalidates_live_override_header_toggles_and_body_opens_reader(self):
         source = (APP / "ui/screens/chat/conversation/ReportedReasoningCard.kt").read_text()
-        self.assertIn("rememberSaveable(ownerKey)", source)
-        self.assertIn("overridePhase == isThinking", source)
-        body = source.split('testTag("reported-reasoning-content:$ownerKey")', 1)[1]
-        self.assertIn('conversationClickable(onClickLabel = "收起思考摘要")', body)
-        self.assertIn("expandedOverride = false", body)
+        self.assertIn("var overridePhase by rememberSaveable(ownerKey)", source)
+        self.assertIn("overridePhase == isThinking && overrideStopped == stopped", source)
+        card = source.split('testTag("reported-reasoning-header:$ownerKey")', 1)[1]
+        header, detail = card.split('testTag("reported-reasoning-content:$ownerKey")', 1)
+        self.assertIn('onClickLabel = if (expanded) "收起思考摘要" else "展开思考摘要"', header)
+        self.assertIn("disclosure.toggle(opening = !disclosureExpanded)", header)
+        self.assertIn("expandedOverride = !disclosureExpanded", header)
+        body = detail.split("verticalArrangement =", 1)[0]
+        self.assertIn('conversationClickable(onClickLabel = "查看思考全文") { reader.page = page }', body)
+        self.assertIn(".thoughtPreview()", body)
+        self.assertNotIn("expandedOverride =", body)
+        self.assertNotIn("disclosure.toggle(", body)
 
     def test_timer_stays_local_and_uses_compact_tenths(self):
         source = (APP / "ui/screens/chat/conversation/ReportedReasoningCard.kt").read_text()

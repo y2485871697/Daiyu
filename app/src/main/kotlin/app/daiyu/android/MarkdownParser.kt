@@ -443,7 +443,10 @@ internal object MarkdownParser {
 
     private data class Token(val node: MarkdownInline? = null, val delimiter: Char = ' ',
         val count: Int = 0, val open: Boolean = false, val close: Boolean = false, val pendingOpen: Boolean = false,
-        val origins: IntArray? = null)
+        val origins: IntArray? = null) {
+        fun suffix(length: Int) = copy(count = length,
+            origins = origins?.let { it.copyOfRange(it.size - length, it.size) })
+    }
 
     /** Deterministic work counter for destination scans/copies, including failed candidates. */
     internal class LinkWork(sourceLength: Int) {
@@ -482,7 +485,8 @@ internal object MarkdownParser {
         MarkdownBlock.Code(text, language, closed).also { node -> cancel.trace?.let { it.record(node, it.positions(text)) } }
 
     private fun literalToken(token: Token, cancel: ParseCheck, count: Int = token.count): MarkdownInline.Text =
-        mappedText(token.delimiter.toString().repeat(count), cancel, token.origins?.take(count)?.toIntArray())
+        mappedText(token.delimiter.toString().repeat(count), cancel,
+            token.origins?.let { if (count == it.size) it else it.copyOfRange(0, count) })
 
     private fun inline(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
         inline(source, 0, true, LinkWork(source.length), cancel, pendingTail)
@@ -766,12 +770,12 @@ internal object MarkdownParser {
             if (closing >= 0) {
                 val close = if (virtualClose) t.copy(count = opening, open = false, close = true) else input[closing]
                 val inner = input.subList(i + 1, closing).toMutableList()
-                if (split > 0) inner.add(0, t.copy(count = split, origins = t.origins?.takeLast(split)?.toIntArray()))
+                if (split > 0) inner.add(0, t.suffix(split))
                 // A shared *** run can finish inner emphasis or start an adjacent one:
                 // **bold *italic*** versus **bold***italic*.
-                if (inside > 0) inner += close.copy(count = inside, open = false, origins = close.origins?.take(inside)?.toIntArray())
+                if (inside > 0) inner += close.copy(count = inside, open = false, origins = close.origins?.copyOfRange(0, inside))
                 val remaining = close.count - opening - inside
-                if (remaining > 0) input[closing] = close.copy(count = remaining, origins = close.origins?.takeLast(remaining)?.toIntArray())
+                if (remaining > 0) input[closing] = close.suffix(remaining)
                 // Inherit the old renderer's virtual EOF: only the display AST receives closure.
                 if (virtualClose && inner.lastOrNull()?.let { it.node == null && it.delimiter == t.delimiter && it.close && it.count < opening } == true) {
                     inner.removeAt(inner.lastIndex)
@@ -791,7 +795,7 @@ internal object MarkdownParser {
             } else {
                 if (split > 0) {
                     result += literalToken(t, cancel, opening)
-                    input[i] = t.copy(count = split, origins = t.origins?.takeLast(split)?.toIntArray())
+                    input[i] = t.suffix(split)
                     continue
                 }
                 if (!pendingTail || i != input.lastIndex || !t.pendingOpen) {

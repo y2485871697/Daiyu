@@ -57,6 +57,9 @@ internal object ChatPageHostProbe {
     var sampleList: ((androidx.compose.foundation.lazy.LazyListState, Int, IndexedChatHistory?, List<ChatTurnUi>, Int, Int, Int, Boolean) -> Unit)? = null
     // Synchronous counters in the synthetic retained-page fixture; no content or row IDs.
     var sampleRebuild: ((String) -> Unit)? = null
+    // Only the instrumented host may emulate a higher-density device's velocity cap.
+    // No synthetic velocity is injected into the gesture or fling.
+    var replayFlingCap: Float? = null
     var sampleAttach: ((Int, Boolean) -> Unit)? = null
     var sampleMotion: ((String, Float, Float, androidx.compose.foundation.lazy.LazyListState) -> Unit)? = null
     class Observer(
@@ -252,7 +255,20 @@ internal fun ChatPageHost(
                         presentationTrace.record(ChatPresentationPhase.DRAW,
                             frame.sample(drawFlags or (if (frame.recorded) 1024L else 0L),
                                 size.width.toInt(), size.height.toInt(), activityVisit, presentationTrace.epoch))
-                    }) { body(authorized, report) }
+                    }) {
+                    val cap = ChatPageHostProbe.replayFlingCap
+                    if (cap == null) body(authorized, report) else {
+                        val platform = androidx.compose.ui.platform.LocalViewConfiguration.current
+                        val config = remember(platform, cap) {
+                            object : androidx.compose.ui.platform.ViewConfiguration by platform {
+                                override val maximumFlingVelocity = cap
+                            }
+                        }
+                        CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides config) {
+                            body(authorized, report)
+                        }
+                    }
+                }
             }
         } }
     }) { measurables, constraints ->

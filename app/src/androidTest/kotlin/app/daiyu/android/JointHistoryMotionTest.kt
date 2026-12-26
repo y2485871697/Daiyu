@@ -26,6 +26,9 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     fun testBurst160() = arm(160, separate = false, burst = true)
     fun testBurst500() = arm(500, separate = false, burst = true)
 
+    fun testFastBurst160() = arm(160, separate = false, burst = true, fast = true)
+    fun testFastBurst500() = arm(500, separate = false, burst = true, fast = true)
+
     // Separate from the time-to-fling runs. Same warm database and transaction,
     // alternating order. Compare the former 50-row query to the new candidate scan
     // AND to its complete metadata phase, not to the device's cold wall time.
@@ -110,7 +113,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun arm(mb: Int, separate: Boolean, burst: Boolean = false) {
+    private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -129,9 +132,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             awaitControl("fixture ready") { fixture.controller.ready }
             val original = app.controller
             var host: MainActivity? = null
+            check(ChatPageHostProbe.replayFlingCap == null)
             try {
                 if (!enabled) HardwareRendererCompat.setDrawingEnabled(true)
-                controlMain { app.controller = fixture.controller }
+                controlMain {
+                    if (fast) ChatPageHostProbe.replayFlingCap = 26250f
+                    app.controller = fixture.controller
+                }
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
@@ -150,7 +157,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     if (lap > 0) controlMain { activity.select(other) }
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
-                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"), burst)
+                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"), burst, fast)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
                 if (mb == 160) scanControl(fixture.database, target, File(dir, "scan.csv"))
@@ -159,14 +166,17 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     controlMain { host?.finish() }
                     awaitControl("host destroyed") { host?.isDestroyed != false }
                 } finally {
-                    controlMain { app.controller = original }
+                    controlMain {
+                        ChatPageHostProbe.replayFlingCap = null
+                        app.controller = original
+                    }
                     if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
                 }
             }
         }
     }
 
-    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean) {
+    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean, fast: Boolean) {
         val events = ConcurrentLinkedQueue<String>()
         val start = System.nanoTime()
         fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
@@ -177,6 +187,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         var drawnAll = false
         val worker = java.util.concurrent.atomic.AtomicBoolean()
         var height = 0
+        var peak = 0f
         var consumed = 0f
         val root = host.window.decorView
         try {
@@ -202,6 +213,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     // Outer nested connections may both report the same delta. Use only
                     // the list-adjacent drag and the single native fling scope.
                     if (phase == "listDrag" || phase == "step" || phase == "resume") consumed += used
+                    if (phase == "start") peak = maxOf(peak, used)
                     if (phase == "start" || phase == "edge" || phase == "resume") {
                         val layout = state.layoutInfo
                         val first = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
@@ -271,7 +283,11 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 controlMain { h = minOf(height, (root.height * .72f).toInt()) }
                 run {
                     val distance = h * .78f * if (speed > 0) 1 else -1
-                    val duration = (780 / kotlin.math.abs(speed)).coerceAtLeast(12)
+                    // Five equal 2 ms intervals fit a full-speed drag in the 320x640 AVD.
+                    // Keep the distance, reversal, spacing and preloaded control unchanged.
+                    val sprint = fast && speed == 60
+                    val steps = if (sprint) 5 else 7
+                    val duration = if (sprint) 10 else (780 / kotlin.math.abs(speed)).coerceAtLeast(12)
                     val down = SystemClock.uptimeMillis()
                     mark("input,$speed,$distance,$duration,$h")
                     // A slow UI runner can take half a second to execute eight
@@ -279,20 +295,20 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     // with the same event times; don't grant the reader that head start.
                     if (burst) Thread.sleep(duration.toLong())
                     fun dispatch(i: Int) {
-                        val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
-                        val at = down + duration * i / 7
+                        val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; steps -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+                        val at = down + duration * i / steps
                         run {
                             val event = MotionEvent.obtain(down, at, action, root.width * .52f,
-                                root.height * .48f + distance * (i / 7f - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                                root.height * .48f + distance * (i / steps.toFloat() - .5f), 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
                             try {
                                 if (i == 0) mark("down,$speed")
                                 if (!root.dispatchTouchEvent(event)) mark("rejected,$i")
                             } finally { event.recycle() }
                         }
                     }
-                    if (burst) controlMain { for (i in 0..7) dispatch(i) }
-                    else for (i in 0..7) {
-                        val delay = down + duration * i / 7 - SystemClock.uptimeMillis()
+                    if (burst) controlMain { for (i in 0..steps) dispatch(i) }
+                    else for (i in 0..steps) {
+                        val delay = down + duration * i / steps - SystemClock.uptimeMillis()
                         if (delay > 0) Thread.sleep(delay)
                         controlMain { dispatch(i) }
                     }
@@ -302,6 +318,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             Thread.sleep(1000)
             awaitControl("full list draw") { worker.get() && drawnAll }
             mark("complete,$full,$drawnAll")
+            if (fast) check(peak >= 26000f) { "High speed not exercised: $peak" }
             check(consumed > 0f) { "No forward travel into archive" }
         } finally {
             controlMain {

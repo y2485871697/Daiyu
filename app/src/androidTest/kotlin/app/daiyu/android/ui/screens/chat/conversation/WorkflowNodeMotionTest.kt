@@ -591,6 +591,41 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         } finally { ui.mainClock.autoAdvance = true }
     }
 
+    fun testBatchBetweenPublicationsUsesOnlyAnAlreadyMountedEntrance() {
+        val live = second.copy(owner = WorkStepOwnerUi("chat", "run", "message"),
+            state = WorkStepState.PENDING, activity = ToolActivityUi.RUNNING)
+        val older = live.copy(id = "motion-c", renderKey = "motion-c", batchPreparationNs = System.nanoTime())
+        ui.mainClock.autoAdvance = false
+        try {
+            show()
+            // Both edges occur after attachment and before the next composition.
+            change(listOf(first, live.copy(batchPreparationNs = System.nanoTime())))
+            ui.mainClock.advanceTimeBy(112)
+            assertEquals("no ink during connector", 0f, bodyInk(pixels()), .03f)
+            ui.mainClock.advanceTimeBy(300)
+            val label = ui.onNodeWithText("准备中", useUnmergedTree = true)
+            label.assertIsDisplayed()
+            val raster = ui.onNodeWithTag("motion-raster").fetchSemanticsNode().physicalBounds()
+            val bounds = label.fetchSemanticsNode().physicalBounds().intersect(raster)
+            val image = heldPixels("between-publications")
+            var ink = 0f
+            for (y in ceil(bounds.top - raster.top).toInt() until floor(bounds.bottom - raster.top).toInt())
+                for (x in ceil(bounds.left - raster.left).toInt() until floor(bounds.right - raster.left).toInt())
+                    ink += distance(pixel(image, x, y), background)
+            assertTrue("the actual status label must have ink", ink > 1f)
+            assertEquals(ToolActivityUi.RUNNING, rows.last().activity)
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertIsDisplayed()
+            heldPixels("between-running")
+            change(listOf(first, second, older))
+            ui.mainClock.advanceTimeBy(412)
+            ui.onNodeWithText("准备中", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("执行中", useUnmergedTree = true).assertIsDisplayed()
+            heldPixels("prior-batch")
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
     fun testGatedPreparationDoesNotSurvivePause() {
         val pending = second.copy(owner = WorkStepOwnerUi("chat", "run", "message"),
             state = WorkStepState.PENDING, activity = ToolActivityUi.PREPARING)

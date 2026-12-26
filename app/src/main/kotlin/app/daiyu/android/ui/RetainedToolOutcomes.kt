@@ -189,7 +189,8 @@ internal object RetainedToolOutcomes {
                     phase = live?.phase ?: ExecutionPhase.IDLE, pauseRequested = live?.pauseRequested == true,
                     stopRequested = compatible && stopping(identity), runStatus = source.status,
                     activeCall = block.invocation.id in live?.activeToolCalls.orEmpty(),
-                    preparingBatch = block.result == null && live?.preparingBatch == true)
+                    preparingBatch = block.result == null && live?.preparingBatch == true,
+                    batchPreparationNs = if (block.result == null) live?.batchPreparationNs else null)
             }
         }
 
@@ -211,7 +212,8 @@ internal object RetainedToolOutcomes {
                         phase = current?.phase ?: ExecutionPhase.IDLE,
                         pauseRequested = current?.pauseRequested == true, stopRequested = stopping(message), runStatus = message.status,
                         activeCall = block.invocation.id in current?.activeToolCalls.orEmpty(),
-                        preparingBatch = block.result == null && current?.preparingBatch == true)
+                        preparingBatch = block.result == null && current?.preparingBatch == true,
+                        batchPreparationNs = if (block.result == null) current?.batchPreparationNs else null)
                 }
             }
             }
@@ -270,7 +272,8 @@ internal object RetainedToolOutcomes {
             if (status != RunStatus.RUNNING || liveState == null || block.invocation.id !in liveState.activeToolCalls ||
                 liveState.phase !in setOf(ExecutionPhase.TOOL_EXECUTING, ExecutionPhase.WAITING_USER)) return null
             return toolReceiptPresentation(ToolDisposition.READY, true, liveState.phase,
-                liveState.pauseRequested, stopping, status, activeCall = true, preparingBatch = liveState.preparingBatch)
+                liveState.pauseRequested, stopping, status, activeCall = true, preparingBatch = liveState.preparingBatch,
+                batchPreparationNs = liveState.batchPreparationNs)
         }
         // The tool has returned. Pending receipt IO and run-level activity cannot make it execute again.
         return ToolReceiptUi(WorkStepState.UNKNOWN, ToolActivityUi.UNKNOWN)

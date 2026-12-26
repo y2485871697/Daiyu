@@ -318,6 +318,7 @@ data class WorkStepUi(
     val liveWaitElapsedMillis: Long? = null,
     val waitTargetMillis: Long? = null,
     val deliveryReceipt: String? = null,
+    val batchPreparationNs: Long? = null,
 ) {
     // Decode once per immutable step, not on every frame or every new reply tail.
     // UNKNOWN is only populated with a receipt by the validated restore projection.

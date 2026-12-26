@@ -531,6 +531,9 @@ object ChatTurnMapper {
             hasBrowserScreenshot = display.hasBrowserScreenshot,
             hasScreenScreenshot = display.hasScreenScreenshot,
             operationGlyph = display.operationGlyph,
+            // Never transfer a batch marker to an ambiguous repeated call or a result.
+            batchPreparationNs = if (occurrence == 0 && block.result == null && message.status == RunStatus.RUNNING)
+                projection?.batchPreparationNs else null,
             waitElapsedMillis = display.waitElapsedMillis,
             waitTargetMillis = display.waitTargetMillis,
             deliveryReceipt = projection?.restoredDelivery ?: if (block.invocation.name == app.daiyu.android.delivery.DELIVERY_TOOL &&

@@ -171,6 +171,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var closingMotion = 0
         var closingDone = 0
         var admittedRunning = 0
+        var runningWithBatch = 0
         var runningNoTarget = 0
         var readyUndispatched = 0
         var thoughtClipped = 0
@@ -443,6 +444,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
                 if (step.isVisibleInWorkflow && step.displayActivity == ToolActivityUi.RUNNING) {
                     window.stamp(bit, 3, windowStart)
                     window.admittedRunning = window.admittedRunning or bit
+                    if (step.batchPreparationNs != null) window.runningWithBatch = window.runningWithBatch or bit
                 }
                 if (step.activity == ToolActivityUi.RUNNING && step.awaitingExecutionTarget && !step.awaitingDispatch)
                     window.runningNoTarget = window.runningNoTarget or bit
@@ -743,7 +745,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "mount_incomplete" to (!completeAtStart || overflowInWindow > 0),
             "thought_open" to prep.thoughtOpen, "thought_blocked" to prep.thoughtBlocked,
             // [round, tool, placed, connecting, zero alpha, positive alpha, detached]
-            "entry_phase_ms" to prep.entranceRows(),
+            "entry_phase_ms" to prep.entranceRows(), "batch_marker" to prep.runningWithBatch,
             "thought" to prep.thoughtPath.report(prep.thoughtInk),
             "preparing" to prep.headerPath.report(prep.drawn))).toString())
         val waits = prep.textWait

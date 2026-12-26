@@ -213,6 +213,9 @@ data class ExecutionState(
     /** Only the active batch, while the runner is writing its pre-execution checkpoints.
      * Never persisted or replayed; READY alone cannot set this flag. */
     val preparingBatch: Boolean = false,
+    /** Monotonic start of this live batch's actual checkpoint phase. Display only;
+     * never part of a checkpoint, a dispatch decision or a recovered run. */
+    val batchPreparationNs: Long? = null,
 )
 
 /** Process death is a terminal interruption, not authorization to retry an uncertain request/tool. */

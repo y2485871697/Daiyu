@@ -122,6 +122,17 @@ internal data class WorkflowLineMotion(
 
 internal val LocalWorkflowLineMotion = staticCompositionLocalOf { WorkflowLineMotion() }
 
+// A publication can coalesce both batch edges. Accept the start only if this exact
+// active timeline was already mounted before it. Never store a step, status or timer.
+internal class AppliedWorkflowTimeline {
+    private var appliedNs: Long? = null
+    fun applied(now: Long) { appliedNs = now }
+    fun covers(start: Long?): Boolean {
+        val prior = appliedNs ?: return false
+        return start != null && start - prior > 0L
+    }
+}
+
 @Composable
 internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible: List<Int>, continuous: Boolean,
     flowRunning: Boolean = false): Map<Int, WorkflowLineMotion> {
@@ -165,6 +176,8 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
     // indices still exclusively determine edges, clocks and layout. Losing eligibility
     // removes the keyed group; neither background admission nor a remount restores it.
     if (continuous && flowRunning && enabled && LocalChatPresentationActive.current) {
+        val timeline = remember(owner, diagnosticOwner) { AppliedWorkflowTimeline() }
+        SideEffect { timeline.applied(System.nanoTime()) }
         items.forEachIndexed { index, item ->
             val step = (item as? MessageContentUi.Tool)?.step ?: return@forEachIndexed
             if (step.state != WorkStepState.PENDING || step.owner == null || step.dedicatedKey != null ||
@@ -175,7 +188,9 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
             if (owner.reachedInBackground(key)) return@forEachIndexed
             val preparing = androidx.compose.runtime.key(key) {
                 remember(owner, step.owner, step.renderKey, step.toolCallId, step.toolName) {
-                    step.activity == ToolActivityUi.PREPARING && visible.binarySearch(index) < 0
+                    (step.activity == ToolActivityUi.PREPARING && visible.binarySearch(index) < 0) ||
+                        (step.activity == ToolActivityUi.RUNNING && step.category != "terminal" &&
+                            step.category != "background_job" && timeline.covers(step.batchPreparationNs))
                 }
             }
             val line = result[index]

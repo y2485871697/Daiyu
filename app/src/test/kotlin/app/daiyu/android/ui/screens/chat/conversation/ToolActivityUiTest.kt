@@ -9,6 +9,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolActivityUiTest {
+    @Test fun onlyTheRunningSuccessorOfAnActiveBatchCarriesItsEntrance() {
+        val phase = ExecutionPhase.TOOL_EXECUTING
+        for (disposition in ToolDisposition.entries) for (active in listOf(true, false)) {
+            fun projected(owner: Boolean = true, pause: Boolean = false, stop: Boolean = false,
+                preparing: Boolean = false, status: RunStatus = RunStatus.RUNNING, start: Long? = 201L) =
+                toolReceiptPresentation(disposition, owner, phase, pause, stop, status, active, preparing, start)
+            val eligible = active && (disposition == ToolDisposition.READY || disposition == ToolDisposition.IN_FLIGHT)
+            assertEquals(if (eligible) 201L else null, projected().batchPreparationNs)
+            assertEquals(projected(start = null), projected().copy(batchPreparationNs = null))
+            assertNull(projected(owner = false).batchPreparationNs)
+            assertNull(projected(pause = true).batchPreparationNs)
+            assertNull(projected(stop = true).batchPreparationNs)
+            assertNull(projected(preparing = true).batchPreparationNs)
+            assertNull(projected(status = RunStatus.INTERRUPTED).batchPreparationNs)
+        }
+        val attached = AppliedWorkflowTimeline()
+        assertFalse(attached.covers(201L))
+        attached.applied(200L)
+        assertFalse(attached.covers(null))
+        assertFalse(attached.covers(200L))
+        assertTrue(attached.covers(201L))
+        attached.applied(210L)
+        assertFalse(attached.covers(201L))
+    }
+
     @Test fun staleOwnersCannotBecomeRunningPausedOrWaiting() {
         for (phase in ExecutionPhase.entries) for (disposition in listOf(ToolDisposition.READY, ToolDisposition.IN_FLIGHT)) {
             assertEquals(ToolReceiptUi(WorkStepState.UNKNOWN, ToolActivityUi.UNKNOWN, disposition == ToolDisposition.IN_FLIGHT), toolReceiptPresentation(disposition, false, phase, true))
@@ -128,6 +153,8 @@ class ToolActivityUiTest {
         assertEquals(ToolActivityUi.PREPARING, shown.displayActivity)
         assertFalse(shown.awaitingDispatch)
         val running = visible(preparing.copy(preparingBatch = false)).single()
+        val marked = visible(preparing.copy(preparingBatch = false, batchPreparationNs = 123L)).single()
+        assertEquals(running.copy(batchPreparationNs = 123L), marked)
         assertEquals(shown.renderKey, running.renderKey)
         assertEquals(ToolActivityUi.RUNNING, running.displayActivity)
         assertNull(RetainedToolOutcomes.pendingProjection(message, waiting, preparing))

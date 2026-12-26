@@ -35,12 +35,13 @@ data class ToolReceiptUi(val state: WorkStepState, val activity: ToolActivityUi 
     },
     val terminalExitCode: Int? = null,
     val restoredDelivery: String? = null,
+    val batchPreparationNs: Long? = null,
 )
 
 internal fun toolReceiptPresentation(disposition: ToolDisposition, liveOwner: Boolean,
     phase: ExecutionPhase, pauseRequested: Boolean = false,
     stopRequested: Boolean = false, runStatus: RunStatus? = null, activeCall: Boolean = false,
-    preparingBatch: Boolean = false): ToolReceiptUi {
+    preparingBatch: Boolean = false, batchPreparationNs: Long? = null): ToolReceiptUi {
     val state = when (disposition) {
         ToolDisposition.SUCCEEDED -> WorkStepState.OK
         ToolDisposition.FAILED -> WorkStepState.FAILED
@@ -76,5 +77,12 @@ internal fun toolReceiptPresentation(disposition: ToolDisposition, liveOwner: Bo
         ToolDisposition.READY -> liveOwner && activeCall
         ToolDisposition.UNKNOWN -> true.takeIf { liveOwner && activeCall }
     }
-    return ToolReceiptUi(state, activity, dispatched)
+    // A real checkpoint interval can start and end between two UI publications.
+    // Only its exact live successor may carry the marker. No dispatch is inferred.
+    val start = batchPreparationNs?.takeIf {
+        !preparingBatch && liveOwner && activeCall && !stopRequested && !pauseRequested &&
+            phase == ExecutionPhase.TOOL_EXECUTING && runStatus == RunStatus.RUNNING &&
+            state == WorkStepState.PENDING && activity == ToolActivityUi.RUNNING && dispatched == true
+    }
+    return ToolReceiptUi(state, activity, dispatched, batchPreparationNs = start)
 }

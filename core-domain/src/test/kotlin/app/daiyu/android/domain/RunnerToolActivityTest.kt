@@ -61,6 +61,7 @@ class RunnerToolActivityTest {
             val ids = calls.map { it.id }.toSet()
             val writes = mutableListOf<ToolDisposition>()
             val display = mutableListOf<Boolean>()
+            var started: Long? = null
             var entered = 0
             var round = 0
             lateinit var runner: ChatRunner
@@ -70,6 +71,9 @@ class RunnerToolActivityTest {
                     val live = runner.state()
                     assertEquals(ids, live.activeToolCalls)
                     assertTrue(live.preparingBatch)
+                    assertNotNull(live.batchPreparationNs)
+                    if (writes.isEmpty()) started = live.batchPreparationNs
+                    assertEquals(started, live.batchPreparationNs)
                     assertEquals(calls, checkpoint.tools.map { it.invocation })
                     writes.add(checkpoint.tools.map { it.disposition }.distinct().single())
                     if (writes.size == failAt) error("checkpoint rejected")
@@ -82,6 +86,7 @@ class RunnerToolActivityTest {
                     if (round++ == 0) for (call in calls) {
                         sink(ModelEvent.ToolReady(call))
                         assertTrue(display.isEmpty())
+                        assertNull(runner.state().batchPreparationNs)
                         assertFalse(runner.state().preparingBatch)
                         assertTrue(runner.state().activeToolCalls.isEmpty())
                     } else {
@@ -97,6 +102,8 @@ class RunnerToolActivityTest {
                 assertEquals(calls, batch)
                 assertEquals(ids, runner.state().activeToolCalls)
                 assertFalse(runner.state().preparingBatch)
+                assertNotNull(started)
+                assertEquals(started, runner.state().batchPreparationNs)
                 entered++
             }
             val options = RunnerOptions(runtimeStore = runtime,
@@ -123,6 +130,7 @@ class RunnerToolActivityTest {
             assertEquals(if (failAt == 0) 1 else 0, entered)
             assertEquals(if (failAt == 0) listOf(true, false) else listOf(true), display)
             assertEquals(if (failAt == 0) 2 else failAt, writes.size)
+            assertNull(runner.state().batchPreparationNs)
             assertFalse(runner.state().preparingBatch)
             assertTrue(runner.state().activeToolCalls.isEmpty())
         }

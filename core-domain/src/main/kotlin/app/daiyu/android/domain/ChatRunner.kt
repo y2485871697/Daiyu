@@ -240,6 +240,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             if (terminal || terminalReserved) return
             terminalReserved = true
             stopped.set(true)
+            execution = execution.copy(batchPreparationNs = null)
             if (reasoningInterruptedAtNanos == null) reasoningInterruptedAtNanos = System.nanoTime()
             generation++
             Pair(session, boundaryWaiter)
@@ -264,7 +265,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             pauseEpoch++
             // Control-only invalidation is synchronous: a quick resume cannot revive this gate.
             attemptDelivery?.expire()
-            execution = execution.copy(pauseRequested = true)
+            execution = execution.copy(pauseRequested = true, batchPreparationNs = null)
             if (requestOpening || execution.phase == ExecutionPhase.STREAMING || execution.phase == ExecutionPhase.RECONNECTING) {
                 if (!retainsTransportOnPause()) { breakStream = true; generation++ }
                 Triple(session, boundaryWaiter, transportInterruption) to pauseEpoch
@@ -1614,7 +1615,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 synchronized(terminalLock) {
                     setPhase(ExecutionPhase.TOOL_EXECUTING)
                     execution = execution.copy(activeToolCalls = if (batched) pending.map { it.id }.toSet() else emptySet(),
-                        preparingBatch = batched)
+                        preparingBatch = batched,
+                        batchPreparationNs = if (batched && !execution.pauseRequested) System.nanoTime() else null)
                 }
                 try {
                 if (batched) notifyBatchActivity()
@@ -1662,7 +1664,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     } catch (failure: Exception) {
                         if (failure is PersistenceException || failure is InterruptedException) throw failure
                         pendingCheckpoint = null
-                        execution = execution.copy(activeToolCalls = emptySet())
+                        execution = execution.copy(activeToolCalls = emptySet(), batchPreparationNs = null)
                         val code = toolFailureCode(ToolFailureStage.BATCH, failure)
                         pending.map { ToolDispatchResult(it.id, DispatchOutcome.Unknown(code)) }
                     }
@@ -1694,7 +1696,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                         }
                     }
-                    execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false)
+                    execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false, batchPreparationNs = null)
                     outputs = reported.map { (id, result) -> ToolOutput(id, result) }
                     // UNKNOWN closes the model protocol only; it never confirms the ledger or tool record.
                     apply(current.copy(blocks = current.blocks.map {
@@ -1708,7 +1710,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     finishBatchPreparation()
                     if (stopped.get() || terminalReserved) throw InterruptedException()
                     val batchOutputs = try { diagnostic(RunDiagnosticStage.TOOL_EXECUTION) { batch.execute(current, pending.toList(), toolStarts) } } catch (_: Exception) {
-                        execution = execution.copy(activeToolCalls = emptySet())
+                        execution = execution.copy(activeToolCalls = emptySet(), batchPreparationNs = null)
                         pending.forEach {
                             records[it.id] = ToolRecord(it, ToolDisposition.UNKNOWN)
                             unknownOperations.add(it.name to it.arguments)
@@ -1775,7 +1777,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     } finally { execution = execution.copy(activeToolCalls = emptySet()) }
                 }
                 } finally {
-                    synchronized(terminalLock) { execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false) }
+                    synchronized(terminalLock) { execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false, batchPreparationNs = null) }
                 }
                 if (contextRuntime != null && compactAtBoundary()) {
                     cancelSession(active); active = open(); reopenAfterCompaction = false

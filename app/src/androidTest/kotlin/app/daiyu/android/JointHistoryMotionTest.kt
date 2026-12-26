@@ -240,7 +240,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     // A slow UI runner can take half a second to execute eight
                     // separate posts. Also measure a queued, full-rate touch packet
                     // with the same event times; don't grant the reader that head start.
-                    if (burst) Thread.sleep(duration)
+                    if (burst) Thread.sleep(duration.toLong())
                     fun dispatch(i: Int) {
                         val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; 7 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
                         val at = down + duration * i / 7

@@ -8544,6 +8544,7 @@ class MainActivity : ComponentActivity() {
                         indexedHistoryTimeline = historyTimeline
                         indexedHistoryTimestamps = timestamps
                         chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)
+                        app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe.sampleAttach?.invoke(prefix, history.preview)
                         val stage = if (history.preview) "near" else "index"
                         switchTrace?.stage("history_${stage}_attached", attempt, "prefix=$prefix")
                         switchTrace?.historyWork(if (history.preview) SidebarSwitchTrace.HistoryWork.NEAR_ATTACHED
@@ -8553,11 +8554,15 @@ class MainActivity : ComponentActivity() {
                     if (sidebarSwitch && firstWindow != null && firstWindow.rows.isNotEmpty()) {
                         val before = firstWindow.rows.first().first
                         val selection = this
+                        // Offers are immutable cumulative suffixes. While main is busy measuring a
+                        // fling, replace a queued preview, not the job or its validity checks.
+                        val pendingNear = java.util.concurrent.atomic.AtomicReference<IndexedChatHistory?>()
                         val offer: ((IndexedChatHistory) -> Unit)? = if (firstWindow.deferredRows == 0) null else { near ->
                             switchTrace?.stage("history_near_prepared", attempt)
                             switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.NEAR_PREPARED, attempt, near.prefixSize(before))
-                            selection.launch {
-                                if (paneSelectionRequest === request) request.offer { attachHistory(near) }
+                            if (pendingNear.getAndSet(near) == null) selection.launch {
+                                val latest = pendingNear.getAndSet(null)
+                                if (latest != null && paneSelectionRequest === request) request.offer { attachHistory(latest) }
                             }
                         }
                         switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.QUEUED, attempt)

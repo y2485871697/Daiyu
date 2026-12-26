@@ -2523,6 +2523,16 @@ private fun ChatMessageListContent(
         if (navigationAvailable) navigationInteraction = android.os.SystemClock.uptimeMillis()
     }
     val tailScrollTransferTrace by rememberUpdatedState(::traceTailScrollTransfer)
+    val nativeFling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
+    val pendingArchive by rememberUpdatedState(hidden > 0 || indexedHistory?.let {
+        it.preview && !it.index.nearExhausted
+    } == true)
+    val archiveFling = remember(listState, nativeFling, archiveMotion) {
+        ArchiveFling(nativeFling, listState, visit = {
+            currentScrollSerial.takeIf { archiveMotion != null && pageActive && presentationActive &&
+                scrollResumed && !currentRetainingRows }
+        }, gesture = { touchEpoch }, more = { pendingArchive })
+    }
     val historyGestures = remember(listState) {
         object : NestedScrollConnection {
             private fun traceBottomEdge(stage: String, available: Offset, source: NestedScrollSource, consumedY: Float?) {
@@ -3459,7 +3469,7 @@ private fun ChatMessageListContent(
     val replySegments = rememberReplySegments(listState, exposeSemantics) { clearanceLayout.coordinates }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
-        LazyColumn(state = listState, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
+        LazyColumn(state = listState, flingBehavior = archiveFling, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
             modifier = Modifier.testTag("chat-messages").fillMaxSize()
                 .nestedScroll(historyGestures)
                 .then(clearanceLayout)

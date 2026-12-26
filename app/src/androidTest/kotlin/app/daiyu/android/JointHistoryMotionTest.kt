@@ -22,18 +22,20 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     fun testLoad200() = runLoad(200)
     fun testLoad500() = runLoad(500)
 
-    private fun seed(db: ConversationDatabase, mb: Int, pairs: Int): Conversation {
-        val c = db.create("default")
-        repeat(pairs + 1) { i ->
-            val q = Message(MessageId("q-$i"), c.id, RunId("joint-$i"), Message.USER_ROLE,
-                listOf(MessageBlock.Text("q", "合成问题 $i")), RunStatus.COMPLETED)
-            val text = "**回答 $i**" + when {
+    private fun answer(i: Int, pairs: Int) = "**回答 $i**" + when {
                 i >= pairs - 6 -> ""
                 i % 8 == 1 -> "\n\n```kt\nval n = $i\n```"
                 i % 8 == 3 -> "\n\n|A|B|\n|---|---|\n|1|2|"
                 i % 8 == 5 -> "\n\n这是较长的说明段落。".repeat(12)
                 else -> ""
             }
+
+    private fun seed(db: ConversationDatabase, mb: Int, pairs: Int): Conversation {
+        val c = db.create("default")
+        repeat(pairs + 1) { i ->
+            val q = Message(MessageId("q-$i"), c.id, RunId("joint-$i"), Message.USER_ROLE,
+                listOf(MessageBlock.Text("q", "合成问题 $i")), RunStatus.COMPLETED)
+            val text = answer(i, pairs)
             val tools = if (i >= pairs - 6 || i % 8 != 0) emptyList() else listOf(
                 MessageBlock.Tool(ToolInvocation(ToolCallId("t-$i"), "unknown_tool", "{}"), "{\"ok\":true}"))
             val a = q.copy(id = MessageId("a-$i"), role = Message.ASSISTANT_ROLE,
@@ -142,6 +144,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         try {
             controlMain {
                 check(prior == null && ChatPageHostProbe.sampleList == null && ChatPageHostProbe.sampleMotion == null)
+                ChatPageHostProbe.sampleAttach = { count, preview -> mark("attach,$count,$preview") }
                 NearDisplaySegments.onReuse = { mark("reuse") }
                 host.paneHistoryIndexReader = { id, before, timestamps, preview ->
                     mark("read")
@@ -157,16 +160,37 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     if (owner == target.id.value && !drawn) { drawn = true; mark("owner") }
                 })
                 ChatPageHostProbe.sampleMotion = { phase, used, rest, state ->
-                    if (phase == "drag" || phase == "coast") consumed += used
+                    if (phase == "step" || phase == "resume") consumed += used
                     mark("$phase,$used,$rest,${state.layoutInfo.totalItemsCount},${state.firstVisibleItemIndex}," +
                         "${state.firstVisibleItemScrollOffset},${state.canScrollBackward}")
                 }
+                val offsets = HashMap<Any, Int>()
+                var priorTravel = 0f
+                var priorPrefix = -1
                 ChatPageHostProbe.sampleList = { state, prefix, history, turns, top, bottom, pending, draw ->
                     if (turns.lastOrNull()?.ownerMessageId == "a-$pairs") {
                         val layout = state.layoutInfo
                         val visible = layout.visibleItemsInfo
                         val missing = visible.count { it.index < prefix && (history?.content(it.index)?.turns.isNullOrEmpty() ||
                             history?.index?.rows?.getOrNull(it.index)?.key != it.key) }
+                        if (draw) {
+                            val travel = consumed - priorTravel
+                            val shifts = visible.mapNotNull { row -> offsets[row.key]?.let { row.offset - it } }
+                            val mismatch = visible.count { row ->
+                                if (row.index >= prefix) false else {
+                                    val id = history?.index?.rows?.getOrNull(row.index)?.id.orEmpty()
+                                    val i = id.substringAfter('-').toIntOrNull()
+                                    val text = history?.content(row.index)?.copyText?.values.orEmpty()
+                                    i == null || text.none { value -> if (id.startsWith("q-")) value == "合成问题 $i"
+                                        else value == answer(i, pairs) }
+                                }
+                            }
+                            mark("geometry,$priorPrefix,$prefix,$travel,${shifts.size},${shifts.minOrNull()},${shifts.maxOrNull()},$mismatch")
+                            priorPrefix = prefix
+                            offsets.clear()
+                            visible.forEach { offsets[it.key] = it.offset }
+                            priorTravel = consumed
+                        }
                         val gap = ((visible.firstOrNull()?.offset ?: bottom) - top).coerceAtLeast(0)
                         val rt = Runtime.getRuntime()
                         val count = layout.totalItemsCount
@@ -227,6 +251,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             check(consumed > 0f) { "No forward travel into archive" }
         } finally {
             controlMain {
+                ChatPageHostProbe.sampleAttach = null
                 NearDisplaySegments.onReuse = null
                 host.paneHistoryIndexReader = reader
                 ChatPageHostProbe.observer = prior

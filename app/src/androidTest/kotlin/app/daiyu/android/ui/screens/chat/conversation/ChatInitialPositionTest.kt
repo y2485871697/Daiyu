@@ -800,13 +800,19 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
     fun testSidebarFlingDeadlineSweep() {
         val count = 52
         val archive = archiveFor(ConversationId("deadline"), count)
+        val pending = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(
+            archive.index.conversation, emptyList()), 0, {}, load = { error("empty") },
+            previewOnly = true, detail = { _, _ -> null })
+        var extra by mutableStateOf(340)
         val recent = listOf(ChatTurnUi.User("edge-question", "Recent question"),
             ChatTurnUi.Assistant("edge-answer", finalText = "Recent answer", status = RunStatus.COMPLETED))
         val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/edge-budget").apply {
             check(isDirectory || mkdirs())
         }
         val csv = java.io.File(dir, "positions.csv")
-        csv.writeText("requested_screens_s,height_px,offer_after_frames,frame,clock_ms,total,index,offset_px\n")
+        csv.writeText("extra_dp,requested_screens_s,height_px,offer_after_frames,frame,clock_ms,total,index,offset_px\n")
+        val motion = java.io.File(dir, "motion.csv")
+        motion.writeText("extra_dp,requested,height_px,delay,frame,phase,used,rest,count,first,offset,seam_px\n")
         var visit by mutableStateOf(0)
         var published by mutableStateOf(false)
         val draws = CopyOnWriteArrayList<String>()
@@ -818,8 +824,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                         ChatPageHost(page, onSidebarSwitchListDraw = { draws += "$page ${it()}" }) { _, ready ->
                             ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(page + 1L,
                                 allowPendingProjection = true, bottomAlignRecentWindow = true),
-                                indexedHistory = archive.takeIf { published }, indexedPrefixSize = if (published) count else 0,
-                                turnExtras = { Box(Modifier.fillMaxWidth().height(340.dp)) }, onPresentationReady = ready)
+                                indexedHistory = if (published) archive else pending, indexedPrefixSize = if (published) count else 0,
+                                turnExtras = { Box(Modifier.fillMaxWidth().height(extra.dp)) }, onPresentationReady = ready)
                         }
                     }
                 }
@@ -837,8 +843,21 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             val height = node.boundsInRoot.height
             val samples = ArrayList<Pair<Int, Int>>()
             val lines = StringBuilder()
+            val events = StringBuilder()
+            var sample = -1
+            check(ChatPageHostProbe.sampleMotion == null)
             ui.mainClock.autoAdvance = false
             try {
+                ui.runOnUiThread {
+                    ChatPageHostProbe.sampleMotion = { phase, used, rest, state ->
+                        val layout = state.layoutInfo
+                        val first = state.firstVisibleItemIndex
+                        val offset = state.firstVisibleItemScrollOffset
+                        val seam = layout.visibleItemsInfo.firstOrNull { it.index == layout.totalItemsCount - 2 }
+                        val distance = seam?.let { -it.offset }
+                        events.append("$extra,$speed,$height,$delay,$sample,$phase,$used,$rest,${layout.totalItemsCount},$first,$offset,$distance\n")
+                    }
+                }
                 list.performTouchInput {
                     down(androidx.compose.ui.geometry.Offset(center.x, height * .08f))
                     val dt = if (speed >= 16) 6L else 10L
@@ -847,21 +866,24 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 }
                 val start = ui.mainClock.currentTime
                 repeat(24) { frame ->
+                    sample = frame
                     if (frame == delay) ui.runOnUiThread { published = true }
                     ui.mainClock.advanceTimeByFrame()
                     ui.waitForIdle()
                     val pos = ui.runOnUiThread { position() }
                     val total = if ("total=${count + 2} " in draws.last()) count + 2 else 2
                     samples.add((pos.index - total + 2) to pos.offset)
-                    lines.append("$speed,$height,$delay,$frame,${ui.mainClock.currentTime - start},$total,${pos.index},${pos.offset}\n")
+                    lines.append("$extra,$speed,$height,$delay,$frame,${ui.mainClock.currentTime - start},$total,${pos.index},${pos.offset}\n")
                 }
-                if (delay == 0 && speed == 24) {
+                if (delay == 0 && speed == 24 && extra == 340) {
                     val image = list.captureToImage()
                     java.io.File(dir, "crossing.png").outputStream().use {
                         check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
                     }
                 }
             } finally {
+                ui.runOnUiThread { ChatPageHostProbe.sampleMotion = null }
+                motion.appendText(events.toString())
                 ui.mainClock.autoAdvance = true
                 csv.appendText(lines.toString())
                 ui.waitForIdle()
@@ -869,7 +891,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             return samples
         }
         var crossed = 0
-        for (speed in listOf(6, 10, 12, 16, 20, 24)) {
+        for (buffer in listOf(340, 240, 440)) for (speed in listOf(6, 10, 12, 16, 20, 24)) {
+            mainThread { extra = buffer }
             val reference = trial(speed, -1)
             val first = reference.indexOfFirst { it.first < 0 }
             val deadlines = (listOf(0, 2, 4, 8, 16) + listOf(first - 2, first - 1, first)).filter { it in 0..20 }.distinct().sorted()
@@ -877,7 +900,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 val path = trial(speed, delay)
                 val mismatch = path.indices.firstOrNull { i -> path[i].first != reference[i].first ||
                     abs(path[i].second - reference[i].second) > 2 }
-                android.util.Log.i("DaiyuDeadline", "speed=$speed first=$first delay=$delay mismatch=$mismatch")
+                android.util.Log.i("DaiyuDeadline", "extra=$extra speed=$speed first=$first delay=$delay mismatch=$mismatch")
                 if (first >= 0 && delay == 0 && path.any { it.first < 0 }) crossed++
             }
         }

@@ -55,6 +55,7 @@ internal val LocalChatPresentationProgress = compositionLocalOf<ChatPresentation
 internal object ChatPageHostProbe {
     // Synchronous replay-only callbacks. No Snapshot subscription or frame requests.
     var sampleList: ((androidx.compose.foundation.lazy.LazyListState, Int, IndexedChatHistory?, List<ChatTurnUi>, Int, Int, Int, Boolean) -> Unit)? = null
+    var sampleAttach: ((Int, Boolean) -> Unit)? = null
     var sampleMotion: ((String, Float, Float, androidx.compose.foundation.lazy.LazyListState) -> Unit)? = null
     class Observer(
         val allowReady: (Any?) -> Boolean = { true },

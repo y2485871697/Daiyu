@@ -44,6 +44,24 @@ internal fun presentationReply(turns: List<ChatTurnUi>): ChatTurnUi.Assistant? =
     (turns.lastOrNull { it !is ChatTurnUi.User || !it.pending } as? ChatTurnUi.Assistant)
         ?.takeUnless { it.workflowPrefixSealed }
 
+// A draft belongs to the display, not to the active run. Keep the run intact
+// for point reads and expose only its immutable prefix proof to ChatWindowRows.
+// Multiple accepted previews share one base, never a chain of previous views.
+internal class PendingSubmissionRows(
+    val stream: StreamingTurns,
+    val drafts: List<ChatTurnUi.User>,
+) : AbstractList<ChatTurnUi>(), RandomAccess {
+    override val size = stream.size + drafts.size
+    override fun get(index: Int): ChatTurnUi =
+        if (index < stream.size) stream[index] else drafts[index - stream.size]
+}
+
+private fun List<ChatTurnUi>.containsSubmissionId(id: String): Boolean = when (this) {
+    is StreamingTurns -> containsRowId(id)
+    is PendingSubmissionRows -> drafts.any { it.id == id } || stream.containsRowId(id)
+    else -> any { it.id == id }
+}
+
 internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPreview?): List<ChatTurnUi> {
     if (preview == null) return turns
     val text = preview.text.orEmpty()
@@ -54,7 +72,7 @@ internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPre
         it is ChatTurnUi.User && it.id == id && it.listKey != preview.replaceFromKey
     } } == true
     val settledAssistant = preview.replaceFromKey != null && preview.settledAssistantId?.let { id -> turns.any { it.id == id } } == true
-    if (preview.replaceFromKey == null && settledId != null && turns.any { it.id == settledId }) return turns
+    if (preview.replaceFromKey == null && settledId != null && turns.containsSubmissionId(settledId)) return turns
     if (preview.replaceFromKey != null && settledAssistant && (preview.text == null || settledUser)) return turns
     preview.replaceFromKey?.let { key ->
         val index = turns.indexOfFirst { it.matchesKey(key) }
@@ -63,6 +81,15 @@ internal fun submissionTurns(turns: List<ChatTurnUi>, preview: ChatSubmissionPre
         if (preview.text == null || settledUser) return turns
     }
     val pending = pending()
+    // With just the assistant receipt, the settlement check already ruled out
+    // that id. With two different receipts the assistant can precede the user.
+    if (preview.replaceFromKey == null && (preview.settledAssistantId == null || preview.settledAssistantId == settledId)) {
+        return when (turns) {
+            is StreamingTurns -> PendingSubmissionRows(turns, listOf(pending))
+            is PendingSubmissionRows -> PendingSubmissionRows(turns.stream, turns.drafts + pending)
+            else -> turns + pending
+        }
+    }
     val assistantIndex = preview.settledAssistantId?.let { id -> turns.indexOfFirst { it.id == id } } ?: -1
     return if (assistantIndex < 0) turns + pending else turns.take(assistantIndex) + pending + turns.drop(assistantIndex)
 }

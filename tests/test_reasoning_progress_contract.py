@@ -27,7 +27,7 @@ class ReasoningProgressContractTest(unittest.TestCase):
     def test_budget_and_haptics_consume_the_same_replacement_semantics(self):
         budget = (APP / "context/SummaryOutputBudget.kt").read_text()
         haptics = (APP / "haptics/HapticsActivityHost.kt").read_text()
-        self.assertIn("if (event.cumulative) event.text else", budget)
+        self.assertIn("is ModelEvent.ReasoningDelta -> reasoning.update(event.itemId, event.text, replace = event.cumulative)", budget)
         self.assertIn("if (event.cumulative) event.text else old + event.text", haptics)
 
     def test_disclosure_completion_invalidates_live_override_header_toggles_and_body_opens_reader(self):

@@ -51,9 +51,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val surfaceReports = mutableListOf<LongArray>()
     private val offsets = mutableListOf<LongArray>()
     private val previews = mutableListOf<LongArray>()
-    private enum class Probe { ORIGINAL, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
+    private enum class Probe { ORIGINAL, PREPARED_ENTRY, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
     private var rich: RichTailMotion? = null
-    // Only the synthetic rich-tail case accepts a *proven* asynchronous push fallback.
+    // Both ordinary and rich histories must prove any pre-28 asynchronous push fallback.
     // The pixel crossovers still require a real transform on both surfaces.
     private class PushRead(val retained: Boolean, val round: Int) {
         var source: PageBackPreviewLayers.Frame? = null
@@ -93,7 +93,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     // round 1 in the same renderer. Do not alter the spring or the input.
     private fun place(raw: Float, entry: Boolean, pixels: Float): Float {
         val snap = retained && when (probe) {
-            Probe.ORIGINAL -> false
+            Probe.ORIGINAL, Probe.PREPARED_ENTRY -> false
             Probe.LIVE -> !entry
             Probe.LIVE_CROSSOVER -> !entry && roundIndex != 1
             Probe.ENTRY_CROSSOVER -> entry && roundIndex != 1
@@ -176,6 +176,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         val tail = listOf(ChatTurnUi.User("recent", "Recent"))
         val richTail = work?.let { it.Visit() }
         var push: PushRead? = null
+        var stack: app.daiyu.android.ui.navigation.PageBackStackPath? = null
+        var prepared: PageBackPreviewLayers.Frame? = null
         val request = ChatScrollRequest(1L)
         controlMain {
             check(!page)
@@ -209,6 +211,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         // Measure the same freeze read, not a second capture. No extra frame callback.
                         previewCapture = { frame ->
                             val start = System.nanoTime()
+                            if (probe == Probe.PREPARED_ENTRY && frame.key == "chat") prepared = frame
                             val read = push?.takeIf { frame.key == "chat" }
                             read?.let {
                                 check(it.submitted == 0L)
@@ -227,6 +230,10 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                             idle = child
                             if (!child) richTail?.onChatIdle()
                         }) {
+                        if (!child && probe == Probe.PREPARED_ENTRY) {
+                            val path = app.daiyu.android.ui.navigation.LocalPageBackStackPath.current
+                            SideEffect { stack = path }
+                        }
                         PageBackHandler(enabled = child) {
                             richTail?.commit(tag + "commit$roundIndex")
                             page = false
@@ -288,10 +295,25 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 else check(afterOlder > beforeScroll && work.distance < afterOlder) {
                     "${tag}round=$round missing consumed scroll: $beforeScroll $afterOlder ${work.distance}"
                 }
-                if (work != null && Build.VERSION.SDK_INT < 28) {
+                if ((work != null || probe == Probe.ORIGINAL) && Build.VERSION.SDK_INT < 28) {
                     push = PushRead(retain, round).also { pushes.add(it) }
                 }
-                mark(tag + "enter$round"); idle = null; page = true
+                if (probe == Probe.PREPARED_ENTRY) {
+                    // Independent positive control for asynchronous renderers. Submit the real
+                    // navigation copy before changing the route. No invented pixels or offsets.
+                    prepared = null
+                    mark(tag + "prepare_entry$round")
+                    checkNotNull(stack).registry.freezeCurrent(listOf("child"))
+                } else {
+                    mark(tag + "enter$round"); idle = null; page = true
+                }
+            }
+            if (probe == Probe.PREPARED_ENTRY) {
+                awaitControl("final image for entry $round") {
+                    prepared?.let { it.navigationFrozen && it.canDrawPreview && it.readyGeneration == it.generation &&
+                        it.readySize == it.size && it.capture?.isCompleted == true } == true
+                }
+                controlMain { mark(tag + "enter$round"); idle = null; page = true }
             }
             awaitControl("entry complete") { idle == true && page }
             Thread.sleep(150)
@@ -322,6 +344,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
         check(reads == count)
     }
     fun testRealClockArchiveAndNavigation() = recordMotion(Probe.ORIGINAL)
+    fun testRealClockPreparedEntry() = recordMotion(Probe.PREPARED_ENTRY)
     fun testRealClockRetainedPixelProbe() = recordMotion(Probe.LIVE)
     fun testRealClockLiveCrossover() = recordMotion(Probe.LIVE_CROSSOVER)
     fun testRealClockEntryCrossover() = recordMotion(Probe.ENTRY_CROSSOVER)
@@ -422,14 +445,17 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             check(frames.any { it[0] > 0L && it[1] > 0L })
             check(surfaceReports.size < 12000)
             for (log in listOf(offsets, previews)) {
-                if (log === previews && log.isEmpty() && rich != null && Build.VERSION.SDK_INT < 28) {
+                if (log === previews && log.isEmpty() && (rich != null || mode == Probe.ORIGINAL) &&
+                    Build.VERSION.SDK_INT < 28) {
                     // Match PageEnterActivityTest's pre-28 branch, but prove the pending
                     // read, final pixels and unmoved destination on every visit first.
                     check(pushes.size == 6 && pushes.all { it.fallback() }) { "unproven push fallback; see entry-gates.csv" }
                     for (retain in listOf(true, false)) check(pushes.filter { it.retained == retain }.map { it.round } == listOf(0, 1, 2))
                     continue
                 }
-                check(log.isNotEmpty() && log.size < 12000)
+                check(log.isNotEmpty() && log.size < 12000) {
+                    "missing/overflowed transforms: live=${offsets.size} entry=${previews.size} mode=$mode"
+                }
                 for (entry in log) {
                     val raw = Float.fromBits(entry[1].toInt())
                     val actual = Float.fromBits(entry[2].toInt())

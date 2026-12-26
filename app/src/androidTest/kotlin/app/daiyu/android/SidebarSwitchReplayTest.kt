@@ -42,6 +42,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testRunningHandoffPairs() = replay(deferred = false, running = true, compareHandoff = true)
     fun testCommittedTailDuringWrite() = replay(deferred = false, contention = true)
     fun testRunningDrawerTravel() = replay(deferred = false, running = true, drawerTravel = true)
+    fun testRunningSeedPlacementPairs() = replay(deferred = false, running = true, compareSeed = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
 
     // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
@@ -182,7 +183,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun travel(host: MainActivity, visits: JSONArray, fixture: RunControlFixture, pair: List<Conversation>) {
-        repeat(8) { n ->
+        // Exclude the two warmups and all release/settle time. 64 x 32 x 16ms
+        // gives >= 32s of actual finger travel even on a fast renderer.
+        repeat(66) { n ->
             lateinit var area: Drawer
             val row = JSONObject().put("ordinal", n).put("warmup", n < 2)
             visits.put(row)
@@ -310,9 +313,31 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
     }
 
+    private fun saveWindow(host: MainActivity, dir: File, stem: String) {
+        val result = java.util.concurrent.CompletableFuture<android.graphics.Bitmap>()
+        controlMain {
+            val decor = host.window.decorView
+            check(host.hasWindowFocus() && decor.isAttachedToWindow)
+            val image = android.graphics.Bitmap.createBitmap(decor.width, decor.height, android.graphics.Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(host.window, image, { code ->
+                if (code == android.view.PixelCopy.SUCCESS) result.complete(image)
+                else {
+                    image.recycle()
+                    result.completeExceptionally(IllegalStateException("window copy: $code"))
+                }
+            }, Handler(Looper.getMainLooper()))
+        }
+        val image = result.get(8, TimeUnit.SECONDS)
+        try {
+            File(dir, "$stem.png").outputStream().use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { image.recycle() }
+    }
+
     private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
         deferred: Boolean, compareOrder: Boolean, running: Boolean, compareHandoff: Boolean,
-        contention: Boolean, drawerTravel: Boolean) {
+        contention: Boolean, drawerTravel: Boolean, compareSeed: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -324,7 +349,10 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 m.getMetric(FrameMetrics.TOTAL_DURATION), m.getMetric(FrameMetrics.FIRST_DRAW_FRAME), drops.toLong(),
                 m.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION), m.getMetric(FrameMetrics.ANIMATION_DURATION),
                 m.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION), m.getMetric(FrameMetrics.DRAW_DURATION),
-                if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.GPU_DURATION) else -1L)
+                if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.GPU_DURATION) else -1L,
+                m.getMetric(FrameMetrics.INPUT_HANDLING_DURATION), m.getMetric(FrameMetrics.SYNC_DURATION),
+                m.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION), m.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION),
+                if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.DEADLINE) else -1L)
         }
         val selectionJob = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
         val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
@@ -341,6 +369,13 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
                     waitForFrame = { owner -> target?.let { it.owner == owner && it.handoff == Handoff.FRAME } == true },
+                    repeatAlignedSeek = {
+                        val current = target
+                        if (current == null) false else {
+                            current.mark("eligible")
+                            current.row.optString("arm") == "REPEAT"
+                        }
+                    },
                     onHandoff = { owner, direct ->
                         target?.takeIf { it.owner == owner && !it.row.has("handoff") }?.let {
                             it.mark("handoff")
@@ -379,9 +414,11 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             }
             Thread.sleep(500) // drawer entrance, outside all measured intervals
             if (drawerTravel) travel(host, visits, fixture, pair)
+            if (drawerTravel) saveWindow(host, output, "drawer")
             val count = when {
                 drawerTravel -> 0
                 contention -> 4
+                compareSeed -> 104 // four warmups, then 25 blocks with each policy in both directions
                 compareHandoff -> 84
                 compareOrder -> 96
                 else -> 32
@@ -390,6 +427,10 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val trial = if (compareOrder) Trial(ordinal) else null
                 val handoff = if (compareHandoff) Handoff.values()[(ordinal / 4 + ordinal / 2) % 2] else null
                 val visit = Visit(pair[1 - ordinal % 2].id.value, ordinal, trial, handoff)
+                if (compareSeed) {
+                    val repeat = (ordinal / 4 + ordinal / 2) % 2 == 0
+                    visit.row.put("warmup", ordinal < 4).put("arm", if (repeat) "REPEAT" else "MEASURED")
+                }
                 visits.put(visit.row)
                 controlMain {
                     target = visit
@@ -474,6 +515,20 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     // window is not a draw, and identical geometry need not be logged twice.
                     val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
                     check(state.conversationKey == visit.owner && state.scrollRequest?.allowPendingProjection == true)
+                    if (compareSeed) {
+                        check(row.getInt("pending") == 0 && row.getBoolean("streaming") == row.getBoolean("running"))
+                        val live = ordinal % 2 == 0
+                        val user = state.turns.filterIsInstance<ChatTurnUi.User>().single()
+                        val reply = state.turns.filterIsInstance<ChatTurnUi.Assistant>().single()
+                        if (live) {
+                            check(user.text == "合成运行中问题" && row.getInt("gap_px") in 0..1)
+                            check(reply.status == RunStatus.RUNNING)
+                        } else {
+                            check(user.text == "合成问题 0 / 0" && reply.ownerMessageId == "a-fixture-0-0")
+                            check(reply.finalText.contains("0 / 0。"))
+                        }
+                        visit.mark("content_verified")
+                    }
                     if (trial != null) {
                         check(state.indexedHistory != null && state.indexedPrefixSize == 0 && state.turns.size > 2)
                         row.put("installed_turns", state.turns.size)
@@ -483,6 +538,29 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     target = null
                 }
                 if (!compareOrder) Thread.sleep(300) // outside switch; let asynchronous presents arrive
+            }
+            if (compareSeed) {
+                // Separate from the timing loop. Capture the actual, uncovered last target,
+                // not the generic startup screenshot from the smoke runner.
+                controlMain {
+                    MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(host)
+                }
+                awaitControl("drawer hidden after measured visits") { hit(host, pair[0].id.value) == null && host.hasWindowFocus() }
+                Thread.sleep(450)
+                saveWindow(host, output, "last-target")
+            }
+            if (compareSeed) for (arm in listOf("REPEAT", "MEASURED")) {
+                val rows = (0 until visits.length()).map { visits.getJSONObject(it) }
+                    .filter { !it.getBoolean("warmup") && it.getString("arm") == arm }
+                check(rows.size == 50 && rows.count { it.getBoolean("running") } == 25)
+                check(rows.any { it.has("eligible") }) { "no measured landing in $arm" }
+            }
+            if (drawerTravel) {
+                val travelNs = (2 until visits.length()).sumOf { n ->
+                    val row = visits.getJSONObject(n)
+                    row.getLong("up") - row.getLong("start")
+                }
+                check(travelNs >= TimeUnit.SECONDS.toNanos(30))
             }
             check(fixture.opens.get() == if (running) 1 else 0)
         } catch (e: AssertionError) {
@@ -506,7 +584,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 .put("api", Build.VERSION.SDK_INT).toString())
             check(!worker.isAlive)
             File(output, "frames.tsv").bufferedWriter().use { out ->
-                out.write("vsync_ns\ttotal_ns\tfirst\tdrops\tdelay_ns\tanimation_ns\tlayout_ns\tdraw_ns\tgpu_ns\n")
+                out.write("vsync_ns\ttotal_ns\tfirst\tdrops\tdelay_ns\tanimation_ns\tlayout_ns\tdraw_ns\tgpu_ns\tinput_ns\tsync_ns\tcommands_ns\tswap_ns\tdeadline_ns\n")
                 frames.forEach { out.write(it.joinToString("\t") + "\n") }
             }
         }
@@ -514,7 +592,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false,
-        compareHandoff: Boolean = false, contention: Boolean = false, drawerTravel: Boolean = false) {
+        compareHandoff: Boolean = false, contention: Boolean = false, drawerTravel: Boolean = false,
+        compareSeed: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -569,7 +648,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff, contention, drawerTravel)
+                measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff, contention, drawerTravel, compareSeed)
             } finally {
                 try {
                     controlMain { host?.finish() }

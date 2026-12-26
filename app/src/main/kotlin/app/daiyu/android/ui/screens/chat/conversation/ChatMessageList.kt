@@ -2431,14 +2431,38 @@ private fun ChatMessageListContent(
                         if (request.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, request.serial)
                     }
                 } else if (followBottom && tailIndex >= 0) {
-                    if (presentationReply(currentTurns)?.status == RunStatus.RUNNING) {
+                    val runningTail = presentationReply(currentTurns)?.status == RunStatus.RUNNING
+                    val changedBounds = runningTail && (!currentNestedTail.bounded || currentNestedTail.boundaryDelta != 0f)
+                    if (runningTail) {
                         currentNestedTail.boundaryDelta = 0f
                         currentNestedTail.bounded = true
                     }
                     traceSendScroll("request_bottom")
-                    probe?.position(LandingPosition.SEEK)
-                    listState.scrollToItem(tailIndex)
-                    if (!ownsPlacement()) return@LaunchedEffect
+                    // The first frame has already measured the seed at the destination. Only
+                    // reuse an exact, stationary end of a complete sidebar window. Never infer
+                    // placement from the seed index, or from a previously saved viewport.
+                    val reuse = initialPositionPending && sidebarLandingOwnsFollow() && currentHistoryReady &&
+                        !changedBounds && !currentNestedTail.migrating && !currentDragging && !listState.isScrollInProgress &&
+                        currentEntrance?.request == null && currentRevisionExit == null && passive == null &&
+                        scrollRequest != null && !scrollRequest.snapToTarget && !scrollRequest.bottomAlignRecentWindow &&
+                        currentHistoryPrefix == 0 && currentIndexedHistory == null && currentTailIndex == currentTurns.lastIndex &&
+                        !listState.canScrollForward && listState.layoutInfo.let { measured ->
+                            val end = measured.visibleItemsInfo.lastOrNull()
+                            measured.viewportSize.width > 0 && measured.viewportSize.height > 0 &&
+                                measured.totalItemsCount == tailIndex + 1 && end != null && end.index == tailIndex &&
+                                end.key == currentTailKey && end.size > 0 && end.offset < measured.viewportEndOffset &&
+                                end.offset.toLong() + end.size + measured.afterContentPadding <= measured.viewportEndOffset &&
+                                sidebarLandingAligned(measured)
+                        } && ChatPageHostProbe.observer?.repeatAlignedSeek?.invoke() != true
+                    if (reuse) {
+                        // This only finishes positioning. The history, projection, late-growth
+                        // alignment and authorized page handoff gates below are still mandatory.
+                        initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)
+                    } else {
+                        probe?.position(LandingPosition.SEEK)
+                        listState.scrollToItem(tailIndex)
+                        if (!ownsPlacement()) return@LaunchedEffect
+                    }
                     if (initialPositionPending || currentEntrance?.request?.claimed == false) {
                         // Restore and place a new send before revealing it; live output keeps its follower.
                         while (true) {

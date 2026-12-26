@@ -68,6 +68,8 @@ internal object ChatPageHostProbe {
         val onPlaced: (Any?, IntSize) -> Unit = { _, _ -> },
         val onDisposed: (Any) -> Unit = {},
         val waitForFrame: (Any?) -> Boolean = { false },
+        // Only the replay may require an extra seek, never waive a placement check.
+        val repeatAlignedSeek: () -> Boolean = { false },
         val onHandoff: (Any?, Boolean) -> Unit = { _, _ -> },
     )
     var observer: Observer? by mutableStateOf(null)

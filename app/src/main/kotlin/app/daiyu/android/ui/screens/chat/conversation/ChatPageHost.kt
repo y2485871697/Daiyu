@@ -261,7 +261,7 @@ internal fun ChatPageHost(
                         val platform = androidx.compose.ui.platform.LocalViewConfiguration.current
                         val config = remember(platform, cap) {
                             object : androidx.compose.ui.platform.ViewConfiguration by platform {
-                                override val maximumFlingVelocity = cap
+                                override val maximumFlingVelocity: Float = requireNotNull(cap)
                             }
                         }
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides config) {

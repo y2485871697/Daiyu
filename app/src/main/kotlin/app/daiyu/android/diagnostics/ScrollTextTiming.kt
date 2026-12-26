@@ -13,15 +13,19 @@ internal class ScrollTextTiming {
         val inputChange: InputChange? = null, val textLength: Int = -1, val maxWidthPx: Int = -1)
     // Identity groups measurements from one composition. Never retain UI references or message keys.
     enum class RowKind(val label: String) { TAIL("tail"), EARLIER("earlier"), INDEXED("indexed"), OTHER("other") }
+    // Shared only by the text origins of one physical lazy mount. Not a stable
+    // identifier: a remount is new work. null hit = no lookup, not a miss.
+    class IndexedMount(val turns: Int, val planHit: Boolean?)
     class Origin(val kind: RowKind, val rowNs: Long?, val bodyNs: Long? = null,
-        val landing: SidebarLandingWork.Detail? = null)
+        val landing: SidebarLandingWork.Detail? = null, val indexed: IndexedMount? = null)
     data class FirstGroup(val kind: RowKind, val rowOffsetNs: Long?, val bodyOffsetNs: Long?,
         val inkFirst: Int, val clearanceFirst: Int, val changed: Int, val same: Int)
     data class FrameSample(val totals: LongArray, val longestMeasure: Measure?, val measureCounts: IntArray?,
         val changedMeasureOffsets: Map<Int, Int>?, val firstGroup: FirstGroup? = null,
         val drawStats: LongArray? = null, val measureNsByInput: LongArray? = null,
         val uiMeasures: IntArray? = null, val cardDrawStats: LongArray? = null,
-        val rowPhaseStats: LongArray? = null, val uiRowPhaseStats: LongArray? = null)
+        val rowPhaseStats: LongArray? = null, val uiRowPhaseStats: LongArray? = null,
+        val indexedUiFirst: IntArray? = null)
 
     // Optional on a single isolated replay only. The bounded frame ring may wrap
     // before one large UI traversal ends. No text, row keys, or UI references.
@@ -163,6 +167,9 @@ internal class ScrollTextTiming {
         val groups = if (countMeasureInputs) mutableMapOf<Origin, IntArray>() else null
         val totals = LongArray(Part.entries.size + 1)
         if (size == starts.size && starts[next] > from) totals[totals.lastIndex] = 1
+        // Count starts only inside input..draw. In particular a late callback
+        // must not charge the previous frame's work to this frame again.
+        var indexed: MutableMap<IndexedMount, Int>? = null
         var longest = -1
         var minOverlap = 4_000_000L
         for (i in 0 until size) {
@@ -180,6 +187,10 @@ internal class ScrollTextTiming {
                                 else -> 1 + change.ordinal
                             }
                             uiMeasures[bin]++
+                            if (bin == 1) origins[index]?.indexed?.let { mount ->
+                                val rows = indexed ?: mutableMapOf<IndexedMount, Int>().also { indexed = it }
+                                rows[mount] = (rows[mount] ?: 0) + 1
+                            }
                         }
                         counts[change.ordinal]++
                         measureNs[change.ordinal] += amount
@@ -216,9 +227,21 @@ internal class ScrollTextTiming {
             if (v[0] + v[1] == 0) null else FirstGroup(source.kind, source.rowNs?.minus(from),
                 source.bodyNs?.minus(from), v[0], v[1], v[2], v[3])
         }
+        val indexedUiFirst = indexed?.let { rows ->
+            // Counts of native first measurements, not visible leaves. Bundled
+            // and plan categories overlap. Reuse the measurement ring lost bit.
+            val stats = intArrayOf(rows.size, 0, 0, 0, 0, 0, 0, totals.last().toInt())
+            for ((mount, count) in rows) {
+                stats[1] += count
+                stats[2] = maxOf(stats[2], count)
+                if (mount.turns > 1) stats[3] += count
+                stats[when (mount.planHit) { true -> 4; false -> 5; null -> 6 }] += count
+            }
+            stats
+        }
         val slices = draws.sample(from, until, input, if (uiMeasures == null) input else drawEnd)
         return FrameSample(totals, measure, counts, changedOffsets, largest, slices.draws, measureNs, uiMeasures,
-            slices.cards, slices.rows, slices.uiRows)
+            slices.cards, slices.rows, slices.uiRows, indexedUiFirst)
     }
 
     companion object {

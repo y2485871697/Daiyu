@@ -301,7 +301,8 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     rowOrigin?.landing?.body()
     val bodyStartedNs = remember { System.nanoTime() }
     val bodyOrigin = remember(rowOrigin) {
-        ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs, rowOrigin?.landing)
+        ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs,
+            rowOrigin?.landing, rowOrigin?.indexed)
     }
     // A mount can contain many short, repeated cells. Only their uncut wrap probes
     // may share a bounded TextMeasurer. Each cell still owns its plan and BasicText.

@@ -468,6 +468,7 @@ internal class PerformanceFrameBatch(
             val counts = JSONArray()
             val measureNs = JSONArray()
             val uiMeasures = JSONArray()
+            val indexedUiFirst = JSONArray()
             val drawStats = JSONArray()
             val cardDrawStats = JSONArray()
             val rowPhases = JSONArray()
@@ -492,6 +493,9 @@ internal class PerformanceFrameBatch(
                     firstGroups.put(JSONArray().put(index).put(group.kind.label)
                         .put(group.rowOffsetNs ?: JSONObject.NULL).put(group.bodyOffsetNs ?: JSONObject.NULL)
                         .put(group.inkFirst).put(group.clearanceFirst).put(group.changed).put(group.same))
+                }
+                sample.indexedUiFirst?.let { values ->
+                    indexedUiFirst.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } })
                 }
                 sample.uiMeasures?.let { values -> uiMeasures.put(JSONArray().put(index).also { row -> values.forEach { row.put(it) } }) }
                 sample.measureNsByInput?.let { values ->
@@ -519,6 +523,8 @@ internal class PerformanceFrameBatch(
                 "scroll_row_frame_calls_ns_plain_compose_reconnect_compose_measure_place_workflow_compose_lost", rowPhases)
             if (firstGroups.length() > 0) summary.put(
                 "scroll_largest_first_group_frame_role_row_body_offset_ns_ink_first_clearance_first_changed_same", firstGroups)
+            if (indexedUiFirst.length() > 0) summary.put(
+                "scroll_indexed_ui_first_frame_mounts_calls_peak_bundle_hit_miss_no_lookup_partial", indexedUiFirst)
             if (uiMeasures.length() > 0) summary.put(
                 "scroll_measure_starts_frame_before_input_ui_first_changed_same_after_draw", uiMeasures)
             if (measureNs.length() > 0) summary.put("scroll_measure_ns_frame_first_changed_same", measureNs)

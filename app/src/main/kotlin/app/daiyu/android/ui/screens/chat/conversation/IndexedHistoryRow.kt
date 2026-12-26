@@ -117,6 +117,9 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     if (pages != null && timing != null) {
         LaunchedEffect(history, pages, index) { pages.reportMount(index, plan != null, timing) }
     }
+    val mount = remember(history, index, pages) {
+        ScrollTextTiming.IndexedMount(content.turns.size, if (pages == null) null else plan != null)
+    }
     val unplanned = if (plan == null) remember(history, index) {
         UnplannedArchiveRow.at(content, markdown, index)
     } else null
@@ -146,8 +149,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                     is ChatTurnUi.User -> UserTurn(turn, archived, preparedLoader)
                     is ChatTurnUi.Assistant -> {
                         val scope = remember { WorkflowVisualScope(baseline = true) }
-                        CompositionLocalProvider(LocalScrollTextOrigin provides remember(landing) {
-                            ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime(), landing = landing)
+                        CompositionLocalProvider(LocalScrollTextOrigin provides remember(landing, mount) {
+                            ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, System.nanoTime(), landing = landing, indexed = mount)
                         }, LocalWorkflowVisualScope provides scope, LocalReplyPlayback provides null, LocalArchivedToolDetail provides details,
                             LocalPreparedHistoryMarkdown provides markdown, LocalArchivePlan provides plan,
                             LocalUnplannedArchiveRow provides unplanned,

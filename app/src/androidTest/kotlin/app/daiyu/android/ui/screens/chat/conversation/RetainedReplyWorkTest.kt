@@ -256,4 +256,114 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             ui.mainClock.autoAdvance = true
         }
     }
+    /** Same immutable input, fresh size book on each side. The initial measurement
+     * is deliberately real. Move the existing row by placement alone, including
+     * a reversal and a jump over untouched sections. No source chat or DB. */
+    fun testColdArchiveSectionPlacementMatchesFullRow() {
+        val turns = List(23) { turn ->
+            val blocks = buildList<MessageContentUi> {
+                repeat(2) { group ->
+                    val id = turn * 2 + group
+                    repeat(12) { step ->
+                        add(MessageContentUi.Tool(WorkStepUi("step-$id-$step", "检索", "完成", WorkStepState.OK)))
+                    }
+                    val paragraphs = List(if (id < 24) 6 else 5) { "记录 $id / $it：检查已保存的段落。" }
+                    add(MessageContentUi.Text("body-$id", paragraphs.joinToString("\n\n")))
+                }
+            }
+            ChatTurnUi.Assistant("turn-$turn", content = blocks, status = RunStatus.COMPLETED)
+        }
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/cold-sections")
+        check(dir.mkdirs() || dir.isDirectory)
+        val csv = File(dir, "work.csv")
+        csv.writeText("arm,position,height,first,inside,outside,complete_ink,measure_ns,placement_ns\n")
+        val timing = ScrollTextTiming()
+        var viewport: LayoutCoordinates? = null
+        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false) { viewport })
+        var position by mutableIntStateOf(0)
+        var height = 0
+        var measureNs = 0L
+        var placementNs = 0L
+        val firstIndex = (ScrollTextTiming.Part.entries.size + ScrollTextTiming.MeasurePath.entries.size +
+            ScrollTextTiming.InputChange.FIRST_LAYOUT.ordinal) * 2
+        val previous = RuntimeDiagnostics.enabled
+        val shots = mutableMapOf<String, android.graphics.Bitmap>()
+        var referenceHeight = 0
+        var referenceFirst = 0L
+        var referenceOutside = 0L
+        fun sample(arm: String, label: String, change: () -> Unit) {
+            val before = timing.draws.completedWork()
+            val initial = timing.completedWork()[firstIndex]
+            mainThread { measureNs = 0L; placementNs = 0L; change() }
+            repeat(if (label == "start") 24 else 8) {
+                ui.mainClock.advanceTimeByFrame()
+                awaitNativeWindowDraw(activity.window.decorView)
+            }
+            val after = timing.draws.completedWork()
+            fun count(kind: Kind) = after[2 * kind.ordinal] - before[2 * kind.ordinal]
+            val first = timing.completedWork()[firstIndex] - initial
+            val inside = count(Kind.CARD_INSIDE)
+            val outside = count(Kind.CARD_OUTSIDE)
+            val ink = count(Kind.COMPLETE_INK)
+            csv.appendText("$arm,$label,$height,$first,$inside,$outside,$ink,$measureNs,$placementNs\n")
+            val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
+            File(dir, "$arm-$label.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            if (arm == "full") {
+                if (label == "start") {
+                    assertTrue("require a real offscreen control: $height/$first/$outside", height > bitmap.height && first > 0 && outside > 0)
+                    referenceHeight = height; referenceFirst = first; referenceOutside = outside
+                }
+                shots[label] = bitmap
+            } else {
+                assertTrue("pixel mismatch at $label", checkNotNull(shots[label]).sameAs(bitmap))
+                if (label == "start") {
+                    assertEquals(referenceFirst, first)
+                    assertTrue("expected fewer offscreen paints: $outside vs $referenceOutside", outside < referenceOutside)
+                }
+            }
+            assertEquals(referenceHeight, height)
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { RuntimeDiagnostics.enabled = true; ScrollTextTiming.beginReplay(timing) }
+            for (arm in listOf("full", "near")) {
+                sample(arm, "start") {
+                    if (arm == "full") activity.setContent {
+                        AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                            val session = segments
+                            Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                                key(session) {
+                                    IndexedHistoryRow(history, 0, ChatScreenActions(), null, {}, null,
+                                        null, null, null, {}, session) { }
+                                }
+                            }) { children, constraints ->
+                                val start = System.nanoTime()
+                                val row = children.single().measure(Constraints(maxWidth = constraints.maxWidth))
+                                height = row.height
+                                measureNs += System.nanoTime() - start
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    val placed = System.nanoTime()
+                                    row.placeWithLayer(0, (constraints.maxHeight - row.height) * position / 2)
+                                    placementNs += System.nanoTime() - placed
+                                }
+                            }
+                        }
+                    } else segments = ReplySegments { viewport }
+                }
+                sample(arm, "end") { position = 2 }
+                sample(arm, "middle") { position = 1 }
+                sample(arm, "return") { position = 0 }
+            }
+        } finally {
+            mainThread { ScrollTextTiming.endReplay(timing); RuntimeDiagnostics.enabled = previous }
+            ui.mainClock.autoAdvance = true
+        }
+    }
 }

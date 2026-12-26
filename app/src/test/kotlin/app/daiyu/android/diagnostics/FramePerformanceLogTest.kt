@@ -736,6 +736,34 @@ class FramePerformanceLogTest {
         assertFalse(File(dir, "navigation-frames-0.jsonl").exists())
     }
 
+    @Test fun indexedNativeFirstMeasurementsBelongOnlyToTheirUiIntervalAndRealMount() {
+        val clock = ScrollTextTiming()
+        val bundled = ScrollTextTiming.IndexedMount(9, true)
+        fun measure(t: Long, row: ScrollTextTiming.IndexedMount, first: Boolean = true) {
+            clock.add(ScrollTextTiming.Part.MEASURE, t, t + 2, ScrollTextTiming.MeasurePath.INK_ONLY,
+                inputChange = if (first) ScrollTextTiming.InputChange.FIRST_LAYOUT else ScrollTextTiming.InputChange.SAME_TEXT,
+                origin = ScrollTextTiming.Origin(ScrollTextTiming.RowKind.INDEXED, 80, t, indexed = row))
+        }
+        measure(102, bundled) // overlaps, but starts before input
+        measure(103, bundled)
+        measure(105, bundled)
+        measure(108, ScrollTextTiming.IndexedMount(9, true)) // equal shape, different mount
+        measure(111, ScrollTextTiming.IndexedMount(1, false))
+        measure(114, ScrollTextTiming.IndexedMount(1, null))
+        measure(117, bundled, first = false)
+        measure(120, bundled) // at draw end
+        val sample = clock.sample(100, 140, true, longArrayOf(3, 2, 6, 6, 3))
+        assertArrayEquals(intArrayOf(4, 5, 2, 3, 3, 1, 1, 0), sample.indexedUiFirst)
+        assertNull(clock.sample(100, 140, true).indexedUiFirst)
+        assertNull(clock.sample(101, 140, true, longArrayOf(21, 1, 3, 2, 1)).indexedUiFirst)
+        var emitted: JSONObject? = null
+        val batch = PerformanceFrameBatch({ _, row -> emitted = row })
+        batch.add(2, "chat/chat-scroll=drag", frame(100).apply { scrollText = sample })
+        batch.flush("test")
+        assertEquals("[[0,4,5,2,3,3,1,1,0]]", checkNotNull(emitted).getJSONArray(
+            "scroll_indexed_ui_first_frame_mounts_calls_peak_bundle_hit_miss_no_lookup_partial").toString())
+    }
+
     @Test fun navigationWorkKeepsNestedHandoffAndFastControlWithoutChargingItToFrames() {
         var now = 80_000_000L
         val work = NavigationWork({ 9L }, { now })

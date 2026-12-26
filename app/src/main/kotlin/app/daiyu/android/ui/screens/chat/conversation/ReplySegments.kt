@@ -105,7 +105,11 @@ internal class SegmentSizes(private val capacity: Int = 512) {
     }
 }
 
-internal class ReplySegments(val viewport: () -> LayoutCoordinates?) {
+internal class ReplySegments(
+    // The unfiltered control is used only by the synthetic cold-mount comparison.
+    val deferFirstArchivePlacement: Boolean = true,
+    val viewport: () -> LayoutCoordinates?,
+) {
     val sizes = SegmentSizes()
 }
 internal val LocalReplySegments = staticCompositionLocalOf<ReplySegments?> { null }
@@ -124,12 +128,24 @@ internal fun rememberReplySegments(owner: Any, exposeSemantics: Boolean, viewpor
     if (exposeSemantics) return null
     val styles = MiuixTheme.textStyles
     return remember(owner, LocalConfiguration.current, LocalDensity.current, LocalLayoutDirection.current,
-        LocalFontFamilyResolver.current, styles.body1, styles.body2, styles.footnote1) { ReplySegments(viewport) }
+        LocalFontFamilyResolver.current, styles.body1, styles.body2, styles.footnote1) { ReplySegments(viewport = viewport) }
 }
 
 internal fun segmentNearViewport(top: Float, height: Int, viewport: Int, margin: Int): Boolean =
     !top.isFinite() || viewport <= 0 || height <= 0 ||
         (top < viewport.toFloat() + margin && top + height > -margin.toFloat())
+
+private fun inPlacementRange(session: ReplySegments, here: LayoutCoordinates?, height: Int, margin: Int): Boolean {
+    val list = session.viewport()
+    // A dialog can inherit the cache while both windows are attached. Unknown
+    // geometry or different roots always require the real child immediately.
+    return here == null || !here.isAttached || list == null || !list.isAttached ||
+        list.findRootCoordinates() !== here.findRootCoordinates() ||
+        segmentNearViewport(list.localPositionOf(here, Offset.Zero).y, height, list.size.height, margin)
+}
+
+// A placement decision only, never a composition, layout size or draw receipt.
+private class FirstSectionPlacement { var placed = false }
 
 private class SegmentMount {
     var built = false
@@ -159,13 +175,28 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false,
         sectionDirect ?: (session.sizes.coldProse(segment) || session.sizes.coldGroup(segment) ||
             session.sizes.coldLeaf(segment))
     }
+    // On the cold path the row needs every real measurement, but not every
+    // descendant's placement, position callbacks and display list. Limit this to
+    // the same static archive sections already eligible for deferred remounts.
+    // Read coordinates in placement itself so a placement-only jump wakes the
+    // child in that pass. Never unplace it again (focus/selection/disclosure).
+    val first = if (direct && segment is ReplySegment.Section && session.deferFirstArchivePlacement)
+        remember(session) { FirstSectionPlacement() } else null
     if (direct) {
         Layout(content = content) { children, constraints ->
             val child = children.single().measure(constraints)
             if (segment != null && !isLookingAhead && !(force && segment is ReplySegment.Section)) {
                 session.sizes.record(segment, constraints, IntSize(child.width, child.height))
             }
-            layout(child.width, child.height) { child.placeRelative(0, 0) }
+            val ahead = isLookingAhead
+            val margin = if (first != null) 96.dp.roundToPx() else 0
+            layout(child.width, child.height) {
+                if (first == null || first.placed || force || ahead ||
+                    inPlacementRange(session, coordinates, child.height, margin)) {
+                    if (first != null && !ahead) first.placed = true
+                    child.placeRelative(0, 0)
+                }
+            }
         }
         return
     }
@@ -183,13 +214,7 @@ internal fun ReplySegmentSlot(segment: ReplySegment?, force: Boolean = false,
         } else {
             val margin = 96.dp.roundToPx()
             layout(known.width, known.height) {
-                val here = coordinates
-                val list = session.viewport()
-                if (mount.built || here == null || !here.isAttached || list == null || !list.isAttached ||
-                    // A dialog can inherit the segment cache while both windows are attached.
-                    // Without a shared root, measure the actual child instead of clipping it.
-                    list.findRootCoordinates() !== here.findRootCoordinates() ||
-                    segmentNearViewport(list.localPositionOf(here, Offset.Zero).y, known.height, list.size.height, margin)) {
+                if (mount.built || inPlacementRange(session, coordinates, known.height, margin)) {
                     val child = build()
                     if (child.width != known.width || child.height != known.height) mount.resized = true
                     child.placeRelative(0, 0)

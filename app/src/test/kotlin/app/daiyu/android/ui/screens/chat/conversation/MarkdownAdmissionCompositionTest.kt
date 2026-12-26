@@ -469,6 +469,7 @@ class MarkdownAdmissionCompositionTest {
         var viewport: LayoutCoordinates? = null
         val segments = ReplySegments { viewport }
         val built = mutableSetOf<Int>()
+        val placed = mutableSetOf<Int>()
         var offset = 0
         var coldMount = true
         fun mount(): ComposeView {
@@ -483,7 +484,7 @@ class MarkdownAdmissionCompositionTest {
                                     else wrap(i, ReplySegment.Prose(blocks[i]))
                                 ReplySegmentSlot(segment) {
                                     SideEffect { built.add(i) }
-                                    Layout(content = {}) { _, _ -> layout(320, 200) {} }
+                                    Layout(content = {}) { _, _ -> layout(320, 200) { placed.add(i) } }
                                 }
                             }
                         }
@@ -509,6 +510,15 @@ class MarkdownAdmissionCompositionTest {
             val cold = mount()
             cold.show(600)
             assertEquals(64, built.size)
+            if (blocks != null && wrap(0, ReplySegment.Prose(blocks[0])) is ReplySegment.Section) {
+                assertTrue("visible top missing: $placed", placed.containsAll(listOf(0, 1, 2)))
+                assertTrue("cold placement traversed the archive: $placed", placed.size < 10)
+                offset = 12_200
+                cold.show(601)
+                assertTrue("cold jump did not reach end: $placed", placed.containsAll(listOf(61, 62, 63)))
+                assertFalse(30 in placed)
+                offset = 0
+            } else assertEquals(64, placed.size)
             cold.disposeComposition()
             coldMount = false
             built.clear()

@@ -28,6 +28,27 @@ class CompressionHistoryScopeTest(unittest.TestCase):
         for mode, selected in (("release", names), ("smoke", names[:-1]), ("smoke", names + names[:1])):
             self.assertEqual("full", choose(mode, selected)[1])
 
+    def test_queue_inventory_uses_all_ten_real_sources_and_ignores_unrelated_declarations(self):
+        from test_speech_platform_discovery import SpeechPlatformDiscoveryTest
+        helper = SpeechPlatformDiscoveryTest()
+        names = recorder.COMPRESSION_QUEUE_CLASSES
+        self.assertEqual(10, len(set(names)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helper.fixture(root)  # Includes an ambiguous unrelated test.
+            for name in names:
+                relative = Path("app/src/androidTest/kotlin") / (name.replace(".", "/") + ".kt")
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).write_bytes((ROOT / relative).read_bytes())
+            raw = ",".join(names)
+            result = helper.select(root, classes=raw, count=10)
+            self.assertEqual(0, result.returncode, result.stderr)
+            inventory = json.loads((root / "smoke/instrumentation-shards.json").read_text())
+            self.assertEqual("targeted", inventory["discovery_scope"])
+            self.assertCountEqual(names, inventory["all_classes"])
+            (root / relative).unlink()
+            self.assertIn("Unknown instrumentation test class", helper.select(root, classes=raw, count=10).stderr)
+
     def test_only_exact_history_smoke_uses_targeted_contracts(self):
         def choose(mode, names):
             return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))

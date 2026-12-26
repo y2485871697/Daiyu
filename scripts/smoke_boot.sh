@@ -334,9 +334,9 @@ child_stop_sources = {Path("app/src/androidTest/kotlin") / (name.replace(".", "/
 import sys
 sys.path.insert(0, str(Path(os.environ["SMOKE_SCRIPT_DIR"]) / "acceptance"))
 from record_tool_tests import CHILD_HOT_CONFIGURATION_PLATFORM_CLASSES, child_hot_configuration_scope
-from record_tool_tests import COMPRESSION_HISTORY_CLASSES, CONTEXT_RECEIPT_CLASSES
+from record_tool_tests import COMPRESSION_HISTORY_CLASSES, CONTEXT_RECEIPT_CLASSES, COMPRESSION_QUEUE_CLASSES
 
-compression_history_target = next((target for target in (COMPRESSION_HISTORY_CLASSES, CONTEXT_RECEIPT_CLASSES)
+compression_history_target = next((target for target in (COMPRESSION_HISTORY_CLASSES, CONTEXT_RECEIPT_CLASSES, COMPRESSION_QUEUE_CLASSES)
                                    if mode == "smoke" and sorted(raw_filter.split(",")) == sorted(target)), ())
 compression_history_only = bool(compression_history_target)
 compression_history_sources = {Path("app/src/androidTest/kotlin") / (name.replace(".", "/") + ".kt")

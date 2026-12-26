@@ -6,6 +6,23 @@ internal class RecentReadTiming {
     private val start = System.nanoTime()
     private var previous = start
     val totalUs: Long get() = (previous - start) / 1_000
+    // The read lap ends at endTransaction. Keep preparation and main-thread
+    // publication separate; published samples may describe a reused timeline retry.
+    var readOnly = false
+    var dispatchUs = 0L
+    var timelineUs = 0L
+    var markdownUs = 0L
+    var receiptsUs = 0L
+    var modelUs = 0L
+    var preparedNs = 0L
+    var prepareUs = 0L
+    var returnUs = 0L
+    var publishUs = 0L
+    fun dispatched(atNs: Long) { dispatchUs = (start - atNs) / 1_000L }
+    fun prepared() {
+        preparedNs = System.nanoTime()
+        prepareUs = (preparedNs - previous) / 1_000L
+    }
     var draftUs = 0L
     var conversationUs = 0L
     var openUs = 0L

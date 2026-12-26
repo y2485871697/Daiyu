@@ -8429,6 +8429,7 @@ class MainActivity : ComponentActivity() {
                     val timestamps = appearance.messageTimestampsEnabled
                     val reuse = timelineRetry?.takeIf { it.first == revision }?.second
                     timelineRetry = null
+                    val dispatchNs = if (switchTrace?.captureGeometry == true) System.nanoTime() else 0L
                     val snapshot = withContext(Dispatchers.IO) {
                         if (reuse != null) {
                             phase = "prepare"
@@ -8440,6 +8441,7 @@ class MainActivity : ComponentActivity() {
                         }
                         switchTrace?.stage("recent_read_begin", attempt)
                         val readSnapshot = read(id) ?: return@withContext null
+                        if (dispatchNs != 0L) readSnapshot.readTiming?.dispatched(dispatchNs)
                         trace(HC.HISTORY_HIT_RECENT_READY, (readSnapshot.display?.rows?.size ?: readSnapshot.messages.size).toLong())
                         switchTrace?.stage("recent_read", attempt,
                             "rows=${readSnapshot.display?.rows?.size ?: readSnapshot.messages.size} deferred=${readSnapshot.display?.deferredRows ?: 0}")
@@ -8477,6 +8479,7 @@ class MainActivity : ComponentActivity() {
                             onStage = switchTrace?.let { timing -> { stage: String -> timing.stage(stage, attempt) } }) {
                             context.ensureActive()
                         }
+                        prepared.readTiming?.prepared()
                         switchTrace?.stage("recent_prepared", attempt)
                         prepared
                     }?.forPanePresentation()
@@ -8520,6 +8523,9 @@ class MainActivity : ComponentActivity() {
                     }
                     phase = "publish"
                     val readTiming = snapshot.readTiming.takeIf { switchTrace?.captureGeometry == true }
+                    val publishNs = if (readTiming == null) 0L else System.nanoTime()
+                    if (readTiming != null && readTiming.preparedNs != 0L)
+                        readTiming.returnUs = (publishNs - readTiming.preparedNs) / 1_000L
                     val imagesBefore = if (readTiming != null) imageHost.journalWrites else 0L
                     val videosBefore = if (readTiming != null) videoHost.journalWrites else 0L
                     switchTrace?.stage("publish_begin", attempt)
@@ -8538,6 +8544,7 @@ class MainActivity : ComponentActivity() {
                     switchTrace?.let {
                         it.published(editorGeneration, attempt)
                         sidebarInputSample("selection", "published")
+                        if (readTiming != null) readTiming.publishUs = (System.nanoTime() - publishNs) / 1_000L
                         if (readTiming != null) it.readPublished(readTiming, attempt,
                             imageHost.journalWrites - imagesBefore, videoHost.journalWrites - videosBefore)
                     }
@@ -8793,8 +8800,13 @@ class MainActivity : ComponentActivity() {
         val parallel = snapshot.sidebarSwitch && includeThumbnails && snapshot.display != null
         val cardsJob = if (parallel) async(Dispatchers.Default) { toolCards() } else null
         val mediaJob = if (parallel) async(Dispatchers.IO) { thumbnails() } else null
+        val timing = snapshot.readTiming?.takeIf { onStage != null }
+        fun stamp() = if (timing != null) System.nanoTime() else 0L
+        var step = stamp()
         onStage?.invoke("timeline_begin")
         val timeline = readPaneTimeline(snapshot)
+        timing?.timelineUs = (stamp() - step) / 1_000L
+        step = stamp()
         checkActive()
         onStage?.invoke("markdown_begin")
         try {
@@ -8804,13 +8816,17 @@ class MainActivity : ComponentActivity() {
                 snapshot.messages.map { it.second }, checkActive = checkActive)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { /* Optional AST preparation must not hide intact history. */ }
+        timing?.markdownUs = (stamp() - step) / 1_000L
         val serialCards = if (cardsJob == null) toolCards() else null
         checkActive()
+        step = stamp()
         onStage?.invoke("tool_receipts_begin")
         val toolReceipts = try { toolReceiptReader(snapshot.messages.map { it.second }, snapshot.display) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        timing?.receiptsUs = (stamp() - step) / 1_000L
+        step = stamp()
         onStage?.invoke("model_selection_begin")
         val modelSelection = try {
             val (editor, editing) = controller.conversationModelEditing(snapshot.conversation.id)
@@ -8818,6 +8834,7 @@ class MainActivity : ComponentActivity() {
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         checkActive()
+        timing?.modelUs = (stamp() - step) / 1_000L
         onStage?.invoke("model_selection_ready")
         val presentations = if (cardsJob != null) cardsJob.await() else serialCards
         val preparedThumbnails = when {

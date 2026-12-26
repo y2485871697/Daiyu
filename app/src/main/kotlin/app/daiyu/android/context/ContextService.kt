@@ -68,7 +68,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     internal var onCompression: (app.daiyu.android.timeline.CompressionActivity) -> Unit = {}
 
-    internal fun timeline(id: ConversationId, displayAnchors: Set<String>? = null, includeLegacy: Boolean = true) = transactions.run { db ->
+    internal fun timeline(id: ConversationId, displayAnchors: Set<String>? = null, includeLegacy: Boolean = true) = transactions.displaySnapshot { db ->
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.TIMELINE)
         // Most conversations have no timeline evidence. Do not decode their entire message
         // history merely to validate anchors for an empty display-only result. Keep this
@@ -78,7 +78,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 "SELECT 1 FROM context_archives WHERE conversation_id=? AND id NOT LIKE 'tool-prune-%' LIMIT 1",
             arrayOf(id.value, id.value),
         ).use { it.moveToFirst() }
-        if (!hasEvidence) return@run emptyList<app.daiyu.android.timeline.ChatTimelineEntry>()
+        if (!hasEvidence) return@displaySnapshot emptyList<app.daiyu.android.timeline.ChatTimelineEntry>()
         val originals by lazy { readHistory(db, id, null) }
         val anchors = displayAnchors ?: app.daiyu.android.timeline.TimelineAnchor.keys(originals)
         val events = app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value)
@@ -124,7 +124,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
         List<app.daiyu.android.timeline.ChatTimelineEntry> {
         val ids = rows.archiveMessageIds()
         if (ids.isEmpty()) return emptyList()
-        val events = transactions.run { db ->
+        val events = transactions.displaySnapshot { db ->
             app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.TIMELINE)
             app.daiyu.android.timeline.ChatTimelineStore.read(db, id.value, ids)
         }

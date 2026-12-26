@@ -128,9 +128,22 @@ internal object CheckpointDisplayEvidence {
     class LegacyBudget(var remaining: Long = HistoryMemoryBudget.current().legacyCheckpointBytes)
 
     fun read(db: SQLiteDatabase, source: RetainedToolOutcomes.Source, budget: LegacyBudget): Evidence? {
-        // Lazy backfill of legacy rows; all metadata and payload reads share one transaction.
+        // Header hits and tools with no checkpoint need no writer. If backfill really
+        // is needed, drop the read snapshot and start over, including owner, header,
+        // budget and revision checks. Never promote a stale read or charge twice.
+        if (android.os.Build.VERSION.SDK_INT >= 35 && !db.inTransaction() && db.isWriteAheadLoggingEnabled) {
+            var legacy = false
+            val evidence = readSnapshot(db, source, budget) { legacy = true }
+            if (!legacy) return evidence
+        }
+        return readSnapshot(db, source, budget, null)
+    }
+
+    private fun readSnapshot(db: SQLiteDatabase, source: RetainedToolOutcomes.Source, budget: LegacyBudget,
+        needsBackfill: (() -> Unit)?): Evidence? {
         if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-        db.beginTransactionNonExclusive()
+        if (needsBackfill != null && android.os.Build.VERSION.SDK_INT >= 35) db.beginTransactionReadOnly()
+        else db.beginTransactionNonExclusive()
         try {
             val args = arrayOf(source.message, source.conversation, source.run)
             fun header() = db.rawQuery("SELECT h.owner,h.recovery_owner FROM $HEADER h JOIN runtime_checkpoints r ON r.message_id=h.message_id AND r.revision=h.revision AND r.owner=h.owner AND r.conversation_id=h.conversation_id AND r.run_id=h.run_id WHERE h.message_id=? AND h.conversation_id=? AND h.run_id=?", args).use {
@@ -142,6 +155,10 @@ internal object CheckpointDisplayEvidence {
                     if (it.moveToFirst()) it.getLong(0) else return null
                 }
                 if (bytes !in 1..budget.remaining) return null
+                if (needsBackfill != null) {
+                    needsBackfill()
+                    return null
+                }
                 budget.remaining -= bytes
                 val (snapshot, recoveryOwner) = SQLiteRuntimeStore.readQuestionCheckpoint(db, source.message) ?: return null
                 if (snapshot.message.id.value != source.message || snapshot.message.runId.value != source.run ||

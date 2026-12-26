@@ -24,6 +24,7 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -39,6 +40,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testDeferredHistory() = replay(true)
     fun testRunningSidebarSwitch() = replay(deferred = false, running = true)
     fun testRunningHandoffPairs() = replay(deferred = false, running = true, compareHandoff = true)
+    fun testCommittedTailDuringWrite() = replay(deferred = false, contention = true)
+    fun testRunningDrawerTravel() = replay(deferred = false, running = true, drawerTravel = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
 
     // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
@@ -80,7 +83,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
     }
 
-    private fun seed(db: ConversationDatabase, side: Int, deferred: Boolean): Conversation {
+    private fun seed(db: ConversationDatabase, side: Int, deferred: Boolean, tool: Boolean = false): Conversation {
         val c = db.create("default")
         // Both cohorts have the same short last exchange. Only the previous turn is
         // over the speculative neighbour budget. No model, network or tool execution.
@@ -90,7 +93,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             val key = "fixture-$side-$age"
             val user = Message(MessageId("q-$key"), c.id, RunId(key), Message.USER_ROLE,
                 listOf(MessageBlock.Text("q", "合成问题 $side / $age")), RunStatus.COMPLETED)
-            val tools = if (age != 1) emptyList() else List(4) { n ->
+            val tools = if (tool) listOf(MessageBlock.Tool(
+                ToolInvocation(ToolCallId("item-$key"), "unknown_tool", "{}"), "{}"))
+            else if (age != 1) emptyList() else List(4) { n ->
                 MessageBlock.Tool(ToolInvocation(ToolCallId("item-$key-$n"), "unknown_tool", "{}"),
                     "{\"ok\":true,\"data\":\"" + "x".repeat(70_000 + n) + "\"}")
             }
@@ -157,6 +162,68 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         controlMain { send(MotionEvent.ACTION_UP) }
     }
 
+    // A separate real list gesture, not a row tap and not a programmatic scroll.
+    private class Drawer(val view: View, val x: Float, val top: Float, val height: Float,
+        val position: () -> Float)
+
+    private fun drawer(view: View): Drawer? {
+        if (view is ViewRootForTest && view.isAttachedToWindow && view.isShown && view.hasWindowFocus()) {
+            for (node in view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)) {
+                if (node.config.getOrNull(SemanticsProperties.TestTag) != "drawer-list" ||
+                    !node.layoutInfo.isPlaced || !node.layoutInfo.coordinates.isAttached) continue
+                val axis = node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) ?: continue
+                val r = node.boundsInRoot
+                if (r.height > 100f && r.width > 50f && axis.maxValue() > 0f)
+                    return Drawer(view, r.center.x, r.top, r.height) { axis.value() }
+            }
+        }
+        if (view is ViewGroup) for (i in 0 until view.childCount) drawer(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    private fun travel(host: MainActivity, visits: JSONArray, fixture: RunControlFixture, pair: List<Conversation>) {
+        repeat(8) { n ->
+            lateinit var area: Drawer
+            val row = JSONObject().put("ordinal", n).put("warmup", n < 2)
+            visits.put(row)
+            val up = n % 2 == 0
+            var down = 0L
+            var previous = 0f
+            var advances = 0
+            fun send(action: Int, ratio: Float) {
+                check(area.view.hasWindowFocus() && area.view.isAttachedToWindow)
+                val y = area.top + area.height * (if (up) .82f - ratio * .64f else .18f + ratio * .64f)
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, area.x, y, 0)
+                    .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                try { check(area.view.dispatchTouchEvent(event)) } finally { event.recycle() }
+                val current = area.position()
+                if (if (up) current > previous else current < previous) advances++
+                previous = current
+            }
+            controlMain {
+                area = checkNotNull(drawer(host.window.decorView))
+                previous = area.position()
+                row.put("start", System.nanoTime()).put("before", previous.toDouble())
+                down = SystemClock.uptimeMillis()
+                send(MotionEvent.ACTION_DOWN, 0f)
+            }
+            repeat(32) { step ->
+                Thread.sleep(16)
+                controlMain { send(MotionEvent.ACTION_MOVE, (step + 1) / 32f) }
+            }
+            controlMain { send(MotionEvent.ACTION_UP, 1f); row.put("up", System.nanoTime()) }
+            Thread.sleep(650)
+            controlMain {
+                val after = checkNotNull(drawer(host.window.decorView)).position().toDouble()
+                row.put("end", System.nanoTime()).put("after", after).put("advances", advances)
+                check(advances >= 2 && if (up) after > row.getDouble("before") else after < row.getDouble("before"))
+                check(fixture.controller.preferences.getString("selected", null) == pair.first().id.value)
+                check(fixture.controller.activeFor(pair[1].id)?.status == RunStatus.RUNNING)
+                row.put("verified", true)
+            }
+        }
+    }
+
     // One warmup block then 20 measured blocks. Each has both B,A directions
     // twice; reverse the order of the two policies on every other block.
     private enum class Handoff { FRAME, CURRENT }
@@ -172,6 +239,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             if (handoff != null) row.put("arm", handoff.name)
         }
         val done = CountDownLatch(1)
+        val ownerDrawn = CountDownLatch(1)
         fun mark(key: String, time: Long = System.nanoTime()) {
             if (!row.has(key)) row.put(key, time)
         }
@@ -190,6 +258,12 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                             done.countDown()
                         }
                     }
+                }
+                "sidebar_switch_read" -> if (row.has("accepted")) {
+                    for (key in listOf("read_only", "attempt", "dispatch_us", "read_us", "begin_us",
+                        "draft_wait_us", "conversation_us", "memory_hit", "rebuild_us", "prepare_us",
+                        "timeline_us", "markdown_us", "receipts_us", "model_us", "return_us", "publish_us"))
+                        row.put(key, event.get(key))
                 }
                 "sidebar_switch_history" -> if (row.has("accepted")) {
                     val token = event.getLong("switch")
@@ -237,7 +311,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
-        deferred: Boolean, compareOrder: Boolean, running: Boolean, compareHandoff: Boolean) {
+        deferred: Boolean, compareOrder: Boolean, running: Boolean, compareHandoff: Boolean,
+        contention: Boolean, drawerTravel: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -277,6 +352,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     onDraw = { owner, _, _ ->
                         target?.takeIf { it.owner == owner }?.let { visit ->
                             visit.mark("owner_draw")
+                            visit.ownerDrawn.countDown()
                             if (visit.trial != null && visit.row.has("first_draw") && visit.row.has("list_draw") &&
                                 visit.row.optBoolean("open")) visit.trial.drawn.countDown()
                             Unit
@@ -287,8 +363,13 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             }
             // Setup only. Avoid depending on an icon's description or a global window scan.
             awaitControl("restored initial selection") {
-                selectionJob.get(host) == null && host.hasWindowFocus() &&
-                    fixture.controller.preferences.getString("selected", null) == pair.first().id.value
+                val idle = selectionJob.get(host) == null
+                val focus = host.hasWindowFocus()
+                val saved = fixture.controller.preferences.getString("selected", null) == pair.first().id.value
+                val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                val restored = state.conversationKey == pair.first().id.value
+                discovery = "idle=$idle focus=$focus saved=$saved restored=$restored"
+                idle && focus && saved && restored
             }
             controlMain {
                 MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(host)
@@ -297,7 +378,14 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 hit(host, pair[0].id.value)?.selected == true && hit(host, pair[1].id.value)?.selected == false
             }
             Thread.sleep(500) // drawer entrance, outside all measured intervals
-            val count = if (compareHandoff) 84 else if (compareOrder) 96 else 32
+            if (drawerTravel) travel(host, visits, fixture, pair)
+            val count = when {
+                drawerTravel -> 0
+                contention -> 4
+                compareHandoff -> 84
+                compareOrder -> 96
+                else -> 32
+            }
             repeat(count) { ordinal ->
                 val trial = if (compareOrder) Trial(ordinal) else null
                 val handoff = if (compareHandoff) Handoff.values()[(ordinal / 4 + ordinal / 2) % 2] else null
@@ -320,8 +408,41 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         }
                     }
                 }
-                tap(host, visit.owner)
-                check(visit.done.await(14, TimeUnit.SECONDS)) { "missing endpoint at $ordinal" }
+                // On supported WAL devices, hide the entire target inside an uncommitted
+                // transaction owned by this instrumentation thread. Never unblock the writer
+                // until both the selection and the destination's *actual draw* have arrived.
+                val sql = if (contention) fixture.database.writableDatabase else null
+                val held = if (Build.VERSION.SDK_INT >= 35) sql else null
+                if (held != null) {
+                    check(held.isWriteAheadLoggingEnabled && !held.inTransaction())
+                    held.beginTransactionNonExclusive()
+                }
+                try {
+                    if (held != null) {
+                        check(held.delete("messages", "conversation_id=?", arrayOf(visit.owner)) == 2)
+                        visit.mark("writer_held")
+                    }
+                    tap(host, visit.owner)
+                    check(visit.done.await(14, TimeUnit.SECONDS)) { "missing endpoint at $ordinal: ${visit.row}" }
+                    if (contention) {
+                        check(visit.ownerDrawn.await(8, TimeUnit.SECONDS)) { "owner did not draw: ${visit.row}" }
+                        controlMain {
+                            val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                            val side = 1 - ordinal % 2
+                            check(state.conversationKey == visit.owner)
+                            check(state.turns.filterIsInstance<ChatTurnUi.User>().single().text == "合成问题 $side / 0")
+                            val answer = state.turns.filterIsInstance<ChatTurnUi.Assistant>().single()
+                            check(answer.ownerMessageId == "a-fixture-$side-0" && answer.finalText.contains("$side / 0。"))
+                            check(visit.row.getBoolean("read_only") == (held != null))
+                            visit.mark("content_verified")
+                        }
+                    }
+                } finally {
+                    if (held != null) {
+                        visit.mark("writer_release")
+                        held.endTransaction() // rollback, including all invalidation triggers
+                    }
+                }
                 awaitControl("selection drained, correct page and sidebar at $ordinal") {
                     selectionJob.get(host) == null && visit.row.has("owner_draw") &&
                         fixture.controller.preferences.getString("selected", null) == visit.owner &&
@@ -393,7 +514,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
 
     private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false,
-        compareHandoff: Boolean = false) {
+        compareHandoff: Boolean = false, contention: Boolean = false, drawerTravel: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -407,11 +528,23 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
         awaitControl("previous hosts finished") { existing.all { it.isDestroyed } }
         RunControlFixture(context, beforeController = { db, prefs ->
-            pair += seed(db, 0, deferred)
-            if (!running) pair += seed(db, 1, deferred)
+            if (drawerTravel) repeat(48) { seed(db, it + 2, false) }
+            pair += seed(db, 0, deferred, contention)
+            if (!running) pair += seed(db, 1, deferred, contention)
+            if (contention) {
+                // Deliberately invalid disposable projection, not an invalid canonical row.
+                db.writableDatabase.execSQL("INSERT OR REPLACE INTO message_display(message_id,payload) VALUES('a-fixture-1-0','{}')")
+            }
             check(prefs.edit().putString("selected", pair.first().id.value).commit())
         }).use { fixture ->
             awaitControl("fixture controller ready") { fixture.controller.ready }
+            // This isolated install represents a returning user, not the first-mode dialog.
+            val startup = fixture.controller.startupContext
+            val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            check(startup.getSharedPreferences("release-reminders", 0).edit()
+                .putBoolean("auto_check_releases", false).commit())
             // Use the fixture's normal new-conversation path *after* controller setup.
             // No activity is mounted yet. Restore A only after the held run has opened B.
             if (running) {
@@ -436,7 +569,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
                 host = activity
-                measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff)
+                measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff, contention, drawerTravel)
             } finally {
                 try {
                     controlMain { host?.finish() }

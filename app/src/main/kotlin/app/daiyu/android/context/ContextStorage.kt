@@ -25,6 +25,19 @@ import java.security.MessageDigest
 
 /** All services use the SAME helper connection; the owner may inject its transaction callback. */
 class DatabaseTransactions(val database: () -> SQLiteDatabase) {
+    /** Only for read-only display queries. A nested caller still owns its transaction. */
+    internal fun <T> displaySnapshot(block: (SQLiteDatabase) -> T): T {
+        val db = database()
+        if (android.os.Build.VERSION.SDK_INT < 35 || db.inTransaction() || !db.isWriteAheadLoggingEnabled)
+            return DatabaseTransactions { db }.run(block)
+        db.beginTransactionReadOnly()
+        try {
+            val value = block(db)
+            db.setTransactionSuccessful()
+            return value
+        } finally { db.endTransaction() }
+    }
+
     fun <T> run(block: (SQLiteDatabase) -> T): T {
         val db = database()
         val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()

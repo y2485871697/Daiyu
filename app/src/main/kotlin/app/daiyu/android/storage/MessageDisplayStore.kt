@@ -25,7 +25,8 @@ internal object MessageDisplayStore {
 
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false,
-        timing: RecentReadTiming? = null, verifiedSegments: JSONArray? = null): MessageDisplayWindow {
+        timing: RecentReadTiming? = null, verifiedSegments: JSONArray? = null,
+        persistCache: Boolean = true): MessageDisplayWindow {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
@@ -154,20 +155,25 @@ internal object MessageDisplayStore {
                     segments.map { MessageDisplaySegment(it.messageId, it.role, it.blocks.map(LegacySearchDisplay::display),
                         it.createdAt, it.reportedReasoning, coordinateBlocks = it.blocks) }, coordinateBlocks = blocks)
             }
-            val hit = if (!row.cached) null else try {
+            // On a failed window validation the second pass must ignore *all* cached
+            // rows, even if this snapshot cannot evict them from the database.
+            val hit = if (!row.cached || !rebuildWindow) null else try {
                 val value = requireNotNull(SQLiteText.withReader(db, "message_display", "payload", "message_id", row.id) { source ->
                     val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
                     (jsonValue(reader) as JSONObject).also { require(reader.peek() == JsonToken.END_DOCUMENT) }
                 })
                 val projection = decodePayload(value)
-                if (value.getInt("version") == 3 && compactBlocks(value, projection)) {
+                if (persistCache && value.getInt("version") == 3 && compactBlocks(value, projection)) {
                     db.update("message_display", ContentValues().apply { put("payload", payloadText(value, row)) },
                         "message_id=?", arrayOf(row.id))
                 }
                 projection
             } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
               catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
-              catch (_: Exception) { db.delete("message_display", "message_id=?", arrayOf(row.id)); null }
+              catch (_: Exception) {
+                  if (persistCache) db.delete("message_display", "message_id=?", arrayOf(row.id))
+                  null
+              }
             val projection = hit ?: run {
                 // Ordinary rows still skip protocols. Only exact legacy candidates need raw evidence.
                 val segments = verifiedSegments?.also {
@@ -188,7 +194,7 @@ internal object MessageDisplayStore {
                 val projection = decodePayload(value)
                 // Avoid a second multi-MiB JSON encoding and cache write for
                 // an exceptional row. The projected archive headers can still be cached.
-                if (row.bytes > ChatHistoryPayload.pageBudget) return@run projection
+                if (!persistCache || row.bytes > ChatHistoryPayload.pageBudget) return@run projection
                 compactBlocks(value, projection)
                 val payload = payloadText(value, row)
                 check(db.insertOrThrow("message_display", null, ContentValues().apply {
@@ -205,10 +211,10 @@ internal object MessageDisplayStore {
         }
         return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size) } catch (invalid: IllegalArgumentException) {
             if (!rebuildWindow) throw invalid
-            ids.forEach { db.delete("message_display", "message_id=?", arrayOf(it.id)) }
+            if (persistCache) ids.forEach { db.delete("message_display", "message_id=?", arrayOf(it.id)) }
             timing?.apply { finishUs += lap() }
             read(db, conversation, before, limit, rebuildWindow = false, latestRunOnly = latestRunOnly,
-                minimumTailRows = minimumTailRows, newer = newer, timing = timing)
+                minimumTailRows = minimumTailRows, newer = newer, timing = timing, persistCache = persistCache)
         }
     }
 

@@ -110,6 +110,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         if (!ChatGeometryTrace.active) return
         ChatGeometryTrace.sample("sidebar_switch_read", "switch" to token, "attempt" to attempt,
             "since_click_ms" to SystemClock.uptimeMillis() - started, "read_us" to timing.totalUs,
+            "read_only" to timing.readOnly, "dispatch_us" to timing.dispatchUs,
+            "prepare_us" to timing.prepareUs, "timeline_us" to timing.timelineUs,
+            "markdown_us" to timing.markdownUs, "receipts_us" to timing.receiptsUs,
+            "model_us" to timing.modelUs, "return_us" to timing.returnUs, "publish_us" to timing.publishUs,
             "draft_wait_us" to timing.draftUs, "conversation_us" to timing.conversationUs,
             "open_us" to timing.openUs, "begin_us" to timing.beginUs, "lookup_us" to timing.lookupUs,
             "memory_hit" to timing.memoryHit, "metadata_us" to timing.metadataUs,

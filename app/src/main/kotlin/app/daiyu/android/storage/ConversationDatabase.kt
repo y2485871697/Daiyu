@@ -1661,17 +1661,26 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val db = writableDatabase
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
             .takeIf { latestRunOnly && before == Long.MAX_VALUE && !db.inTransaction() }
-        timing?.apply { openUs = lap() }
+        // The first window is a consumer, not a cache-maintenance pass. Keep metadata,
+        // payload, revision and reply identity on one committed WAL snapshot. Full
+        // history and nested callers retain their existing write/backfill semantics.
+        val snapshot = key != null && Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled
+        timing?.apply { openUs = lap(); readOnly = snapshot }
+        fun begin() {
+            if (snapshot && Build.VERSION.SDK_INT >= 35) db.beginTransactionReadOnly()
+            else db.beginTransaction()
+        }
         if (timing != null && app.daiyu.android.diagnostics.ScrollTextTiming.replay != null)
-            timing.begin(db) { db.beginTransaction() }
-        else db.beginTransaction()
+            timing.begin(db) { begin() }
+        else begin()
         try {
             timing?.apply { beginUs = lap() }
             val revision = key?.let { RetainedDisplayWindow.revision(db) }
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
             timing?.apply { lookupUs = lap(); memoryHit = cached != null }
             val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
-                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer, timing = timing)
+                latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer, timing = timing,
+                persistCache = !snapshot)
             if (cached != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)

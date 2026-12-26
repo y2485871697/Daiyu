@@ -16,9 +16,10 @@ class CompressionSendGateContractTest(unittest.TestCase):
         self.assertEqual(2, submit.count("override val compressionActivityId = submitted.id"))
         worker = (APP / "context/ContextManagementWorker.kt").read_text()
         self.assertIn("activityState = CompressionActivityState(lease.compressionActivityId?.let", worker)
-    def test_composer_stays_editable_but_no_send_alternative_is_enabled(self):
+    def test_only_direct_sends_are_fenced_during_compression(self):
         models = (UI / "ChatScreenModels.kt").read_text()
-        self.assertIn("textActionEnabled(): Boolean = enabled && !mainContextCompressing", models)
+        self.assertIn("ComposerUi.sendsDirectly: Boolean get() = phase == ComposerPhase.IDLE || presentationOnly", models)
+        self.assertIn("sendsDirectly -> !mainContextCompressing &&", models)
         activity = (APP / "MainActivity.kt").read_text()
         self.assertIn("mainContextCompressing = controller.isMainContextCompressing(selected?.id)", activity)
         self.assertNotIn("enabled = allowed && !controller.isMainContextCompressing", activity)
@@ -31,22 +32,26 @@ class CompressionSendGateContractTest(unittest.TestCase):
         self.assertIn("containerColor = if (needsParameters || compressionBlocked) MiuixTheme.colorScheme.onSurface", click)
         self.assertIn("tint = if (needsParameters || compressionBlocked) MiuixTheme.colorScheme.onSurface", click)
         self.assertIn(".controlGesture(actions, pageActive && primaryEnabled,", click)
-        self.assertIn("state.mainContextCompressing && textAction", composer)
+        self.assertIn("state.mainContextCompressing && textAction && state.sendsDirectly", composer)
     def test_host_notices_and_guards_before_mutating_draft_or_voice(self):
         activity = (APP / "MainActivity.kt").read_text()
         self.assertIn('onCompressionSendBlocked = { toast("正在压缩上下文") }', activity)
         self.assertIn("onSend = send@{ text ->\n            if (!currentChat()) return@send\n            if (compressionSendBlocked()) return@send", activity)
-        self.assertIn("onSupplement = supplement@{ text ->\n            if (!currentChat()) return@supplement false\n            if (compressionSendBlocked()) return@supplement", activity)
+        append = activity.split("onSupplement = supplement@", 1)[1].split("onCancelSend =", 1)[0]
+        self.assertNotIn("compressionSendBlocked", append)
+        self.assertIn("gestureOwner()?.let", append)
+        self.assertIn("appendTo == null && compressionSendBlocked()", activity)
         draft = activity.split("private fun sendDraft(", 1)[1].split("private fun cancelPendingTextSend", 1)[0]
         self.assertLess(draft.index("compressionSendBlocked()"), draft.index("controller.sendText("))
         self.assertNotIn("controller.database.draft(", draft)
         supplement = activity.split("private fun submitSupplement(", 1)[1].split("private fun ", 1)[0]
-        self.assertLess(supplement.index("compressionSendBlocked(owner.conversationId)"), supplement.index("supplementDraft.begin("))
+        self.assertNotIn("compressionSendBlocked", supplement)
+        self.assertLess(supplement.index("controller.canSupplement(owner)"), supplement.index("supplementDraft.begin("))
     def test_runner_final_admission_is_atomic_and_never_cancels_on_rejection(self):
         source = (ROOT / "core-domain/src/main/kotlin/app/daiyu/android/domain/ChatRunner.kt").read_text()
         admission = source.split("fun admitSupplement(", 1)[1].split("private fun completeAdmission", 1)[0]
-        self.assertIn("if (owner == null || compacting ||", admission)
-        self.assertLess(admission.index("compacting ||"), admission.index("pendingSupplements.addLast(pending)"))
+        self.assertNotIn("compacting ||", admission)
+        self.assertLess(admission.index("owner == null || terminal || terminalReserved || stopped.get()"), admission.index("pendingSupplements.addLast(pending)"))
         self.assertNotIn("compactingRuntime?.cancel()", admission)
         legacy = source.split("fun supplement(", 1)[1].split("fun admitSupplement(", 1)[0]
         self.assertIn("if (compacting || terminal", legacy)

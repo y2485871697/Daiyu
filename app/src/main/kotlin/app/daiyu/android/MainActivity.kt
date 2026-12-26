@@ -4877,7 +4877,6 @@ class MainActivity : ComponentActivity() {
         },
         onSupplement = supplement@{ text ->
             if (!currentChat()) return@supplement false
-            if (compressionSendBlocked()) return@supplement false
             if (currentDictationProjection() != null) return@supplement false
             var queued = false
             if (editorMatches() && text == draft && !imageHost.sending && !shizukuWritesBlocked) guard {
@@ -9565,7 +9564,7 @@ class MainActivity : ComponentActivity() {
         val session = imageHost.session
         val images = session.attachments.state.value
         val videos = videoHost.state
-        if (text != draft || !mediaCanSend(images, videos) || compressionSendBlocked() ||
+        if (text != draft || !mediaCanSend(images, videos) || (appendTo == null && compressionSendBlocked()) ||
             (appendTo != null && !controller.canSupplement(appendTo))) return false
         val key = java.util.UUID.randomUUID().toString()
         val pending = PendingComposerMedia(composerMediaOwner(), text, session, ComposerMediaSlots(images, videos),
@@ -9702,7 +9701,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun submitSupplement(owner: Message, text: String, media: PendingComposerMedia? = null): Boolean {
-        if (compressionSendBlocked(owner.conversationId) || text != draft || supplementMediaBlocked()) return false
+        if (text != draft || supplementMediaBlocked()) return false
         if (!controller.canSupplement(owner)) { toast("当前任务暂不能追加"); return false }
         val images = imageHost.session.attachments.state.value.ready.map { it.attachment }
         val videos = videoHost.state.items.filterIsInstance<VideoChatHost.Item.Ready>().map { it.video }

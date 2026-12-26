@@ -73,6 +73,18 @@ class QueuedCompactionOrderTest {
         return runner.run(initial, listOf(user("old"))).status
     }
 
+    @Test fun appendDuringSummaryJoinsWaitingMessagesOnlyAfterSave() {
+        duringSummary = {
+            assertTrue(runner.admitSupplement(user("three"), receipts::add))
+            assertTrue(receipts.isEmpty())
+            assertTrue(runner.isCompacting())
+        }
+        assertEquals(RunStatus.COMPLETED, runQueue())
+        assertEquals(listOf("summary", "saved", "finished", "one", "two", "three"), events)
+        assertEquals(listOf("one", "two", "three").map { SupplementAdmission.Accepted(MessageId(it)) }, receipts)
+        assertEquals(listOf("summary", "answer", "one", "two", "three"), histories.last())
+    }
+
     @Test fun automaticSummaryIsSavedBeforeFifoAdmission() {
         assertEquals(RunStatus.COMPLETED, runQueue())
         assertEquals(listOf("summary", "saved", "finished", "one", "two"), events)

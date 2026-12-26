@@ -15,9 +15,9 @@ class RunControlsContractTest(unittest.TestCase):
         self.assertIn('val textAction = hasText', composer)
         self.assertIn('else actions.onSupplement(state.text)', composer)
         self.assertIn('onLongClick = if (pendingSendControl || mediaSubmitting || regenerating) null else if (preparingSend) actions.onCancelSend else if (textAction) ({}) else if (state.phase != ComposerPhase.IDLE) controlActions.onPrimaryLongPress', composer)
-        self.assertIn('phase == ComposerPhase.IDLE || presentationOnly -> text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable', model)
+        self.assertIn('sendsDirectly -> !mainContextCompressing && (text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable)', model)
         self.assertIn('else -> (text.isNotBlank() || imageSendAvailable || videoSendAvailable) && supplementAvailable', model)
-        self.assertIn('if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)', composer)
+        self.assertIn('if (state.sendsDirectly) actions.onSend(state.text)', composer)
         self.assertIn('textAction && state.phase != ComposerPhase.IDLE && !state.presentationOnly -> ChatPreviewIcons.Append', composer)
 
     def test_composer_does_not_follow_transient_layout_pending(self):
@@ -111,7 +111,7 @@ class RunControlsContractTest(unittest.TestCase):
 
     def test_owner_fence_manual_browser_and_video_authority_gate_admission(self):
         controller = (APP / 'ChatController.kt').read_text()
-        self.assertIn('!it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner)', controller)
+        self.assertIn('!it.fenced && it.runner === ownedRunner(owner)', controller)
         self.assertIn('it.browserVisual?.automationHeld != true', controller)
         self.assertIn('owner.runId !in videoSessions', controller)
         activity = (APP / 'MainActivity.kt').read_text()

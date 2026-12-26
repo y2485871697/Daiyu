@@ -7,7 +7,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.*
 
 class ChatCompressionSendActivityTest : WiredActivityTestCase() {
-    fun testBlockedSendOnlyShowsNoticeAndRestoresAfterCompression() {
+    fun testCompressionAllowsAppendButDirectSendOnlyShowsNotice() {
         for (phase in ComposerPhase.entries) for (globallyEnabled in listOf(true, false)) {
             var notices = 0; var sends = 0; var supplements = 0; var controls = 0
             fun show(compressing: Boolean, text: String = "retained draft") {
@@ -22,14 +22,23 @@ class ChatCompressionSendActivityTest : WiredActivityTestCase() {
                 ui.waitForIdle()
             }
             show(true)
-            node("chat-send").performTouchInput { click(center) }
-            assertEquals(1, notices); assertEquals(0, sends); assertEquals(0, supplements); assertEquals(0, controls)
+            if (phase == ComposerPhase.IDLE) {
+                node("chat-send").performTouchInput { click(center) }
+                assertEquals(1, notices)
+            } else {
+                if (globallyEnabled) node("chat-send").assertIsEnabled().assertContentDescriptionEquals("追加消息")
+                    .performTouchInput { click(center) }
+                else node("chat-send").assertIsNotEnabled()
+                assertEquals(0, notices)
+            }
+            assertEquals(if (globallyEnabled && phase != ComposerPhase.IDLE) 1 else 0, supplements)
+            assertEquals(0, sends); assertEquals(0, controls)
             ui.onNodeWithText("retained draft", useUnmergedTree = true).assertExists()
             show(false)
             if (globallyEnabled) {
                 node("chat-send").performTouchInput { click(center) }
                 assertEquals(if (phase == ComposerPhase.IDLE) 1 else 0, sends)
-                assertEquals(if (phase == ComposerPhase.IDLE) 0 else 1, supplements)
+                assertEquals(if (phase == ComposerPhase.IDLE) 0 else 2, supplements)
             } else node("chat-send").assertIsNotEnabled()
             if (phase == ComposerPhase.IDLE) {
                 show(true, "")

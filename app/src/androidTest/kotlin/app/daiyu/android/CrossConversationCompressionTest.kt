@@ -80,12 +80,8 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
     fun testManualCompressionAllowsOtherSend() = exercise(automatic = false, append = false)
     fun testAutomaticCompressionAllowsOtherSend() = exercise(automatic = true, append = false)
 
-    private fun exercise(automatic: Boolean, append: Boolean) {
+    private fun seedHistory(a: Conversation) {
         val db = fixture.database
-        val controller = fixture.controller
-        val a = db.create("default").also { summaryOwner = it.id }
-        val b = db.create("default")
-        val c = db.create("default").also { streamOwner = it.id }
         repeat(6) { index ->
             val user = Message(MessageId("u-$index"), a.id, RunId("seed-$index"), "user",
                 listOf(MessageBlock.Text("body", "history $index ".repeat(200))), RunStatus.COMPLETED)
@@ -93,6 +89,83 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
             db.send(user, reply)
             db.save(reply.copy(status = RunStatus.COMPLETED))
         }
+    }
+
+    private fun requestSummary(a: Conversation) {
+        val controller = fixture.controller
+        awaitControl("manual entry") { !controller.dataBusy }
+        mainThread {
+            val visit = checkNotNull(controller.openContextManagement(ContextManagementOwner(a.id, 7)))
+            assertTrue(visit.submitCompression(ContextManagementSelection(binding, ProviderProtocol.RESPONSES)))
+            controller.invalidateContextManagement(visit)
+        }
+    }
+
+    fun testSameRunQueuesWhileWaitingAndDuringSummary() {
+        val controller = fixture.controller
+        val db = fixture.database
+        val a = db.create("default").also { streamOwner = it.id }
+        seedHistory(a)
+        try {
+            start(a, "继续讨论")
+            assertTrue(streaming.entered.await(15, TimeUnit.SECONDS))
+            val owner = checkNotNull(controller.activeFor(a.id))
+            selectDraft(a, "先检查数据库写入顺序")
+            requestSummary(a)
+            awaitControl("waiting for stream") { controller.compressionActivities.any { it.waiting && it.runId == owner.runId.value } }
+            fun append(stage: String, size: Int): MessageId {
+                ui.waitForIdle()
+                val action = node("chat-send").assertIsEnabled().assertContentDescriptionEquals("追加消息")
+                val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/queue-compression")
+                check(dir.isDirectory || dir.mkdirs())
+                val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    java.io.File(dir, "$stage.png").outputStream().use {
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally { image.recycle() }
+                action.performClick()
+                awaitControl("queued at $stage") {
+                    controller.queuedSupplements(a.id).size == size && controller.supplementDraft.pending == null
+                }
+                val queued = controller.queuedSupplements(a.id).last()
+                assertEquals(owner.runId, queued.message.runId)
+                assertEquals(SupplementQueueStore.State.QUEUED, queued.state)
+                assertFalse(db.messages(a.id).any { it.second.id == queued.message.id })
+                return queued.message.id
+            }
+            val first = append("waiting", 1)
+            assertEquals(1L, streaming.release.count)
+            streaming.release.countDown()
+            ui.waitUntil(20_000) {
+                ui.mainClock.advanceTimeByFrame()
+                summary.entered.count == 0L && controller.isMainContextCompressing(a.id)
+            }
+            setDraft("再核对压缩后的消息顺序")
+            val second = append("active", 2)
+            assertEquals(1L, summary.release.count)
+            assertEquals(listOf(first, second), controller.queuedSupplements(a.id).map { it.message.id })
+            summary.release.countDown()
+            ui.waitUntil(30_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                controller.queuedSupplements(a.id).isEmpty() && controller.activeFor(a.id) == null
+            }
+            val ids = db.messages(a.id).map { it.second.id }.filter { it == first || it == second }
+            assertEquals(listOf(first, second), ids)
+        } finally {
+            streaming.release.countDown()
+            summary.release.countDown()
+        }
+    }
+
+    private fun exercise(automatic: Boolean, append: Boolean) {
+        val db = fixture.database
+        val controller = fixture.controller
+        val a = db.create("default").also { summaryOwner = it.id }
+        val b = db.create("default")
+        val c = db.create("default").also { streamOwner = it.id }
+        seedHistory(a)
         try {
             if (append) {
                 start(c, "keep running")
@@ -102,19 +175,14 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
                 pressure.set(true)
                 start(a, "cross threshold")
             } else {
-                awaitControl("manual entry") { !controller.dataBusy }
-                mainThread {
-                    val visit = checkNotNull(controller.openContextManagement(ContextManagementOwner(a.id, 7)))
-                    assertTrue(visit.submitCompression(ContextManagementSelection(binding, ProviderProtocol.RESPONSES)))
-                    controller.invalidateContextManagement(visit)
-                }
+                requestSummary(a)
             }
             assertTrue("summary transport not entered: ${controller.problem}", summary.entered.await(20, TimeUnit.SECONDS))
             assertTrue(controller.isMainContextCompressing(a.id))
             assertFalse(controller.isMainContextCompressing(b.id))
             assertFalse(controller.isMainContextCompressing(c.id))
             assertFalse(controller.sendText(a, 1, 2, "blocked") { fail("owner must stay blocked") })
-            if (automatic) assertFalse(controller.canSupplement(checkNotNull(controller.activeFor(a.id))))
+            if (automatic) assertTrue(controller.canSupplement(checkNotNull(controller.activeFor(a.id))))
 
             if (append) {
                 val running = checkNotNull(controller.activeFor(c.id))

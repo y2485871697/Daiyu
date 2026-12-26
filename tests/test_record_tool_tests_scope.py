@@ -17,6 +17,17 @@ SPEC.loader.exec_module(recorder)
 
 
 class CompressionHistoryScopeTest(unittest.TestCase):
+    def test_queue_contracts_only_for_exact_compression_queue_smoke(self):
+        def choose(mode, names):
+            return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))
+        names = recorder.COMPRESSION_QUEUE_CLASSES
+        args, scope = choose("smoke", reversed(names))
+        self.assertEqual("compression-queue-targeted", scope)
+        self.assertIn("test_run_controls_contract", args)
+        self.assertIn("test_compression_send_gate_contract", args)
+        for mode, selected in (("release", names), ("smoke", names[:-1]), ("smoke", names + names[:1])):
+            self.assertEqual("full", choose(mode, selected)[1])
+
     def test_only_exact_history_smoke_uses_targeted_contracts(self):
         def choose(mode, names):
             return recorder.command_for("python3", dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=",".join(names)))

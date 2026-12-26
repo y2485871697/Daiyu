@@ -11,7 +11,7 @@ class RunnerCompressionSendGateTest {
         Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
     private fun user(id: String) = initial.copy(id = MessageId(id), role = Message.USER_ROLE,
         status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text(id, id)))
-    @Test fun creationAndActiveSummaryRejectBothSupplementPathsWithoutCancellingAndThenRestore() {
+    @Test fun creationAndActiveSummaryQueueWithoutCancellingOrCommittingEarly() {
         exercise(fail = false, stop = false)
     }
     @Test fun failureClosesRunAndClearsCompressionGate() { exercise(fail = true, stop = false) }
@@ -20,13 +20,13 @@ class RunnerCompressionSendGateTest {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val summaries = AtomicInteger(); val cancels = AtomicInteger(); val committed = AtomicInteger()
         lateinit var runner: ChatRunner
-        fun reject() {
+        val receipts = CopyOnWriteArrayList<SupplementAdmission>()
+        fun enqueue(id: String) {
             assertTrue(runner.isCompacting())
             assertFalse(runner.canAcceptCompactionRequest())
             assertFalse(runner.requestCompaction())
-            var receipt: SupplementAdmission? = null
-            assertFalse(runner.admitSupplement(user("blocked")) { receipt = it })
-            assertEquals(SupplementAdmission.Rejected(MessageId("blocked")), receipt)
+            assertTrue(runner.admitSupplement(user(id), receipts::add))
+            assertTrue(receipts.isEmpty())
             assertFalse(runner.supplement(user("legacy-blocked")))
             assertEquals(0, committed.get())
         }
@@ -37,7 +37,7 @@ class RunnerCompressionSendGateTest {
             override fun compact(history: List<Message>, billedTokens: Long?, localTokens: Long,
                 request: RequestCheckpoint, observe: (ModelEvent.Usage) -> Unit,
                 admit: () -> Unit, cancelled: () -> Boolean): List<Message> {
-                reject(); assertEquals(0, cancels.get()); summaries.incrementAndGet()
+                enqueue("active"); assertEquals(0, cancels.get()); summaries.incrementAndGet()
                 admit()
                 if (fail) throw ModelRequestException(ModelFailure.NETWORK)
                 return listOf(user("summary")) + history.takeLast(1)
@@ -72,14 +72,17 @@ class RunnerCompressionSendGateTest {
         val worker = Thread(task); worker.start()
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            reject(); assertEquals(0, cancels.get())
+            enqueue("creating"); assertEquals(0, cancels.get())
             if (stop) runner.stop()
             release.countDown()
             val expected = when { stop -> RunStatus.STOPPED; fail -> RunStatus.FAILED; else -> RunStatus.COMPLETED }
             assertEquals(expected, task.get(5, TimeUnit.SECONDS).status)
             assertFalse(runner.isCompacting())
             assertEquals(if (stop) 0 else 1, summaries.get())
-            assertEquals(0, committed.get())
+            val ids = if (stop) listOf("creating") else listOf("creating", "active")
+            assertEquals(if (fail || stop) 0 else ids.size, committed.get())
+            assertEquals(ids.map { if (fail || stop) SupplementAdmission.Rejected(MessageId(it))
+                else SupplementAdmission.Accepted(MessageId(it)) }, receipts)
         } finally { release.countDown(); runner.stop(); worker.join(5000) }
     }
 

@@ -314,7 +314,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     val outputPanel = mediaParameters?.takeIf { !editing && !submitting && !mediaSubmitting &&
         (state.phase == ComposerPhase.IDLE || state.presentationOnly && textAction) }
     val needsParameters = outputPanel != null && !outputPanel.ready
-    val compressionBlocked = !needsParameters && !mediaSubmitting && !submitting && state.mainContextCompressing && textAction
+    val compressionBlocked = !needsParameters && !mediaSubmitting && !submitting && state.mainContextCompressing && textAction && state.sendsDirectly
     val primaryEnabled = !needsParameters && (pendingSendControl || !mediaSubmitting && !state.regenerationPausing && (regenerating || preparingSend || if (textAction) state.textActionEnabled() else state.enabled && state.phase != ComposerPhase.IDLE))
     val primaryVisualEnabled = !needsParameters && (pendingSendControl || !mediaSubmitting && (submitting || if (textAction) state.copy(enabled = visualEnabled).textActionEnabled()
         else visualEnabled && state.phase != ComposerPhase.IDLE))
@@ -670,7 +670,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                         finally { lifecycleDismissInProgress = false }
                                     }
                                     if (traceIme) traceEditorIme("chat_text_action_ime", "after_hide_request")
-                                    if (state.phase == ComposerPhase.IDLE || state.presentationOnly) actions.onSend(state.text)
+                                    if (state.sendsDirectly) actions.onSend(state.text)
                                     else actions.onSupplement(state.text)
                                     if (traceIme) traceEditorIme("chat_text_action_ime", "after_dispatch")
                                 }

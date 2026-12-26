@@ -72,7 +72,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
     @Volatile private var terminal = false
     @Volatile private var terminalReserved = false
     private var started = false
-    // One slot per runner, guarded by terminalLock. Unlike the supplement gate (compacting),
+    // One slot per runner, guarded by terminalLock. Unlike the legacy direct-write gate (compacting),
     // it also covers the wait for a safe boundary and delivery of the last progress callback.
     private sealed interface CompactionSlot
     private class CompactRequest(val create: (RunContextRuntime) -> RunContextRuntime,
@@ -326,7 +326,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         return true
     }
     /** Steers the same run at its next sampling boundary, after the current tool batch.
-     * Queuing alone neither cancels the provider nor acknowledges a durable user message. */
+     * Pending messages may join during compaction: they do not enter the summary snapshot
+     * or its cancellation predicate. Only awaitPause can promote them after the capacity check. */
     fun admitSupplement(message: Message, complete: (SupplementAdmission) -> Unit): Boolean {
         val frozen = message.copy(blocks = message.blocks.toList(), protocolItems = message.protocolItems.toList(),
             historySegments = message.historySegments.toList())
@@ -336,7 +337,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
             val rawText = frozen.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
             val text = rawText.trim()
             val queued = queuedSupplementMessages()
-            if (owner == null || compacting || terminal || terminalReserved || stopped.get() ||
+            if (owner == null || terminal || terminalReserved || stopped.get() ||
                 options.runtimeStore !is AtomicSupplementRuntimeStore || !options.runtimeStore.durable ||
                 frozen.role != Message.USER_ROLE || frozen.status != RunStatus.COMPLETED ||
                 frozen.conversationId != owner.conversationId || frozen.runId != owner.runId || frozen.id == owner.id ||

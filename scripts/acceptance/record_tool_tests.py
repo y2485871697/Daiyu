@@ -587,6 +587,10 @@ COMPRESSION_HISTORY_CLASSES = tuple("app.daiyu.android." + name for name in (
     "timeline.ChatTimelineDatabaseTest", "context.ContextManagementWorkerTest",
     "context.TokenTailCompressionTest", "CrossConversationCompressionTest", "ControllerReplyStartRejectionTest",
 ))
+COMPRESSION_QUEUE_CLASSES = COMPRESSION_HISTORY_CLASSES + (
+    "app.daiyu.android.domain.QueuedCompactionOrderTest", "app.daiyu.android.ChatCompressionSendActivityTest",
+    "app.daiyu.android.ControllerSupplementQueueTest",
+)
 CONTEXT_RECEIPT_CLASSES = tuple("app.daiyu.android." + name for name in (
     "context.ContextHistoryServiceTest", "context.ContextManagementWorkerTest", "context.ContextPreparationCoordinatorTest",
     "context.ContextServiceTest", "context.ContextVideoBoundaryTest", "context.ModelContextSummarizerTest",
@@ -1191,6 +1195,11 @@ def command_for(python, env):
                 "history-index-timing-targeted")
     if env.get("SMOKE_MODE") == "smoke" and env.get("SMOKE_TEST_CLASSES") == MODEL_DISPLAY_PLATFORM_CLASS:
         return [python, "-B", "-m", "unittest", *MODEL_DISPLAY_MODULES, "-v"], "model-display-targeted"
+    if (env.get("SMOKE_MODE") == "smoke"
+            and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(COMPRESSION_QUEUE_CLASSES)):
+        return [python, "-B", "-m", "unittest", *COMPRESSION_HISTORY_MODULES, "test_run_controls_contract",
+                "test_foreground_presentation_contract", "test_record_tool_tests_scope.CompressionHistoryScopeTest",
+                "-v"], "compression-queue-targeted"
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) in (sorted(COMPRESSION_HISTORY_CLASSES), sorted(CONTEXT_RECEIPT_CLASSES))):
         return [python, "-B", "-m", "unittest", *COMPRESSION_HISTORY_MODULES, "-v"], "compression-history-targeted"

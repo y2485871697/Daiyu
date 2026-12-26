@@ -413,7 +413,9 @@ data class ComposerUi(
     val stAccount: StComposerAccount? = null,
 )
 
-internal fun ComposerUi.textActionEnabled(): Boolean = enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {
-    phase == ComposerPhase.IDLE || presentationOnly -> text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable
+internal val ComposerUi.sendsDirectly: Boolean get() = phase == ComposerPhase.IDLE || presentationOnly
+
+internal fun ComposerUi.textActionEnabled(): Boolean = enabled && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked && !videoSendBlocked && !supplementPending && !dictationPreview && when {
+    sendsDirectly -> !mainContextCompressing && (text.isNotBlank() || editingMessageCanSubmit || imageSendAvailable || videoSendAvailable)
     else -> (text.isNotBlank() || imageSendAvailable || videoSendAvailable) && supplementAvailable
 }

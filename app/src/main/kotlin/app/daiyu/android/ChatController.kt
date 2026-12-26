@@ -7667,7 +7667,7 @@ class ChatController internal constructor(private val application:Application,
     } == true
 
     @Synchronized internal fun canSupplement(owner: Message): Boolean = runFor(owner)?.let {
-        !it.fenced && !isMainContextCompressing(owner.conversationId) && it.runner === ownedRunner(owner) && it.browserVisual?.automationHeld != true &&
+        !it.fenced && it.runner === ownedRunner(owner) && it.browserVisual?.automationHeld != true &&
             owner.runId !in videoSessions
     } == true
 

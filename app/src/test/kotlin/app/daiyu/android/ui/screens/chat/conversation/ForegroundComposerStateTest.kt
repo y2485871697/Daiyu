@@ -26,17 +26,20 @@ class ForegroundComposerStateTest {
                 editingMessageBlocked = true).textActionEnabled())
         }
     }
-    @Test fun mainCompressionBlocksAllSendAlternativesButKeepsEditorAndRestoresEligibility() {
-        val alternatives = listOf(ComposerUi(text = "draft", supplementAvailable = true),
-            ComposerUi(editingMessageCanSubmit = true), ComposerUi(imageSendAvailable = true),
+    @Test fun mainCompressionAllowsOnlyLiveQueueAndPreservesOtherGuards() {
+        val alternatives = listOf(ComposerUi(text = "draft"), ComposerUi(imageSendAvailable = true),
             ComposerUi(videoSendAvailable = true))
         for (phase in ComposerPhase.entries) for (draft in alternatives) {
-            val state = draft.copy(phase = phase)
-            val blocked = state.copy(mainContextCompressing = true)
-            assertTrue(blocked.enabled)
-            assertFalse(blocked.textActionEnabled())
-            assertEquals(state.textActionEnabled(), blocked.copy(mainContextCompressing = false).textActionEnabled())
+            val state = draft.copy(phase = phase, supplementAvailable = true, mainContextCompressing = true)
+            assertTrue(state.enabled)
+            assertEquals(phase != ComposerPhase.IDLE, state.textActionEnabled())
+            assertFalse(state.copy(presentationOnly = true).textActionEnabled())
+            assertFalse(state.copy(supplementAvailable = false).textActionEnabled())
+            assertFalse(state.copy(supplementPending = true).textActionEnabled())
+            assertFalse(state.copy(enabled = false).textActionEnabled())
+            assertTrue(state.copy(mainContextCompressing = false).textActionEnabled())
         }
+        assertFalse(ComposerUi(editingMessageCanSubmit = true, mainContextCompressing = true).textActionEnabled())
     }
     @Test fun ordinaryDraftKeepsExistingSendSemantics() {
         assertTrue(ComposerUi(text = "ordinary").textActionEnabled())

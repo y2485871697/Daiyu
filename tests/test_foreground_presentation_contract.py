@@ -57,7 +57,7 @@ class ForegroundPresentationContract(unittest.TestCase):
         self.assertIn('editingMessageBlocked = messageEditBlocked', source)
         self.assertIn('编辑已保留，请复制后重新编辑', source)
         models = (SRC / 'ui/screens/chat/conversation/ChatScreenModels.kt').read_text()
-        self.assertIn('enabled && !mainContextCompressing && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked', models)
+        self.assertIn('enabled && preparingSendKey == null && mediaSubmissionKey == null && !editingMessageBlocked && !imageSendBlocked', models)
 
     def test_refresh_rate_is_window_owned_not_pause_owned(self):
         source = (SRC / 'MainActivity.kt').read_text()

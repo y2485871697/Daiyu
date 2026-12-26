@@ -19,7 +19,14 @@ internal class ShizukuCommandEngine(private val launcher: () -> Process = {
     private var closed = false
     internal class Job(val id: String, val fingerprint: String) {
         val lock = Any()
-        val output = ByteArrayOutputStream()
+        class RetainedOutput : ByteArrayOutputStream() {
+            // Called under job.lock. Copy only written bytes and never expose the backing array.
+            fun copyPage(offset: Int, end: Int): ByteArray {
+                require(offset >= 0 && offset <= end && end <= count)
+                return buf.copyOfRange(offset, end)
+            }
+        }
+        val output = RetainedOutput()
         var process: Process? = null
         var reason: String? = null
         var exitCode: Int? = null
@@ -123,11 +130,12 @@ internal class ShizukuCommandEngine(private val launcher: () -> Process = {
         require(offset >= 0 && limit in 1..65_536)
         val job = synchronized(lock) { checkNotNull(jobs[id]) { "unknown_request" } }
         return synchronized(job.lock) {
-            val bytes = job.output.toByteArray(); require(offset <= bytes.size)
-            val end = minOf(bytes.size, offset + limit)
+            val retained = job.output.size()
+            require(offset <= retained)
+            val end = minOf(retained, offset + limit)
             val outcome = job.reason?.let { ShizukuOutcome.Unknown(it) }
                 ?: job.exitCode?.let { ShizukuOutcome.Completed(it) } ?: ShizukuOutcome.Running
-            ShizukuCommandPage(outcome, bytes.copyOfRange(offset, end), offset, end, bytes.size, job.truncated, job.outputComplete)
+            ShizukuCommandPage(outcome, job.output.copyPage(offset, end), offset, end, retained, job.truncated, job.outputComplete)
         }
     }
     fun cancel(id: String): Boolean {

@@ -473,7 +473,7 @@ internal class SQLiteRuntimeStore private constructor(
     @Synchronized override fun readCommittedCheckpoint(checkpoint: RunCheckpoint): RunCheckpoint? {
         available(); check(recovered)
         return transactions.run { db ->
-            val prior = read(db, checkpoint.message.id.value) ?: return@run null
+            val prior = read(db, checkpoint.message.id.value, borrowFrom = checkpoint.message) ?: return@run null
             sameIdentity(prior.value.message, checkpoint.message)
             check(prior.processOwner == processOwner && prior.value.owner == checkpoint.owner &&
                 prior.value.revision <= checkpoint.revision) { "拒绝异主回执读取" }
@@ -488,7 +488,7 @@ internal class SQLiteRuntimeStore private constructor(
     @Synchronized fun reconcileCheckpoint(checkpoint: RunCheckpoint,
         beforeQuestionRecovery: ((QuestionIdentity) -> Unit)?): RunCheckpoint {
         available()
-        val prior = requireNotNull(read(database.readableDatabase, checkpoint.message.id.value)) { "检查点不存在" }
+        val prior = requireNotNull(read(database.readableDatabase, checkpoint.message.id.value, borrowFrom = checkpoint.message)) { "检查点不存在" }
         sameIdentity(prior.value.message, checkpoint.message)
         prepareQuestionRecovery(prior, beforeQuestionRecovery)
         return transactions.run { db ->

@@ -185,6 +185,49 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         } finally { db.endTransaction() }
     }
 
+    fun testCheckpointSharedHeadersKeepTheExactLeafWithoutASecondBuilder() = withDatabase { db ->
+        // Same DB rows, same JSON reader, identical prefix until the last escape.
+        // Only the set of already-held, immutable candidate strings varies.
+        val header = "回执🙂\"\\\n".repeat(90_000)
+        val leaves = List(6) { header + "\t" + it }
+        val owner = Message(MessageId("m"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            leaves.mapIndexed { i, v -> MessageBlock.Text("t$i", v) }, RunStatus.RUNNING)
+        val firstOnly = owner.copy(blocks = listOf(owner.blocks.last()))
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        db.execSQL("INSERT INTO runtime_checkpoints VALUES('m', ?)", arrayOf("{\"values\":["))
+        leaves.forEachIndexed { i, v -> db.execSQL("UPDATE runtime_checkpoints SET payload=payload||?",
+            arrayOf((if (i == 0) "" else ",") + org.json.JSONObject.quote(v))) }
+        db.execSQL("UPDATE runtime_checkpoints SET payload=payload||']}'")
+        val bytes = db.compileStatement("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints").use {
+            it.simpleQueryForLong().toInt()
+        }
+        val directory = java.io.File(instrumentation.targetContext.getExternalFilesDir(null),
+            "visual-diagnostics/checkpoint-leaves").apply { check(isDirectory || mkdirs()) }
+        val out = java.io.File(directory, "headers.csv")
+        out.writeText("pass,candidates,bytes,allocated,gc,ns,shared\n")
+        fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        db.beginTransactionNonExclusive()
+        try {
+            listOf(firstOnly, owner, owner, firstOnly).forEachIndexed { pass, available ->
+                val beforeGc = stat("gc-count")
+                val before = stat("bytes-allocated")
+                val start = System.nanoTime()
+                val values = SQLiteText.withCheckpointReader(db, "m", bytes) {
+                    RunCheckpointCodec.parseStorage(it, available)
+                }.getJSONArray("values")
+                val elapsed = System.nanoTime() - start
+                val allocated = stat("bytes-allocated") - before
+                val cycles = stat("gc-count") - beforeGc
+                assertEquals(leaves.size, values.length())
+                leaves.forEachIndexed { i, leaf -> assertTrue(leaf == values.getString(i)) }
+                val shared = leaves.indices.count { leaves[it] === values.getString(it) }
+                assertEquals(available.blocks.size, shared)
+                out.appendText("$pass,${available.blocks.size},$bytes,$allocated,$cycles,$elapsed,$shared\n")
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     // Same synthetic 32 MiB column for both readers. This isolates SQL through JSON parsing,
     // not the domain object graph, process-death recovery or a full application memory peak.
     fun testCheckpointColumn32MiBReadComparison() = withDatabase { db ->

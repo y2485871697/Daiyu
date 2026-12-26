@@ -336,6 +336,48 @@ open class RunCheckpointQuotedStringsTest {
             wire(original).dropLast(1) + ",\"v\":true}")) reject { read(bad) }
     }
 
+    @Test fun checkpointHeaderCollisionsDoNotBuildAnotherLongString() {
+        // {"v":" occupies 6 characters. Put the first mismatching escape exactly
+        // at the last position of the eleventh 8192-character input slab.
+        val common = "界".repeat(11 * 8192 - 7)
+        val short = common
+        val slash = common + "\\" + "末".repeat(70_000)
+        val escaped = common + "\n" + "末".repeat(70_000)
+        val extended = escaped + "!"
+        val unrelated = "错" + extended.drop(1)
+        fun read(candidates: List<String>, value: String): String {
+            val pool = CheckpointReadStrings(null)
+            candidates.forEach(pool::add)
+            val scratch = HistoryStringReader.Scratch(checkpoint = pool)
+            val tokens = HistoryStringReader(JSONObject().put("v", value).toString().reader(), scratch)
+            val decoded = com.google.gson.stream.JsonReader(tokens).use { reader ->
+                reader.strictness = com.google.gson.Strictness.STRICT
+                val root = app.daiyu.android.context.readJsonValue(reader, 0, Int.MAX_VALUE,
+                    tokens::restore, preserveInt = true) as JSONObject
+                assertEquals(com.google.gson.stream.JsonToken.END_DOCUMENT, reader.peek())
+                tokens.finish()
+                root.getString("v")
+            }
+            // A post-copy identity hit alone would not prove the allocation was avoided.
+            assertEquals(8192, scratch.spare?.capacity())
+            return decoded
+        }
+        assertSame(short, read(listOf(extended, short), short))
+        assertSame(escaped, read(listOf(short, slash, extended, escaped), escaped))
+        assertSame(extended, read(listOf(slash, escaped, unrelated, extended), extended))
+        val owner = checkpoint().message.copy(blocks = listOf(MessageBlock.Text("x", slash)),
+            protocolItems = listOf(escaped, unrelated))
+        val changed = extended.dropLast(2) + "尾!"
+        for (different in listOf(changed, extended, escaped + "\u0000", common + "\tZ")) {
+            val wire = JSONObject().put("v", different).toString()
+            assertEquals(different, RunCheckpointCodec.parseStorage(wire.reader(), owner).getString("v"))
+        }
+        val prefix = "{\"v\":\"" + common + "\\n" + "末".repeat(70_000)
+        for (bad in listOf(prefix, prefix + "\\x\"}", prefix + "\"}{}", prefix + "\",\"v\":0}")) {
+            reject { RunCheckpointCodec.parseStorage(bad.reader(), owner) }
+        }
+    }
+
     @Test fun pooledStorageCanBorrowTheMessageButCannotTrustItsValue() {
         val output = "first:" + "正文🙂\\\n\"".repeat(25_000)
         val value = checkpoint(output)

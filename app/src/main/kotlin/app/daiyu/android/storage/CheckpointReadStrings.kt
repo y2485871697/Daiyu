@@ -65,6 +65,24 @@ internal class CheckpointReadStrings(message: Message?) {
         return null
     }
 
+    // A batch of tools can have the same header, or even identical content up to
+    // the closing quote. The reader still owns the mismatch, including escapes.
+    // Only move forward in the fixed candidate array: an earlier choice already
+    // disagreed with the stream. Check the *entire* consumed prefix before the
+    // new string can stand in for it. null denotes a physical closing quote.
+    fun continuation(previous: String, consumed: Int, next: Char?): String? {
+        var i = 0
+        while (i < size && leaves[i] !== previous) i++
+        while (++i < size) {
+            val leaf = leaves[i]!!
+            if (next == null) {
+                if (leaf.length != consumed) continue
+            } else if (consumed >= leaf.length || leaf[consumed] != next) continue
+            if (leaf.regionMatches(0, previous, 0, consumed)) return leaf
+        }
+        return null
+    }
+
     // Multiple tool results often have the very same header. On a filter collision
     // the ordinary collector holds the actual token; avoid another immutable copy.
     fun exact(text: StringBuilder): String? {

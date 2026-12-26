@@ -131,9 +131,10 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     // Leave Unicode escapes, controls and malformed sequences to Gson.
     // A mismatch must give the parser exactly the matched prefix, not a hint
     // suffix, even when the very next character is a backslash or EOF.
-    private fun tryPlain(hint: String, text: StringBuilder): Boolean {
+    private fun tryPlain(first: String, text: StringBuilder): String? {
+        var hint = first
         var n = 0
-        while (n < hint.length && fill()) {
+        while (fill()) {
             val stop = at + minOf(end - at, hint.length - n)
             while (at < stop) {
                 val c = input[at]
@@ -141,20 +142,36 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 n++
                 at++
             }
-            if (at != stop) {
-                if ((scratch.sendBudget == null && scratch.checkpoint == null) || input[at] != '\\') break
-                if (at + 1 == end) extend()
-                if (at + 1 == end || simple(input[at + 1]) != hint[n]) break
-                at += 2
+            if (at == end) continue
+            val unit = input[at]
+            if (unit == '"' && n == hint.length) return hint
+            // Do not consume a mismatching unit until either a different exact
+            // prefix matches or the original collector takes over. In particular,
+            // never skip a backslash on the boundary between input slabs.
+            val next = when {
+                unit == '"' -> null
+                unit < ' ' -> break
+                unit == '\\' -> {
+                    if (scratch.sendBudget == null && scratch.checkpoint == null) break
+                    if (at + 1 == end) extend()
+                    if (at + 1 == end) break
+                    simple(input[at + 1]) ?: break
+                }
+                else -> unit
+            }
+            if (next != null && n < hint.length && next == hint[n]) {
+                at += if (unit == '\\') 2 else 1
                 n++
+            } else {
+                hint = scratch.checkpoint?.continuation(hint, n, next) ?: break
+                if (next == null) return hint
             }
         }
-        if (n == hint.length && fill() && input[at] == '"') return true
         if (n > 0) {
             scratch.sendBudget?.checkSpace()
             text.append(hint, 0, n)
         }
-        return false
+        return null
     }
 
     private fun collect() {
@@ -168,9 +185,9 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         // escapes, and any oversized suffix remain with the strict parser.
         val limit = CheckpointReadStrings.MAX_CHARS
         val hint = scratch.checkpoint?.candidate(input, at, end) ?: scratch.candidate(input[at])
-        if (hint != null && hint.length in (64 * 1024)..limit && tryPlain(hint, text)) {
-            matched = hint
-            return
+        if (hint != null && hint.length in (64 * 1024)..limit) {
+            matched = tryPlain(hint, text)
+            if (matched != null) return
         }
         while (text.length < limit && fill()) {
             val start = at

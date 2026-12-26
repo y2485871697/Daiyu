@@ -10852,6 +10852,13 @@ class MainActivity : ComponentActivity() {
     private fun refreshConfirmedModelLabel() = reloadConfirmedModelLabel(retainBalanceForProvider = null)
 
     private fun reloadConfirmedModelLabel(retainBalanceForProvider: String?) {
+        requestModelLabel(retainBalanceForProvider) { conversation -> controller.conversationModelEditing(conversation) }
+    }
+
+    internal fun requestModelLabel(
+        retainBalanceForProvider: String?,
+        readModel: (ConversationId?) -> Pair<ProviderEditorSlot, EditingSettings>,
+    ): kotlinx.coroutines.Job {
         val diagnosticToken = app.daiyu.android.diagnostics.captureBackPerformanceToken()
         val request = Any()
         val conversation = selected?.id
@@ -10863,10 +10870,13 @@ class MainActivity : ComponentActivity() {
             stComposerAccount = null
         }
         // Publish the read-back in a later main-loop turn, even if the IO read completes immediately.
-        lifecycleScope.launch(Dispatchers.Main) {
+        return lifecycleScope.launch(Dispatchers.Main) {
+            // Creation, resume and selection can enqueue reads in the same main-loop turn.
+            // Skip superseded work before IO. The commit fence still covers changes during IO.
+            if (modelLabelRead !== request) return@launch
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (editor, editing) = controller.conversationModelEditing(conversation)
+                    val (editor, editing) = readModel(conversation)
                     val runtime = controller.providerBalances.get(editor.slotId)
                     // Local cache only. Publish with the same conversation/editor fence as the model label.
                     val st = if (editing.credentialUnavailable) null else try {

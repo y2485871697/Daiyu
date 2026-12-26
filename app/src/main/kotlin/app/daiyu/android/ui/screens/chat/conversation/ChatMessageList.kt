@@ -4686,7 +4686,10 @@ private fun AssistantTurnSection(
         visualScope?.historicalBaseline == true && initialBaseline == bodySources &&
         visualScope.reopenedBody(turn.listKey).isEmpty() && LocalReplyPlayback.current == null &&
         !LocalReplyCursorDetached.current && LocalStreamingTextClearance.current == null) archiveProse else null
-    val interlude = LocalReopenedInterlude.current
+    // Only the control's live scope receives an interlude. Reconnect prefixes
+    // have their own historical scopes and the last section has no successor.
+    val interlude = if (sectionComplete && visualScope?.historicalBaseline != true)
+        LocalReopenedInterlude.current else null
     val interludePrefix = if (sectionComplete && bodyVisible && reasoningReady && !turn.reasoningStopped &&
         !turn.workflowPrefixSealed && interlude != null) remember(interlude, turn.listKey, WorkflowSnapshotKey(sourceWorkflow)) {
         interlude.prefix(turn.listKey, sourceWorkflow, hasSuccessor = sectionComplete)
@@ -4774,7 +4777,9 @@ private fun AssistantTurnSection(
             val pending = ordered.pending.sumOf { (it as? MessageContentUi.Text)?.text?.length ?: 0 }
             val answer = ordered.body.sumOf { (it as? MessageContentUi.Text)?.text?.length ?: 0 }
             ChatGeometryTrace.replayWorkflow?.bodyHandoffTiming(checkNotNull(ChatGeometryTrace.replayOwnerId(turn.listKey)),
-                pending, answer, requestComplete, contentReady, bodyVisible, revealSettled)
+                pending, answer, requestComplete, contentReady, bodyVisible, revealSettled,
+                interludePrefix?.sumOf { it.text.length } ?: 0,
+                (reveal as? MarkdownReveal)?.replayRestoredChars() ?: 0)
         }
     }
     if (requestComplete && app.daiyu.android.diagnostics.ChatGeometryTrace.active) SideEffect {

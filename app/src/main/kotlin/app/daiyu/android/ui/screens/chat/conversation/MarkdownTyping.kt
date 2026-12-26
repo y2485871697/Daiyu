@@ -94,6 +94,7 @@ internal class MarkdownReveal(
     private val completion = derivedStateOf { exact && target != null && visible() >= target.total }
     override val settled: Boolean get() = completion.value && publication.settled(target)
     // Only sampled by the synthetic section observer, never a paint or a wake-up.
+    internal fun replayRestoredChars(): Int = reopenedInk.values.sum()
     internal fun replayWaitFlags(): Int = publication.replayWaitFlags() or
         (if (!exact || target == null) 1 else 0) or
         (if (target != null && visible() < target.total) 2 else 0) or

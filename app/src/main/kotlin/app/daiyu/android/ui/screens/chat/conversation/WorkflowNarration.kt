@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
@@ -292,7 +293,9 @@ internal class ReopenedInterlude private constructor(
     }
 }
 
-internal val LocalReopenedInterlude = staticCompositionLocalOf<ReopenedInterlude?> { null }
+// A route return can change this once after the old parts have been drawn.
+// Only readers of the received prefix should restart, not the whole reply.
+internal val LocalReopenedInterlude = compositionLocalOf<ReopenedInterlude?> { null }
 
 internal class WorkflowVisualAdmission(initial: List<String>, private var animateFirstNarration: Boolean) {
     private val admitted = mutableStateMapOf<String, Unit>().apply { initial.forEach { put(it, Unit) } }

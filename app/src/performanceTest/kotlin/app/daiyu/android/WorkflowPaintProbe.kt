@@ -555,8 +555,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         }
     }
     override fun bodyHandoffTiming(key: Long, pendingChars: Int, answerChars: Int, complete: Boolean,
-        exact: Boolean, visible: Boolean, settled: Boolean) {
-        if (foreground?.invoke() == true) handoffTiming?.body(key, pendingChars, answerChars, complete, exact, visible, settled)
+        exact: Boolean, visible: Boolean, settled: Boolean, receivedChars: Int, restoredChars: Int) {
+        if (foreground?.invoke() == true) handoffTiming?.body(key, pendingChars, answerChars, complete,
+            exact, visible, settled, receivedChars, restoredChars)
     }
     override fun thoughtSurfaceTiming(id: Long, chars: Int, active: Boolean, running: Boolean,
         expanded: Boolean, detailsVisible: Boolean) {
@@ -700,10 +701,10 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         transitions += animated; autoFollow += following; thoughtProgress += advancing
         statusChanges += changed.size; activities = activities or states; receipts = receipts or received; png = png || image
         val checkpoint = stream.checkpointClock.snapshot()
+        val preEntryNs = stream.checkpointClock.beforeEntryNs() - preEntryStart
         val sink = stream.sinkNs() - sinkStart
         val window = System.nanoTime() - windowStart
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
-            .put("sink_pre_entry_ns", stream.checkpointClock.beforeEntryNs() - preEntryStart)
             .put("sink_checkpoint_wait_ns", checkpoint[0] - checkpointStart[0])
             .put("sink_checkpoint_held_ns", checkpoint[1] - checkpointStart[1])
             .put("sink_checkpoint_calls", checkpoint[2] - checkpointStart[2])
@@ -753,6 +754,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             .put("p_notgt", prep.missingTarget).put("p_nt", prep.nonTerminal)
             .put("p_wait", prep.awaitingDispatch).put("p_raw", prep.raw)
         rows.put(row)
+        // Keep per-visit wait diagnostics outside the frozen paint/score schema.
+        android.util.Log.i("DaiyuMotion", JSONObject(mapOf("kind" to "workflow_sink",
+            "lane" to lane, "visit" to visit, "sink_pre_entry_ns" to preEntryNs)).toString())
         android.util.Log.i("DaiyuDbReplay", row.toString())
         // Independent diagnostics, not workflow_paint fields or scorecard input.
         // One bit per thought round, five per tool round. Keep this out of both

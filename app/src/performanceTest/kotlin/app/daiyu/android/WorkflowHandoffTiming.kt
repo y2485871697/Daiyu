@@ -29,10 +29,17 @@ internal class WorkflowHandoffTiming(private val lane: Int, private val first: I
         var exactMs = 0L
         var visibleMs = 0L
         var settledMs = 0L
+        // Raw UTF-16 counts and mapped display counts are different coordinates.
+        // A mapped character is never evidence that a glyph was drawn.
+        var firstPending = 0
+        var interludeSource = 0
+        var restoredDisplay = 0
         var pendingPeak = 0
         var answerChars = 0
         fun report() = JSONObject(mapOf("pending_ms" to pendingMs, "sealed_ms" to sealedMs,
             "exact_ms" to exactMs, "visible_ms" to visibleMs, "settled_ms" to settledMs,
+            "first_pending_chars" to firstPending, "interlude_source_chars" to interludeSource,
+            "restored_display_chars" to restoredDisplay,
             "pending_peak_chars" to pendingPeak, "answer_chars" to answerChars))
     }
     private val rounds = Array(6) { Round() }
@@ -43,12 +50,17 @@ internal class WorkflowHandoffTiming(private val lane: Int, private val first: I
     private fun thought(id: Long) = thoughtIds[id]?.let { rounds[it] }
 
     fun body(key: Long, pendingChars: Int, answerChars: Int, complete: Boolean,
-        exact: Boolean, visible: Boolean, settled: Boolean) {
+        exact: Boolean, visible: Boolean, settled: Boolean, receivedChars: Int, restoredChars: Int) {
         if (pendingChars == 0 && answerChars == 0) return
         if (key !in bodies && bodies.size >= 32) return
         val body = bodies.getOrPut(key) { Body() }
         val ms = elapsedMs()
-        if (pendingChars > 0 && body.pendingMs == 0L) body.pendingMs = ms
+        if (pendingChars > 0 && body.pendingMs == 0L) {
+            body.pendingMs = ms
+            body.firstPending = pendingChars
+        }
+        body.interludeSource = maxOf(body.interludeSource, receivedChars)
+        body.restoredDisplay = maxOf(body.restoredDisplay, restoredChars)
         if (complete && answerChars > 0) {
             if (body.sealedMs == 0L) body.sealedMs = ms
             if (exact && body.exactMs == 0L) body.exactMs = ms

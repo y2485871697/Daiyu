@@ -102,6 +102,14 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
     }
 
     fun testSameRunQueuesWhileWaitingAndDuringSummary() {
+        // Each wired controller owns a first-use guide. Exercise the visible chat, not nodes behind it.
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
         val controller = fixture.controller
         val db = fixture.database
         val a = db.create("default").also { streamOwner = it.id }
@@ -115,7 +123,9 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
             awaitControl("waiting for stream") { controller.compressionActivities.any { it.waiting && it.runId == owner.runId.value } }
             fun append(stage: String, size: Int): MessageId {
                 ui.waitForIdle()
-                val action = node("chat-send").assertIsEnabled().assertContentDescriptionEquals("追加消息")
+                val action = node("chat-send").assertIsDisplayed().assertIsEnabled().assertContentDescriptionEquals("追加消息")
+                awaitNodeWindowFocus(action)
+                awaitVisualIdle()
                 val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/queue-compression")
                 check(dir.isDirectory || dir.mkdirs())
                 val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
@@ -124,7 +134,7 @@ class CrossConversationCompressionTest : WiredActivityTestCase() {
                         check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
                     }
                 } finally { image.recycle() }
-                action.performClick()
+                action.performTouchInput { click(center) }
                 awaitControl("queued at $stage") {
                     controller.queuedSupplements(a.id).size == size && controller.supplementDraft.pending == null
                 }

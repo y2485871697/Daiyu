@@ -45,20 +45,32 @@ data class MarkdownSourceWindow(val source: String, val start: Int, val end: Int
     }
 }
 
+// Rule and Break are singletons. Restart their traversal-order cursors with the block index.
+internal class MarkdownBlockCheckpoint(val offset: Int, val block: Int, val rules: Int, val breaks: Int)
+
 internal class MarkdownSourceDocument(
     val source: String,
     val blocks: List<MarkdownBlock>,
     private val origins: IdentityHashMap<Any, MarkdownOrigins>,
     private val rules: List<Int>,
     private val breaks: List<Int>,
+    private val checkpoints: List<MarkdownBlockCheckpoint>,
 ) {
     fun window(start: Int, end: Int): List<MarkdownBlock> {
         require(start in 0..end && end <= source.length)
         if (start == 0 && end == source.length) return blocks
+        if (start == end) return emptyList()
         val from = start
         val until = end
-        var rule = 0
-        var hardBreak = 0
+        // Only the first and last groups may include unrelated top-level blocks.
+        fun groupAt(offset: Int): Int {
+            val index = checkpoints.binarySearch { it.offset.compareTo(offset) }
+            return if (index >= 0) index else -index - 2
+        }
+        val first = checkpoints.getOrNull(groupAt(from))
+        val lastExclusive = checkpoints.getOrNull(groupAt(until - 1) + 1)?.block ?: blocks.size
+        var rule = first?.rules ?: 0
+        var hardBreak = first?.breaks ?: 0
         fun owns(position: Int) = position >= from && position < until
         fun range(node: Any, text: String): String {
             val positions = checkNotNull(origins[node]) { "Missing Markdown source origins" }
@@ -100,7 +112,9 @@ internal class MarkdownSourceDocument(
             }
             MarkdownBlock.Rule -> if (owns(rules[rule++])) node else null
         } }
-        return crop(blocks)
+        val candidates = if (first == null && lastExclusive == blocks.size) blocks
+            else blocks.subList(first?.block ?: 0, lastExclusive)
+        return crop(candidates)
     }
 }
 
@@ -111,6 +125,15 @@ internal class MarkdownSourceTrace(private val source: String) {
     private val nodes = IdentityHashMap<Any, MarkdownOrigins>()
     private val rules = mutableListOf<Int>()
     private val breaks = mutableListOf<Int>()
+    private val checkpoints = mutableListOf<MarkdownBlockCheckpoint>()
+
+    // Root blocks consume disjoint lines in source order. Keep a sparse index only for
+    // mapped documents. The first group starts implicitly at zero.
+    fun rootBlock(index: Int, line: String) {
+        if (index != 0 && index % 8 == 0) {
+            checkpoints += MarkdownBlockCheckpoint(at(line, 0), index, rules.size, breaks.size)
+        }
+    }
 
     private fun remember(value: String, origins: IntArray, end: Int): String {
         val key = String(value.toCharArray())
@@ -175,5 +198,7 @@ internal class MarkdownSourceTrace(private val source: String) {
     fun recordList(nodes: List<MarkdownInline>, text: String) { record(nodes, positions(text)) }
     fun rule(line: String) { rules += at(line, line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)) }
     fun lineBreak(text: String, at: Int) { breaks += this.at(text, at) }
-    fun document(blocks: List<MarkdownBlock>) = MarkdownSourceDocument(source, blocks, nodes, rules.toList(), breaks.toList())
+    fun document(blocks: List<MarkdownBlock>) = MarkdownSourceDocument(
+        source, blocks, nodes, rules.toList(), breaks.toList(), checkpoints.toList(),
+    )
 }

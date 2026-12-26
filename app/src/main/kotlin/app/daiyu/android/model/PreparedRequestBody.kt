@@ -197,4 +197,4 @@ private fun writeQuotedField(value: String, output: OutputStream) {
 private fun checkRequestCancellation(cancelled: () -> Boolean) {
     if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedException()
 }
-private fun requestHex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+private fun requestHex(bytes: ByteArray) = bytes.toHexString()

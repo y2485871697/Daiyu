@@ -29,7 +29,7 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
             val protocol = settings.protocol.wireName
             val key = listOf("v1", slot, settings.endpoint, settings.responsesPath, model, protocol,
                 video.toString(), hasImage.toString(), options.customBody).joinToString("\u0000")
-            val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+            val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).toHexString()
             return MediaTarget(model, host, protocol, video, hasImage, digest)
         }
     }

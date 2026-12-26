@@ -78,7 +78,7 @@ class ImageAttachmentException(val failure: ImageAttachmentFailure, cause: Throw
     RuntimeException("Image attachment: ${failure.name}", cause)
 
 internal fun imageDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-    .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+    .digest(bytes).toHexString()
 
 internal fun checkImageCancellation(isCancelled: () -> Boolean) {
     if (isCancelled()) throw ImageAttachmentException(ImageAttachmentFailure.CANCELLED)

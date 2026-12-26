@@ -96,7 +96,7 @@ internal fun checkVideoCancellation(cancel: () -> Boolean) {
     if (cancel()) videoFail(VideoAttachmentFailure.CANCELLED)
 }
 internal fun videoDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-    .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+    .digest(bytes).toHexString()
 internal fun validateVideo(value: VideoMetadata, limits: VideoAttachmentLimits) {
     if (value.mime !in VIDEO_MIMES) videoFail(VideoAttachmentFailure.UNSUPPORTED_VIDEO)
     if (value.durationMs <= 0 || value.width <= 0 || value.height <= 0) videoFail(VideoAttachmentFailure.INVALID_VIDEO)

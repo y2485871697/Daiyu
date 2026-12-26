@@ -70,6 +70,10 @@ jobs:
             --tests app.daiyu.android.MessageActionRenderedRevisionTest \
             --tests app.daiyu.android.MessageMediaPreviewBridgeTest \
             --tests app.daiyu.android.MarkdownParserTest \
+            --tests app.daiyu.android.MarkdownSourceWindowTest \
+            --tests app.daiyu.android.storage.GenerationAttemptInlineEncodingTest \
+            --tests app.daiyu.android.storage.GenerationAttemptCodecTest \
+            --tests app.daiyu.android.shizuku.ShizukuCommandEngineTest \
             --tests app.daiyu.android.model.ProviderRequestOptionsValidationTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealHapticsTest \
@@ -180,8 +184,25 @@ jobs:
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
           expected = set('RunCheckpointCodecTest MessageTimeTest RunnerHistorySegmentsTimeTest TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected.update('MarkdownSourceWindowTest GenerationAttemptInlineEncodingTest GenerationAttemptCodecTest ShizukuCommandEngineTest'.split())
           from collections import Counter
           required_methods = {
+              'MarkdownSourceWindowTest': (
+                  'oneLateRuleReadsOnlyItsGroup',
+                  'skippingGroupsPreservesNestedRuleAndHardBreakCursorsAtEveryCut',
+                  'groupBoundariesOwnExactUnitsAndPendingTablesEmitNothing',
+              ),
+              'GenerationAttemptInlineEncodingTest': (
+                  'inlineOffsetsMatchVersionOneWithInterleavedAndTrailingMetadata',
+                  'allSlotsCanBeConsecutiveInlinePayloadsOfDifferentSizes',
+                  'emptyInlineStillRejected',
+              ),
+              'GenerationAttemptCodecTest': (
+                  'binaryRoundTripPreservesEveryOutcomeAndSourceFlag',
+              ),
+              'ShizukuCommandEngineTest': (
+                  'pagesAreIndependentAndStopAtWrittenBytes',
+              ),
               'RunCheckpointCodecTest': ('longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery',),
               'ChatTurnMapperTest': ('continuedReplyAndLegacyClockMatchAcrossBothDisplayPaths',
                                      'onlyMountedEmbeddedUsersSuppressPhysicalRowsAcrossThePageCut'),

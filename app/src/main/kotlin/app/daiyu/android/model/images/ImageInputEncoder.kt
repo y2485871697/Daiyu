@@ -124,7 +124,7 @@ class ImageInputEncoder(
         }
         private fun base64Length(size: Int): Long = ((size.toLong() + 2) / 3) * 4
         private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-            .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+            .digest(bytes).toHexString()
         private fun checkCancelled(isCancelled: () -> Boolean) {
             if (isCancelled()) fail(ImageAttachmentFailure.CANCELLED)
         }

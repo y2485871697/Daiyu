@@ -99,6 +99,7 @@ private fun ReconnectedAssistantTurnContent(
         turn.status == RunStatus.STOPPED ||
             turn.status == RunStatus.COMPLETED && LocalReplyPlayback.current?.control?.stopped == true ||
             allReady && allSettled)
+    ChatPageHostProbe.sampleRebuild?.invoke("parts")
     val identityIndex = current.parts.indexOfFirst { it.turn.hasVisibleResponse() }.coerceAtLeast(0)
     val liveScope = LocalWorkflowVisualScope.current
     val traceOwner = remember(turn.listKey) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }

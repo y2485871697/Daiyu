@@ -4364,6 +4364,7 @@ private fun AssistantTurnContent(
     actionSlotOwner: Boolean,
 ) = key(replies.section.listKey) {
     val replyWork = navigationDetail(NavigationStage.REPLY)
+    ChatPageHostProbe.sampleRebuild?.invoke("reply")
     val turn = replies.section
     val actionTurn = replies.owner
     val sourceWorkflow = workflowContent ?: rememberAssistantWorkflowContent(turn)
@@ -4564,6 +4565,7 @@ private fun AssistantTurnSection(
     successorWaiting: Boolean,
 ) = key(replies.section.listKey) {
     val sectionWork = navigationDetail(NavigationStage.SECTION)
+    ChatPageHostProbe.sampleRebuild?.invoke("section")
     val onVisibleAdvance = actions.onVisibleAdvance
     val turn = replies.section
     val actionTurn = replies.owner
@@ -5169,6 +5171,7 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
     onWorkflowSettled: (Boolean) -> Unit, dedicatedTool: @Composable (WorkStepUi) -> Boolean, toolContent: @Composable (WorkStepUi) -> Unit,
     plainNarration: Set<String>, plainText: Boolean, imageOffset: Int, modifier: Modifier) {
     val workflowWork = navigationDetail(NavigationStage.WORKFLOW)
+    ChatPageHostProbe.sampleRebuild?.invoke("workflow")
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing != null) System.nanoTime() else 0L
     val textSources = remember(steps) { steps.filterIsInstance<MessageContentUi.Text>().map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) } }

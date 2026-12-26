@@ -108,6 +108,7 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         }
         work.withResolvedTerminalCards()
     } ?: return
+    ChatPageHostProbe.sampleRebuild?.invoke("card")
     val segments = displayedWork.segments
     val reasoning = segments.mapNotNull { it.reasoning }
     val visualScope = LocalWorkflowVisualScope.current

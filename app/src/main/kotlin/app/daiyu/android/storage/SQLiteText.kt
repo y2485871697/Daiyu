@@ -469,7 +469,8 @@ internal object SQLiteText {
         load: (Long) -> ByteArray): java.io.Reader {
         val source = chunkInput(length, first, checkCancelled, load)
         val decoder = strictDecoder()
-        return java.io.InputStreamReader(if (displayProjection) HistoryRange.displayInput(source) else source, decoder)
+        if (!displayProjection) return java.io.InputStreamReader(source, decoder)
+        return java.io.InputStreamReader(HistoryRange.displayInput(source), decoder)
     }
 
     private fun strictDecoder() = Charsets.UTF_8.newDecoder()

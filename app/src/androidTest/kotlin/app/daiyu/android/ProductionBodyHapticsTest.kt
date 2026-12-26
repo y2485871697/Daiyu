@@ -62,8 +62,50 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         }
     }
 
+    // HapticTrace is sampled; only the recording port counts actual requests.
+    private inner class PaintProbe(private val label: String) : AutoCloseable {
+        private val rows = java.util.ArrayDeque<String>()
+        private val start = System.nanoTime()
+        private var previousDraw = ""
+        @Synchronized fun note(value: String) {
+            if (rows.size == 128) rows.removeFirst()
+            rows.addLast("${(System.nanoTime() - start) / 1_000_000L}ms $value motor=${times.size}")
+        }
+        private val haptics = app.daiyu.android.diagnostics.HapticTrace.observe { code, amount ->
+            note("${code.name}:$amount")
+        }
+        private val geometry = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            when (row.optString("event")) {
+                "reply_text_draw" -> {
+                    val state = "source=${row.optInt("source_chars")} visible=${row.optInt("visible_chars")} " +
+                        "ink=${row.optInt("ink_cursor_chars")} baseline=${row.optInt("ink_baseline_chars")} " +
+                        "spent=${row.optInt("feedback_frontier")} bound=${row.optBoolean("feedback_bound")} " +
+                        "detached=${row.optBoolean("detached_cursor")} painted=${row.optBoolean("has_painted_glyph")}"
+                    if (state != previousDraw) { previousDraw = state; note(state) }
+                }
+                "reply_body_state" -> note("body=${row.optInt("body_chars")} complete=${row.optBoolean("request_complete")} " +
+                    "history=${row.optBoolean("show_settled_history")} visible=${row.optBoolean("body_visible")}")
+                "reply_ink_wait" -> note("wait=${row.optString("phase")} drawn=${row.optDouble("last_drawn_chars")} " +
+                    "admitted=${row.optInt("admitted_chars")} ready=${row.optBoolean("publication_ready")}")
+                "background_reply_handoff" -> note("handoff=${row.optString("phase")} cursor=${row.optInt("body_cursor")}")
+                else -> Unit
+            }
+        }
+        override fun close() {
+            geometry.close()
+            haptics.close()
+            val snapshot = synchronized(this) { rows.toList() }
+            val dir = java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "visual-diagnostics")
+            dir.mkdirs()
+            java.io.File(dir, "body-$label.json").writeText(org.json.JSONObject()
+                .put("timeline", org.json.JSONArray(snapshot)).put("motor_uptime_ms", org.json.JSONArray(times))
+                .put("background_requests", requests.count { it.background }).toString())
+        }
+    }
+
     fun testCompletedTransportStillTicksWhilePaintingButScrollingSettledBodyIsSilent() {
         val session = fixture.session("长段落继续逐字显示。".repeat(80) + "正文结束标记", holdSeconds = 120)
+        val probe = PaintProbe("terminal")
         try {
             setDraft("正文收尾触感")
             val send = node("chat-send")
@@ -72,9 +114,11 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             ui.waitUntil(10_000) { session.entered.count == 0L }
             awaitTextSendResult(activity)
             node("chat-control").assertExists()
+            probe.note("release")
             session.release.countDown()
             ui.waitUntil(10_000) { fixture.controller.active == null }
             val before = times.size
+            probe.note("transport-finished")
             try { ui.waitUntil(10_000) { times.size >= before + 2 } }
             catch (failure: ComposeTimeoutException) {
                 throw AssertionError("Terminal ticks $before -> ${times.size}, control=${ui.onAllNodesWithTag("chat-control").fetchSemanticsNodes().size}, marker=${ui.onAllNodesWithText("正文结束标记", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size}", failure)
@@ -85,7 +129,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             node("chat-messages").performTouchInput { swipeUp() }
             ui.waitForIdle()
             assertEquals("Scrolling settled body must not replay generation ticks", settled, times.size)
-        } finally { session.release.countDown() }
+        } finally { session.release.countDown(); probe.close() }
     }
 
     fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel() {
@@ -190,6 +234,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
 
     fun testActualSendPaintsBodyAndDeliversGenerationTicksToMotorPort() {
         val session = fixture.session("结束", holdSeconds = 120)
+        val probe = PaintProbe("burst")
         try {
             val draft = "正文触感验证"
             setDraft(draft)
@@ -210,11 +255,13 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             repeat(4) { n ->
                 val marker = "正文第${n}段"
                 val before = times.size
+                probe.note("emit-$n")
                 send(ModelEvent.TextDelta("body", "\n\n" + "实验文字".repeat(16) + marker))
                 try { ui.waitUntil(10_000) { ui.onAllNodesWithText(marker, substring = true, useUnmergedTree = true)
                     .fetchSemanticsNodes().isNotEmpty() } } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
                     throw AssertionError("Missing burst $n, ticks=${times.size}, tree=${ui.onAllNodes(isRoot(), useUnmergedTree = true).printToString(maxDepth = 24)}", failure)
                 }
+                probe.note("marker-$n")
                 try { ui.waitUntil(5_000) { times.size >= before + 2 } }
                 catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
                     throw AssertionError("Burst $n reached its marker but motor ticks went from $before to ${times.size}", failure)
@@ -222,7 +269,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             }
             assertTrue("Four separately painted bursts must reach the motor", times.size >= 8)
         } finally {
-            session.release.countDown()
+            session.release.countDown(); probe.close()
         }
     }
     fun testScrollingToEarlierMessagesKeepsThePaintedLiveBodyTicking() {

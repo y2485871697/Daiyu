@@ -91,9 +91,26 @@ class ChatHistoryIndex internal constructor(
                 // touch the large payload. Fetch the size only on a revision miss.
                 val segmentSize = SQLiteText.historyLengthSql(db)
                 val size = if (old == null) segmentSize else "-1"
+                // A fixed four-row cut can separate a supplementary user from
+                // its segmented answer. Grow only across the cut run, by at most
+                // eight physical rows, without reading any out-of-window bodies.
+                // This is not proof of ownership: the global ambiguity check below
+                // still applies to split, non-contiguous and live runs.
+                val pageLimit = if (before == null || transfer == null || limit > Int.MAX_VALUE - 8) limit else {
+                    val extra = db.rawQuery("SELECT run_id FROM messages WHERE conversation_id=? AND seq<? " +
+                        "ORDER BY seq DESC LIMIT 9 OFFSET ${limit - 1}", arrayOf(id.value, before.toString())).use { c ->
+                        if (!c.moveToFirst()) return@use 0
+                        val run = c.getString(0)
+                        var n = 0
+                        while (c.moveToNext() && c.getString(0) == run) n++
+                        n
+                    }
+                    if (extra > 0) transfer.boundary = NearDisplaySegments.Boundary.ALIGNED
+                    limit + extra
+                }
                 val physical = stats.measure(IndexReadStats.Phase.ROWS) {
                     val ascending = before == null
-                    val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $limit"
+                    val boundary = if (ascending) "ORDER BY seq" else "AND seq<? ORDER BY seq DESC LIMIT $pageLimit"
                     val args = if (before == null) arrayOf(id.value) else arrayOf(id.value, before.toString())
                     db.rawQuery("SELECT seq,id,run_id,role,coalesce(r.revision,0),$size " +
                         "FROM messages m LEFT JOIN chat_row_revision r " +
@@ -150,10 +167,12 @@ class ChatHistoryIndex internal constructor(
                 // never publish an approximate suffix or parse those out-of-range bodies here.
                 val valid = before == null || rows.isNotEmpty() &&
                     !hasUnseenSegmentOwner(db, id, rows, physical.first().seq, before)
+                if (!valid && transfer != null) transfer.boundary = if (rows.isEmpty())
+                    NearDisplaySegments.Boundary.EMPTY else NearDisplaySegments.Boundary.AMBIGUOUS
                 db.setTransactionSuccessful()
                 return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null,
                     nearLowerBound = before?.let { physical.first().seq }, nearUpperBound = before,
-                    nearExhausted = before != null && physical.size < limit) else null
+                    nearExhausted = before != null && physical.size < pageLimit) else null
             } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
         }
 

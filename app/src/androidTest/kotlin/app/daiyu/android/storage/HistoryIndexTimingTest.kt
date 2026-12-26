@@ -3,6 +3,7 @@ package app.daiyu.android.storage
 import android.database.sqlite.SQLiteDatabase
 import android.test.InstrumentationTestCase
 import android.util.Log
+import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
 import app.daiyu.android.domain.ConversationId
 
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
@@ -210,6 +211,55 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
                 for (progressive in listOf(true, true, false)) assertEquals(baseline.rows, scan(progressive).rows)
             }
         } finally { SQLiteDatabase.deleteDatabase(file) }
+    }
+
+    fun testCutSupplementStaysWithItsOwnerAndMediaCannotHoldTheNextPage() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX messages_tail ON messages(conversation_id,seq)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val owner = ConversationId("cut")
+            for (i in 1..12) {
+                val run = when (i) { 7, 8, 9 -> "split"; else -> "r$i" }
+                val history = if (i == 8) """[{"message_id":"a8"},{"message_id":"a9"}]""" else "[]"
+                db.execSQL("INSERT INTO messages VALUES(?,?,?,?,?,?)", arrayOf<Any>(i, "a$i", owner.value,
+                    run, if (i == 9 || i == 7) "user" else "assistant", history))
+            }
+            // Fixed cut contains the supplement but not its owner. A larger bounded
+            // cut must match the authoritative logical suffix, not duplicate a user.
+            assertNull(ChatHistoryIndex.readNear(db, owner, 13L))
+            val transfer = NearDisplaySegments()
+            val slice = checkNotNull(ChatHistoryIndex.readNear(db, owner, 13L, transfer = transfer))
+            assertEquals(NearDisplaySegments.Boundary.ALIGNED, transfer.boundary)
+            assertEquals(7L, slice.nearLowerBound)
+            val full = ChatHistoryIndex.read(db, owner)
+            assertEquals(full.rows.takeLast(5), slice.rows)
+            val load = { row: ChatHistoryIndex.Row ->
+                IndexedChatHistory.Content(emptyList(), emptyList(), mapOf(row.id to row.run), emptyList(), 10L)
+            }
+            val near = IndexedChatHistory.prepare(slice, slice.rows.size, {}, load,
+                previewOnly = true, prepareMedia = { error("preview waited for media") }, detail = { _, _ -> null })
+            var published: IndexedChatHistory? = null
+            var passes = 0
+            val result = IndexedChatHistory.prepare(full, full.rows.size, {}, load, readySuffix = near,
+                beforeMedia = { published = it }, prepareMedia = { all ->
+                    passes++
+                    val readable = checkNotNull(published)
+                    assertTrue(readable.preview)
+                    assertEquals(full.rows.size, all.size)
+                    all.forEachIndexed { i, row -> assertSame(row, readable.content(i)) }
+                    null
+                }, detail = { _, _ -> null })
+            assertEquals(1, passes)
+            assertFalse(result.preview)
+            assertSame(near.content(0), result.content(6))
+            db.execSQL("""UPDATE messages SET run_id='split',history_segments='[{"message_id":"a7"}]' WHERE seq=1""")
+            val unsafe = NearDisplaySegments()
+            assertNull(ChatHistoryIndex.readNear(db, owner, 13L, transfer = unsafe))
+            assertEquals(NearDisplaySegments.Boundary.AMBIGUOUS, unsafe.boundary)
+        }
     }
 
     fun testNearIndexKeepsExactSequenceBoundaryAndRejectsAnUnseenEmbeddedOwner() {

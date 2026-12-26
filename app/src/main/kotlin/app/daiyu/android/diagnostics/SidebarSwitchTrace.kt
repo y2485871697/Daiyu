@@ -134,6 +134,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
     }
 
     internal enum class HistoryWork {
+        NEAR_ALIGNED, NEAR_EMPTY, NEAR_AMBIGUOUS, NEAR_FAILURE, NEAR_DISCONTINUOUS,
         QUEUED, LOCK_WAIT, NEAR_INDEX_SCAN, NEAR_INDEX_READY, NEAR_UNAVAILABLE, INDEX_SCAN, INDEX_READY, NEAR_CONTENT, NEAR_MARKDOWN, NEAR_MEDIA,
         NEAR_PREPARED, OLDER_CONTENT, OLDER_MARKDOWN, OLDER_MEDIA, FULL_CONTENT, FULL_MARKDOWN,
         FULL_MEDIA, READ_READY, READ_FAILED, NEAR_ATTACHED, INDEX_ATTACHED, NEAR_REJECTED, INDEX_REJECTED,
@@ -150,6 +151,7 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         // The first-draw watchdog may already be closed, and ordinary Release has no frame sink.
         when (stage) {
             HistoryWork.QUEUED, HistoryWork.LOCK_WAIT, HistoryWork.NEAR_INDEX_SCAN,
+            HistoryWork.NEAR_EMPTY, HistoryWork.NEAR_AMBIGUOUS, HistoryWork.NEAR_FAILURE, HistoryWork.NEAR_DISCONTINUOUS,
             HistoryWork.NEAR_INDEX_READY, HistoryWork.NEAR_UNAVAILABLE, HistoryWork.NEAR_PREPARED,
             HistoryWork.NEAR_ATTACHED, HistoryWork.NEAR_REJECTED,
             HistoryWork.INDEX_SCAN, HistoryWork.INDEX_READY, HistoryWork.INDEX_ATTACHED,

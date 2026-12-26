@@ -9,6 +9,8 @@ import androidx.test.platform.graphics.HardwareRendererCompat
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.ConversationDatabase
 import app.daiyu.android.storage.NearDisplaySegments
+import app.daiyu.android.storage.MessageDisplayStore
+import app.daiyu.android.storage.RecentReadTiming
 import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -21,7 +23,41 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     fun testLoad100() = runLoad(100)
     fun testLoad200() = runLoad(200)
     fun testLoad500() = runLoad(500)
+    fun testBurst160() = arm(160, separate = false, burst = true)
     fun testBurst500() = arm(500, separate = false, burst = true)
+
+    // Separate from the time-to-fling runs. Same warm database and transaction,
+    // alternating order. Compare the former 50-row query to the new candidate scan
+    // AND to its complete metadata phase, not to the device's cold wall time.
+    private fun scanControl(database: ConversationDatabase, target: Conversation, out: File) {
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            fun wide(): Long {
+                val start = System.nanoTime()
+                db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL," +
+                    "EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id),0 " +
+                    "FROM messages WHERE conversation_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
+                    arrayOf(target.id.value, Long.MAX_VALUE.toString(), "50")).use { c ->
+                    check(c.count == 50)
+                    while (c.moveToNext()) { c.getString(4); c.getLong(5); c.getInt(7) }
+                }
+                return (System.nanoTime() - start) / 1000
+            }
+            out.bufferedWriter().use { log ->
+                log.appendLine("round,wide_us,scan_us,all_metadata_us,rows")
+                repeat(6) { round ->
+                    val first = if (round % 2 == 0) wide() else null
+                    val t = RecentReadTiming()
+                    val window = MessageDisplayStore.read(db, target.id, Long.MAX_VALUE, 50,
+                        latestRunOnly = true, minimumTailRows = 12, timing = t)
+                    check(window.rows.size == 2 && window.deferredRows == 48 && t.scanRows == 50)
+                    log.appendLine("$round,${first ?: wide()},${t.scanUs},${t.metadataUs},${window.rows.size}")
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 
     private fun answer(i: Int, pairs: Int) = "**回答 $i**" + when {
                 i >= pairs - 6 -> ""
@@ -78,7 +114,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
-        val pairs = if (mb == 500) 80 else 32
+        val pairs = when (mb) { 160 -> 115; 500 -> 80; else -> 32 }
         lateinit var other: Conversation
         RunControlFixture(context, beforeController = { db, prefs ->
             other = db.create("default")
@@ -117,6 +153,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     measure(activity, target, pairs, lap, File(dir, "$lap.csv"), burst)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
+                if (mb == 160) scanControl(fixture.database, target, File(dir, "scan.csv"))
             } finally {
                 try {
                     controlMain { host?.finish() }

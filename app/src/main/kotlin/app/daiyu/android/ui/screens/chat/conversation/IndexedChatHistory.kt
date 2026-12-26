@@ -163,12 +163,13 @@ class IndexedChatHistory private constructor(
         fun prepare(index: ChatHistoryIndex, count: Int, checkActive: () -> Unit,
             load: (ChatHistoryIndex.Row) -> Content,
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },
-            prepareMedia: (List<Content>, ImageChatHost.QueuedThumbnails?) -> ImageChatHost.QueuedThumbnails? = { _, seed -> seed },
+            prepareMedia: (List<Content>) -> ImageChatHost.QueuedThumbnails? = { null },
             onPreview: ((IndexedChatHistory) -> Unit)? = null,
             readySuffix: IndexedChatHistory? = null,
             previewOnly: Boolean = false,
             previous: IndexedChatHistory? = null,
             displayReceipts: DisplayReceipts? = null,
+            beforeMedia: ((IndexedChatHistory) -> Unit)? = null,
             onBatchPhase: ((preview: Boolean, older: Boolean, phase: BatchPhase, rows: Int) -> Unit)? = null,
             detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
             require(count in 0..index.rows.size)
@@ -220,18 +221,29 @@ class IndexedChatHistory private constructor(
                         markdown.add(near.markdown[i])
                     }
                 }
-                onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.MEDIA, size)
-                val media = prepareMedia(if (near == null) rows else rows.subList(0, size), near?.media)
+                // The gallery and the row payloads are complete without a thumbnail.
+                // Never wait for a file, controller lock or codec to extend a preview.
+                // Its visible rows can still use the normal owner-checked image loader.
+                val gallery = Gallery(rows, checkActive)
                 checkActive()
                 if (from > 0) {
                     val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))
-                    return IndexedChatHistory(slice, rows, markdown, media, preview = true, gallery = Gallery(rows, checkActive)) { position, key ->
+                    return IndexedChatHistory(slice, rows, markdown, null, preview = true, gallery = gallery) { position, key ->
                         detail(from + position, key)
                     }
                 }
-                return IndexedChatHistory(index, rows, markdown, media, preview = previewOnly,
-                    gallery = Gallery(rows, checkActive), displayReceipts = if (previewOnly) null else displayReceipts,
-                    loadToolDetail = detail)
+                fun readable() = IndexedChatHistory(index, rows, markdown, null, preview = true,
+                    gallery = gallery, loadToolDetail = detail)
+                if (previewOnly) return readable()
+                // If a bounded pass stopped early, offer the remaining validated rows
+                // before starting the one newest-first, budgeted thumbnail pass.
+                if (size > 0) beforeMedia?.invoke(readable())
+                checkActive()
+                onBatchPhase?.invoke(false, near != null, BatchPhase.MEDIA, rows.size)
+                val media = prepareMedia(rows)
+                checkActive()
+                return IndexedChatHistory(index, rows, markdown, media, preview = false,
+                    gallery = gallery, displayReceipts = displayReceipts, loadToolDetail = detail)
             }
             if (readySuffix != null) {
                 val older = count - readySuffix.prepared.size

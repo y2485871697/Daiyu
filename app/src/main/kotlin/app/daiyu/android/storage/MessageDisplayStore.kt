@@ -29,11 +29,14 @@ internal object MessageDisplayStore {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
-        // CAST to BLOB can materialize large columns. Size only the candidate tail
-        // on first entry, not all 50 rows used to locate run boundaries.
-        val bytesSql = if (latestRunOnly) "0" else ChatHistoryPayload.displayBytesSql(db)
+        // created_at is physically after protocol/history_segments. Even on a display
+        // cache hit, asking SQLite for it can walk the overflow chain for all 50
+        // candidates. Decide run membership and byte admission on the same snapshot
+        // before touching the trailing fields of the selected rows only.
+        val fields = "status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id)"
+        val projection = if (latestRunOnly) "'',NULL,0,0,0" else "$fields,${ChatHistoryPayload.displayBytesSql(db)}"
         timing?.startMetadata()
-        val metadata = db.rawQuery("SELECT seq,id,run_id,role,status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id), ${bytesSql} FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
+        val metadata = db.rawQuery("SELECT seq,id,run_id,role,$projection FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Metadata(c.getLong(0), c.getString(1), c.getString(2),
                 c.getString(3), c.getString(4), if (c.isNull(5)) null else c.getLong(5), c.getInt(6) != 0, c.getInt(7) != 0, c.getLong(8))) }.let { if (newer) it else it.asReversed() }
@@ -69,8 +72,24 @@ internal object MessageDisplayStore {
             }
         }
         val nearest = if (newer) inScope else inScope.asReversed()
-        val ids = ChatHistoryPayload.page(db, nearest, { it.id }, { it.bytes })
+        val admitted = ChatHistoryPayload.page(db, nearest, { it.id }, { it.bytes })
             .let { if (newer) it else it.asReversed() }
+        val ids = if (!latestRunOnly || admitted.isEmpty()) admitted else {
+            val selected = admitted.associateBy { it.seq }
+            val binds = admitted.joinToString(",") { "?" }
+            val details = db.rawQuery("SELECT seq,$fields FROM messages WHERE seq IN ($binds)",
+                admitted.map { it.seq.toString() }.toTypedArray()).use { cursor ->
+                buildMap {
+                    while (cursor.moveToNext()) {
+                        val seq = cursor.getLong(0)
+                        put(seq, selected.getValue(seq).copy(status = cursor.getString(1),
+                            time = if (cursor.isNull(2)) null else cursor.getLong(2),
+                            hasError = cursor.getInt(3) != 0, cached = cursor.getInt(4) != 0))
+                    }
+                }
+            }
+            admitted.map { details.getValue(it.seq) }
+        }
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         timing?.finishMetadata()
         // Reuse at most one bounded encoding slab for this page. It is never a SQL

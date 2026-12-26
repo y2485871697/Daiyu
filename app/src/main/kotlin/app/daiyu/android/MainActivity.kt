@@ -6771,20 +6771,34 @@ class MainActivity : ComponentActivity() {
                 val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
                 val started = if (sample != null) System.nanoTime() else 0L
                 val cpu = if (sample != null) android.os.Debug.threadCpuTimeNanos() else 0L
-                controller.database.nearChatHistoryIndex(id, boundary, limit, transfer)?.let { slice ->
+                val page = controller.database.nearChatHistoryIndex(id, boundary, limit, transfer)
+                transfer.boundary?.let { reason ->
+                    archiveTrace?.invoke(when (reason) {
+                        app.daiyu.android.storage.NearDisplaySegments.Boundary.EMPTY -> SidebarSwitchTrace.HistoryWork.NEAR_EMPTY
+                        app.daiyu.android.storage.NearDisplaySegments.Boundary.AMBIGUOUS -> SidebarSwitchTrace.HistoryWork.NEAR_AMBIGUOUS
+                        app.daiyu.android.storage.NearDisplaySegments.Boundary.ALIGNED -> SidebarSwitchTrace.HistoryWork.NEAR_ALIGNED
+                    }, page?.rows?.size)
+                }
+                page?.let { slice ->
                     if (sample != null) {
                         sample("index", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
                         transfer.timing?.diagnosticFields()?.forEach { (phase, value) -> sample(phase, (value as Number).toLong(), 0L) }
                     }
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
-                    val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: return@let null
+                    val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: run {
+                        archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_DISCONTINUOUS, null)
+                        return@let null
+                    }
                     prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true, transfer = transfer).also {
                         sample?.invoke("batch", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
                     }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
-            catch (_: Exception) { null } // The full path also handles an ambiguous or unavailable suffix.
+            catch (_: Exception) {
+                archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_FAILURE, null)
+                null
+            }
             if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException()
             if (prepared == null) {
                 archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
@@ -6804,13 +6818,14 @@ class MainActivity : ComponentActivity() {
         if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
             "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
-        return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near)
+        return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near, beforeMedia = onPreview)
     }
 
     private fun prepareHistoryRows(index: app.daiyu.android.storage.ChatHistoryIndex, before: Long?, timestamps: Boolean,
         zone: java.time.ZoneId, onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?,
         near: IndexedChatHistory?, previewOnly: Boolean = false,
-        transfer: app.daiyu.android.storage.NearDisplaySegments? = null): IndexedChatHistory {
+        transfer: app.daiyu.android.storage.NearDisplaySegments? = null,
+        beforeMedia: ((IndexedChatHistory) -> Unit)? = null): IndexedChatHistory {
         val database = controller.database
         val id = index.conversation
         val tracing = ChatGeometryTrace.active
@@ -6868,8 +6883,8 @@ class MainActivity : ComponentActivity() {
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
-            prepareMedia = { rows, seed -> prepareArchivedMedia(id, rows, checkActive, seed, previous?.media) },
-            onPreview = onPreview, readySuffix = near, previewOnly = previewOnly, onBatchPhase = archiveTrace?.let { report -> { near, older, phase, rows ->
+            prepareMedia = { rows -> prepareArchivedMedia(id, rows, checkActive, previous?.media) },
+            onPreview = onPreview, readySuffix = near, previewOnly = previewOnly, beforeMedia = beforeMedia, onBatchPhase = archiveTrace?.let { report -> { near, older, phase, rows ->
                 val stage = when (phase) {
                     IndexedChatHistory.Companion.BatchPhase.CONTENT -> if (near) SidebarSwitchTrace.HistoryWork.NEAR_CONTENT
                         else if (older) SidebarSwitchTrace.HistoryWork.OLDER_CONTENT else SidebarSwitchTrace.HistoryWork.FULL_CONTENT
@@ -6894,20 +6909,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prepareArchivedMedia(id: ConversationId, rows: List<IndexedChatHistory.Content>,
-        checkActive: () -> Unit, seed: ImageChatHost.QueuedThumbnails?,
-        previous: ImageChatHost.QueuedThumbnails?): ImageChatHost.QueuedThumbnails {
+        checkActive: () -> Unit, previous: ImageChatHost.QueuedThumbnails?): ImageChatHost.QueuedThumbnails {
         val images = linkedMapOf<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>()
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
         var remaining = app.daiyu.android.storage.ChatCacheBudget.THUMBNAIL_BYTES
-        // Never mutate a published map or grant the older batch a second thumbnail budget.
-        if (seed != null) {
-            images.putAll(seed.images)
-            videos.putAll(seed.videos)
-            for (image in images.values) remaining -= image.asAndroidBitmap().allocationByteCount
-            for (video in videos.values) remaining -= video.asAndroidBitmap().allocationByteCount
-        }
-        val cancelled = { Thread.currentThread().isInterrupted }
         for (row in rows.asReversed()) for (media in messageMediaSequence(row.turns)) {
             checkActive()
             if (remaining < edge * edge * 4 || controller.isMainContextCompressing(id)) break

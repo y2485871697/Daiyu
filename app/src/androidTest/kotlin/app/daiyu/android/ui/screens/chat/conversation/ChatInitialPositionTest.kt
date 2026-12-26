@@ -797,7 +797,10 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
 
     // Delay the publication, not the gesture. The reference crosses the very same
     // seam with all data ready. A fixed clock isolates splice latency, NOT disk or FPS.
-    fun testSidebarFlingDeadlineSweep() {
+    fun testSidebarFlingDeadlineSweep() = deadlineSweep(false)
+    fun testFastDeviceFlingDeadlineSweep() = deadlineSweep(true)
+
+    private fun deadlineSweep(fast: Boolean) {
         val count = 52
         val archive = archiveFor(ConversationId("deadline"), count)
         val pending = IndexedChatHistory.prepare(app.daiyu.android.storage.ChatHistoryIndex(
@@ -810,7 +813,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             check(isDirectory || mkdirs())
         }
         val csv = java.io.File(dir, "positions.csv")
-        csv.writeText("extra_dp,requested_screens_s,height_px,offer_after_frames,frame,clock_ms,total,index,offset_px\n")
+        csv.writeText("extra_dp,${if (fast) "requested_kpx_s" else "requested_screens_s"},height_px,offer_after_frames,frame,clock_ms,total,index,offset_px\n")
         val motion = java.io.File(dir, "motion.csv")
         motion.writeText("extra_dp,requested,height_px,delay,frame,phase,used,rest,count,first,offset,seam_px\n")
         var visit by mutableStateOf(0)
@@ -818,14 +821,22 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
         val draws = CopyOnWriteArrayList<String>()
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                Box(Modifier.size(320.dp, 380.dp)) {
-                    val page = visit
-                    key(page) {
-                        ChatPageHost(page, onSidebarSwitchListDraw = { draws += "$page ${it()}" }) { _, ready ->
-                            ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(page + 1L,
-                                allowPendingProjection = true, bottomAlignRecentWindow = true),
-                                indexedHistory = if (published) archive else pending, indexedPrefixSize = if (published) count else 0,
-                                turnExtras = { Box(Modifier.fillMaxWidth().height(extra.dp)) }, onPresentationReady = ready)
+                val platform = androidx.compose.ui.platform.LocalViewConfiguration.current
+                val config = androidx.compose.runtime.remember(platform, fast) {
+                    if (!fast) platform else object : androidx.compose.ui.platform.ViewConfiguration by platform {
+                        override val maximumFlingVelocity = 26250f
+                    }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides config) {
+                    Box(Modifier.size(320.dp, 380.dp)) {
+                        val page = visit
+                        key(page) {
+                            ChatPageHost(page, onSidebarSwitchListDraw = { draws += "$page ${it()}" }) { _, ready ->
+                                ChatMessageList(recent, ChatScreenActions(), scrollRequest = ChatScrollRequest(page + 1L,
+                                    allowPendingProjection = true, bottomAlignRecentWindow = true),
+                                    indexedHistory = if (published) archive else pending, indexedPrefixSize = if (published) count else 0,
+                                    turnExtras = { Box(Modifier.fillMaxWidth().height(extra.dp)) }, onPresentationReady = ready)
+                            }
                         }
                     }
                 }
@@ -860,8 +871,9 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 }
                 list.performTouchInput {
                     down(androidx.compose.ui.geometry.Offset(center.x, height * .08f))
-                    val dt = if (speed >= 16) 6L else 10L
-                    repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, height * speed * dt / 1000f), delayMillis = dt) }
+                    val dt = if (fast) 4L else if (speed >= 16) 6L else 10L
+                    val pxPerSecond = if (fast) speed * 1000f else height * speed
+                    repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, pxPerSecond * dt / 1000f), delayMillis = dt) }
                     up()
                 }
                 val start = ui.mainClock.currentTime
@@ -891,7 +903,8 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             return samples
         }
         var crossed = 0
-        for (buffer in listOf(340, 240, 440, 600, 850, 1150)) for (speed in listOf(6, 10, 12, 16, 20, 24)) {
+        val speeds = if (fast) listOf(15, 20, 24, 26) else listOf(6, 10, 12, 16, 20, 24)
+        for (buffer in listOf(340, 240, 440, 600, 850, 1150)) for (speed in speeds) {
             mainThread { extra = buffer }
             val reference = trial(speed, -1)
             val first = reference.indexOfFirst { it.first < 0 }

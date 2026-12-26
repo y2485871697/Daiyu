@@ -7,6 +7,9 @@ import org.json.JSONArray
  * display receipt or gallery. The consumer must first verify the physical revision
  * inside its own transaction, even for an identical message id. */
 internal class NearDisplaySegments {
+    // No row identity or content leaves the worker.
+    enum class Boundary { EMPTY, AMBIGUOUS, ALIGNED }
+    var boundary: Boundary? = null
     private class Entry(val revision: Long, val segments: JSONArray)
     private val pending = HashMap<String, Entry>()
     // Replay-only. Split SQL copying from decoding without exposing a row identifier.

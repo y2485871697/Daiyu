@@ -161,6 +161,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         var maxGapUs = 0L
         var peakRemaining = 0
         var lastRemaining = 0
+        var firstLeafStops = -1
+        var lastLeafStops = -1
+        var reachedLeaves = 0
         var activeSurface = 0
         var closingReason = 0
         var closingText = 0
@@ -509,7 +512,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         if (foreground?.invoke() == true && (prep.owners.size < 64 || key in prep.owners)) prep.owners[key] = owner
     }
     override fun bodyTick(owner: Long, elapsedNs: Long, advanced: Double, pace: BodyPace,
-        needsDraw: Boolean, remaining: Int) {
+        needsDraw: Boolean, remaining: Int, leafStops: Int, endedLeaf: Boolean) {
         val key = prep.blockedKey ?: return
         if (prep.owners[key] != owner || foreground?.invoke() != true) return
         prep.lastTickMs = 1L + (System.nanoTime() - windowStart) / 1_000_000L
@@ -524,6 +527,9 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         prep.maxGapUs = maxOf(prep.maxGapUs, elapsedNs / 1000L)
         prep.peakRemaining = maxOf(prep.peakRemaining, remaining)
         prep.lastRemaining = remaining
+        if (prep.tickCount == 1) prep.firstLeafStops = leafStops
+        prep.lastLeafStops = leafStops
+        if (endedLeaf) prep.reachedLeaves++
     }
     override fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
         expanded: Boolean, closing: Boolean) {
@@ -751,6 +757,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
             "call_phase_ms" to prep.timingRows(),
             "prior_paused" to prep.pausedTicks, "prior_gap_us" to prep.maxGapUs,
             "prior_peak_left" to prep.peakRemaining, "prior_last_left" to prep.lastRemaining,
+            "first_leaf_stops" to prep.firstLeafStops, "last_tick_start_stops" to prep.lastLeafStops,
+            "ticks_ending_leaf" to prep.reachedLeaves,
             "active_surface" to prep.activeSurface, "closing_reason" to prep.closingReason,
             "closing_text" to prep.closingText, "closing_expanded" to prep.closingExpanded,
             "closing_motion" to prep.closingMotion, "closing_done" to prep.closingDone,

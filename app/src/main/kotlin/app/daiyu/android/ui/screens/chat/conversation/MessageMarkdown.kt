@@ -303,7 +303,13 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val bodyOrigin = remember(rowOrigin) {
         ScrollTextTiming.Origin(rowOrigin?.kind ?: ScrollTextTiming.RowKind.OTHER, rowOrigin?.rowNs, bodyStartedNs, rowOrigin?.landing)
     }
-    CompositionLocalProvider(LocalMarkdownPaintedText provides painted, LocalScrollTextOrigin provides bodyOrigin) {
+    // A mount can contain many short, repeated cells. Only their uncut wrap probes
+    // may share a bounded TextMeasurer. Each cell still owns its plan and BasicText.
+    val cellProbes = if (ink != null && !restored && remember(NavigationInput(blocks)) {
+        blocks?.any { it is MarkdownBlock.Table } == true
+    }) rememberTextMeasurer(cacheSize = 32) else null
+    CompositionLocalProvider(LocalMarkdownPaintedText provides painted, LocalScrollTextOrigin provides bodyOrigin,
+        LocalTableWrapProbes provides cellProbes) {
       TracedMarkdownSelection(blocks) {
         if (visibility == null && visibleCharacters <= 0) Box(modifier)
         else if (blocks == null) ClearanceText(AnnotatedString(text), 0, modifier, messageBodyStyle())
@@ -347,6 +353,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     }
 }
 
+private val LocalTableWrapProbes = staticCompositionLocalOf<TextMeasurer?> { null }
 private val LocalMarkdownPaintedText = staticCompositionLocalOf<MutableMap<Int, TextLayoutResult>?> { null }
 internal fun TextLayoutResult.completePaintBottom(available: Float, painted: Int): Float {
     if (available <= 0f || painted <= 0 || lineCount == 0 || layoutInput.text.isEmpty()) return 0f
@@ -566,6 +573,10 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     // still check the current viewport and native layout independently.
                     val fallback = frame.committed?.layoutInput?.text
                     if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText
+                    // Restored native layouts can hold an equal, independently built AnnotatedString.
+                    // Both outcomes would pass exactly this input to BasicText, including spans
+                    // and links. Do not reuse the old layout or grant any paint from equality.
+                    if (fallback == latestCandidateText) return@derivedStateOf latestCandidateText
                     val coordinates = frame.coordinates?.takeIf { it.isAttached }
                     val available = clearance.availableHeight(coordinates)
                     if (available == Float.POSITIVE_INFINITY) latestCandidateText
@@ -757,6 +768,7 @@ internal fun markdownLineSpace(nextAdvance: Int, bodyEnd: Float?, drawnBottom: F
     if (bodyEnd == null || drawnBottom == null) 0 else nextAdvance
 
 internal fun TextLayoutResult.canPaintPrefixOf(candidate: TextLayoutResult): Boolean {
+    if (this === candidate) return true
     val previous = layoutInput
     val current = candidate.layoutInput
     if (!current.text.text.startsWith(previous.text.text) ||
@@ -826,17 +838,26 @@ private fun MarkdownInlineText(
 private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
     visibleCharacters: Int, paintOffset: Int, style: TextStyle, tableCell: Boolean) {
     val measurer = rememberTextMeasurer(cacheSize = 1)
+    val probes = if (tableCell) LocalTableWrapProbes.current else null
+    val resolver = LocalFontFamilyResolver.current
     val direction = LocalLayoutDirection.current
     val density = LocalDensity.current
     val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
-    val planned = remember(plan, body) {
+    val planned = remember(plan, body, probes) {
         ScrollTextTiming.timed(Part.WORD_WRAP) {
             val replay = ScrollTextTiming.replay
             val start = if (replay != null) System.nanoTime() else 0L
             var measures = 0
             var lines = 0
             val output = plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
-                val result = measurer.measure(it, style, constraints = Constraints(maxWidth = width))
+                // Never share the locked cuts/suffix of a particular cell, rich text,
+                // or a probe under different local font/density/direction settings.
+                val shared = probes != null && it === body && it.length in 1..96 &&
+                    it.spanStyles.isEmpty() && it.paragraphStyles.isEmpty() && it.getLinkAnnotations(0, it.length).isEmpty()
+                val result = if (shared) checkNotNull(probes).measure(it, style,
+                    constraints = Constraints(maxWidth = width), density = density, layoutDirection = direction,
+                    fontFamilyResolver = resolver)
+                else measurer.measure(it, style, constraints = Constraints(maxWidth = width))
                 if (replay != null) { measures++; lines = result.lineCount }
                 result
             }

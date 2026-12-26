@@ -40,7 +40,7 @@ internal object ChatGeometryTrace {
         fun sectionFrontier(key: Long, mask: Int) {}
         fun bodyOwner(key: Long, owner: Long) {}
         fun bodyTick(owner: Long, elapsedNs: Long, advanced: Double, pace: BodyPace,
-            needsDraw: Boolean, remaining: Int) {}
+            needsDraw: Boolean, remaining: Int, leafStops: Int, endedLeaf: Boolean) {}
         fun closeStage(id: Long, finishing: Boolean, reasoningReady: Boolean, textReady: Boolean,
             expanded: Boolean, closing: Boolean) {}
         fun surface(id: Long, running: Boolean, expanded: Boolean, closed: Boolean, header: Int,

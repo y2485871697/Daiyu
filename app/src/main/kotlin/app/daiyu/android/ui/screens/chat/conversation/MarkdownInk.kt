@@ -44,6 +44,14 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     private var leafEnds = emptyList<Int>()
     fun layoutLeaves(ends: List<Int>) { leafEnds = ends }
 
+    // Synthetic, pre-step count. The display offsets strictly increase. No layout
+    // or a different length is unknown, not evidence that a section was painted.
+    fun replayLeafStops(cursor: Double, total: Int): Int {
+        if (leafEnds.lastOrNull() != total) return -1
+        val next = leafEnds.binarySearch(cursor.toInt()).let { if (it >= 0) it + 1 else -it - 1 }
+        return leafEnds.size - next
+    }
+
     val baselineEnd = start
     var position by mutableDoubleStateOf(start.toDouble()); private set
     // Only layout and paint may lag. Progress, completion and feedback always use position.
@@ -376,9 +384,11 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                             else -> BodyPace.CATCH_UP
                         }
                         val advanced = ink.position - cursorBefore
+                        val stops = ink.replayLeafStops(cursorBefore, currentText.length)
                         trace.replayWorkflow?.bodyTick(reveal.diagnosticOwner, now - before, advanced, pace,
                             advanced == 0.0 && allowed && !ink.canStep(currentText, limit),
-                            (limit - ink.position.toInt()).coerceAtLeast(0))
+                            (limit - ink.position.toInt()).coerceAtLeast(0), stops,
+                            advanced > 0.0 && stops > 0 && ink.replayLeafStops(ink.position, currentText.length) < stops)
                     }
                     if (trace.active) {
                         val phase = when {

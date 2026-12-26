@@ -5359,18 +5359,29 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
                             revealResetEpoch = revealResetEpoch, parentExpanded = expanded,
                             onVisibleAdvance = { if (expanded) onVisibleAdvance() },
                             onHandoffReady = { if (it) handoff.complete(reported) })
-                    }, entryBody = { key, body ->
-                        // Live output must not start one AnimatedVisibility transition for every appended step;
-                        // this keeps LazyColumn drag work bounded to the changed row.
-                        WorkflowEntry(key, detailEntrances, animate = false,
-                            stopped = stopped, content = body)
-                    }, textBody = textBody)
+                    }, entryBody = rememberWorkflowDetailEntry(detailEntrances, stopped), textBody = textBody)
                 }
             }
         }, toolContent = toolContent)
     timing?.add(ScrollDrawTiming.Kind.WORKFLOW_COMPOSE, start, System.nanoTime())
     workflowWork?.finish()
 }
+
+// A capturing composable supplied inline by the publishing scope invalidates every
+// caller when its block is updated. Keep the wrapper per admission owner instead;
+// the body is still supplied by the current row, never stored in the owner.
+@Composable
+internal fun rememberWorkflowDetailEntry(
+    detailEntrances: WorkflowEntrances,
+    stopped: Boolean,
+    onEntryCommitted: ((String) -> Unit)? = null,
+): @Composable (String, @Composable () -> Unit) -> Unit =
+    remember(detailEntrances, stopped, onEntryCommitted) {
+        { key, body ->
+            if (onEntryCommitted != null) SideEffect { onEntryCommitted(key) }
+            WorkflowEntry(key, detailEntrances, animate = false, stopped = stopped, content = body)
+        }
+    }
 
 internal fun ChatTurnUi.Assistant.workflowDisclosureToolOutput(): List<Any?> {
     fun stepOutput(step: WorkStepUi): List<Any?> = listOf(step.renderKey, step.detail, step.sections, step.categoryDetails)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -74,7 +75,33 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         }
     }
 
-    private fun show(thought: Boolean = false, incoming: State<Float>? = null, baseline: Boolean = true) {
+    // Sample the real layout after apply, not a second copy of the gate algorithm.
+    private var observedArrival: WorkflowItemLayout? = null
+    private val arrivalEntry: @Composable (String, @Composable () -> Unit) -> Unit = { key, body ->
+        if (key == "tool:motion-b") {
+            val item = LocalWorkflowItemLayout.current
+            androidx.compose.runtime.SideEffect { observedArrival = item }
+        }
+        body()
+    }
+
+    private fun logArrival(stage: String) {
+        val preparing = ui.onAllNodesWithText("准备中", useUnmergedTree = true).fetchSemanticsNodes()
+        val executing = ui.onAllNodesWithText("执行中", useUnmergedTree = true).fetchSemanticsNodes()
+        val time = ui.mainClock.currentTime
+        instrumentation.runOnMainSync {
+            val layout = observedArrival
+            val line = layout?.motion
+            val appearance = layout?.appearance
+            android.util.Log.i("DaiyuToolArrival", "$stage t=$time gate=${line?.preparingAtGate} " +
+                "incoming=${line?.incoming?.fraction()} arrived=${appearance?.arrived} settled=${appearance?.settled} " +
+                "alpha=${appearance?.progress?.value} allocated=${layout?.allocatedHeight} " +
+                "prep=${preparing.size} run=${executing.size} bounds=${preparing.firstOrNull()?.boundsInRoot}")
+        }
+    }
+
+    private fun show(thought: Boolean = false, incoming: State<Float>? = null, baseline: Boolean = true,
+        entryBody: @Composable (String, @Composable () -> Unit) -> Unit = { _, body -> body() }) {
         val initial = if (thought) listOf(MessageContentUi.Reasoning(reasoning)) else content()
         val motions = WorkflowNodeMotions(if (baseline) initial else emptyList())
         val visualScope = WorkflowVisualScope(baseline)
@@ -97,7 +124,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                                 WorkStepRow(rows.first(), flowRunning = flowRunning)
                             } else MessageContent(content(), null,
                                 markdown = false, flowRunning = flowRunning, workflowTimeline = true,
-                                entryVisible = { it != "tool:motion-b" || nextAdmitted })
+                                entryBody = entryBody, entryVisible = { it != "tool:motion-b" || nextAdmitted })
                         }
                     }
                 }
@@ -562,7 +589,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         nextAdmitted = false
         ui.mainClock.autoAdvance = false
         try {
-            show()
+            show(entryBody = arrivalEntry)
             change(listOf(first, pending))
             change(listOf(first, executing))
             ui.mainClock.advanceTimeBy(500)
@@ -572,12 +599,14 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
             repeat(2) { ui.mainClock.advanceTimeByFrame() }
             ui.mainClock.advanceTimeBy(112)
             assertEquals("no ink during connector", 0f, bodyInk(pixels()), .03f)
+            logArrival("admission-preparing-line")
             ui.mainClock.advanceTimeBy(300)
             val label = ui.onNodeWithText("准备中", useUnmergedTree = true)
+            logArrival("admission-preparing")
+            val image = heldPixels("admission-preparing")
             label.assertIsDisplayed()
             val raster = ui.onNodeWithTag("motion-raster").fetchSemanticsNode().physicalBounds()
             val bounds = label.fetchSemanticsNode().physicalBounds().intersect(raster)
-            val image = heldPixels("admission-preparing")
             var ink = 0f
             for (y in ceil(bounds.top - raster.top).toInt() until floor(bounds.bottom - raster.top).toInt())
                 for (x in ceil(bounds.left - raster.left).toInt() until floor(bounds.right - raster.left).toInt())
@@ -597,17 +626,19 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         val older = live.copy(id = "motion-c", renderKey = "motion-c", batchPreparationNs = System.nanoTime())
         ui.mainClock.autoAdvance = false
         try {
-            show()
+            show(entryBody = arrivalEntry)
             // Both edges occur after attachment and before the next composition.
             change(listOf(first, live.copy(batchPreparationNs = System.nanoTime())))
             ui.mainClock.advanceTimeBy(112)
             assertEquals("no ink during connector", 0f, bodyInk(pixels()), .03f)
+            logArrival("between-publications-line")
             ui.mainClock.advanceTimeBy(300)
             val label = ui.onNodeWithText("准备中", useUnmergedTree = true)
+            logArrival("between-publications")
+            val image = heldPixels("between-publications")
             label.assertIsDisplayed()
             val raster = ui.onNodeWithTag("motion-raster").fetchSemanticsNode().physicalBounds()
             val bounds = label.fetchSemanticsNode().physicalBounds().intersect(raster)
-            val image = heldPixels("between-publications")
             var ink = 0f
             for (y in ceil(bounds.top - raster.top).toInt() until floor(bounds.bottom - raster.top).toInt())
                 for (x in ceil(bounds.left - raster.left).toInt() until floor(bounds.right - raster.left).toInt())
@@ -1246,6 +1277,8 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         val scope = WorkflowVisualScope(true)
         val firstEntries = java.util.concurrent.atomic.AtomicInteger()
         val publications = java.util.concurrent.atomic.AtomicInteger()
+        val entrances = WorkflowEntrances()
+        val countEntry: (String) -> Unit = { if (it == "tool:motion-a") firstEntries.incrementAndGet() }
         ui.mainClock.autoAdvance = false
         try {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -1259,10 +1292,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                             val snapshot = content()
                             androidx.compose.runtime.SideEffect { publications.incrementAndGet() }
                             MessageContent(snapshot, null, markdown = false, flowRunning = true, workflowTimeline = true,
-                                entryBody = { key, body ->
-                                    if (key == "tool:motion-a") androidx.compose.runtime.SideEffect { firstEntries.incrementAndGet() }
-                                    body()
-                                })
+                                entryBody = rememberWorkflowDetailEntry(entrances, stopped = false, onEntryCommitted = countEntry))
                         }
                     }
                 }
@@ -1277,6 +1307,7 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
                 change(listOf(rows.first().copy(), rows.last().copy(detail = "revision-$revision")))
             }
             assertTrue(publications.get() >= started + 12)
+            android.util.Log.i("DaiyuWorkflowEntry", "tail_publications=${publications.get() - started} first_extra=${firstEntries.get() - before}")
             assertEquals("unrelated receipts must not re-enter the unchanged tool wrapper", before, firstEntries.get())
             val after = raster.captureToImage()
             assertEquals(initial.width, after.width)
@@ -1289,7 +1320,9 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
             val appended = raster.captureToImage()
             assertTrue(appended.height > after.height)
             assertTrue(coverage(appended.toPixelMap(), success, "tool-step:motion-c") > 0f)
-            android.util.Log.i("DaiyuWorkflowEntry", "publications=${publications.get() - started} first_extra=${firstEntries.get() - before}")
+            // A later revision of the first row itself must not be hidden by wrapper reuse.
+            change(listOf(rows.first().copy(name = "读取新文件")) + rows.drop(1))
+            ui.onNodeWithText("读取新文件", useUnmergedTree = true).assertIsDisplayed()
             val dir = java.io.File(requireNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/workflow-prefix")
             check(dir.mkdirs() || dir.isDirectory)
             for ((name, image) in listOf("initial" to initial, "updated" to after, "appended" to appended)) {

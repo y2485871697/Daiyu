@@ -10,13 +10,17 @@ class ChatCompressionSendActivityTest : WiredActivityTestCase() {
     fun testCompressionAllowsAppendButDirectSendOnlyShowsNotice() {
         for (phase in ComposerPhase.entries) for (globallyEnabled in listOf(true, false)) {
             var notices = 0; var sends = 0; var supplements = 0; var controls = 0
+            // Touch ownership is captured for enabled text actions too; only tap/long-press control the run.
+            var presses = 0; var releases = 0
             fun show(compressing: Boolean, text: String = "retained draft") {
                 mainThread { activity.setContent {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         ChatComposer(ComposerUi(text = text, phase = phase, enabled = globallyEnabled,
                             supplementAvailable = true, mainContextCompressing = compressing),
                             ChatScreenActions(onCompressionSendBlocked = { notices++ }, onSend = { sends++ },
-                                onSupplement = { supplements++; true }, onControlPress = { controls++ }, onPrimaryTap = { controls++ }))
+                                onSupplement = { supplements++; true }, onControlPress = { presses++ },
+                                onControlRelease = { releases++ }, onPrimaryTap = { controls++ },
+                                onPrimaryLongPress = { controls++ }))
                     }
                 } }
                 ui.waitForIdle()
@@ -32,7 +36,10 @@ class ChatCompressionSendActivityTest : WiredActivityTestCase() {
                 assertEquals(0, notices)
             }
             assertEquals(if (globallyEnabled && phase != ComposerPhase.IDLE) 1 else 0, supplements)
-            assertEquals(0, sends); assertEquals(0, controls)
+            assertEquals(0, sends)
+            assertEquals(0, controls)
+            assertEquals(supplements, presses)
+            assertEquals(presses, releases)
             ui.onNodeWithText("retained draft", useUnmergedTree = true).assertExists()
             show(false)
             if (globallyEnabled) {
@@ -48,7 +55,8 @@ class ChatCompressionSendActivityTest : WiredActivityTestCase() {
             if (globallyEnabled && phase != ComposerPhase.IDLE) {
                 show(true, "")
                 node("chat-control").assertIsEnabled().performTouchInput { click(center) }
-                assertTrue(controls > 0)
+                assertEquals(1, controls)
+                assertEquals(presses, releases)
             }
         }
     }

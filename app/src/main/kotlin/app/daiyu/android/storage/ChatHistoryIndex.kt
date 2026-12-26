@@ -65,9 +65,27 @@ class ChatHistoryIndex internal constructor(
         return if (index >= 0) index else -index - 1
     }
 
+    // Each candidate has its own position. Filtered users can leave different gaps
+    // in the preview and the saved full index, even for the same conversation.
+    private class ReuseCursor(private val rows: List<Row>) {
+        private var at = 0
+
+        fun match(ascending: Boolean, seq: Long, id: String, run: String, role: String, revision: Long): Row? {
+            if (revision <= 0) return null
+            if (!ascending) at = rows.binarySearchBy(seq) { it.seq }
+            else while (at < rows.size && rows[at].seq < seq) at++
+            val prior = rows.getOrNull(at) ?: return null
+            return prior.takeIf {
+                it.seq == seq && it.id == id && it.run == run && it.role == role && it.revision == revision &&
+                    it.segmentBytes >= 0 && (it.segmentBytes > 2) == it.segments.isNotEmpty()
+            }
+        }
+    }
+
     internal companion object {
         fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex? = null,
-            stats: IndexReadStats? = null): ChatHistoryIndex = checkNotNull(readSnapshot(db, id, previous, stats, null))
+            stats: IndexReadStats? = null, recent: ChatHistoryIndex? = null): ChatHistoryIndex =
+            checkNotNull(readSnapshot(db, id, previous, stats, null, recent = recent))
 
         private const val NEAR_ROWS = 4
 
@@ -77,20 +95,24 @@ class ChatHistoryIndex internal constructor(
 
         private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
             stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS,
-            transfer: NearDisplaySegments? = null): ChatHistoryIndex? {
+            transfer: NearDisplaySegments? = null, recent: ChatHistoryIndex? = null): ChatHistoryIndex? {
             require(limit > 0)
             // Never promote uncommitted metadata or share across databases. ChatRowRevision
             // changes on every message mutation, including direct writes and re-insertion.
             val standalone = !db.inTransaction()
-            val old = previous?.takeIf { standalone && it.conversation == id && it.source?.get() === db }?.rows
-            var at = 0
+            fun candidate(index: ChatHistoryIndex?) = index?.takeIf {
+                standalone && it.conversation == id && it.belongsTo(db)
+            }?.let { ReuseCursor(it.rows) }
+            val old = candidate(previous)
+            val fallback = if (recent === previous) null else candidate(recent)
+            val projectSize = old == null && fallback == null
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
             stats.measure(IndexReadStats.Phase.BEGIN) { db.beginTransactionNonExclusive() }
             try {
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
                 val segmentSize = SQLiteText.historyLengthSql(db)
-                val size = if (old == null) segmentSize else "-1"
+                val size = if (projectSize) segmentSize else "-1"
                 // A fixed four-row cut can separate a supplementary user from
                 // its segmented answer. Grow only across the cut run, by at most
                 // eight physical rows, without reading any out-of-window bodies.
@@ -123,20 +145,13 @@ class ChatHistoryIndex internal constructor(
                                 val run = cursor.getString(2)
                                 val role = cursor.getString(3)
                                 val revision = cursor.getLong(4)
-                                // Filtered embedded users may be absent from the previous index.
-                                if (old != null) {
-                                    // Near pages walk DESC, unlike the final ASC validation pass.
-                                    if (!ascending) at = old.binarySearchBy(seq) { it.seq }
-                                    else while (at < old.size && old[at].seq < seq) at++
-                                }
-                                val prior = old?.getOrNull(at)
-                                if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
-                                    prior.run == run && prior.role == role && prior.revision == revision &&
-                                    prior.segmentBytes >= 0 && (prior.segmentBytes > 2) == prior.segments.isNotEmpty()) {
+                                val prior = old?.match(ascending, seq, rowId, run, role, revision)
+                                    ?: fallback?.match(ascending, seq, rowId, run, role, revision)
+                                if (prior != null) {
                                     if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
                                     add(prior)
                                 } else {
-                                    val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
+                                    val bytes = if (projectSize) cursor.getLong(5) else db.compileStatement(
                                         "SELECT $segmentSize FROM messages WHERE seq=?").use {
                                         it.bindLong(1, seq); it.simpleQueryForLong()
                                     }

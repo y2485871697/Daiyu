@@ -90,7 +90,7 @@ internal fun copyVerifiedImage(input: java.io.InputStream, output: java.io.Outpu
         if (total > bytes) throw ImageAttachmentException(ImageAttachmentFailure.CORRUPT)
         digest.update(buffer, 0, count); output.write(buffer, 0, count)
     }
-    val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    val actual = digest.digest().toHexString()
     if (total != bytes || actual != sha256) throw ImageAttachmentException(ImageAttachmentFailure.CORRUPT)
     checkImageCancellation(cancelled)
 }

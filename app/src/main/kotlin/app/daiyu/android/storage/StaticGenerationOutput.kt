@@ -113,7 +113,7 @@ internal data class StaticGenerationOutput(
 
 internal val STATIC_HASH = Regex("[0-9a-f]{64}")
 internal fun staticDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-    .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+    .digest(bytes).toHexString()
 private fun staticScope(value: String) { require(value.matches(Regex("[A-Za-z0-9_.:-]{1,200}"))) }
 private fun staticId(value: String) {
     require(value.isNotBlank() && value.length <= 200 && value !in setOf(".", "..") &&

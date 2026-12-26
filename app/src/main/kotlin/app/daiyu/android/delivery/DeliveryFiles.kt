@@ -108,7 +108,7 @@ internal class DeliveryFiles(private val filesDir: File, root: File) : DeliveryR
                 remaining -= count
             }
             check(input.read() == -1)
-            DeliveryFile(request, size, digest.digest().joinToString("") { "%02x".format(it) })
+            DeliveryFile(request, size, digest.digest().toHexString())
         }
 
     companion object {

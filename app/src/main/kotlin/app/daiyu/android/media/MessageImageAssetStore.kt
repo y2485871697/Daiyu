@@ -280,7 +280,7 @@ class MessageImageAssetStore(
                 if (count > reference.bytes) fail(ImageAttachmentFailure.CORRUPT)
                 digest.update(buffer, 0, read)
             }
-            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            val hash = digest.digest().toHexString()
             if (count != reference.bytes.toLong() || hash != reference.sha256) fail(ImageAttachmentFailure.CORRUPT)
             input.channel.position(0)
             return input

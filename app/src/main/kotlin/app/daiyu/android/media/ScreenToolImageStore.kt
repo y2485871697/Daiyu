@@ -28,8 +28,11 @@ internal class ScreenToolImageStore(root: File) {
         val id = assetId(run, call)
         val images = fileImages.getOrPut(Owner(conversation, run)) { linkedMapOf() }
         val previous = images[id]
-        require(previous == null || previous.contentEquals(png)) { "文件图片资产损坏" }
-        images[id] = png.copyOf()
+        if (previous == null) {
+            images[id] = png.copyOf()
+        } else {
+            require(previous.contentEquals(png)) { "文件图片资产损坏" }
+        }
         return JSONObject().put("image_source", "read_image").put("mime_type", "image/png")
             .put("width", width).put("height", height)
             .put("image_asset", JSONObject().put("version", 1).put("id", id).put("run_id", run).put("call_id", call)

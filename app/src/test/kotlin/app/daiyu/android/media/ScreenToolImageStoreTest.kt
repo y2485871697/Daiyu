@@ -135,6 +135,26 @@ class ScreenToolImageStoreTest {
         assertThrows(IllegalStateException::class.java) { write(store, image, call = "late") }
     }
 
+    @Test fun repeatedFileReceiptPreservesSnapshotAndRejectsDifferentContent() {
+        val store = ScreenToolImageStore(folder.newFolder())
+        val original = image().png
+        val first = original.copyOf()
+        val receipt = store.fileReceipt("c", "r", "frame", first)
+        first.fill(0)
+        val retry = original.copyOf()
+        assertEquals(receipt, store.fileReceipt("c", "r", "frame", retry))
+        retry.fill(0)
+        val different = original.copyOf().also { it[it.lastIndex] = (it.last() + 1).toByte() }
+        assertNotNull(NativeFileImage.pngDimensions(different))
+        assertThrows(IllegalArgumentException::class.java) { store.fileReceipt("c", "r", "frame", different) }
+        val read = requireNotNull(store.read("c", "frame", receipt, "r"))
+        assertArrayEquals(original, read)
+        read.fill(0)
+        assertArrayEquals(original, store.read("c", "frame", receipt, "r"))
+        assertEquals(1, store.finishRun("c", "r"))
+        assertNull(store.read("c", "frame", receipt, "r"))
+    }
+
     @Test fun fileImagesRequireTheCurrentLiveRunAndNeverMasqueradeAsScreen() {
         val root = folder.newFolder()
         val store = ScreenToolImageStore(root)

@@ -201,10 +201,13 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
     val progressSummary = displayedWork.progressSummary
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     val diagnosticsEnabled = RuntimeDiagnostics.enabled
-    val presentationActive = (diagnosticsEnabled || trace.active) && LocalChatPresentationActive.current
+    // A closed card has no detail watch. Keep the replay observer subscribed to
+    // route changes, but don't rebuild every retained header just to log activity.
+    val watchDetails = diagnosticsEnabled && expanded && !paused && !stopped && contentMounted && items.isNotEmpty()
+    val presentationActive = (watchDetails || (diagnosticsEnabled || trace.active) && trace.replayWorkflow != null) &&
+        LocalChatPresentationActive.current
     val replyTraceId = if (diagnosticsEnabled) LocalReplyPlayback.current?.control?.diagnosticId else null
-    val detailWatch = if (diagnosticsEnabled && presentationActive && expanded &&
-        !paused && !stopped && contentMounted && items.isNotEmpty()) {
+    val detailWatch = if (watchDetails && presentationActive) {
         val watchScope = rememberCoroutineScope()
         remember(surfaceTrace, watchScope) {
             WorkflowDetailWatch(watchScope) {
@@ -217,15 +220,17 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         val completedSteps = displayedWork.completedStepCount
         val totalSteps = segments.sumOf { it.steps.size }
         val admitted = motionItems?.let { visualScope?.admittedWorkflowSteps(ownerKey, it) }
-        // Counts change with source updates and visual gates independently. No trace per draw.
-        DisposableEffect(ownerKey, visualScope, presentationActive, completedSteps, totalSteps, admitted,
-            reasoningReady, workflowTextSettled, expanded, work.running) {
-            trace.sample("workflow_progress_frontier", "row" to trace.replayOwnerId(ownerKey),
-                "scope" to visualScope?.diagnosticId, "active" to presentationActive,
-                "header_completed" to completedSteps, "header_total" to totalSteps, "admitted_entries" to admitted,
-                "reasoning_ready" to reasoningReady, "text_settled" to workflowTextSettled,
-                "expanded" to expanded, "running" to work.running)
-            onDispose { }
+        WorkflowFrontierTrace { presentationActive ->
+            // Counts change with source updates and visual gates independently. No trace per draw.
+            DisposableEffect(ownerKey, visualScope, presentationActive, completedSteps, totalSteps, admitted,
+                reasoningReady, workflowTextSettled, expanded, work.running) {
+                trace.sample("workflow_progress_frontier", "row" to trace.replayOwnerId(ownerKey),
+                    "scope" to visualScope?.diagnosticId, "active" to presentationActive,
+                    "header_completed" to completedSteps, "header_total" to totalSteps, "admitted_entries" to admitted,
+                    "reasoning_ready" to reasoningReady, "text_settled" to workflowTextSettled,
+                    "expanded" to expanded, "running" to work.running)
+                onDispose { }
+            }
         }
     }
     CompositionLocalProvider(LocalWorkflowDisclosureParent provides disclosure,
@@ -396,6 +401,13 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         }
     }
     }
+}
+
+// The frontier sample still records every activation and revocation, including
+// for closed cards. No cached read of the gate in a delayed callback.
+@Composable
+private fun WorkflowFrontierTrace(content: @Composable (Boolean) -> Unit) {
+    content(LocalChatPresentationActive.current)
 }
 
 /** A single compact timeline row shared by work summaries and ordered mixed content. */

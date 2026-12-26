@@ -49,7 +49,7 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/retained-reply")
         check(dir.mkdirs() || dir.isDirectory)
         val file = File(dir, "counts.csv")
-        val fields = listOf("parts", "reply", "section", "workflow", "card")
+        val fields = listOf("parts", "reply", "section", "workflow", "card", "gates", "clock", "settlement", "paint", "render")
         val counters = IntArray(fields.size)
         val clock = ScrollTextTiming()
         file.writeText("phase," + fields.joinToString(",") + ",reconnect_calls,reconnect_ns,workflow_calls,workflow_ns\n")

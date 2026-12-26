@@ -4674,16 +4674,19 @@ private fun AssistantTurnSection(
         !turn.workflowPrefixSealed && interlude != null) remember(interlude, turn.listKey, WorkflowSnapshotKey(sourceWorkflow)) {
         interlude.prefix(turn.listKey, sourceWorkflow, hasSuccessor = sectionComplete)
     } else null
-    val reveal: MarkdownPresentation = key(turn.workflowPrefixSealed) {
-        if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
-            fixedProse.bind(ChatGeometryTrace.newId())
-        } else rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
-            terminal = generationComplete, resetEpoch = revealResetEpoch,
-            onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
-            live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
-            initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
-            streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())
-    }
+    SectionRevealClock(clock = {
+        key(turn.workflowPrefixSealed) {
+            if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
+                fixedProse.bind(ChatGeometryTrace.newId())
+            } else rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming,
+                terminal = generationComplete, resetEpoch = revealResetEpoch,
+                onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
+                live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
+                initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
+                streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())
+        }
+    }) { reveal ->
+    ChatPageHostProbe.sampleRebuild?.invoke("settlement")
     val awaitingInterlude = interludePrefix != null && reveal is MarkdownReveal &&
         LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true &&
         !reveal.interludeReady(interludePrefix)
@@ -4860,19 +4863,10 @@ private fun AssistantTurnSection(
     val animateReplyEntrance = turn.status == RunStatus.RUNNING
     val replyEntranceAllowed = !stoppedFooter && !actionTurn.stopRequested
     // A ready but empty reconnect tail must not add a spaced child before its action bar exists.
-    // A settled receipt has no draw observer. Keep route changes out of this scope
-    // until the exact source/epoch needs an actual visible paint again.
-    val awaitingPaint = paintEligible && !terminalDrawn && LocalChatPresentationActive.current &&
-        app.daiyu.android.ui.navigation.LocalPageContentActive.current
-    val receiptModifier = if (!awaitingPaint) Modifier else Modifier
-        .onGloballyPositioned { paint.coordinates = it }
-        .drawWithContent {
-            drawContent()
-            val placed = paint.coordinates
-            if (placed != null && placed.isAttached && size.width > 0f && size.height > 0f &&
-                !placed.boundsInWindow().isEmpty && (hasNoBodyText || reveal.bodyInkComplete())) paint.drawn = true
-        }
-    if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) Column(Modifier.fillMaxWidth().then(receiptModifier), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (responseVisible || actionsVisible || holdActionSlot || reserveHistoryActionSlot) SectionPaintColumn(
+        paint, paintEligible, terminalDrawn, hasNoBodyText, reveal,
+    ) {
+        ChatPageHostProbe.sampleRebuild?.invoke("render")
         if (showIdentity) Row(Modifier.testTag("reply-identity:${turn.listKey}").workflowInkClearance().drawWithContent {
             if (customAvatar == null || avatar.value != null) drawContent()
         }.replyEntrance(visualScope, ReplyEntrancePart.Identity, animateReplyEntrance, replyEntranceAllowed,
@@ -4909,8 +4903,46 @@ private fun AssistantTurnSection(
                 with(androidx.compose.ui.platform.LocalDensity.current) { actionSlotHeightPx.toDp() }))
         }
     }
+    }
     sectionWork?.finish()
     Unit
+}
+
+/** Reading the route inside the clock keeps the original pause, detach, receipt
+ * and frame effects live, without also restarting the source partition or footer.
+ * The reader of the reveal still observes its mutable progress and ink directly. */
+@Composable
+private fun SectionRevealClock(
+    clock: @Composable () -> MarkdownPresentation,
+    content: @Composable (MarkdownPresentation) -> Unit,
+) {
+    ChatPageHostProbe.sampleRebuild?.invoke("clock")
+    content(clock())
+}
+
+/** The observer belongs to the existing column, not a new layout node. An
+ * unpainted offscreen section needs the route gate but not new workflow content. */
+@Composable
+private fun SectionPaintColumn(
+    paint: SectionPaint, paintEligible: Boolean, terminalDrawn: Boolean,
+    hasNoBodyText: Boolean, reveal: MarkdownPresentation,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    ChatPageHostProbe.sampleRebuild?.invoke("paint")
+    // A settled receipt has no draw observer. Keep route changes out of this scope
+    // until the exact source/epoch needs an actual visible paint again.
+    val awaitingPaint = paintEligible && !terminalDrawn && LocalChatPresentationActive.current &&
+        app.daiyu.android.ui.navigation.LocalPageContentActive.current
+    val receiptModifier = if (!awaitingPaint) Modifier else Modifier
+        .onGloballyPositioned { paint.coordinates = it }
+        .drawWithContent {
+            drawContent()
+            val placed = paint.coordinates
+            if (placed != null && placed.isAttached && size.width > 0f && size.height > 0f &&
+                !placed.boundsInWindow().isEmpty && (hasNoBodyText || reveal.bodyInkComplete())) paint.drawn = true
+        }
+    Column(Modifier.fillMaxWidth().then(receiptModifier), verticalArrangement = Arrangement.spacedBy(10.dp),
+        content = content)
 }
 
 private class SectionPaint {

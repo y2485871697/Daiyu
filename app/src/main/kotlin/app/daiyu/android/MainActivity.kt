@@ -6914,6 +6914,7 @@ class MainActivity : ComponentActivity() {
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
         var remaining = app.daiyu.android.storage.ChatCacheBudget.THUMBNAIL_BYTES
+        val cancelled = { Thread.currentThread().isInterrupted }
         for (row in rows.asReversed()) for (media in messageMediaSequence(row.turns)) {
             checkActive()
             if (remaining < edge * edge * 4 || controller.isMainContextCompressing(id)) break

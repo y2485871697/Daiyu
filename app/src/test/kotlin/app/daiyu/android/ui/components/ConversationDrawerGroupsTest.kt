@@ -180,6 +180,20 @@ class ConversationDrawerGroupsTest {
             rows.groupForDrawer(utc, sortByLastOutput = true).last().section)
     }
 
+    @Test fun reverseOutputKeepsUnknownRowsStableInsidePinsAndAtTheEnd() {
+        val base = row("base", "2026-11-15T12:00:00Z")
+        fun item(id: String, time: Long? = null, pinned: Boolean = false) =
+            base.copy(id = id, lastMessageAtMillis = time, isPinned = pinned)
+        val rows = listOf(item("p1", pinned = true), item("new", 86_400_000L), item("u1"),
+            item("p-new", 1000L, true), item("old", 0L), item("p2", pinned = true),
+            item("u2"), item("p-old", 0L, true))
+        val groups = rows.groupForDrawer(utc, sortByLastOutput = true, reverse = true)
+        assertEquals(listOf(ConversationDrawerSection.Pinned, dated("1970-01-01"), dated("1970-01-02"),
+            ConversationDrawerSection.UnknownOutput), groups.map { it.section })
+        assertEquals(listOf("p-old", "p-new", "p1", "p2", "old", "new", "u1", "u2"),
+            groups.flatMap { it.items }.map { it.id })
+    }
+
     @Test fun lastOutputTodayClassificationUsesCapturedMessageDateInsteadOfCreationDate() {
         val row = row("continued", "2026-10-01T12:00:00Z").copy(lastMessageAtMillis = 1000L,
             lastMessageIsToday = true)

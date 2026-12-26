@@ -50,7 +50,8 @@ class MediaRegistryTest {
         for (id in ids) {
             val mode = id.substringAfterLast('/')
             val original = root.getJSONArray("models").getJSONObject(if (mode.endsWith("video")) 0 else 1)
-            rows.put(original.put("endpoint_id",id).put("category",mode))
+            rows.put(JSONObject().put("endpoint_id",id).put("category",mode)
+                .put("inputs",original.getJSONArray("inputs")))
         }
         return MediaRegistryIndex.parse(root.put("models",rows).put("model_count",ids.size)
             .put("live_model_count",ids.size).toString())

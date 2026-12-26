@@ -4,6 +4,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.unit.Constraints
+import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
@@ -121,6 +127,120 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             mainThread {
                 ChatPageHostProbe.sampleRebuild = null
                 ScrollTextTiming.endReplay(clock)
+                RuntimeDiagnostics.enabled = previous
+            }
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    /** One measured item, multiple historical turns. Isolate just the image lease from
+     * cover, then remount the very same snapshots at both edges. No DB or device data.
+     * Counts include restarts; inclusive times are work, not presented frame latency. */
+    fun testIndexedHistoryCoverLeaseAndRemount() {
+        val statuses = listOf(RunStatus.STOPPED, RunStatus.FAILED, RunStatus.INTERRUPTED, RunStatus.COMPLETED)
+        val turns = List(13) { row ->
+            val blocks = buildList<MessageContentUi> {
+                repeat(if (row < 8) 3 else 2) { section ->
+                    val id = "$row-$section"
+                    repeat(12) { step ->
+                        add(MessageContentUi.Tool(WorkStepUi("step-$id-$step", "检索", "完成", WorkStepState.OK)))
+                    }
+                    add(MessageContentUi.Text("body-$id", "记录 $id：核对已保存的段落。\n\n" +
+                        if (section == 0) "| 项目 | 进度 |\n| --- | --- |\n| $id | 完成 |" else "继续查看历史记录。"))
+                }
+            }
+            ChatTurnUi.Assistant("turn-$row", content = blocks, status = statuses[row % statuses.size])
+        }
+        val index = ChatHistoryIndex(ConversationId("archive"), listOf(
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+        val history = IndexedChatHistory.prepare(index, 1, {}, load = {
+            IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+        var viewport: LayoutCoordinates? = null
+        val segments = ReplySegments { viewport }
+        // Each replacement is a different capability; a text-only row must never load media.
+        fun lease(id: Int) = MessageImageLoader { _, _, _ -> error("unexpected media request $id") }
+        var loader by mutableStateOf<MessageImageLoader?>(lease(0))
+        var covered by mutableStateOf(false)
+        var visit by mutableIntStateOf(0)
+        var bottom by mutableStateOf(false)
+        var height = 0
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/indexed-motion")
+        check(dir.mkdirs() || dir.isDirectory)
+        val csv = File(dir, "counts.csv")
+        val fields = listOf("reply", "section", "workflow", "card", "render", "clock", "settlement", "paint")
+        val counts = IntArray(fields.size)
+        val timing = ScrollTextTiming()
+        val previous = RuntimeDiagnostics.enabled
+        csv.writeText("phase," + fields.joinToString(",") + ",height,workflow_calls,workflow_ns\n")
+        fun sample(name: String, frames: Int = 8, action: () -> Unit) {
+            val before = timing.draws.completedWork()
+            mainThread { counts.fill(0); action() }
+            repeat(frames) { ui.mainClock.advanceTimeByFrame(); awaitNativeWindowDraw(activity.window.decorView) }
+            val after = timing.draws.completedWork()
+            val i = Kind.WORKFLOW_COMPOSE.ordinal * 2
+            csv.appendText("$name," + counts.joinToString(",") + ",$height,${after[i] - before[i]},${after[i+1] - before[i+1]}\n")
+        }
+        fun capture(name: String) {
+            val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
+            File(dir, "$name.png").outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                RuntimeDiagnostics.enabled = true
+                ScrollTextTiming.beginReplay(timing)
+                ChatPageHostProbe.sampleRebuild = { tag -> fields.indexOf(tag).takeIf { it >= 0 }?.let { counts[it]++ } }
+            }
+            sample("cold", 32) {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        PageRetainedContent(!covered, !covered) { active ->
+                            CompositionLocalProvider(LocalChatPresentationActive provides active) {
+                                Layout(modifier = Modifier.onPlaced { viewport = it }, content = {
+                                    key(visit) {
+                                        IndexedHistoryRow(history, 0, ChatScreenActions(messageActionsCovered = !active),
+                                            loader, {}, null, null, null, null, {}, segments) { }
+                                    }
+                                }) { children, constraints ->
+                                    val row = children.single().measure(Constraints(maxWidth = constraints.maxWidth))
+                                    height = row.height
+                                    layout(constraints.maxWidth, constraints.maxHeight) {
+                                        row.place(0, if (bottom) constraints.maxHeight - row.height else 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val cold = height
+            assertTrue("require all 34 workflows on cold mount", counts[2] >= 34 && cold > 0)
+            capture("cold")
+            sample("idle") {}
+            sample("lease-off") { loader = null }
+            sample("lease-on") { loader = lease(1) }
+            sample("cover-only") { covered = true }
+            sample("return-only") { covered = false }
+            repeat(2) { i ->
+                sample("cover-$i") { covered = true; loader = null }
+                sample("return-$i") { covered = false; loader = lease(i+2) }
+                assertEquals(cold, height)
+            }
+            capture("return")
+            sample("warm-end", 16) { visit++; bottom = true }
+            assertEquals(cold, height)
+            capture("end")
+            sample("place-start", 16) { bottom = false }
+            assertEquals(cold, height)
+            capture("start")
+            sample("warm-start", 16) { visit++ }
+            assertEquals(cold, height)
+            capture("remount")
+        } finally {
+            mainThread {
+                ChatPageHostProbe.sampleRebuild = null
+                ScrollTextTiming.endReplay(timing)
                 RuntimeDiagnostics.enabled = previous
             }
             ui.mainClock.autoAdvance = true

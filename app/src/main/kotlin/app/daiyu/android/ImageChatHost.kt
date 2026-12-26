@@ -93,7 +93,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     // freeze writes even to a newly selected editor (including an identical-text new chat).
     private var outstanding by mutableStateOf(0)
     private var picker: Pair<Session, ImageAttachmentSelection>? = null
-    private var lease = PreviewLease(controller, null)
+    private var lease = PreviewLease(controller, null, session.attachments)
     var historyLoader by mutableStateOf<MessageImageLoader?>(null); private set
     var mediaPreviews by mutableStateOf<PreviewLease?>(null); private set
     var draftLoader by mutableStateOf<ImageAttachmentPreviewLoader>(lease.draftLoader); private set
@@ -200,7 +200,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     private fun renewPreviews(conversation: String?, prepared: QueuedThumbnails? = null) {
         lease.close()
-        lease = PreviewLease(controller, conversation)
+        lease = PreviewLease(controller, conversation, session.attachments)
         if (!thumbnailsVisible || closed) lease.close()
         else if (prepared != null) lease.installPreparedThumbnails(prepared)
         draftLoader = lease.draftLoader
@@ -400,7 +400,10 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         if (closed || !visible || busy || selecting || state.items.size != expected.size ||
             state.ready.map { it.attachment } != expected || session.frozen != null) return false
         session.attachments.activate(state.draft.copy(revision = state.draft.revision + 1), next)
-        if (persist()) return true
+        if (persist()) {
+            expected.forEach { if (it !in next) lease.forgetDraftThumbnail(it) }
+            return true
+        }
         session.attachments.activate(state.draft, expected)
         return false
     }
@@ -560,6 +563,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
 
     private fun delete(images: List<ImageAttachment>) {
         if (images.isEmpty()) return
+        images.forEach { lease.forgetDraftThumbnail(it) }
         io.launch { images.forEach { image ->
             try { controller.imageAttachments.store.remove(image.owner, image) } catch (_: Exception) { /* Retain on cleanup failure. */ }
         } }
@@ -602,7 +606,8 @@ internal fun imageReceiptMatches(submission: ImageAttachmentSubmission, result: 
 /** No cache survives the route. Returned bitmaps are owned by Compose until it releases them;
  * never recycle a bitmap which might still be displayed. Late decodes are recycled before return.
  */
-internal class PreviewLease(private val controller: ChatController, val conversation: String?) {
+internal class PreviewLease(private val controller: ChatController, val conversation: String?,
+    private val draft: ImageAttachmentsState? = null) {
     private val open = AtomicBoolean(true)
     private val originals = MessageMediaOriginals()
     fun isOpen(): Boolean = open.get()
@@ -764,6 +769,18 @@ internal class PreviewLease(private val controller: ChatController, val conversa
     @Synchronized fun cachedDraftThumbnail(image: ImageAttachment): androidx.compose.ui.graphics.ImageBitmap? =
         if (open.get()) draftThumbnails.get(image) else null
 
+    @Synchronized fun forgetDraftThumbnail(image: ImageAttachment) {
+        draftThumbnails.remove(image)
+    }
+
+    // Import prefetch can finish after removal. Check membership under the same lock as eviction.
+    @Synchronized private fun rememberDraftThumbnail(image: ImageAttachment, bitmap: androidx.compose.ui.graphics.ImageBitmap) {
+        if (!open.get()) return
+        if (draft != null && draft.state.value.items.none { it is ImageAttachmentItem.Ready && it.attachment == image }) return
+        if ((draftThumbnails.get(image)?.let { maxOf(it.width, it.height) } ?: 0) < maxOf(bitmap.width, bitmap.height))
+            draftThumbnails.put(image, bitmap)
+    }
+
     val draftLoader: ImageAttachmentPreviewLoader = { image, edge ->
         // The inline draft and the pending bubble share an already decoded, owner-keyed bitmap.
         // Larger original-preview requests still take the full read path.
@@ -773,10 +790,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             if (edge <= 2048) controller.imageAttachments.decodePreview(image.owner, image, edge)
             else controller.imageAttachments.decodeDisplay(image.owner, image, edge)
         }.also { bitmap ->
-            if (edge <= 384) synchronized(this) {
-                if (open.get() && (draftThumbnails.get(image)?.let { maxOf(it.width, it.height) } ?: 0) < maxOf(bitmap.width, bitmap.height))
-                    draftThumbnails.put(image, bitmap)
-            }
+            if (edge <= 384) rememberDraftThumbnail(image, bitmap)
         }
     }
     val thumbnailCover = MessageImageLoader.ThumbnailCover()

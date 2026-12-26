@@ -14,6 +14,8 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.test.InstrumentationTestCase
 import android.test.mock.MockContentResolver
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import app.daiyu.android.media.video.*
 import java.io.File
 import java.util.UUID
@@ -93,6 +95,26 @@ class VideoChatHostAndroidTest : InstrumentationTestCase() {
     }
     private fun pick(count: Int = 1) = main {
         host.picked(checkNotNull(host.requestSelection()), List(count) { uri })
+    }
+
+    fun testRemovalDropsOnlyTheRemovedCoverAndRejectsLatePublication() {
+        assertTrue(pick(2))
+        await("two draft videos") { main { host.state.items.filterIsInstance<VideoChatHost.Item.Ready>().size == 2 } }
+        main {
+            val before = host.state
+            val (removed, kept) = before.items.filterIsInstance<VideoChatHost.Item.Ready>()
+            val borrowed = ImageBitmap(8, 8)
+            val survivor = ImageBitmap(8, 8)
+            host.rememberDraftCover(before, removed.video, borrowed)
+            host.rememberDraftCover(before, kept.video, survivor)
+            assertSame(borrowed, host.cachedDraftCover(removed.video))
+            assertTrue(host.remove(removed.key, before))
+            host.rememberDraftCover(before, removed.video, borrowed)
+            assertNull(host.cachedDraftCover(removed.video))
+            assertSame(survivor, host.cachedDraftCover(kept.video))
+            assertFalse(borrowed.asAndroidBitmap().isRecycled)
+        }
+        await("draft cleanup") { main { !host.state.recovering } }
     }
 
     fun testOriginalAndPreviewRestoreAndOnlyAcceptedDraftCopyIsRemoved() {

@@ -419,15 +419,17 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                             previousInk = pending.ink
                             previousFrame = now
                             val seconds = (now - start).coerceIn(0L, 80_000_000L) / 1e9
+                            val wake = System.nanoTime()
                             if (pending.kind == DetachedLane.BODY) {
                                 val sealed = sectionComplete || !stream || pending !== (answerInk.lastOrNull() ?: leadingInk.lastOrNull()) ||
                                     (pending in leadingInk && content.steps.isNotEmpty())
-                                if (pending.ink.drain(sealed, System.nanoTime(), pending.text.length)) {
+                                if (pending.ink.drain(sealed, wake, pending.text.length)) {
                                     before = now
                                     continue
                                 }
                             }
-                            val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries, seconds,
+                            val credits = pending.ink.advanceDetachedGraphemes(pending.text, pending.boundaries,
+                                pending.ink.linePacing.interval(seconds, wake),
                                 viewportBody = detachedAtAcquire && turn.status == RunStatus.COMPLETED &&
                                     pending.kind == DetachedLane.BODY)
                             if (credits > 0) {

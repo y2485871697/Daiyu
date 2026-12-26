@@ -394,7 +394,6 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {
             var before = withFrameNanos { it }
-            var previousWake = System.nanoTime()
             var stationarySince = before
             var stationaryReported = false
             val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -409,12 +408,12 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     // Use the same monotonic sample as the deadline when the UI wakes
                     // late. Consume at most one batch and discard even blocked intervals.
                     val wake = System.nanoTime()
-                    val elapsed = maxOf(now - before, wake - previousWake)
-                    previousWake = wake
+                    val elapsed = if (ink.dynamicPlayback && allowed && !ink.detached && ink.canStep(currentText, admission.value))
+                        ink.linePacing.interval((now - before) / 1e9, wake) else 0.0
                     val filled = allowed && !ink.detached && currentSealed && admission.value == currentText.length &&
                         ink.drain(true, wake, currentText.length)
                     if (allowed && !filled) when {
-                        ink.dynamicPlayback -> ink.advance(currentText, currentBounds, admission.value, elapsed / 1e9)
+                        ink.dynamicPlayback -> ink.advance(currentText, currentBounds, admission.value, elapsed)
                         appliedCutoff > 0 -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
                         else -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
                     }

@@ -23,7 +23,17 @@ internal class ReplyLinePacing {
         wraps.firstOrNull()?.let { if (it in 4..256) lastWidth = it }
     }
 
-    fun reset() { batchEnd = 0; pulseAt = 0; cooldown = 0.0 }
+    // Keep the sample on the same cursor as the cooldown. The foreground frame
+    // loop is recreated after a route change; its first delta cannot see time
+    // already spent waiting during handoff. Never mix absolute frame clocks.
+    private var previousWake: Long? = null
+    fun interval(seconds: Double, wake: Long): Double {
+        val previous = previousWake
+        previousWake = wake
+        return if (previous == null) seconds else maxOf(seconds, (wake - previous) / 1e9)
+    }
+
+    fun reset() { batchEnd = 0; pulseAt = 0; cooldown = 0.0; previousWake = null }
 
     /** Look no further than the first ten pending lines. Native leaf stops
      * remain mandatory, even if a single batch spans several paragraphs. */

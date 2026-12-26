@@ -48,6 +48,33 @@ class MarkdownRevealHapticsTest {
         assertEquals(30, ink.position.toInt())
     }
 
+    @Test fun handoffPaysOnlyTheOutstandingCooldownAndStillRequiresNativeDraw() {
+        val text = "字\n".repeat(30)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true; detached = true }
+        fun frame(ms: Long) = ink.linePacing.interval(.016, ms * 1_000_000L)
+        assertEquals(1, ink.advanceDetachedGraphemes(text, bounds, frame(100)))
+        ink.detached = false
+        var ticks = 0
+        ink.onGlyphDrawn = { ticks += it }
+        ink.acknowledgeDraw(0, text.length)
+        ink.reportDraw(0, 6, bounds)
+        ink.advance(text, bounds, text.length, frame(1100))
+        assertEquals(12, ink.position.toInt())
+        assertEquals(0, ticks)
+        ink.advance(text, bounds, text.length, frame(1116))
+        assertEquals(12, ink.position.toInt())
+        ink.acknowledgeDraw(0, text.length)
+        ink.reportDraw(0, 12, bounds)
+        assertEquals(1, ticks)
+        ink.advance(text, bounds, text.length, frame(1132))
+        assertEquals(12, ink.position.toInt())
+        ink.advance(text, bounds, text.length, frame(1180))
+        assertEquals(18, ink.position.toInt())
+        ink.reportDraw(0, 18, bounds)
+        assertEquals(2, ticks)
+    }
+
     @Test fun hardBreakBatchCrossesOnlyAcknowledgedLeavesAndTicksOnce() {
         val text = "字\n".repeat(12)
         val bounds = MarkdownTextBoundaries(text)

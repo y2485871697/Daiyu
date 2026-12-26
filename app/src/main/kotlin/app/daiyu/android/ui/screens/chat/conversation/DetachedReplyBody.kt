@@ -135,7 +135,9 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
                 withFrameNanos { now ->
                     val part = targets.firstOrNull { it.ink.position < it.text.length }
                     if (part != null && currentDetached() && !playback.paused && !playback.control.finished &&
-                        part.ink.advanceDetached(part.text, part.boundaries, (now - before) / 1e9) &&
+                        part.ink.advanceDetached(part.text, part.boundaries,
+                            if (part.ink.dynamicPlayback) part.ink.linePacing.interval((now - before) / 1e9, System.nanoTime())
+                            else (now - before) / 1e9) &&
                         part.lane.pulses(currentTurn.status)) {
                         HapticTrace.mark(if (part.lane == DetachedLane.BODY) HC.DETACHED_BODY else HC.DETACHED_REASON)
                         latestAdvance()

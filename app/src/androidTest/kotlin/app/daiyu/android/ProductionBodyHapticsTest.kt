@@ -25,8 +25,8 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                 object : HapticPort {
                     override fun play(request: HapticRequest): HapticDelivery {
                         if (request.generation && request.kind == HapticKind.TICK) {
-                            times.add(android.os.SystemClock.uptimeMillis())
                             requests.add(request)
+                            times.add(android.os.SystemClock.uptimeMillis())
                         }
                         return HapticDelivery.PLAYED
                     }
@@ -125,6 +125,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             send.performClick()
             ui.waitUntil(10_000) { session.entered.count == 0L }
             val emit = checkNotNull(session.sink.get())
+            awaitTextSendResult(activity)
             emit(ModelEvent.TextDelta("body", "前台先显示一些文字。".repeat(20)))
             ui.waitUntil(10_000) { times.size >= 2 }
             val original = activity
@@ -304,8 +305,25 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             awaitNodeWindowFocus(send); send.performClick()
             ui.waitUntil(10_000) { session.entered.count == 0L }
             val emit = checkNotNull(session.sink.get())
-            emit(ModelEvent.TextDelta("body", "foreground prefix"))
-            ui.waitUntil(10_000) { times.size >= 1 }
+            awaitTextSendResult(activity)
+            val codes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val samples = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val feedback = app.daiyu.android.diagnostics.HapticTrace.observe { code, _ -> codes.add(code.name) }
+            val geometry = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+                val event = row.optString("event")
+                when (event) {
+                    "reply_text_draw", "reply_body_state", "reply_ink_wait", "reply_reveal_source", "reply_detached_state" ->
+                        samples[event] = row.toString()
+                }
+            }
+            try {
+                emit(ModelEvent.TextDelta("body", "foreground prefix"))
+                ui.waitUntil(10_000) { times.size >= 1 }
+                assertTrue("Prefix must reach the foreground port", requests.any { !it.background })
+            } catch (failure: ComposeTimeoutException) {
+                throw AssertionError("Prefix ticks=${times.size}, active=${fixture.controller.active != null}, " +
+                    "opens=${fixture.opens.get()}, sampled=$codes, geometry=$samples", failure)
+            } finally { geometry.close(); feedback.close() }
             mainThread { assertTrue(activity.moveTaskToBack(true)) }
             ui.waitUntil(5_000) { activity.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
             val before = requests.size

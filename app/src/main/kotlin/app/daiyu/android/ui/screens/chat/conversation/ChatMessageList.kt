@@ -3233,8 +3233,32 @@ private fun ChatMessageListContent(
             else -> "ready"
         }
     }
+    fun resumeSupplementFollow(request: UserMessageEntrance) {
+        val anchor = request.supplementAnchor ?: return
+        // One opportunity, not a pending jump after a gesture, navigation or page return.
+        request.supplementAnchor = null
+        if (request.claimed || followBottom || !presentationActive || !pageActive || !scrollResumed ||
+            initialPositionPending || currentRetainingRows || currentRevisionExit != null || holdingReplacement ||
+            handoffPointer.pressed || currentDragging || listState.isScrollInProgress ||
+            nestedStates[anchor]?.scroller?.isScrollInProgress == true || disclosureViewport.active != null ||
+            exactNavigationOwnsScroll || navigationAnchor != null || navigationStepJob?.isActive == true ||
+            currentScrollSerial != consumedScrollSerial) return
+        // A bounded reply can leave the outer list at its end but follow detached.
+        // Judge the previous tail, not the distance added by the new bubble and reply.
+        val layout = listState.layoutInfo
+        val previous = layout.visibleItemsInfo.firstOrNull { it.key == anchor } ?: return
+        val top = visibleTop(layout)
+        val bottom = layout.viewportEndOffset - currentOcclusionPx
+        val end = previous.offset + previous.size
+        if (previous.size <= 0 || previous.offset >= bottom || end <= top || end - bottom > bottom - top) return
+        if (currentTurns.none { it is ChatTurnUi.User && !it.pending && it.id == request.messageId }) return
+        wasDragged = false
+        followBottom = true
+        traceSendScroll("supplement_resume")
+    }
     LaunchedEffect(userMessageEntrance, listState) {
         val entrance = userMessageEntrance ?: return@LaunchedEffect
+        resumeSupplementFollow(entrance.request)
         snapshotFlow { entrancePlacement(entrance) }.collect { placement ->
             val positioned = placement == "ready"
             entrance.updatePlacement(listState, positioned)

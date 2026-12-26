@@ -64,6 +64,9 @@ class UserMessageEntrance(val key: String, internal val waitForIme: Boolean = fa
         }
     }
 
+    // Previous published tail, only for the first durable presentation of a queued send.
+    // This is separate from claim(): animation must still wait for actual placement.
+    internal var supplementAnchor: String? = null
     internal var revisionReady by mutableStateOf(true)
     var messageId by mutableStateOf(key)
         internal set

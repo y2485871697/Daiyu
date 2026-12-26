@@ -10565,7 +10565,11 @@ class MainActivity : ComponentActivity() {
                             if (queuedSupplementEntrances.remove(row.id)) admitted = row
                         }
                         // Queueing does not animate. The exact durable row claims the entrance in its first publication.
-                        admitted?.let { userMessageEntrance = UserMessageEntrance(it.id) }
+                        admitted?.let {
+                            userMessageEntrance = UserMessageEntrance(it.id).apply {
+                                supplementAnchor = chatState.turns.lastOrNull()?.listKey
+                            }
+                        }
                     }
                 },
                 submissionPreview = submissionPreview,

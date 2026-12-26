@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
@@ -203,6 +204,89 @@ class ChatStreamingFollowTest : WiredActivityTestCase() {
         mainThread { request = ChatScrollRequest(2) }
         ui.waitForIdle()
         ui.onNodeWithText("stream tail marker").assertIsDisplayed()
+        assertEquals(0, fixture.opens.get())
+    }
+
+    private var admission by mutableStateOf<UserMessageEntrance?>(null)
+    private var more by mutableStateOf(false)
+
+    private fun mountSupplement() {
+        mainThread {
+            activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    Box(Modifier.size(340.dp, 440.dp)) {
+                        val sent = admission
+                        val history = List(12) { ChatTurnUi.User("u$it", "历史消息 $it") }
+                        val prefix = ChatTurnUi.Assistant("prefix", finalText = "正在整理第一部分的检查结果。",
+                            status = if (sent == null) RunStatus.RUNNING else RunStatus.COMPLETED)
+                        val rows = if (sent == null) history + prefix else history + prefix +
+                            ChatTurnUi.User("addition", "再补充一个例子") +
+                            ChatTurnUi.Assistant("next", status = RunStatus.RUNNING, isStreaming = true,
+                                finalText = "好的，下面是补充的例子。")
+                        ChatMessageList(rows, ChatScreenActions(), scrollRequest = request,
+                            userMessageEntrance = rememberUserMessageEntrance(sent, true, awaitPlacement = true),
+                            composerBottomInset = 64.dp, turnExtras = { row ->
+                                if (row.id == "prefix") {
+                                    repeat(9) { Text("第 ${it + 1} 项检查完成。") }
+                                    Text("第一部分已完成。")
+                                } else if (more) {
+                                    repeat(16) { Text("补充说明 ${it + 1}") }
+                                    Text("后续内容已显示。")
+                                }
+                            })
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        ui.onNodeWithText("第一部分已完成。").assertIsDisplayed()
+    }
+
+    fun testAdmittedSupplementAndLaterOutputAppearWithoutAnotherGesture() {
+        mountSupplement()
+        val list = ui.onNodeWithTag("chat-messages")
+        val prefix = ui.onNodeWithTag("chat-turn:prefix")
+        val y = prefix.fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
+        list.performTouchInput {
+            swipe(center.copy(y = center.y * .64f), center.copy(y = center.y * 1.16f), durationMillis = 650L)
+        }
+        ui.waitForIdle()
+        assertTrue("Fixture must detach before admission", prefix.fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y > y + 2f)
+        val sent = UserMessageEntrance("addition").apply { supplementAnchor = "prefix" }
+        mainThread { admission = sent }
+        ui.waitForIdle()
+        ui.onNodeWithTag("chat-turn:addition").assertIsDisplayed()
+        ui.onNodeWithTag("chat-turn:next").assertIsDisplayed()
+        assertTrue("The actual bubble animation must have started", sent.claimed)
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/supplement")
+        check(dir.isDirectory || dir.mkdirs())
+        fun capture(label: String) {
+            val bitmap = captureScreenNode(list).asAndroidBitmap()
+            try {
+                java.io.File(dir, "$label.png").outputStream().use {
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { bitmap.recycle() }
+        }
+        capture("admitted")
+        mainThread { more = true }
+        ui.waitForIdle()
+        ui.onNodeWithText("后续内容已显示。").assertIsDisplayed()
+        capture("later")
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testAdmittedSupplementDoesNotOverrideHistoryNavigation() {
+        mountSupplement()
+        mainThread { request = ChatScrollRequest(2, messageId = "u1", followBottom = false) }
+        ui.waitForIdle()
+        val old = ui.onNodeWithTag("chat-turn:u1")
+        val before = old.assertIsDisplayed().fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
+        mainThread { admission = UserMessageEntrance("addition").apply { supplementAnchor = "prefix" } }
+        ui.waitForIdle()
+        mainThread { more = true }
+        ui.waitForIdle()
+        assertEquals(before, old.assertIsDisplayed().fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y, 1f)
         assertEquals(0, fixture.opens.get())
     }
 

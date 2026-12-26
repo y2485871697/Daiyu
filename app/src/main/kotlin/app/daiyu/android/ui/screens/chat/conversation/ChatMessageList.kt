@@ -2524,7 +2524,7 @@ private fun ChatMessageListContent(
     }
     val tailScrollTransferTrace by rememberUpdatedState(::traceTailScrollTransfer)
     val nativeFling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
-    val pendingArchive by rememberUpdatedState(hidden > 0 || indexedHistory?.let {
+    val pendingArchive by rememberUpdatedState(hidden > 0 || indexedHistory == null || indexedHistory.let {
         it.preview && !it.index.nearExhausted
     } == true)
     val archiveFling = remember(listState, nativeFling, archiveMotion) {
@@ -3852,7 +3852,7 @@ private fun ChatMessageListContent(
                 traceSendScroll("release")
                 runningProbe("after_release")
             }
-        }.overScrollVertical(),
+        }.overScrollVertical().nestedScroll(archiveFling),
             // Foundation skips its default effect when neither direction can scroll. Keep a
             // single spring on the nested remainder, even as a streaming reply fills the page.
             overscrollEffect = null,

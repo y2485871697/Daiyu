@@ -891,7 +891,7 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
             return samples
         }
         var crossed = 0
-        for (buffer in listOf(340, 240, 440)) for (speed in listOf(6, 10, 12, 16, 20, 24)) {
+        for (buffer in listOf(340, 240, 440, 600, 850, 1150)) for (speed in listOf(6, 10, 12, 16, 20, 24)) {
             mainThread { extra = buffer }
             val reference = trial(speed, -1)
             val first = reference.indexOfFirst { it.first < 0 }

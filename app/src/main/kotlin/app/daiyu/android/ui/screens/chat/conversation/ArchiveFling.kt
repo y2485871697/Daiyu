@@ -4,64 +4,101 @@ import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Stay inside the original scroll mutation. A new drag, navigation or disposal cancels
- * both the wait and the continuation. Never launch a second scroll from onPostFling. */
+/** One visit, one scroll mutation. No job survives a new touch or navigation. */
 internal class ArchiveFling(
     private val native: FlingBehavior,
     private val list: LazyListState,
     private val visit: () -> Long?,
     private val gesture: () -> Long,
     private val more: () -> Boolean,
-) : FlingBehavior {
+) : FlingBehavior, NestedScrollConnection {
+    private class Edge(val owner: Long, val finger: Long, val count: Int, val key: Any)
+    private var drag: Edge? = null
+
+    private fun edge(): Edge? {
+        val owner = visit() ?: return null
+        if (!more() || list.canScrollBackward) return null
+        val layout = list.layoutInfo
+        val key = layout.visibleItemsInfo.firstOrNull { it.index == 0 }?.key ?: return null
+        return Edge(owner, gesture(), layout.totalItemsCount, key)
+    }
+
+    // Inside the spring. Don't arm a rubber-band on an unfinished page: it would
+    // consume the release before LazyColumn sees it. Never accumulate finger travel
+    // into a delayed jump. A reversed drag or a new pointer invalidates the witness.
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        if (available.y < 0 || consumed.y < 0 || list.canScrollBackward) drag = null
+        if (available.y <= .5f) return Offset.Zero
+        val witness = edge() ?: return Offset.Zero
+        drag = witness
+        ChatPageHostProbe.sampleMotion?.invoke("dragEdge", consumed.y, available.y, list)
+        return Offset(0f, available.y)
+    }
+
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
         val owner = visit()
         val finger = gesture()
         val scope = this
         val probe = ChatPageHostProbe.sampleMotion
-        if (probe == null && (initialVelocity >= 0 || owner == null || !more())) {
-            return with(native) { scope.performFling(initialVelocity) }
-        }
+        var boundary = drag?.takeIf { it.owner == owner && it.finger == finger && initialVelocity < -1f }
+        drag = null
+        val watch = owner != null && initialVelocity < -1f && (boundary != null || more())
+        if (!watch && probe == null) return with(native) { scope.performFling(initialVelocity) }
         fun owns() = owner != null && owner == visit() && finger == gesture()
         var debt = 0f
         val measured = object : ScrollScope {
             override fun scrollBy(pixels: Float): Float {
                 val used = scope.scrollBy(pixels)
                 debt = pixels - used
+                // Capture here. By the time native returns, even a final page may
+                // already have been measured and canScrollBackward may be true again.
+                boundary = if (watch && debt < -.5f && owns()) edge() else null
                 probe?.invoke("step", -used, -debt, list)
                 return used
             }
         }
         var velocity = initialVelocity
         probe?.invoke("start", -velocity, 0f, list)
+        if (watch && boundary == null && !list.canScrollBackward) boundary = edge()
         while (true) {
+            val old = boundary
+            if (old != null) {
+                if (!owns()) break
+                probe?.invoke("edge", -velocity, -debt, list)
+                if (list.layoutInfo.totalItemsCount <= old.count) {
+                    withTimeoutOrNull(250L) {
+                        snapshotFlow { !owns() || list.layoutInfo.totalItemsCount > old.count || !more() }.first { it }
+                    } ?: break
+                }
+                currentCoroutineContext().ensureActive()
+                if (!owns() || !list.canScrollBackward) break
+                val layout = list.layoutInfo
+                val moved = layout.totalItemsCount - old.count
+                if (moved <= 0 || layout.visibleItemsInfo.none { it.index == moved && it.key == old.key }) break
+                boundary = null
+                val used = if (debt < -.5f) scrollBy(debt) else 0f
+                debt -= used
+                probe?.invoke("resume", -used, -debt, list)
+                if (debt < -.5f) {
+                    if (used >= 0f) break
+                    boundary = edge() ?: break
+                    continue
+                }
+                if (!list.canScrollBackward) break
+            }
             debt = 0f
             velocity = with(native) { measured.performFling(velocity) }
             currentCoroutineContext().ensureActive()
-            if (velocity >= -1f || debt >= -.5f || !owns() || !more() || list.canScrollBackward) break
-            // No timer on the happy path. Require an actual measured extension, not an
-            // index notification, and never replay a pixel consumed by a nested parent.
-            while (debt < -.5f && owns() && more() && !list.canScrollBackward) {
-                val old = list.layoutInfo.totalItemsCount
-                val key = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.key ?: break
-                probe?.invoke("edge", -velocity, -debt, list)
-                withTimeoutOrNull(250L) {
-                    snapshotFlow { !owns() || list.layoutInfo.totalItemsCount > old }.first { it }
-                } ?: break
-                if (!owns() || !list.canScrollBackward) break
-                val layout = list.layoutInfo
-                val moved = layout.totalItemsCount - old
-                if (layout.visibleItemsInfo.none { it.index == moved && it.key == key }) break
-                val used = scrollBy(debt)
-                debt -= used
-                probe?.invoke("resume", -used, -debt, list)
-                if (used >= 0f) break
-            }
-            if (!owns() || debt < -.5f || !list.canScrollBackward) break
+            if (velocity >= -1f || boundary == null || !owns()) break
         }
         probe?.invoke("stop", -velocity, -debt, list)
         return velocity

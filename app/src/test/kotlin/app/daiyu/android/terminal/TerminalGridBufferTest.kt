@@ -39,6 +39,23 @@ class TerminalGridBufferTest {
         assertTrue(grid.frame().lines[0][3].continuation)
         assertEquals(5, grid.frame().cursorColumn)
     }
+    @Test fun blankRowsShareImmutableCellsButWritesStayLocal() {
+        val grid = TerminalGridBuffer(4, 2)
+        val initial = grid.frame().lines
+        val blank = initial[0][0]
+        assertSame(blank, initial[1][3])
+
+        grid.accept("\u001b[1mA")
+        assertEquals(listOf("A", ""), text(grid))
+        assertTrue(grid.frame().lines[0][0].style.bold)
+        assertEquals(TerminalGridCell(), blank)
+
+        grid.accept("\u001b[2K\r\nB\r\n")
+        val lines = grid.frame().lines
+        assertEquals(listOf("", "B", ""), text(grid))
+        assertSame(blank, lines[0][0])
+        assertSame(blank, lines[2][0])
+    }
     @Test fun historyIsBoundedAndApplicationCursorModeTracksTheTerminal() {
         val grid = TerminalGridBuffer(10, 2, 3)
         repeat(20) { grid.accept("$it\r\n") }

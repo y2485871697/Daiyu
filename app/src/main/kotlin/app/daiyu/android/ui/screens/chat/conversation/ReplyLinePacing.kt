@@ -31,7 +31,9 @@ internal class ReplyLinePacing {
         leaves: List<Int>, seconds: Double, detached: Boolean): Int {
         if (seconds <= 0 || start >= limit) return start
         if (batchEnd > start && batchEnd <= limit) return minOf(batchEnd, leafLimit)
-        cooldown -= seconds.coerceAtMost(.05)
+        // A late frame can satisfy the current interval, never bank the excess.
+        // Capping at 50ms made a 64/80ms batch wait a second slow frame.
+        cooldown = (cooldown - seconds).coerceAtLeast(0.0)
         if (cooldown > .000001) return start
         var cursor = start
         var count = 0

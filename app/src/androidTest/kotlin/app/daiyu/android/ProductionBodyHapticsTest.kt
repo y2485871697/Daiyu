@@ -70,11 +70,15 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
             awaitNodeWindowFocus(send)
             send.performClick()
             ui.waitUntil(10_000) { session.entered.count == 0L }
+            awaitTextSendResult(activity)
             node("chat-control").assertExists()
             session.release.countDown()
             ui.waitUntil(10_000) { fixture.controller.active == null }
             val before = times.size
-            ui.waitUntil(10_000) { times.size >= before + 2 }
+            try { ui.waitUntil(10_000) { times.size >= before + 2 } }
+            catch (failure: ComposeTimeoutException) {
+                throw AssertionError("Terminal ticks $before -> ${times.size}, control=${ui.onAllNodesWithTag("chat-control").fetchSemanticsNodes().size}, marker=${ui.onAllNodesWithText("正文结束标记", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size}", failure)
+            }
             ui.waitUntil(20_000) { ui.onAllNodesWithTag("chat-send").fetchSemanticsNodes().size == 1 }
             val settled = times.size
             node("chat-messages").performTouchInput { swipeDown() }
@@ -338,6 +342,7 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
                     "modelOpens=${fixture.opens.get()}, persistedDraftMatches=$persistedDraftMatches", timeout)
             }
             val emit = checkNotNull(session.sink.get())
+            awaitTextSendResult(activity)
             emit(ModelEvent.TextDelta("body", "前台起始。".repeat(30)))
             ui.waitUntil(10_000) { times.size >= 2 }
             val original = activity

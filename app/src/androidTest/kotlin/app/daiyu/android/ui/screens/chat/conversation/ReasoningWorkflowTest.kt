@@ -1780,12 +1780,14 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
                 awaitNodeWindowFocus(ui.onNodeWithTag("reported-reasoning-header:closing-ink"))
             }
             ui.onNodeWithTag(header).performClick()
-            ui.mainClock.advanceTimeBy(48)
+            // Sample inside the 220ms transition, after layout has consumed the toggle.
+            ui.mainClock.advanceTimeBy(80)
+            ui.waitForIdle()
             awaitNativeWindowDraw(activity.window.decorView)
             val exiting = ui.onNodeWithTag(body).captureToImage().toPixelMap()
             assertTrue("Closing must keep already painted first-line pixels", ink(exiting) >= painted / 2)
             val closingHeight = ui.onNodeWithTag(body).fetchSemanticsNode().boundsInRoot.height
-            assertTrue("Closing must have a real intermediate height", closingHeight > 0f && closingHeight < openHeight)
+            assertTrue("Closing must have a real intermediate height: open=$openHeight closing=$closingHeight live=$live", closingHeight > 0f && closingHeight < openHeight)
             ui.mainClock.advanceTimeBy(300)
             ui.onNodeWithTag(body).assertDoesNotExist()
             assertDisclosure(header, expanded = false)

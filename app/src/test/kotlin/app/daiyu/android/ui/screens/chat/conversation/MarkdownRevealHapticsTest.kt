@@ -28,6 +28,26 @@ class MarkdownRevealHapticsTest {
         }
     }
 
+    @Test fun slowFramesPayOneIntervalWithoutBankingLateBatches() {
+        val text = "字\n".repeat(25)
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true; detached = true }
+        for ((seconds, end) in listOf(.016 to 6, .09 to 12, 1.0 to 18, .001 to 18, .063 to 24)) {
+            val before = ink.position
+            val pulses = ink.advanceDetachedGraphemes(text, bounds, seconds)
+            assertEquals(end, ink.position.toInt())
+            assertEquals(if (end > before) 1 else 0, pulses)
+        }
+        ink.detached = false
+        ink.advance(text, bounds, text.length, .2)
+        assertEquals(24, ink.position.toInt())
+        ink.acknowledgeDraw(0, text.length)
+        ink.advance(text, bounds, text.length, .001)
+        assertEquals(24, ink.position.toInt())
+        ink.advance(text, bounds, text.length, .080)
+        assertEquals(30, ink.position.toInt())
+    }
+
     @Test fun hardBreakBatchCrossesOnlyAcknowledgedLeavesAndTicksOnce() {
         val text = "字\n".repeat(12)
         val bounds = MarkdownTextBoundaries(text)

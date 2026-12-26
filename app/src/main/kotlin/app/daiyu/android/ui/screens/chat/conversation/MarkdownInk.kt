@@ -394,6 +394,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     LaunchedEffect(ink, admission, busy, paused) {
         if (busy && !paused) {
             var before = withFrameNanos { it }
+            var previousWake = System.nanoTime()
             var stationarySince = before
             var stationaryReported = false
             val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -405,9 +406,18 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                     val cutoff = handoffEnd
                     val appliedCutoff = if (allowed && cursorBefore < cutoff &&
                         currentClearance?.held != true && publication.ready) cutoff else 0
+                    // Use the same monotonic sample as the deadline when the UI wakes
+                    // late. Consume at most one batch and discard even blocked intervals.
+                    val wake = System.nanoTime()
+                    val elapsed = maxOf(now - before, wake - previousWake)
+                    previousWake = wake
                     val filled = allowed && !ink.detached && currentSealed && admission.value == currentText.length &&
-                        ink.drain(true, System.nanoTime(), currentText.length)
-                    if (allowed && !filled) ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
+                        ink.drain(true, wake, currentText.length)
+                    if (allowed && !filled) when {
+                        ink.dynamicPlayback -> ink.advance(currentText, currentBounds, admission.value, elapsed / 1e9)
+                        appliedCutoff > 0 -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
+                        else -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
+                    }
                     // Record the frame's actual eligibility, not another clock or a draw receipt.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
                         val limit = admission.value

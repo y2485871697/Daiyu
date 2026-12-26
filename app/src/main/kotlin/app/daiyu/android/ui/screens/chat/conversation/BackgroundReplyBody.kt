@@ -418,7 +418,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                                 previousFrame else now
                             previousInk = pending.ink
                             previousFrame = now
-                            val seconds = (now - start).coerceIn(0L, 16_000_000L) / 1e9
+                            val seconds = (now - start).coerceIn(0L, 80_000_000L) / 1e9
                             if (pending.kind == DetachedLane.BODY) {
                                 val sealed = sectionComplete || !stream || pending !== (answerInk.lastOrNull() ?: leadingInk.lastOrNull()) ||
                                     (pending in leadingInk && content.steps.isNotEmpty())

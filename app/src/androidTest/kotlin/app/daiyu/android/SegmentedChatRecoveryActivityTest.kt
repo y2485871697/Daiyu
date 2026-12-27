@@ -85,6 +85,97 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         } finally { screen.recycle() }
     }
 
+    fun testSplitSupplementsWaitForTheirOwnerOnFirstDisplay() {
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
+        val db = fixture.database
+        val conversation = db.create(db.selectedAssistantId())
+        val id = conversation.id
+        val question = Message(MessageId("start"), id, RunId("split"), Message.USER_ROLE,
+            listOf(MessageBlock.Text("q", "安排周末行程")), RunStatus.COMPLETED)
+        val reply = question.copy(id = MessageId("plan"), role = Message.ASSISTANT_ROLE,
+            blocks = emptyList(), status = RunStatus.RUNNING)
+        val first = question.copy(id = MessageId("first"), blocks = listOf(MessageBlock.Text("one", "下午呢？")))
+        val second = question.copy(id = MessageId("second"), blocks = listOf(MessageBlock.Text("two", "晚上呢？")))
+        val a = MessageBlock.Text("a", "早上去公园。")
+        val b = MessageBlock.Text("b", "下午逛美术馆。")
+        val c = MessageBlock.Text("c", "晚上看夜景。")
+        val parts = listOf(MessageHistorySegment(reply.id, reply.role, listOf(a)),
+            MessageHistorySegment(first.id, first.role, first.blocks), MessageHistorySegment(reply.id, reply.role, listOf(b)),
+            MessageHistorySegment(second.id, second.role, second.blocks), MessageHistorySegment(reply.id, reply.role, listOf(c)))
+        db.send(question, reply)
+        val sql = db.writableDatabase
+        sql.beginTransaction()
+        try {
+            db.insertRuntimeSupplement(sql, reply, first)
+            db.insertRuntimeSupplement(sql, reply, second)
+            sql.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,history_segments=? WHERE id=?",
+                arrayOf(db.encodeStoredBlocks(listOf(a, b, c)).toString(), MessageHistoryCodec.encode(parts).toString(), reply.id.value))
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+        val follow = question.copy(id = MessageId("next"), runId = RunId("later"),
+            blocks = listOf(MessageBlock.Text("q2", "怎么出行？")))
+        val tail = reply.copy(id = MessageId("tail"), runId = follow.runId)
+        db.send(follow, tail)
+        db.save(tail.copy(status = RunStatus.COMPLETED, blocks = listOf(MessageBlock.Text("d", "全程可以坐地铁。"))))
+        val page = db.displayMessages(id, limit = 4, latestRunOnly = true, minimumTailRows = 4)
+        assertEquals(listOf("first", "second", "next", "tail"), page.rows.map { it.second.id.value })
+        assertEquals(2, page.earlierSupplementKeys.size)
+        val hydrated = db.chatMessages(id, limit = 4) as app.daiyu.android.storage.RecentSupplementOrder
+        assertEquals(page.earlierSupplementKeys, hydrated.deferred)
+        val other = db.create(db.selectedAssistantId())
+        mainThread { activity.select(other) }
+        ui.onNodeWithContentDescription("打开侧边栏").performClick()
+        val tag = "drawer-conversation:${id.value}"
+        awaitUniqueTag(tag)
+        val read = activity.paneConversationReader
+        val index = activity.paneHistoryIndexReader
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        mainThread {
+            activity.paneConversationReader = { key -> read(key)?.let { if (key == id.value) it.copy(display = page) else it } }
+            activity.paneHistoryIndexReader = { key, before, timestamps, preview ->
+                if (key == id) {
+                    entered.countDown()
+                    check(release.await(60, java.util.concurrent.TimeUnit.SECONDS))
+                }
+                index(key, before, timestamps, preview)
+            }
+        }
+        try {
+            node(tag).assertIsDisplayed().performClick()
+            assertTrue(entered.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            mainThread {
+                assertEquals(id.value, state().conversationKey)
+                assertEquals(listOf("next", "tail"), state().turns.map { it.id })
+            }
+            node("chat-turn:first").assertDoesNotExist()
+            node("chat-turn:second").assertDoesNotExist()
+            release.countDown()
+            awaitControl("indexed answer and both supplements") { state().indexedPrefixSize == 2 }
+            mainThread {
+                val archive = checkNotNull(state().indexedHistory)
+                val all = (0 until 2).flatMap { checkNotNull(archive.content(it)).turns } + state().turns
+                assertEquals(listOf("start", "plan", "first", "plan", "second", "plan", "next", "tail"), all.map { it.id })
+                MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(activity)
+            }
+            awaitVisualIdle()
+            val list = node("chat-messages").assertIsDisplayed()
+            awaitNodeWindowFocus(list)
+            list.performScrollToIndex(0)
+            captureList("split-ordered", "first")
+            list.performScrollToNode(hasTestTag("chat-turn:second"))
+            captureList("split-continuation", "second")
+        } finally {
+            release.countDown()
+            mainThread { activity.paneConversationReader = read; activity.paneHistoryIndexReader = index }
+        }
+    }
+
     fun testCompletedToolReplyOver32MiBAtTailOpensWithoutDroppingHistory() {
         val db = fixture.database
         val id = db.create(db.selectedAssistantId()).id

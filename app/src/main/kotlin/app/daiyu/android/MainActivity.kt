@@ -11,6 +11,7 @@ import app.daiyu.android.attachments.AttachmentAttempt
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.AttachmentEntryReason as EntryReason
 import app.daiyu.android.ChatController.VideoRouteInvalidation
 import app.daiyu.android.storage.ChatHistoryPayload
+import app.daiyu.android.storage.RecentSupplementOrder
 import app.daiyu.android.storage.videoAssets
 import app.daiyu.android.diagnostics.HapticTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as HC
@@ -2301,6 +2302,7 @@ class MainActivity : ComponentActivity() {
     }
     private class StreamOverlay(val previous: MappedRun, val target: Any)
     private var chatPublishSerial = 0L
+    private var shownEarlierSupplements: Set<String> = emptySet()
     private var shownWindow: ShownWindow? = null
     private var shown: List<Pair<Long, Message>> = emptyList()
         set(value) {
@@ -7005,6 +7007,11 @@ class MainActivity : ComponentActivity() {
         return turns to timeline
     }
 
+    private fun orderedRecentTurns(turns: List<ChatTurnUi>, earlier: Set<String>): List<ChatTurnUi> {
+        if (earlier.isEmpty()) return turns
+        return turns.filterNot { it is ChatTurnUi.User && !it.pending && it.ownerMessageId == it.id && it.listKey in earlier }
+    }
+
     private fun ensureHistoryIndex() {
         val id = selected?.id ?: return
         val tail = displayWindow?.rows ?: shown
@@ -7276,6 +7283,7 @@ class MainActivity : ComponentActivity() {
                         toolPresentations.adoptPrepared(presentations)
                     }
                     historyWindowReady = true
+                    shownEarlierSupplements = (rows as? RecentSupplementOrder)?.deferred.orEmpty()
                     shown = overlaid ?: rows.toMutableList()
                     // The live overlay may have changed segments without changing the run owner.
                     if (timeline != null && timelineConversation == id && timeline.revision == controller.timelineVersion(id) &&
@@ -7412,6 +7420,7 @@ class MainActivity : ComponentActivity() {
         if (rows == null) { toast("消息已保存，但历史加载失败"); return }
         val active = controller.activeFor(conversation.id)
         displayWindow = null
+        shownEarlierSupplements = (rows as? RecentSupplementOrder)?.deferred.orEmpty()
         shown = overlayLiveRows(rows, active) ?: rows.toMutableList()
         if (presentations != null) {
             toolPresentations.scope(conversation.id.value)
@@ -9301,6 +9310,7 @@ class MainActivity : ComponentActivity() {
         timelineReadAnchors = prepared?.timeline?.anchors
         prepared?.presentations?.let { toolPresentations = it }
         if (refreshHistoryLoading) refreshHistoryPending = true
+        shownEarlierSupplements = (prepared?.messages as? RecentSupplementOrder)?.deferred.orEmpty()
         shown = prepared?.messages.orEmpty().toMutableList()
         installPreparedToolReceipts(prepared)
         if (prepared != null && prepared.display == null) streamingHistoryRefresh.needsRead(
@@ -10477,7 +10487,7 @@ class MainActivity : ComponentActivity() {
                 } else null
                 mappedInputs = inputs
                 val overlay = projection.overlay
-                val prefix = if (inputs != null && overlay != null && overlay.target === inputs.window &&
+                val prefix = if (shownEarlierSupplements.isEmpty() && inputs != null && overlay != null && overlay.target === inputs.window &&
                     chatState.conversationKey == selected?.id?.value && overlay.previous.published.get() === chatState.turns &&
                     inputs.matches(overlay.previous.inputs) && workflowBoundaries == oldBoundaries &&
                     (visibleTimeline === chatState.timeline || sameReconnectPositions(reconnects, chatState.timeline))) {
@@ -10533,7 +10543,7 @@ class MainActivity : ComponentActivity() {
                     dedicatedTool = { owner, block -> if (block.invocation.name != ASK_USER_TOOL_NAME) null else
                         questionCards[owner to block.invocation]?.identity?.storageKey },
                     timestamp = { time -> if (zone == null) "" else MessageTimestampFormatter.timestamp(time, true, zone) },
-                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) } ?: ChatTurnMapper.map(publication ?: ChatTurnMapper.Publication(
+                    reconnects = reconnects, boundariesAfter = workflowBoundaries, childTaskNames = visibleChildNames) }?.let { orderedRecentTurns(it, displayWindow?.earlierSupplementKeys.orEmpty()) } ?: ChatTurnMapper.map(publication ?: ChatTurnMapper.Publication(
                     projection.timelineRows(), validateFlat = receiptsReady), prefix = prefix,
                     messageVideos = { message -> messageMediaSnapshot?.videos(message).orEmpty() },
                     reconnects = mappedReconnects, boundariesAfter = workflowBoundaries,
@@ -10545,7 +10555,7 @@ class MainActivity : ComponentActivity() {
                     }, timestamp = { message ->
                         if (zone == null) "" else MessageTimestampFormatter.timestamp(message, enabled = true, zone = zone)
                     }, presentations = toolPresentations, toolReceipt = visibleToolReceipts,
-                    childTaskNames = visibleChildNames)
+                    childTaskNames = visibleChildNames).let { orderedRecentTurns(it, shownEarlierSupplements) }
             }
             val remapTurns = rowsChanged || chatState.conversationKey != selected?.id?.value ||
                 workflowBoundaries != oldBoundaries ||

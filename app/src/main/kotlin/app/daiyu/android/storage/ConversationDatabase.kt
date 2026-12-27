@@ -1813,8 +1813,9 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     add(seq to entry.message)
                 }
             }.let { if (newer) it else it.asReversed() }
+            val ordered = if (bounded && !newer) RecentSupplementOrder.hydrated(db, id, result) else result
             db.setTransactionSuccessful()
-            result
+            ordered
         } finally { db.endTransaction() }
         if (cacheable) chatRows.put(id, next + previous.filterKeys { it !in next })
         if (result.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(

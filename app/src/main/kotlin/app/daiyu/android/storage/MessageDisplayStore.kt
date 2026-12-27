@@ -212,7 +212,9 @@ internal object MessageDisplayStore {
             timing?.row(hit != null)
             row.seq to if (identity == null) projection else projection.copy(assistantIdentity = identity)
         }
-        return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size) } catch (invalid: IllegalArgumentException) {
+        val earlier = if (!newer && before == Long.MAX_VALUE && (latestRunOnly || limit == ChatHistoryPayload.MAX_ROWS))
+            RecentSupplementOrder.display(db, conversation, rows) else emptySet()
+        return try { MessageDisplayWindow(rows, deferredRows = metadata.size - ids.size, earlierSupplementKeys = earlier) } catch (invalid: IllegalArgumentException) {
             if (!rebuildWindow) throw invalid
             if (persistCache) ids.forEach { db.delete("message_display", "message_id=?", arrayOf(it.id)) }
             timing?.apply { finishUs += lap() }

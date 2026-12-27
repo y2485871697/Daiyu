@@ -190,7 +190,7 @@ class ChatHistoryIndex internal constructor(
             }
         }
 
-        private fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?): List<String> = try {
+        internal fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?): List<String> = try {
             SQLiteText.readSegments(db, id, bytes, stats) { source ->
                 // android.util.JsonReader.skipValue can still grow a StringBuilder for
                 // escaped strings. Gson skips quoted bodies in the reader buffer. Only

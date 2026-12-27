@@ -8,6 +8,7 @@ internal data class MessageDisplayWindow(
     val rows: List<Pair<Long, MessageDisplayRow>>,
     val deferredRows: Int = 0,
     val videosByOwner: Map<Pair<RunId, MessageId>, List<app.daiyu.android.media.video.MessageVideoReference>> = emptyMap(),
+    val earlierSupplementKeys: Set<String> = emptySet(),
 ) {
     init {
         require(deferredRows >= 0)

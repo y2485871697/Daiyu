@@ -19,10 +19,15 @@ internal class VideoTaskNotice(val hint: String) : Exception()
  * only on tap. Opening history never performs a network request or opens a generation session. */
 @Composable
 internal fun StVideoTaskCard(turnKey: String, running: Boolean) = key(turnKey) {
+    StVideoTaskContent(turnKey, running)
+}
+
+@Composable
+private fun StVideoTaskContent(turnKey: String, running: Boolean) {
     if (running) {
         val progress by StChatVideo.live.collectAsState()
         progress[turnKey]?.let { Text(it) }
-        return@key
+        return
     }
     val app = LocalContext.current.applicationContext
     var ticket by remember { mutableStateOf<StVideoTask.Ticket?>(null) }
@@ -31,10 +36,10 @@ internal fun StVideoTaskCard(turnKey: String, running: Boolean) = key(turnKey) {
     LaunchedEffect(turnKey) {
         ticket = withContext(Dispatchers.IO) { runCatching { task.read() }.getOrNull() }
     }
-    val receipt = ticket ?: return@key
+    val receipt = ticket ?: return
     if (receipt.status == "failed") {
         GeneratedResultWarning("视频生成失败，请核对原任务。")
-        return@key
+        return
     }
     val pending = receipt.status == "pending"
     VideoPlayerCard(receipt.option, if (pending) "继续查询原任务" else "播放视频",

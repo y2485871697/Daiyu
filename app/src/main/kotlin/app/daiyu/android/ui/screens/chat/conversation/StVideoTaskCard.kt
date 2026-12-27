@@ -27,13 +27,13 @@ internal fun StVideoTaskCard(turnKey: String, running: Boolean) = key(turnKey) {
     val app = LocalContext.current.applicationContext
     var ticket by remember { mutableStateOf<StVideoTask.Ticket?>(null) }
     var progress by remember { mutableStateOf("正在查询原任务…") }
-    var failed by remember { mutableStateOf(false) }
+    val task = remember(turnKey) { StVideoTask(app.noBackupFilesDir, turnKey) }
     LaunchedEffect(turnKey) {
-        ticket = withContext(Dispatchers.IO) { runCatching { StVideoTask(app.noBackupFilesDir, turnKey).read() }.getOrNull() }
+        ticket = withContext(Dispatchers.IO) { runCatching { task.read() }.getOrNull() }
     }
     val receipt = ticket ?: return@key
-    if (receipt.status == "failed" || failed) {
-        if (failed) GeneratedResultWarning("视频生成失败，请核对原任务。")
+    if (receipt.status == "failed") {
+        GeneratedResultWarning("视频生成失败，请核对原任务。")
         return@key
     }
     val pending = receipt.status == "pending"
@@ -45,16 +45,18 @@ internal fun StVideoTaskCard(turnKey: String, running: Boolean) = key(turnKey) {
             catch (_: Exception) { throw VideoTaskNotice("原服务或账号不可用，请检查模型设置") }
         }
         val api = StVideoApi(settings)
-        val state = withContext(Dispatchers.IO) {
+        val current = withContext(Dispatchers.IO) {
             try {
                 watch(api) {
-                    StVideoTask(app.noBackupFilesDir, turnKey).follow(api, receipt, false) { progress = it }
+                    task.follow(api, receipt, false) { progress = it }
+                    checkNotNull(task.read()).also { check(it.sameJob(receipt)) }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { throw VideoTaskNotice("原任务查询中断，未重新提交") }
         }
-        if (state == "failed") { failed = true; return@VideoPlayerCard }
-        if (state != "completed") throw VideoTaskNotice("仍在生成，请稍后继续查询")
+        ticket = current
+        if (current.status == "failed") return@VideoPlayerCard
+        if (current.status != "completed") throw VideoTaskNotice("仍在生成，请稍后继续查询")
         progress = "正在下载视频…"
         GeneratedReplyVideo.stageFile(app.cacheDir, { file, load ->
             load.phase = ReplyVideoLoad.Phase.CONNECT

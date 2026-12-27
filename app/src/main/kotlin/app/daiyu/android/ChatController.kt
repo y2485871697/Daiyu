@@ -4694,7 +4694,12 @@ class ChatController internal constructor(private val application:Application,
         } catch (_:Exception) {localProblem("图片模型配置已变化");notifyChanged();return null}
         // One immutable request policy, read once before context/model preparation. Changing
         // the UI/store during streaming, pause/continue or tool rounds affects only the next run.
-        val reasoningIntent = try { reasoningPreference.snapshot(conversation?.id?.value) }
+        // A saved text-chat effort is not an ST video parameter. Do not inject it into the
+        // custom body (which would block a valid video choice as a user configuration conflict).
+        val stVideo = mediaOutput?.target?.video == true && StVideoSpec.applies(config)
+        val reasoningIntent = try {
+            if (stVideo) ReasoningEffort.DEFAULT else reasoningPreference.snapshot(conversation?.id?.value)
+        }
         catch (_: Exception) { localProblem("思考偏好无效或读取失败，请重新保存");notifyChanged();return null }
         val requestProvider = try {
             val frozen = app.daiyu.android.model.ReasoningRequestPolicy.freeze(provider, reasoningIntent)
@@ -4713,7 +4718,6 @@ class ChatController internal constructor(private val application:Application,
         val requestConfig = requestProvider.asModelSettings()
         val mediaSend = try { mediaOutput?.let { checkNotNull(it.wire).newSend(requestConfig) } }
         catch (_: Exception) { localProblem(MediaWirePlan.CONFLICT); notifyChanged(); return null }
-        val stVideo = mediaSend?.video == true && StVideoSpec.applies(requestConfig)
         if (stVideo && videoAttempt != null) {
             localProblem("当前视频生成仅接收文字和图片，未发送视频附件。")
             notifyChanged(); return null

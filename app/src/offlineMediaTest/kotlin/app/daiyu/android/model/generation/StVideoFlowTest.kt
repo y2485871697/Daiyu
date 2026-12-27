@@ -6,6 +6,9 @@ import app.daiyu.android.model.StreamingMedia
 import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.storage.ConversationModelBinding
 import app.daiyu.android.storage.ModelSettings
+import app.daiyu.android.references.MessageQuote
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import java.nio.file.Files
 import java.security.MessageDigest
 import okhttp3.MediaType.Companion.toMediaType
@@ -177,6 +180,104 @@ class StVideoFlowTest {
             assertFalse("fixture-only" in data || prompt in data || "https:" in data)
         } finally { dir.deleteRecursively() }
     }
+    @Test fun runnerAndHistoryUseTheSamePrivateReceiptOnlyForTheOriginalReply() {
+        val dir = Files.createTempDirectory("video-runner").toFile()
+        try {
+            val reply = Message(MessageId("a"), user.conversationId, user.runId, Message.ASSISTANT_ROLE,
+                emptyList(), RunStatus.RUNNING)
+            val key = MessageQuote.turnKey(user.conversationId.value, user.runId.value, reply.id.value, 0)
+            val fixture = Fixture { n, _, body -> when (n) {
+                1 -> { assertEquals(prompt, JSONObject(body).getString("prompt")); job }
+                2 -> "503"
+                else -> error("unexpected request")
+            } }
+            val port = StChatVideo(connection, binding, key, StVideoTask(dir, key), permit(), user, emptyList(),
+                StVideoApi(connection, calls = fixture.client), pause = {})
+            val saved = mutableListOf<Message>()
+            val runner = ChatRunner(port, object : ConversationStore {
+                override fun save(message: Message) { saved.add(message) }
+            }, BatteryTool { error("no tools") }) {}
+            val projected = MediaSelection(requireNotNull(MediaTarget.from("slot", connection, false)), option).project(user)
+            val terminal = runner.run(reply, listOf(projected))
+            assertEquals(RunStatus.COMPLETED, terminal.status)
+            assertEquals(terminal, saved.last())
+            val turn = ChatTurnMapper.map(listOf(user, terminal)).last() as ChatTurnUi.Assistant
+            assertEquals(key, turn.listKey)
+            assertTrue(turn.finalText.startsWith(StChatVideo.PREFIX) && turn.finalText.contains("暂停"))
+            assertFalse(turn.finalText.contains("task_v"))
+            val record = StVideoTask(dir, turn.listKey)
+            assertEquals("task_v", record.read()?.id)
+            rejected { record.begin(binding.copy(localModelIdentity = "another"), connection, option) }
+            rejected { record.begin(binding, connection.copy(model = "seedance-2.5"), option) }
+            rejected { record.begin(binding, connection, option.copy(duration = 7)) }
+            rejected { record.follow(StVideoApi(connection.copy(apiKey = "other"), calls = fixture.client),
+                requireNotNull(record.read()), false, pause = {}) }
+            val copy = ChatTurnMapper.map(listOf(terminal.copy(id = MessageId("b")))).single() as ChatTurnUi.Assistant
+            assertNull(StVideoTask(dir, copy.listKey).read())
+            assertEquals(listOf("POST /v1/videos", "GET /v1/videos/task_v"), fixture.requests)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun mustReserveStorageAndNeverResubmitAnAmbiguousTurnEvenWithANewPermit() {
+        val dir = Files.createTempDirectory("video-reserve").toFile()
+        try {
+            val f = Fixture { _, _, _ -> "503" }
+            fun runTurn() = StChatVideo(connection, binding, "turn", StVideoTask(dir, "turn"), permit(), user,
+                emptyList(), StVideoApi(connection, calls = f.client), pause = {}).open(listOf(user)).next(emptyList()) {}
+            val store = dir.resolve("chat-video-tasks-v1")
+            store.writeText("not a directory")
+            rejected { runTurn() }
+            assertTrue(f.requests.isEmpty())
+            check(store.delete())
+            rejected { runTurn() }
+            rejected { runTurn() }
+            assertEquals(listOf("POST /v1/videos"), f.requests)
+            val marker = store.listFiles()!!.single().readText()
+            assertFalse(prompt in marker || connection.apiKey in marker || "task_" in marker)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun afterAcceptanceDiskFailureKeepsAnInProcessReceiptAndOnlyRetriesLocalStorage() {
+        val dir = Files.createTempDirectory("video-storage").toFile()
+        try {
+            val store = dir.resolve("chat-video-tasks-v1")
+            val moved = dir.resolve("temporarily-unavailable")
+            val f = Fixture { n, _, _ -> when (n) {
+                1 -> { check(store.renameTo(moved)); job }
+                2 -> "503"
+                3 -> done
+                else -> error("unexpected request")
+            } }
+            val task = StVideoTask(dir, "turn")
+            val events = mutableListOf<ModelEvent>()
+            StChatVideo(connection, binding, "turn", task, permit(), user, emptyList(),
+                StVideoApi(connection, calls = f.client), pause = {}).open(listOf(user)).next(emptyList()) { events.add(it) }
+            assertTrue(task.memoryOnly())
+            assertTrue((events.last() as ModelEvent.TextFinal).text.contains("暂未写入"))
+            check(moved.renameTo(store))
+            val restored = StVideoTask(dir, "turn")
+            val receipt = requireNotNull(restored.begin(binding, connection, option))
+            assertEquals("task_v", receipt.id)
+            assertEquals("completed", restored.follow(StVideoApi(connection, calls = f.client), receipt, false, pause = {}))
+            assertFalse(restored.memoryOnly())
+            assertEquals("completed", StVideoTask(dir,"turn").read()?.status)
+            assertEquals(listOf("POST /v1/videos", "GET /v1/videos/task_v", "GET /v1/videos/task_v"), f.requests)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun stImageAndOrdinaryChatDoNotEnterVideoFlowAndAnUploadIdCannotAuthorizeAJob() {
+        for (out in listOf(CatalogOutput.IMAGE, CatalogOutput.OTHER)) {
+            val s = connection.copy(generationOutput = out)
+            assertFalse(StVideoSpec.applies(s))
+            rejected { StVideoApi(s) }
+        }
+        val mixed = Fixture { n, _, _ -> if (n == 1) """{"code":0,"data":{"ref":"task_shared"}}"""
+            else """{"id":"task_shared","status":"queued"}""" }
+        val api = StVideoApi(connection.copy(model = StVideoApi.H3), calls = mixed.client)
+        rejected { api.submit(prompt, listOf(pic()), option) }
+        assertEquals(listOf("POST /v1/h3/uploads", "POST /v1/videos"), mixed.requests)
+    }
+
     @Test fun noRepostOnAmbiguousSubmitAndNoFollowUpOnInvalidResponses() {
         for (response in listOf("503", "{}", """{"id":"task_../oops"}""")) {
             val f = Fixture { _, _, _ -> response }

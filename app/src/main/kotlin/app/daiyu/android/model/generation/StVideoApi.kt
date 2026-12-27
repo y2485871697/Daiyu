@@ -44,6 +44,8 @@ internal class StVideoApi(
         require(StVideoSpec.applies(settings) && settings.oauth == null && settings.apiKey.isNotBlank())
     }
 
+    fun verify(ticket: StVideoTask.Ticket) = ticket.verify(settings)
+
     fun cancel() {
         stopped.countDown()
         active.get()?.cancel()

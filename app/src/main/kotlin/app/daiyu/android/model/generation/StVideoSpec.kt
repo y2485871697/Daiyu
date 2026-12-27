@@ -1,5 +1,6 @@
 package app.daiyu.android.model.generation
 
+import app.daiyu.android.model.catalog.CatalogOutput
 import app.daiyu.android.model.catalog.isStModelEndpoint
 import app.daiyu.android.storage.ModelSettings
 import org.json.JSONObject
@@ -7,7 +8,7 @@ import org.json.JSONObject
 /** ST manual §§02–05. Exact wire IDs only on the explicitly supported connection.
  * Never use a normalized registry alias to choose an upload or billing protocol. */
 internal object StVideoSpec {
-    fun applies(settings: ModelSettings) = isStModelEndpoint(settings.endpoint)
+    fun applies(settings: ModelSettings) = settings.generationOutput == CatalogOutput.VIDEO && isStModelEndpoint(settings.endpoint)
     // The service, not the four examples in the manual, owns the video transport.
     // Other IDs use the normal, mode-specific catalogue for control values.
     fun hasManualOptions(model: String) = model in setOf("happywan", "kling-4.5-preview", "seedance-2.5", StVideoApi.H3)

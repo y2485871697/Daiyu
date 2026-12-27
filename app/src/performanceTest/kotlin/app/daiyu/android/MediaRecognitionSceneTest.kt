@@ -19,6 +19,7 @@ import kotlin.random.Random
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.storage.ConversationModelBinding
 import app.daiyu.android.storage.EditingSettings
 import app.daiyu.android.storage.ModelSettings
 import app.daiyu.android.storage.ProviderEditorSlot
@@ -92,18 +93,22 @@ class MediaRecognitionSceneTest {
             decorated
         }
         val st = ModelSettings("https://api.123336.xyz/v1", "happywan", "", false, generationOutput = CatalogOutput.VIDEO)
+        val station = listOf(st, st.copy(model = "kling-4.5-preview"), st.copy(model = "seedance-2.5"),
+            st.copy(model = StVideoApi.H3))
         val turn = "fixture-$run"
-        StVideoTask(app.noBackupFilesDir, turn).accepted("task_fixture",
-            app.daiyu.android.storage.ConversationModelBinding("fixture", "fixture-model"), st, MediaOption("16:9", "480p", 5))
+        StVideoTask(app.noBackupFilesDir, turn).apply {
+            check(begin(ConversationModelBinding("fixture", "fixture-model"), st, MediaOption("16:9", "480p", 5)) == null)
+            accepted("task_fixture")
+        }
         val ref = AtomicReference<MediaParameterState?>()
         ui.runOnUiThread { ui.activity.setContent {
             val i = mode.value
-            val settings = samples.getOrNull(i) ?: st
+            val settings = samples.getOrNull(i) ?: station[i - modes.size]
             val id = settings.model
             val selection = ChatGptSpeedSelection(ProviderEditorSlot(run,1L),EditingSettings(settings,false))
             key(i) {
             AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT),applyInterfaceScale = false) {
-                val state = rememberMediaParameters(selection,run,1L,modes.getOrNull(i)?.startsWith("image") == true,active=true)
+                val state = rememberMediaParameters(selection,run,1L,modes.getOrNull(i)?.startsWith("image") == true || i == 5,active=true)
                 SideEffect { ref.set(state) }
                 Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("selection-scene")) {
                     val layer = mediaParameterLayer(run,state,{false},true)
@@ -178,6 +183,22 @@ class MediaRecognitionSceneTest {
         check(ref.get()?.confirmed?.option == MediaOption("16:9", "480p", 2))
         save("st-parameters")
         log.appendText("ST_VIDEO_OK model=happywan receipt=pending generation_posts=0\n")
+        val otherChoices = listOf(MediaOption(MediaOption.FOLLOW_IMAGE, "480p", 3),
+            MediaOption("9:16", "720p", 4), MediaOption("9:16", "模板固定", 20))
+        otherChoices.forEachIndexed { offset, choice ->
+            val entry = station[offset + 1]
+            ui.runOnIdle { mode.value = 5 + offset }
+            ui.waitUntil(20_000L) { ref.get()?.let { it.target.model == entry.model && !it.initialLoading } == true }
+            val state = requireNotNull(ref.get())
+            node("media-parameter-summary").assertIsDisplayed().performClick()
+            node("media-ratio:${choice.ratio}").assertIsDisplayed().performClick()
+            node("media-resolution:${choice.resolution}").assertIsDisplayed().performClick()
+            ui.onNodeWithContentDescription("延长时长").performClick()
+            ui.waitUntil(10_000L) { state.ready || state.blocked != null }
+            check(state.ready && state.confirmed?.option == choice)
+            save("st-" + listOf("kling", "seedance", "h3")[offset])
+            log.appendText("ST_VIDEO_OK model=${entry.model} chosen=${choice.summary} generation_posts=0\n")
+        }
         log.appendText("SCENE_OK modes=4 generation_posts=0\n")
     }
 }

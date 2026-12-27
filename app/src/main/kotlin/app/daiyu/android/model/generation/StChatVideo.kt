@@ -44,8 +44,12 @@ internal class StChatVideo(
             override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
                 check(outputs.isEmpty() && started.compareAndSet(false, true))
                 send.takeStPermit(settings, pictures.isNotEmpty())
-                val prior = task.read()
-                prior?.verify(settings)
+                val prior = try { task.begin(binding, settings, option) }
+                catch (failure: Exception) {
+                    propagateCancellation(failure)
+                    sink(ModelEvent.TextDelta(ITEM, "无法确认本地视频任务记录或原服务，未提交。请先核对原任务。"))
+                    throw ModelRequestException(ModelFailure.INCOMPLETE)
+                }
                 val ticket = if (prior != null) prior else {
                     val id = try { api.submit(prompt, pictures, option) }
                     catch (failure: Exception) {
@@ -54,7 +58,7 @@ internal class StChatVideo(
                         sink(ModelEvent.TextDelta(ITEM, "视频任务未取得有效编号$code。请先核对任务和消费记录，不要重复提交。"))
                         throw ModelRequestException(ModelFailure.REQUEST)
                     }
-                    try { task.accepted(id, binding, settings, option) } catch (failure: Exception) {
+                    try { task.accepted(id) } catch (failure: Exception) {
                         propagateCancellation(failure)
                         sink(ModelEvent.TextDelta(ITEM, "视频已受理，但任务号未能保存。请到服务端查看原任务，不要重复提交。"))
                         throw ModelRequestException(ModelFailure.INCOMPLETE)
@@ -69,7 +73,8 @@ internal class StChatVideo(
                         propagateCancellation(failure)
                         "pending"
                     }
-                    val suffix = when (status) {
+                    val storage = if (task.memoryOnly()) "任务记录暂未写入存储，请勿退出应用或重复提交。" else ""
+                    val suffix = storage + when (status) {
                         "completed" -> "视频已生成。"
                         "failed" -> "生成失败，请查看服务端任务记录。"
                         else -> "查询已暂停，可继续查询原任务，无需重新生成。"

@@ -97,6 +97,8 @@ class ChatTurnMapperTest {
             assertEquals(steps, workflow.work?.segments.orEmpty().flatMap { it.steps })
             return steps
         }
+        fun progress(turns: List<ChatTurnUi>) = (turns.single() as ChatTurnUi.Assistant)
+            .workflowContent().withResolvedTerminalCards().work!!.progressSummary
         val hidden = publish(live, emptyList())
         assertTrue(visible(hidden).isEmpty())
         val shown = publish(live, hidden, active)
@@ -108,15 +110,26 @@ class ChatTurnMapperTest {
             val delayed = if (pass % 2 == 0) null else ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.QUEUED)
             gap = publish(live, gap, receipt = delayed)
             assertEquals(initial, visible(gap))
-            assertEquals(0, (gap.single() as ChatTurnUi.Assistant).workProcess!!.completedStepCount)
+            assertEquals("已完成0步 · 执行中", progress(gap))
         }
         for (control in listOf(ToolActivityUi.PAUSING, ToolActivityUi.PAUSED, ToolActivityUi.STOPPING)) {
             val controlled = publish(live, gap, receipt = ToolReceiptUi(WorkStepState.PENDING, control, dispatched = false))
             assertEquals(names.map { control }, visible(controlled).map { it.activity })
+            assertEquals("已完成0步 · ${control.label}", progress(controlled))
         }
+        // Count actual results without losing the other running cards to the queued sibling.
+        val partial = live.copy(blocks = listOf(MessageBlock.Tool(calls.first(), "{}")) + live.blocks.drop(1))
+        val mapped = ChatTurnMapper.map(listOf(partial), toolReceipt = { _, block ->
+            if (block.result == null) null else ToolReceiptUi(WorkStepState.OK)
+        })
+        val midway = ChatTurnMapper.withStreamingOwner(mapped, partial, phase = cleared.phase, previousTurns = gap)
+        assertEquals("已完成1步 · 执行中", progress(midway))
+        assertEquals(initial.map { it.renderKey }, visible(midway).map { it.renderKey })
         val returned = live.copy(blocks = calls.map { MessageBlock.Tool(it, "{}") } + MessageBlock.Tool(queued))
         for (outcome in listOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN)) {
-            val result = visible(publish(returned, gap, receipt = ToolReceiptUi(outcome)))
+            val completed = publish(returned, midway, receipt = ToolReceiptUi(outcome))
+            assertEquals("已完成${calls.size}步 · 待派发", progress(completed))
+            val result = visible(completed)
             assertEquals(initial.map { it.renderKey }, result.map { it.renderKey })
             assertTrue(result.all { it.state == outcome && it.activity == ToolActivityUi.from(outcome) })
         }

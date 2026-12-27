@@ -616,20 +616,8 @@ object ChatTurnMapper {
         }
         val running = message.status == RunStatus.RUNNING
         val steps = segments.flatMap { it.steps }
-        val activeSteps = steps.filter { it.state == WorkStepState.PENDING || it.activity.inFlight }
-        val activities = activeSteps.map { it.displayActivity }
         val summary = when {
-            running -> when {
-                ToolActivityUi.STOPPING in activities -> ToolActivityUi.STOPPING.label
-                ToolActivityUi.PAUSING in activities -> ToolActivityUi.PAUSING.label
-                ToolActivityUi.PAUSED in activities -> ToolActivityUi.PAUSED.label
-                ToolActivityUi.RUNNING in activities -> "执行中"
-                ToolActivityUi.WAITING in activities -> ToolActivityUi.WAITING.label
-                ToolActivityUi.PREPARING in activities -> ToolActivityUi.PREPARING.label
-                ToolActivityUi.QUEUED in activities -> ToolActivityUi.QUEUED.label
-                else -> activeSteps.asReversed().firstNotNullOfOrNull { it.pendingProgressLabel }
-                    ?: if (segments.any { it.reasoning?.activeSinceNanos != null }) "思考中" else "进行中"
-            }
+            running -> runningWorkSummary(segments)
             message.status == RunStatus.FAILED -> "流程失败"
             message.status == RunStatus.STOPPED -> "已停止"
             message.status == RunStatus.INTERRUPTED -> "已中断"
@@ -650,4 +638,25 @@ object ChatTurnMapper {
         )
     }
 
+}
+
+/** Both initial mapping and receipt handoff use the same activity priorities. */
+internal fun runningWorkSummary(segments: List<WorkSegmentUi>): String {
+    val activities = java.util.EnumSet.noneOf(ToolActivityUi::class.java)
+    var lastPending: String? = null
+    for (segment in segments) for (step in segment.steps) {
+        if (step.state != WorkStepState.PENDING && !step.activity.inFlight) continue
+        activities.add(step.displayActivity)
+        lastPending = step.pendingProgressLabel ?: lastPending
+    }
+    return when {
+        ToolActivityUi.STOPPING in activities -> ToolActivityUi.STOPPING.label
+        ToolActivityUi.PAUSING in activities -> ToolActivityUi.PAUSING.label
+        ToolActivityUi.PAUSED in activities -> ToolActivityUi.PAUSED.label
+        ToolActivityUi.RUNNING in activities -> ToolActivityUi.RUNNING.label
+        ToolActivityUi.WAITING in activities -> ToolActivityUi.WAITING.label
+        ToolActivityUi.PREPARING in activities -> ToolActivityUi.PREPARING.label
+        ToolActivityUi.QUEUED in activities -> ToolActivityUi.QUEUED.label
+        else -> lastPending ?: if (segments.any { it.reasoning?.activeSinceNanos != null }) "思考中" else "进行中"
+    }
 }

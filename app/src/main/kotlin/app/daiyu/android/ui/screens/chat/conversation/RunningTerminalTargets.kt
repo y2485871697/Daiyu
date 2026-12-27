@@ -140,11 +140,22 @@ internal object RunningTerminalTargets {
         val projected = turns.projectTurns(stepScope = scope) { _, turn ->
             if (turn !is ChatTurnUi.Assistant) return@projectTurns turn
             val work = turn.workProcess?.let { process ->
+                var restoredDispatch = false
                 val segments = process.segments.mapChanges { segment ->
-                    val steps = segment.steps.mapChanges(::step)
+                    val steps = segment.steps.mapChanges { original ->
+                        val next = step(original)
+                        if (original.awaitingDispatch && !next.awaitingDispatch) restoredDispatch = true
+                        next
+                    }
                     if (steps === segment.steps) segment else segment.copy(steps = steps)
                 }
-                if (segments === process.segments) process else process.copy(segments = segments)
+                // The original summary predates projection. A queued sibling must not make
+                // the header revert to awaiting dispatch while these cards are still running.
+                when {
+                    segments === process.segments -> process
+                    restoredDispatch && process.running -> process.copy(segments = segments, summary = runningWorkSummary(segments))
+                    else -> process.copy(segments = segments)
+                }
             }
             val displayedContent = content(turn.content)
             val reconnect = turn.reconnectSource?.let { source ->

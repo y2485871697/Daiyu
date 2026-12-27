@@ -14,6 +14,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -73,6 +74,8 @@ class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
             java.io.File(directory, "$name.png").outputStream().use {
                 check(bitmap.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
             }
+            val progress = if (status == "执行中") "已完成0步 · 执行中" else "已完成2步 · 待派发"
+            ui.onNodeWithText(progress, useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithTag("tool-step:queued", useUnmergedTree = true).assertDoesNotExist()
             return listOf("history", "command").map { id ->
                 val header = ui.onNodeWithTag("tool-step-header:$id", useUnmergedTree = true)

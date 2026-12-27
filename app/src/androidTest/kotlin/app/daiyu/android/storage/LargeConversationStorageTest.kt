@@ -60,9 +60,9 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         fun filler(size: Int) = (size + 1) / 2
         // The small remainder is legal whitespace after the JSON array.
         sql.execSQL("UPDATE messages SET status='COMPLETED',blocks=replace(CAST(? AS TEXT),'@',substr($data,1,?))||? WHERE id=?",
-            arrayOf(parts.toByteArray(), filler(fill / 32), fill / 32, " ".repeat(fill % 32), id))
+            arrayOf<Any>(parts.toByteArray(), filler(fill / 32), fill / 32, " ".repeat(fill % 32), id))
         sql.execSQL("UPDATE messages SET history_segments=?||blocks||replace(?,'@',substr($data,1,?))||? WHERE id=?",
-            arrayOf(head, tail, filler(protocolFill / 20), protocolFill / 20, " ".repeat(protocolFill % 20), id))
+            arrayOf<Any>(head, tail, filler(protocolFill / 20), protocolFill / 20, " ".repeat(protocolFill % 20), id))
         sql.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(history_segments AS BLOB)) FROM messages WHERE id=?",
             arrayOf(id)).use { c ->
             check(c.moveToFirst()); assertEquals(bodySize, c.getInt(0)); assertEquals(historySize, c.getInt(1))

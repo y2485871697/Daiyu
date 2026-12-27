@@ -25,16 +25,22 @@ internal class ColdTextScratch {
 
 /** Immutable, transaction-independent leaves. No closures over the source row, SQL
  * connection or builder. A frozen send must not expand these lists into ArrayLists. */
-internal class ColdHistoryList<T> private constructor(private val entries: List<() -> T>) :
+internal class ColdHistoryList<T> private constructor(private val entries: List<() -> T>,
+    internal val bodyUnits: Long) :
     AbstractList<T>(), java.util.RandomAccess {
     override val size get() = entries.size
+    internal fun linkedReceipts() = entries.count { it is ColdReceiptWire }
     override fun get(index: Int): T = entries[index]()
 
     companion object {
         private fun <T> fixed(value: T): () -> T = { value }
         private fun <T> replace(values: List<T>, transform: (T) -> (() -> T)?): List<T> {
             var result: ArrayList<() -> T>? = null
+            var units = 0L
             values.forEachIndexed { index, value ->
+                // Metadata for the diagnostic only; never use as a storage size or revision.
+                if (value is MessageBlock.Text) units += value.text.length
+                else if (value is MessageBlock.Tool) units += value.result?.length ?: 0
                 val getter = transform(value)
                 if (getter != null && result == null) {
                     val prefix = ArrayList<() -> T>(values.size)
@@ -43,7 +49,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                 }
                 result?.add(getter ?: fixed(value))
             }
-            return result?.let { ColdHistoryList(it) } ?: values
+            return result?.let { ColdHistoryList(it, units) } ?: values
         }
 
         // These factories are separate to ensure lambdas capture only metadata and leaves.
@@ -65,10 +71,16 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                 }
                 return folded[value]
             }
+            // Only this row owns the candidate index. A block and its protocol
+            // spelling can occur in both columns, or in the segment alone.
+            val results = HashMap<String, String>()
+            val wires = HashMap<String, ColdReceiptWire>()
             fun blocks(values: List<MessageBlock>) = replace(values) { block ->
                 when (block) {
                     is MessageBlock.Text -> leaf(block.text)?.let { text(block.itemId, it) }
                     is MessageBlock.Tool -> {
+                        val result = block.result
+                        if (result != null && result.length >= ColdReceiptWire.MIN) results[block.invocation.id.value] = result
                         val args = leaf(block.invocation.arguments)
                         val output = block.result?.let { leaf(it) }
                         if (args == null && output == null) null else {
@@ -79,7 +91,10 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                     else -> null
                 }
             }
-            fun protocol(values: List<String>) = replace(values) { leaf(it) }
+            fun protocol(values: List<String>) = replace(values) { raw ->
+                if (results.isEmpty() || raw.length < ColdReceiptWire.MIN) leaf(raw)
+                else wires[raw] ?: ColdReceiptWire.match(raw, results, ::leaf)?.also { wires[raw] = it } ?: leaf(raw)
+            }
             fun reasons(values: List<ReportedReasoning>) = replace(values) { item ->
                 leaf(item.text)?.let { reason(item.copy(text = ""), it) }
             }
@@ -94,7 +109,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                 else segment.copy(blocks = b, protocolItems = p, reportedReasoning = r)
             }
             scratch.rotate(folded)
-            return if (folded.values.none { it != null }) row else row.copy(blocks = body,
+            return if (wires.isEmpty() && folded.values.none { it != null }) row else row.copy(blocks = body,
                 protocolItems = wire, reportedReasoning = reported, historySegments = segments)
         }
     }

@@ -195,6 +195,13 @@ internal class CheckpointJsonWriter(
 
     fun writeJsonUtf8(root: Any, maxBytes: Int): ByteArray = encodeUtf8(root, maxBytes, running = false)
 
+    /** One independently validated part of a private archive. The caller owns
+     * the aggregate size limit and the sink; never borrow a checkpoint buffer. */
+    internal fun emitArchivePart(value: Any, sink: (ByteArray, Int, Int) -> Unit) {
+        check(maxEntries == 0 && !retainUtf8Fragments && checkpointBuffers == null)
+        appendUtf8(value, emit = sink)
+    }
+
     // Keep the mutable tree and the measured size within one synchronous operation.
     // Never allocate an out-of-window frame or lend it a retired hot buffer.
     private var frameTokens: TerminalHistorySeal.Recorder? = null

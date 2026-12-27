@@ -455,6 +455,42 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
 
     // Same physical row, same archive rules. Contrast the original full-column
     // read with the action reader, then exercise the actual authorization path.
+    fun testObsoleteActionReaderLeavesNextSnapshotAndColdCutIntact() {
+        val service = app.daiyu.android.context.ContextService(context, database)
+        val assets = app.daiyu.android.media.MessageImageAssetStore(java.io.File(context.cacheDir, "action-cold"))
+        val store = MessageActionStore(database, service, assets)
+        val id = assistant.conversationId
+        val db = database.writableDatabase
+        val text = "x".repeat(128 * 1024)
+        val segments = List(12) { index ->
+            MessageHistorySegment(assistant.id, assistant.role,
+                listOf(MessageBlock.Text("part-$index", "$text$index")), listOf("$text$index"))
+        }
+        val row = assistant.copy(status = RunStatus.COMPLETED, blocks = segments.flatMap { it.blocks },
+            protocolItems = segments.flatMap { it.protocolItems }, historySegments = segments)
+        check(db.update("messages", app.daiyu.android.context.ContextService.messageValues(row),
+            "id=?", arrayOf(row.id.value)) == 1)
+        var calls = 0
+        val cancelled = runCatching { store.snapshot(id, obsolete = { ++calls == 5 }) }.exceptionOrNull()
+        check(cancelled is java.util.concurrent.CancellationException && calls == 5 && !db.inTransaction())
+        val fresh = store.snapshot(id)
+        check(fresh.revision == app.daiyu.android.domain.context.ContextRevision.digest(listOf(user, row)))
+        val cold = RetainedHistory().add(row)
+        val rows = listOf(user, cold)
+        val blobs = app.daiyu.android.context.PrivateBlobs(context)
+        val hash = blobs.putActionPrefix(rows, 2)
+        check(blobs.putActionPrefix(rows, 2) == hash)
+        check(blobs.read(hash).contentEquals(app.daiyu.android.context.ArchiveCodec.encodeDocument(rows, 2)))
+        check(blobs.readArchive(hash, rows).messages == rows)
+        db.beginTransaction()
+        try {
+            check(database.matchesStoredHistory(db, id, rows, strictBlocks = true))
+            db.execSQL("UPDATE messages SET history_segments=replace(history_segments,'part-11','part-12') WHERE id=?",
+                arrayOf(row.id.value))
+            check(!database.matchesStoredHistory(db, id, rows, strictBlocks = true))
+        } finally { db.endTransaction() }
+    }
+
     fun testLargeActionOwnerStreamCrossoverAndStrictValidation() {
         val db = database.writableDatabase
         val id = assistant.conversationId

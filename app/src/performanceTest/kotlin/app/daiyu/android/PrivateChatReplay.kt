@@ -23,7 +23,17 @@ internal class PrivateChatReplay(private val digest: String) {
     // no materialization of lazy protocol views, and no cross-row retention.
     fun measureSharing(rows: List<app.daiyu.android.domain.Message>) {
         var units = 0L
+        var linked = 0L
         for (row in rows) {
+            // Never inflate a cold list (or keep all its outputs in the identity map)
+            // to measure sharing. Count physical segment entries, not estimated savings.
+            var cold = row.protocolItems is app.daiyu.android.storage.ColdHistoryList<*>
+            for (segment in row.historySegments) {
+                val list = segment.protocolItems as? app.daiyu.android.storage.ColdHistoryList<*> ?: continue
+                linked += list.linkedReceipts()
+                cold = true
+            }
+            if (cold) continue
             if (row.protocolItems is app.daiyu.android.context.SharedReceiptProtocol ||
                 row.historySegments.any { it.protocolItems is app.daiyu.android.context.SharedReceiptProtocol }) continue
             val leaves = java.util.IdentityHashMap<String, Int>()
@@ -40,6 +50,7 @@ internal class PrivateChatReplay(private val digest: String) {
                 if (ordinal != null && ordinal != index) units += item.length
             }
         }
+        report("linked_segments", linked)
         report("shifted_shared_units", units)
     }
 

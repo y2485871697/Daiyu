@@ -6368,6 +6368,7 @@ class ChatController internal constructor(private val application:Application,
     /** Capture on the same serialized worker as persistence. Main must bind this snapshot to the
      * rendered conversation/editor owner, never acquire a fresh target from a stale callback. */
     internal fun loadMessageActionSnapshot(owner: ConversationId,
+        obsolete: () -> Boolean = { false },
         accept: (MessageActionSnapshot) -> Boolean = { true },
         complete: (MessageActionSnapshot?) -> Unit): Boolean {
         synchronized(this) {
@@ -6377,7 +6378,12 @@ class ChatController internal constructor(private val application:Application,
         try { executor.execute {
             // Content verification hashes every rendered row; keep it on this worker, not main.
             val snapshot = try {
-                messageActionStore.snapshot(owner).takeIf(accept).also {
+                // An obsolete presentation request must not serialize a new visit
+                // behind a full conversation scan. No write/runner is cancelled.
+                if (obsolete()) throw java.util.concurrent.CancellationException()
+                val value = messageActionStore.snapshot(owner, obsolete = obsolete)
+                if (obsolete()) throw java.util.concurrent.CancellationException()
+                value.takeIf(accept).also {
                     if (it == null) android.util.Log.w("DaiyuMessageAction", "rendered history mismatch")
                 }
             } catch (failure: Exception) {

@@ -16,6 +16,10 @@ internal object HistoryShape {
                 units += blocks.bodyUnits
                 continue
             }
+            if (blocks is app.daiyu.android.storage.ColdHistoryList<*>) {
+                units += blocks.bodyUnits
+                continue
+            }
             for (block in blocks) units += when (block) {
                 is MessageBlock.Text -> block.text.length
                 is MessageBlock.Tool -> block.result?.length ?: 0

@@ -483,7 +483,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             until("controller_ready") { main { ctl.ready } }
             check(main { ctl.problem == null })
             val history = f.context.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)
-            ChatOnboarding(history) { true }.guideShown()
+            // Mirror the returning-visitor fixture, including its legacy-mode marker.
+            // guideShown() alone still leaves the first-mode dialog owning focus.
+            val visitor = ChatOnboarding(history) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            val startup = ChatOnboarding(ctl.startupContext)
+            check(!startup.needsMode(false) && !startup.needsGuide)
+            log("visitor_ready=1")
             check(f.context.getSharedPreferences("release-reminders", 0).edit().putBoolean("auto_check_releases", false).commit())
             phase = "selection"
             val chats = input.owners(f.database)
@@ -506,7 +513,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val activity = (instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
             main { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or android.view.WindowManager.LayoutParams.FLAG_SECURE) }
-            until("private_focus") { main { activity.hasWindowFocus() } }
+            phase = "focus"
+            until("private_focus") { main { !activity.isFinishing &&
+                activity.window.decorView.isAttachedToWindow && activity.hasWindowFocus() } }
+            log("focus_ready=1")
             if (InstrumentationRegistry.getArguments().getString("privateEditOnly") == "true") {
                 phase = "edit"
                 val heap = SendHistoryPressure.HeapInterval()

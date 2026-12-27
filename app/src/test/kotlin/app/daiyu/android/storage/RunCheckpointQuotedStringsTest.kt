@@ -33,6 +33,56 @@ open class RunCheckpointQuotedStringsTest {
         return actual
     }
 
+    @Test fun coldWireRequiresEveryCodeUnitAndDoesNotShareAcrossOwners() {
+        val head = "{\"type\":\"function_call_output\",\"call_id\":\"call\",\"output\":\""
+        val text = "Aa".repeat(1400) + "\b\u000c\t\n\r\u001a\"\\/🙂中\ud800"
+        val raw = head + "Aa".repeat(1400) + "\\b\\f\\t\\n\\r\\u001a\\\"\\\\\\/🙂中\ud800\"}"
+        val candidates = mutableMapOf("call" to text)
+        val link = checkNotNull(ColdReceiptWire.match(raw, candidates) { null })
+        assertEquals(raw, link.rebuild())
+        for (alternate in listOf(raw.dropLast(2) + "x\"}", raw.replace("\\/", "/"),
+            raw.replace("\\u001a", "\\u001A"), " $raw", raw + " ", raw.replace("call_id", "bad_id"))) {
+            assertNull(ColdReceiptWire.match(alternate, candidates) { error("unproven result") })
+        }
+        val collision = text.replace("Aa", "BB")
+        assertEquals(text.hashCode(), collision.hashCode())
+        candidates["call"] = collision
+        assertNull(ColdReceiptWire.match(raw, candidates) { null })
+        assertEquals(raw, link.rebuild())
+    }
+
+    @Test fun multiToolLinksSurviveFreezeAndStreamedLegacyCutWithExactBytes() {
+        val codec = app.daiyu.android.context.ArchiveCodec
+        val id = MessageId("row")
+        val body = "abc中文🙂".repeat(7000)
+        fun block(i: Int) = MessageBlock.Tool(ToolInvocation(ToolCallId("call-$i"), "probe", "{}"), "$body$i")
+        fun raw(i: Int) = "{\"type\":\"function_call_output\",\"call_id\":\"call-$i\",\"output\":\"$body$i\"}"
+        val blocks = List(3, ::block)
+        val items = listOf(raw(1), "extra", raw(0), raw(2) + " ")
+        val a = MessageHistorySegment(id, Message.ASSISTANT_ROLE, blocks.take(2), items.take(3))
+        val b = a.copy(blocks = blocks.drop(2), protocolItems = listOf(raw(2)))
+        val row = Message(id, ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            blocks, RunStatus.COMPLETED, protocolItems = items, historySegments = listOf(a, b))
+        val cold = RetainedHistory().add(row)
+        val frozen = app.daiyu.android.context.freezeContextMessages(listOf(cold)).single()
+        assertEquals(row, frozen)
+        assertEquals(2, (cold.protocolItems as ColdHistoryList<*>).linkedReceipts())
+        assertEquals(3, frozen.historySegments.sumOf { (it.protocolItems as ColdHistoryList<*>).linkedReceipts() })
+        assertEquals(3L * (body.length + 1), (frozen.blocks as ColdHistoryList<*>).bodyUnits)
+        val user = Message(MessageId("user"), row.conversationId, row.runId, Message.USER_ROLE,
+            listOf(MessageBlock.Text("q", "q\u0000\n")), RunStatus.COMPLETED)
+        for (early in listOf(user, user.copy(blocks = listOf(MessageBlock.Text("q", "bad\ud800"))))) {
+            val rows = listOf(early, frozen)
+            val expected = codec.encodeDocument(listOf(early, row), 2)
+            val sink = java.io.ByteArrayOutputStream()
+            assertEquals(expected.size.toLong(), codec.writeActionPrefix(rows, 2, sink, expected.size))
+            assertArrayEquals(expected, sink.toByteArray())
+            reject { codec.writeActionPrefix(rows, 2, java.io.ByteArrayOutputStream(), expected.size - 1) }
+        }
+        reject { codec.writeActionPrefix(listOf(user, user), 1, java.io.ByteArrayOutputStream()) }
+        reject { codec.writeActionPrefix(listOf(user), 2, java.io.ByteArrayOutputStream()) }
+    }
+
     @Test fun coldListsKeepReusableIdentityAndExactBytesInBothHistoryModes() {
         val live = Message(MessageId("live"), ConversationId("cold"), RunId("live"), Message.ASSISTANT_ROLE,
             emptyList(), RunStatus.RUNNING)

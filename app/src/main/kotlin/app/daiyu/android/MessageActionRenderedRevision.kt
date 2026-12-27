@@ -25,6 +25,8 @@ internal class MessageActionRenderedRevision(
     private data class Match(val snapshot: MessageActionSnapshot, val revisions: Map<String, String>, val result: Boolean)
     private var entry: Entry? = null
 
+    fun clear() { entry = null }
+
     fun revision(owner: ConversationId, rows: List<Message>): String {
         val current = projection(owner, rows)
         return current.revision ?: digest(current.rows).also { current.revision = it }
@@ -44,20 +46,9 @@ internal class MessageActionRenderedRevision(
 
     private fun projection(owner: ConversationId, rows: List<Message>): Entry {
         entry?.let { if (it.owner == owner && it.rows == rows) return it }
-        val frozen = rows.map { message ->
-            message.copy(
-                blocks = message.blocks.toList(),
-                protocolItems = message.protocolItems.toList(),
-                reportedReasoning = message.reportedReasoning.toList(),
-                historySegments = message.historySegments.map { segment ->
-                    segment.copy(
-                        blocks = segment.blocks.toList(),
-                        protocolItems = segment.protocolItems.toList(),
-                        reportedReasoning = segment.reportedReasoning.toList(),
-                    )
-                },
-            )
-        }
+        // Clone mutable structure but never expand immutable cold lists into
+        // strong references to all results just to remember a display key.
+        val frozen = app.daiyu.android.context.freezeContextMessages(rows)
         return Entry(owner, frozen).also { entry = it }
     }
 }

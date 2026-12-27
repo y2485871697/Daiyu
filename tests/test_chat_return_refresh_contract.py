@@ -199,10 +199,11 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertLess(prepare.index(lookup), prepare.index('if (messageActionKey == key'))
         callback = prepare.split('controller.loadMessageActionSnapshot(owner,', 1)[1]
         self.assertNotIn('messageActionRenderedRevision', callback)
-        for guard in ('messageActionVisit === visit', 'messageActionLoading == key',
+        for guard in ('messageActionVisit === visit', 'messageActionLoading === key',
+                      'obsolete = { messageActionLoading !== key }',
                       'activityUsable() && voiceForeground', 'selected?.id == key.conversation',
                       'editorGeneration == key.editor', 'controller.dataRevision == key.data',
-                      'rows == requested', 'snapshot.matchesRendered(requested)'):
+                      'key.matchesShown()', 'snapshot.matchesRendered(requested)'):
             self.assertIn(guard, callback)
         self.assertIn('snapshot.matchesRendered(shown.map { it.second })', self.main)
         self.assertIn('messageActionKey?.matchesShown() == true', self.main)
@@ -219,10 +220,23 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('snapshot.rowRevisions.toMap()', helper)
         self.assertIn('it.snapshot === snapshot && it.revisions == revisions', helper)
         self.assertIn('matcher(snapshot, current.rows)', helper)
+        self.assertIn('freezeContextMessages(rows)', helper)
+        self.assertIn('messageActionRenderedRevision.clear()', body(self.main, 'private fun suspendMessageActionEditor()'))
+        freezer = (APP / 'context/ContextPreparationCoordinator.kt').read_text().split('private fun freezeRow(', 1)[1]
         for owner in ('message', 'segment'):
-            for field in ('blocks', 'protocolItems', 'reportedReasoning'):
-                self.assertIn(f'{field} = {owner}.{field}.toList()', helper)
-        self.assertIn('historySegments = message.historySegments.map', helper)
+            for field, copy in [('blocks', 'frozenBlocks'), ('protocolItems', 'frozenProtocol'),
+                                ('reportedReasoning', 'immutable')]:
+                self.assertIn(f'{field} = {copy}({owner}.{field})', freezer)
+        self.assertIn('Collections.unmodifiableList(message.historySegments.map', freezer)
+        self.assertIn('values is ColdHistoryList<*> -> values', freezer)
+        self.assertIn('Collections.unmodifiableList(ArrayList(values))', freezer)
+        self.assertIn('@Volatile private var messageActionLoading', self.main)
+        worker = (APP / 'ChatController.kt').read_text().split('internal fun loadMessageActionSnapshot(', 1)[1].split('internal fun loadMessageBranchSnapshot(', 1)[0]
+        self.assertIn('messageActionStore.snapshot(owner, obsolete = obsolete)', worker)
+        self.assertEqual(2, worker.count('if (obsolete()) throw java.util.concurrent.CancellationException()'))
+        self.assertIn('messageActionReaders--', worker)
+        store = (APP / 'storage/MessageActionStore.kt').read_text().split('private fun readActionProjection(', 1)[1].split('private fun authorizeProjection(', 1)[0]
+        self.assertLess(store.index('if (obsolete())'), store.index('database.storedActionMessage('))
         for forbidden in ('toByteArray(', 'MessageDigest', 'hashCode(', 'IdentityHashMap',
                           'serialize', 'database.', 'JSONObject', 'isCurrent', 'MessageActionTarget'):
             self.assertNotIn(forbidden, helper)

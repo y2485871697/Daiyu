@@ -23,6 +23,20 @@ class MessageActionRenderedRevisionTest {
             listOf("segment protocol"), reportedReasoning = listOf(reasoning))),
         reportedReasoning = listOf(reasoning))
 
+    @Test fun evictsDetachedProjectionAndDoesNotInflateColdLists() {
+        val cache = MessageActionRenderedRevision()
+        val large = tool.copy(result = "long".repeat(32768))
+        val raw = message().copy(blocks = listOf(large), protocolItems = listOf("wire".repeat(32768)))
+        val row = app.daiyu.android.storage.RetainedHistory().add(raw)
+        assertTrue(row.blocks is app.daiyu.android.storage.ColdHistoryList<*>)
+        val detached = cache.rows(owner, listOf(row))
+        assertSame(row.blocks, detached.single().blocks)
+        assertSame(row.protocolItems, detached.single().protocolItems)
+        assertSame(detached, cache.rows(owner, listOf(row)))
+        cache.clear()
+        assertNotSame(detached, cache.rows(owner, listOf(row)))
+    }
+
     @Test fun regenerationAppearanceUsesRenderedPrecedenceAndBelongsToOneSnapshot() {
         val assistant = MessageActionTarget(owner, MessageId("reply"), MessageId("physical"),
             RunId("run"), Message.ASSISTANT_ROLE, "revision", null)

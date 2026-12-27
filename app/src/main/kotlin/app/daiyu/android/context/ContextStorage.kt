@@ -125,6 +125,46 @@ class PrivateBlobs(context: Context, private val voiceOwner: String? = null) {
             check(matches(target, bytes)); return hash
         } finally { temporary.delete() }
     }
+    /** Changed legacy logical prefix. Write to a private, unreferenced stage;
+     * neither a failed validation nor an interrupted write publishes a row. */
+    internal fun putActionPrefix(messages: List<Message>, cut: Int): String {
+        val temporary = File.createTempFile("stage-", ".tmp", root)
+        try {
+            val sha = MessageDigest.getInstance("SHA-256")
+            val count = java.io.FileOutputStream(temporary).use { file ->
+                val output = java.security.DigestOutputStream(file, sha).buffered(64 * 1024)
+                val total = ArchiveCodec.writeActionPrefix(messages, cut, output)
+                output.flush()
+                file.fd.sync()
+                total
+            }
+            check(count in 1..MAX_BLOB && temporary.length() == count)
+            val hash = sha.digest().toHexString()
+            val target = file(hash)
+            if (target.exists()) {
+                check(target.isFile && target.length() == count)
+                temporary.inputStream().use { left -> target.inputStream().use { right ->
+                    val a = ByteArray(16384)
+                    val b = ByteArray(a.size)
+                    val other = java.io.DataInputStream(right)
+                    while (true) {
+                        val n = left.read(a)
+                        if (n < 0) break
+                        other.readFully(b, 0, n)
+                        check(if (n == a.size) a.contentEquals(b) else (0 until n).all { a[it] == b[it] })
+                    }
+                    check(other.read() == -1)
+                } }
+            } else {
+                check(temporary.renameTo(target)) { "归档写入失败" }
+            }
+            verifyOriginal(hash, count) {
+                if (app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            }
+            return hash
+        } finally { temporary.delete() }
+    }
+
     // The target name already comes from the supplied bytes' digest. Compare the exact
     // file contents without allocating another blob-sized array (up to 96 MiB).
     private fun matches(target: File, expected: ByteArray): Boolean {
@@ -242,22 +282,25 @@ object ArchiveCodec {
         MessageHistory.validate(messages)
         val value = JSONArray()
         val identities = HashSet<ArchiveIdentity>()
-        messages.forEach { message ->
-            validateMessage(message, identities)
-            val item = JSONObject().put("id", message.id.value).put("conversation", message.conversationId.value)
-                .put("run", message.runId.value).put("role", message.role).put("status", message.status.name)
-                .put("error", message.error ?: JSONObject.NULL).put("protocol", JSONArray(message.protocolItems))
-                .put("blocks", blocks(message.blocks))
-            if (message.historySegments.isNotEmpty()) {
-                // Validate before writing so a bad segment can never become a blob
-                // which only fails much later during a branch or a replay.
-                MessageHistoryCodec.validate(message, historyReceipts)
-                item.put("history_segments", MessageHistoryCodec.encode(message.historySegments, historyReceipts))
-            }
-            MessageTimeCodec.write(item, message.createdAt)
-            value.put(item)
-        }
+        messages.forEach { message -> value.put(archiveItem(message, identities, historyReceipts)) }
         return value
+    }
+
+    private fun archiveItem(message: Message, identities: MutableSet<ArchiveIdentity>,
+        historyReceipts: app.daiyu.android.storage.ScreenHistoryReceiptReuse?): JSONObject {
+        validateMessage(message, identities)
+        val item = JSONObject().put("id", message.id.value).put("conversation", message.conversationId.value)
+            .put("run", message.runId.value).put("role", message.role).put("status", message.status.name)
+            .put("error", message.error ?: JSONObject.NULL).put("protocol", JSONArray(message.protocolItems))
+            .put("blocks", blocks(message.blocks))
+        if (message.historySegments.isNotEmpty()) {
+            // Validate before writing so a bad segment can never become a blob
+            // which only fails much later during a branch or a replay.
+            MessageHistoryCodec.validate(message, historyReceipts)
+            item.put("history_segments", MessageHistoryCodec.encode(message.historySegments, historyReceipts))
+        }
+        MessageTimeCodec.write(item, message.createdAt)
+        return item
     }
 
     // A single traversal often sees the same immutable long answer as the
@@ -318,11 +361,65 @@ object ArchiveCodec {
         val expanded = MessageHistory.expand(messages)
         require(logicalPrefixCount in 1..expanded.size)
         validateVideoSidecars(messages, videoSidecars)
-        val root = JSONObject().put("format", "daiyu-context-archive").put("version", if (videoSidecars.isEmpty()) 2 else 3)
-            .put("logical_prefix_count", logicalPrefixCount)
-            .put("messages", checkpointArray(messages))
-        if (videoSidecars.isNotEmpty()) root.put("video_sidecars", JSONObject(videoSidecars))
+        val root = envelope(logicalPrefixCount, checkpointArray(messages), videoSidecars)
         return app.daiyu.android.storage.CheckpointJsonWriter(retainUtf8Fragments = false).writeJsonUtf8(root, maxBytes)
+    }
+
+    private fun envelope(cut: Int, rows: JSONArray, videos: Map<String, String>): JSONObject {
+        val root = JSONObject().put("format", "daiyu-context-archive").put("version", if (videos.isEmpty()) 2 else 3)
+            .put("logical_prefix_count", cut).put("messages", rows)
+        if (videos.isNotEmpty()) root.put("video_sidecars", JSONObject(videos))
+        return root
+    }
+
+    /** Exactly the v2 document used for an action rewrite, never a checkpoint
+     * or an export with sidecars. Do not retain earlier owners' JSON trees. */
+    internal fun writeActionPrefix(messages: List<Message>, cut: Int, output: java.io.OutputStream,
+        maxBytes: Int = MAX_ARCHIVE_BYTES.toInt()): Long {
+        require(maxBytes in 1..MAX_ARCHIVE_BYTES.toInt() && messages.size <= MAX_MESSAGES)
+        require(cut in 1..MessageHistory.expand(messages).size)
+        validateVideoSidecars(messages, emptyMap())
+        MessageHistory.validate(messages)
+        val identities = HashSet<ArchiveIdentity>()
+        val writer = app.daiyu.android.storage.CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        var total = 0L
+        fun charge(n: Int) {
+            total += n
+            require(total <= maxBytes) { "归档超过大小上限" }
+        }
+        fun part(value: Any) = writer.emitArchivePart(value) { bytes, start, length ->
+            charge(length)
+            output.write(bytes, start, length)
+        }
+        fun token(c: Char) { charge(1); output.write(c.code) }
+        fun row(message: Message) {
+            if (app.daiyu.android.storage.CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            val item = archiveItem(message, identities, null)
+            // Preserve the checkpointArray UTF-8 round trip for malformed strings,
+            // limited to this owner. Identity validation remains document-wide.
+            if (hasUnpairedSurrogate(item)) {
+                part(JSONArray(String(archiveBytes(JSONArray().put(item)), Charsets.UTF_8)).getJSONObject(0))
+            } else part(item)
+        }
+        val root = envelope(cut, JSONArray(), emptyMap())
+        token('{')
+        var first = true
+        for (key in root.keys()) {
+            if (!first) token(',')
+            first = false
+            part(key)
+            token(':')
+            if (key == "messages") {
+                token('[')
+                messages.forEachIndexed { index, message ->
+                    if (index != 0) token(',')
+                    row(message)
+                }
+                token(']')
+            } else part(root.get(key))
+        }
+        token('}')
+        return total
     }
 
     /** Array facade is retained for paging, backup manifests and branch integrity checks. */

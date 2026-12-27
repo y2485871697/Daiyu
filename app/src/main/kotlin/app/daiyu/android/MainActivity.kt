@@ -1841,7 +1841,8 @@ class MainActivity : ComponentActivity() {
     // Verification may finish without changing a single message. Observe the busy
     // edge in Compose without publishing the entire render key (including its rows).
     private var checkingActionTargets by mutableStateOf(false)
-    private var messageActionLoading: MessageActionRenderKey? = null
+    // Worker observes identity only, never Compose state or a mutable window.
+    @Volatile private var messageActionLoading: MessageActionRenderKey? = null
         set(value) {
             field = value
             checkingActionTargets = value != null
@@ -1866,6 +1867,7 @@ class MainActivity : ComponentActivity() {
         messageActionVisit = Any()
         messageActionSnapshot = null; messageActionKey = null
         messageActionLoading = null; messageActionAttempted = null
+        messageActionRenderedRevision.clear()
     }
     // Presentation only. The worker verified these detached rows before publishing the
     // snapshot/key pair. A fresh edit action must still check the live content below.
@@ -1904,17 +1906,17 @@ class MainActivity : ComponentActivity() {
         messageActionAttempted = key; messageActionLoading = key
         val visit = messageActionVisit
         val admitted = controller.loadMessageActionSnapshot(owner,
+            obsolete = { messageActionLoading !== key },
             accept = { snapshot ->
                 app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.action-revision") {
                     snapshot.conversationId == owner && snapshot.matchesRendered(requested)
                 }
             }) { candidate ->
-            if (messageActionVisit === visit && messageActionLoading == key) {
+            if (messageActionVisit === visit && messageActionLoading === key) {
                 messageActionLoading = null
-                val rows = shown.map { it.second }
                 if (activityUsable() && voiceForeground && selected?.id == key.conversation && editorGeneration == key.editor &&
                     controller.dataRevision == key.data &&
-                    rows == requested && candidate != null && candidate.conversationId == owner) {
+                    key.matchesShown() && candidate != null && candidate.conversationId == owner) {
                     messageActionSnapshot = candidate; messageActionKey = key
                     inlineMessageEditor?.let { editor ->
                         candidate.refreshedEditTarget(editor.key, editor.target, editor.baseline)?.let { target ->

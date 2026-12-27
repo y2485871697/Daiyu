@@ -62,14 +62,18 @@ internal class MessageActionStore(private val database: ConversationDatabase,
     private val regenerationPrefixBudget: () -> Long = { HistoryMemoryBudget.current().mutationBytes }) {
     private val transactions = DatabaseTransactions { database.writableDatabase }
 
-    fun snapshot(id: ConversationId, branchOnly: Boolean = false): MessageActionSnapshot = transactions.run { db ->
+    fun snapshot(id: ConversationId, branchOnly: Boolean = false,
+        obsolete: () -> Boolean = { false }): MessageActionSnapshot = transactions.displaySnapshot { db ->
+        if (obsolete()) throw java.util.concurrent.CancellationException()
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.ACTION)
         val binding = binding(db, id)
-        val projection = readActionProjection(db, id, branchOnly)
+        val projection = readActionProjection(db, id, branchOnly, obsolete = obsolete)
+        if (obsolete()) throw java.util.concurrent.CancellationException()
         val history = projection.rows
         val revision = projection.revision
         val targets = linkedMapOf<String, MessageActionTarget>()
         history.forEach { owner ->
+            if (obsolete()) throw java.util.concurrent.CancellationException()
             fun add(id: MessageId, role: String) {
                 val target = MessageActionTarget(owner.conversationId, id, owner.id, owner.runId, role, revision, binding,
                     branchPrefixSize = history.size.takeIf { branchOnly })
@@ -115,7 +119,8 @@ internal class MessageActionStore(private val database: ConversationDatabase,
 
     // Decode one physical owner at a time. Keep only identities, segment topology and digests.
     private fun readActionProjection(db: SQLiteDatabase, id: ConversationId, branchOnly: Boolean,
-        branchPrefixSize: Int? = null, branchAuthorization: Boolean = false, mutation: Boolean = false): ActionProjection {
+        branchPrefixSize: Int? = null, branchAuthorization: Boolean = false, mutation: Boolean = false,
+        obsolete: () -> Boolean = { false }): ActionProjection {
         check(db.inTransaction())
         val rowBudget = if (mutation) mutationRowBudget() else actionRowBudget()
         var projectionEntries = 0L
@@ -123,6 +128,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val ids = db.rawQuery("SELECT id,status,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE conversation_id=? ORDER BY seq", arrayOf(id.value)).use { c ->
             buildList {
                 while (c.moveToNext()) {
+                    if (obsolete()) throw java.util.concurrent.CancellationException()
                     if (branchOnly && c.getString(1) == RunStatus.RUNNING.name) break
                     if (branchPrefixSize != null && size == branchPrefixSize) break
                     if (mutation) require(size < 50_000) { "历史索引超过安全核对上限" }
@@ -138,6 +144,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val calls = linkedMapOf<MessageId, List<ToolCallId>>()
         val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
         fun read(key: String, occupied: Long = 0): Message {
+            if (obsolete()) throw java.util.concurrent.CancellationException()
             val bytes = sizes.getValue(key)
             require(bytes <= rowBudget - occupied) { "单条消息超出安全核对上限" }
             return database.storedActionMessage(db, id, key, bytes, compactRead = mutation)
@@ -145,6 +152,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val revision = ContextRevision.digest(ids.asSequence().map { key ->
             if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
             val row = read(key)
+            if (obsolete()) throw java.util.concurrent.CancellationException()
             if (mutation) {
                 projectionEntries += 1L + row.historySegments.size + row.blocks.size +
                     row.historySegments.sumOf { it.blocks.size.toLong() }
@@ -164,9 +172,15 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             if (!branchAuthorization) rowRevisions[key] = if (mutation) mutationWitness(row) else ContextRevision.digest(listOf(row))
             if (!branchOnly && !branchAuthorization && !mutation) baseline.add(MessageEditBaseline.captureRow(row, rowRevisions.getValue(key)))
             if (!branchAuthorization && !mutation && row.role == Message.ASSISTANT_ROLE) {
-                val blocks = if (row.historySegments.isEmpty()) row.blocks else
-                    row.historySegments.filter { it.role == Message.ASSISTANT_ROLE }.flatMap { it.blocks }
-                calls[row.id] = blocks.filterIsInstance<MessageBlock.Tool>().map { it.invocation.id }
+                calls[row.id] = buildList {
+                    fun collect(blocks: List<MessageBlock>) {
+                        for (block in blocks) if (block is MessageBlock.Tool) add(block.invocation.id)
+                    }
+                    if (row.historySegments.isEmpty()) collect(row.blocks)
+                    else for (segment in row.historySegments) {
+                        if (segment.role == Message.ASSISTANT_ROLE) collect(segment.blocks)
+                    }
+                }
             }
             // Verify standalone supplements against their actual payload before discarding text.
             row.historySegments.filter { it.role == Message.USER_ROLE && it.messageId.value in sizes }.forEach { segment ->

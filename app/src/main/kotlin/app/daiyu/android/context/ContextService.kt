@@ -805,7 +805,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 val prefix = retained.take(fit.physicalCount)
                 val revision = ContextRevision.digest(prefix)
                 if (fit.physicalCount != plan.oldCount || revision != plan.oldRevision) {
-                    val hash = blobs.forConversation(id.value).put(ArchiveCodec.encodeDocument(prefix, plan.cut))
+                    val hash = blobs.forConversation(id.value).putActionPrefix(prefix, plan.cut)
                     check(db.update("context_archives", ContentValues().apply {
                         put("prefix_count", fit.physicalCount); put("revision", revision); put("blob_hash", hash)
                     }, "id=? AND conversation_id=?", arrayOf(plan.archive, id.value)) == 1)

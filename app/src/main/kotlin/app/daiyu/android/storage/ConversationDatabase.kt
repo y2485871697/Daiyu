@@ -920,6 +920,19 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
         if (!same || (row.error != null && !SendHistoryRead.sameError(db, row))) return false
         val receipts = ScreenHistoryReceiptReuse(maxEntries = 1)
+        // A cold multi-segment owner can have thousands of unrelated output
+        // strings. Constructing all three JSON trees first would pin every restored
+        // leaf, even when the SQL spelling is not canonical. Metadata/error checks
+        // above and the same strict element and END_DOCUMENT checks still apply.
+        if (alternateBytes != null && alternateBytes >= 4L * SQLiteText.CHUNK_BYTES &&
+            row.historySegments.size > 1 && (row.blocks is ColdHistoryList<*> ||
+            row.protocolItems is ColdHistoryList<*> || row.historySegments.any {
+                it.blocks is ColdHistoryList<*> || it.protocolItems is ColdHistoryList<*>
+            })) {
+            if (!SendHistoryRead.matchesAlternate(this, db, row, strictBlocks, receipts)) return false
+            MessageImages.validate(row)
+            return true
+        }
         val body = encodeStoredBlocks(row.blocks)
         val protocol = JSONArray(row.protocolItems)
         val history = try { MessageHistoryCodec.encode(row.historySegments, receipts) }

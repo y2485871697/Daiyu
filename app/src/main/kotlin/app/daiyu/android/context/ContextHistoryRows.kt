@@ -70,6 +70,9 @@ internal class ContextHistoryRows(
     fun all(frozen: List<Message>? = null): List<Message> {
         check(sendBudget == null || frozen == null)
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.HISTORY)
+        // Manual snapshots and reference reads can outlive their SQL transaction,
+        // just like a send. Do not leave every multi-tool result expanded there.
+        val retained = if (sendBudget == null) app.daiyu.android.storage.RetainedHistory() else null
         var adjacent = emptyList<MessageHistorySegment>()
         // The writer publishes a new spelling at every commit. Check the hot
         // tail against this snapshot immediately after reading the keys, not
@@ -87,6 +90,7 @@ internal class ContextHistoryRows(
                 else -> proven(key)
             }
             hit?.let {
+                scratch.releaseRow()
                 adjacent = emptyList()
                 return@mapIndexed it
             }
@@ -99,7 +103,9 @@ internal class ContextHistoryRows(
             val message = frozen?.getOrNull(index)?.takeIf { it == decoded } ?: decoded
             // The last uncompressed row and decoder slab have no successor. Drop
             // both before validation may lazily restore earlier compressed leaves.
-            if (sendBudget != null && index == keys.lastIndex) {
+            // Only a single-segment predecessor can be nominated by adjacentHistory.
+            // Don't pin a whole multi-segment row during the next decode.
+            if (index == keys.lastIndex || message.historySegments.singleOrNull()?.blocks?.size != 1) {
                 scratch.releaseRow()
                 adjacent = emptyList()
             } else {
@@ -107,13 +113,17 @@ internal class ContextHistoryRows(
                 adjacent = message.historySegments
             }
             // Retain the ordinary representation for adjacency and for caller-owned frozen rows.
-            if (frozen == null) {
-                if (sendBudget != null) sendBudget.retain(message)
-                else {
+            when {
+                sendBudget != null -> sendBudget.retain(message)
+                message !== decoded -> message
+                evidence == null || frozen != null -> checkNotNull(retained).add(message)
+                else -> {
                     val compact = SharedReceiptProtocol.compact(message)
-                    evidence?.retain(compact, receipt, capture) ?: compact
+                    val saved = evidence.retain(compact, receipt, capture)
+                    // Published receipt proofs own their own immutable representation.
+                    if (saved !== compact) saved else checkNotNull(retained).add(message)
                 }
-            } else message
+            }
         }.also {
             signal?.throwIfCanceled()
             if (evidence != null && frozen == null) HistoryReceiptEvidence.validateOwners(it)

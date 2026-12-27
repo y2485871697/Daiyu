@@ -6904,8 +6904,14 @@ class MainActivity : ComponentActivity() {
             return if (pass.exactHits > hitsBefore) content else sharing.share(content)
         }
         val result = try {
+            val added = count - (near?.prefixSize(before) ?: 0)
+            val batch = if (previewOnly && transfer != null && added in 2..4)
+                database.coldNearGroup(pass, index.rows.subList(0, added), ::readContent) else null
+            var taken = 0
             IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
-            displayReceipts = pass.receipts, load = ::readContent,
+            displayReceipts = pass.receipts, load = { row ->
+                if (batch != null && taken < batch.size && index.rows[taken] === row) batch[taken++] else readContent(row)
+            },
             prepareMarkdown = {
                 val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
                 val started = if (sample != null) System.nanoTime() else 0L

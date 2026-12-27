@@ -86,6 +86,11 @@ internal class NearDisplaySegments {
         }
     }
 
+    // The transaction below may only group rows whose nontrivial segment
+    // projections already reached strict EOF. Never batch an overflow scan.
+    fun readyForGroup(db: SQLiteDatabase, row: ChatHistoryIndex.Row): Boolean =
+        owner === db && row.revision > 0 && (row.segmentBytes in 0L..2L || pending[row.id]?.revision == row.revision)
+
     fun verifiedSlice(db: SQLiteDatabase, row: ChatHistoryIndex.Row): HistoryDisplaySlice.Hit? {
         check(db.inTransaction())
         if (db !== owner) return null

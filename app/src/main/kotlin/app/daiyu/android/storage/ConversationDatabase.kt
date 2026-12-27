@@ -1637,6 +1637,38 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally { db.endTransaction() }
     }
 
+    // Amortize cache commits only on a tiny, cold, already scanned near batch.
+    // Hot hits retain their standalone lookup. Never hold this transaction while
+    // decoding another history column, preparing Markdown or notifying the UI.
+    internal fun <T> coldNearGroup(pass: PreparedDisplayPass, rows: List<ChatHistoryIndex.Row>,
+        load: (ChatHistoryIndex.Row) -> T): List<T>? {
+        val transfer = pass.transfer ?: return null
+        if (rows.size !in 2..4) return null
+        val db = writableDatabase
+        if (db.inTransaction() || !pass.index.belongsTo(db) || !rows.all { transfer.readyForGroup(db, it) }) return null
+        val marks = rows.joinToString(",") { "?" }
+        val trace = NearDisplaySegments.onPhase
+        val start = if (trace != null) System.nanoTime() else 0L
+        db.beginTransactionNonExclusive()
+        try {
+            // Cap the other columns separately. indexedHistoryDisplay still checks
+            // every physical revision on this snapshot before consuming a transfer.
+            val sql = "SELECT count(*) FROM messages m WHERE m.id IN ($marks) AND status='COMPLETED' " +
+                "AND error IS NULL AND length(CAST(blocks AS BLOB)) <= 8192 " +
+                "AND NOT EXISTS(SELECT 1 FROM prepared_chat_display WHERE message_id=m.id)"
+            val small = db.rawQuery(sql, rows.map { it.id }.toTypedArray()).use { it.moveToFirst() && it.getInt(0) == rows.size }
+            if (!small) return null
+            val values = rows.map { row -> HistoryReadStop.checkActive(); load(row) }
+            HistoryReadStop.checkActive()
+            db.setTransactionSuccessful()
+            return values
+        } finally {
+            val end = if (trace != null) System.nanoTime() else 0L
+            db.endTransaction()
+            trace?.invoke("group_close", (System.nanoTime() - end) / 1000, (end - start) / 1000)
+        }
+    }
+
     internal fun preparedChatDisplay(pass: PreparedDisplayPass, row: ChatHistoryIndex.Row, checkActive: () -> Unit,
         project: (MessageDisplayWindow) -> app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content) =
         pass.read(writableDatabase, row, checkActive) { preparedChatDisplayTransaction(pass, row, checkActive, project) }

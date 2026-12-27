@@ -6,7 +6,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -88,7 +89,15 @@ internal class ArchiveFling(
                 val time = clock.withFrameNanos { it }
                 if (owns() && replacing()) {
                     probe?.invoke("splice", 0f, 0f, list)
-                    yield()
+                    // A coroutine yield can drain inside the same UI dispatcher before
+                    // MeasureAndLayout. Return to the Looper, without posting a second
+                    // frame or waiting for the history worker. A new touch cancels us.
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        val main = android.os.Handler(android.os.Looper.getMainLooper())
+                        val resume = Runnable { continuation.resume(Unit) }
+                        if (main.post(resume)) continuation.invokeOnCancellation { main.removeCallbacks(resume) }
+                        else continuation.resume(Unit)
+                    }
                     currentCoroutineContext().ensureActive()
                     probe?.invoke("spliced", 0f, 0f, list)
                 }

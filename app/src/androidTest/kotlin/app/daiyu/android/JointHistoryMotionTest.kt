@@ -411,7 +411,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             if (fast && lead == 60) check(peak >= 26000f) { "High speed not exercised: $peak" }
             if (lead != 60) {
                 val packet = events.dropWhile { !it.contains(",down,") }.drop(1).takeWhile { !it.contains(",down,") }
-                check(packet.any { it.contains(",start,") && it.split(',')[2].toFloat() > 0f })
+                check(packet.any { it.substringAfter(',').startsWith("start,") && it.split(',')[2].toFloat() > 0f })
             }
             check(consumed > 0f) { "No forward travel into archive" }
             if (old != null) {

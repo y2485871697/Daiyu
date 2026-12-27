@@ -146,7 +146,8 @@ class RuntimeDiagnosticsTest {
             val cause = OutOfMemoryError("private payload").apply {
                 stackTrace = arrayOf(StackTraceElement("app.daiyu.android.storage.SQLiteRuntimeStore", "commit", "Source.kt", 158))
             }
-            RuntimeDiagnostics.runSliceFailure(PersistenceException(cause))
+            val work = RuntimeDiagnostics.begin(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = 2, size = 540872)
+            try { RuntimeDiagnostics.runSliceFailure(PersistenceException(cause)) } finally { work.end() }
             RuntimeDiagnostics.awaitWrites()
             repeat(8) {
                 repeat(48) { RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.END) }
@@ -156,6 +157,13 @@ class RuntimeDiagnosticsTest {
             val row = (0 until exported.length()).map(exported::getJSONObject)
                 .single { it.optString("stage") == "RUN_SLICE_FAILURE" }
             assertEquals("OOM", row.getString("code"))
+            val live = row.getJSONArray("oom_active")
+            assertEquals(1, live.length())
+            assertEquals("SQL_TEXT_LARGE_READ", live.getJSONArray(0).getString(0))
+            assertEquals(540872L, live.getJSONArray(0).getLong(3))
+            val group = row.getJSONObject("oom_overlap_10s").getJSONArray("SQL_TEXT_LARGE_READ_2")
+            assertEquals(540872L, group.getLong(2))
+            assertEquals(1L, group.getLong(3))
             assertEquals("commit", row.getJSONArray("frames").getJSONObject(0).getString("method"))
             assertFalse(row.toString().contains("private payload"))
             RuntimeDiagnostics.clear()

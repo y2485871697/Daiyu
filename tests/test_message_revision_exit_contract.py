@@ -78,7 +78,7 @@ class MessageRevisionExitContract(unittest.TestCase):
         reader = (APP / 'model/SseReader.kt').read_text()
         self.assertLess(reader.index('!reader.ready()'), reader.index('val next = reader.read()'))
         self.assertIn('An unterminated frame is not a confirmed event', reader)
-        self.assertIn('if(data.isNotEmpty()) throw ModelRequestException(ModelFailure.INCOMPLETE', reader)
+        self.assertIn('if (pending) throw ModelRequestException(ModelFailure.INCOMPLETE', reader)
         tests = (ROOT / 'app/src/test/kotlin/app/daiyu/android/model/ResponsesDeltaBatchTest.kt').read_text()
         self.assertIn('completeThoughtDeltaIsCommittedBeforeNextPartialFrameBlocks', tests)
         self.assertIn('failureAtSparseReadBoundaryNeverRetriesAnUncertainDelivery', tests)

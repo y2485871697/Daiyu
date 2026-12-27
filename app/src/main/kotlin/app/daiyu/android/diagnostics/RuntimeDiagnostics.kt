@@ -1075,6 +1075,24 @@ internal object RuntimeDiagnostics {
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        // The normal trace can rotate before restart. On the retained OOM path only,
+        // copy bounded numeric evidence from the existing ring. Overlap is not an
+        // allocation attribution; an overwritten entry cannot be reconstructed.
+        if (stage == Stage.RUN_SLICE_FAILURE && code == Code.OOM) {
+            try {
+                val now = System.nanoTime()
+                val epoch = generation.get()
+                val live = JSONArray()
+                for (span in active.values) {
+                    if (span.epoch != epoch || span.started > now) continue
+                    live.put(JSONArray().put(span.stage.name).put(span.thread.id)
+                        .put(TimeUnit.NANOSECONDS.toMillis(now - span.started)).put(span.size))
+                    if (live.length() == 12) break
+                }
+                value.put("oom_active", live)
+                value.put("oom_overlap_10s", frameWorkHistory.overlapping(epoch, now - 10_000_000_000L, now))
+            } catch (_: Throwable) { /* Preserve the original failure even without the optional evidence. */ }
+        }
         if (code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)) {
             checkpointPressure?.appendTo(value)
         }

@@ -22,6 +22,67 @@ class SseReaderTest {
                 "data: one${ending}data: two$ending$ending: comment${ending}data: three$ending$ending"))
         }
     }
+    @Test fun streamingFieldsPreserveEmptyLinesWhitespaceAndLimitAcrossComments() {
+        val values = mutableListOf<String>()
+        fun read(wire: String) = SseReader.read(StringReader(wire).buffered(1), null, frameLimit = 10) {
+            values.add(it); true
+        }
+        read("data:\r\n: hi\r\ndatx: no\ndata:  x\ndata:\n\ndata:\n\ndata:\tq\n\n")
+        assertEquals(listOf("\n x\n", "", "\tq"), values)
+        read("data:12345\ndata:6789\n\n")
+        assertEquals("12345\n6789", values.last())
+        failure(ModelFailure.PROTOCOL) { read("data:12345\ndata:6789\ndata:\n\n") }
+        failure(ModelFailure.INCOMPLETE) { read("data:") }
+        assertEquals(4, values.size)
+    }
+
+    @Test fun largeFrameThenTinyFieldsPreservePriorValues() {
+        val large = "鱼🐟".repeat(90_000)
+        val wire = "data: $large\n\n: uncounted\ndata: a\ndata: \n\ndata:b\n\n"
+        assertEquals(listOf(large, "a\n", "b"), events(wire))
+    }
+
+    @Test fun largeSingleFieldReducesAllocatedBytesForTheSameEvent() {
+        // Host JVM allocation volume, not retained bytes or an Android heap claim.
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val api = Class.forName("com.sun.management.ThreadMXBean")
+        check(api.getMethod("isThreadAllocatedMemoryEnabled").invoke(bean) == true)
+        val bytes = api.getMethod("getCurrentThreadAllocatedBytes")
+        fun used() = (bytes.invoke(bean) as Long).also { check(it >= 0) }
+        val expected = "鱼🐟".repeat(90_000)
+        val wire = "data: $expected\n\n"
+        // Old copy chain for this single LF-delimited fixture, not a second parser.
+        fun sliced(): String {
+            val input = StringReader(wire).buffered()
+            val line = StringBuilder()
+            while (true) {
+                val next = input.read()
+                if (next == '\n'.code) break
+                check(next >= 0)
+                line.append(next.toChar())
+            }
+            check(input.read() == '\n'.code)
+            val value = line.toString().substring(5).removePrefix(" ")
+            return StringBuilder().append(value).append('\n').toString().removeSuffix("\n")
+        }
+        fun measure(block: () -> String): Long {
+            val before = used()
+            check(block() == expected)
+            return used() - before
+        }
+        val previous = LongArray(4)
+        val current = LongArray(4)
+        repeat(4) { i ->
+            if (i % 2 == 0) previous[i] = measure(::sliced)
+            current[i] = measure { events(wire).single() }
+            if (i % 2 != 0) previous[i] = measure(::sliced)
+        }
+        val old = previous.drop(1).sorted()[1]
+        val direct = current.drop(1).sorted()[1]
+        println("sse_field_chars=${expected.length} sliced_bytes=$old direct_bytes=$direct")
+        assertTrue("old=$old direct=$direct", direct in 1L until old)
+    }
+
     @Test fun onlyTheFirstStreamCharacterMayBeABom() {
         assertEquals(listOf("first"), events("\uFEFFdata: first\n\n"))
         assertEquals(listOf("\uFEFFbody"), events("data: \uFEFFbody\n\n"))

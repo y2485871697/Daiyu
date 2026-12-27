@@ -10,16 +10,34 @@ object SseReader {
     internal fun read(reader: BufferedReader, beforeBlockingRead: (() -> Unit)?,
         frameLimit: Int = 1_048_576, consume: (String) -> Boolean) {
         val trace = (reader as? ProviderRequestTrace.Reader)?.trace
-        val data=StringBuilder()
+        // A data line used to coexist as a builder, a line String, two slices and
+        // a second builder. Match only the field name; stream its value into the
+        // single event buffer. Empty data fields still count as pending events.
+        var data = StringBuilder()
+        var pending = false
         var firstCharacter = true
         var skipLf = false
-        fun boundedLine(): String? {
-            val line = StringBuilder()
+        fun appendData(c: Char) {
+            // Includes separators between fields, but never a trailing sentinel.
+            if (data.length == frameLimit) {
+                trace?.streamStage = app.daiyu.android.domain.ModelStreamStage.SSE_FRAME
+                trace?.streamIssue = app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT
+                throw ModelRequestException(ModelFailure.PROTOCOL)
+            }
+            data.append(c)
+        }
+        fun boundedLine(): Int {
+            var lineLength = 0
+            var matches = true
+            var comment = false
             trace?.reading()
             while (true) {
                 if (beforeBlockingRead != null && !reader.ready()) beforeBlockingRead()
                 val next = reader.read()
-                if (next == -1) return if (line.isEmpty()) null else line.toString()
+                if (next == -1) {
+                    if (lineLength == 0) return -1
+                    break
+                }
                 if (firstCharacter) {
                     firstCharacter = false
                     if (next == 0xFEFF) continue
@@ -28,32 +46,44 @@ object SseReader {
                     skipLf = false
                     if (next == '\n'.code) continue
                 }
-                if (next == '\r'.code) { skipLf = true; return line.toString() }
-                if (next == '\n'.code) return line.toString()
-                if (line.length == frameLimit) {
+                if (next == '\r'.code) { skipLf = true; break }
+                if (next == '\n'.code) break
+                if (lineLength == frameLimit) {
                     trace?.streamStage = app.daiyu.android.domain.ModelStreamStage.SSE_FRAME
                     trace?.streamIssue = app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT
                     throw ModelRequestException(ModelFailure.PROTOCOL)
                 }
-                line.append(next.toChar())
+                val c = next.toChar()
+                if (lineLength == 0) comment = c == ':'
+                if (matches) {
+                    if (lineLength < DATA.length) {
+                        matches = c == DATA[lineLength]
+                        if (matches && lineLength == DATA.lastIndex) {
+                            if (pending) appendData('\n')
+                            pending = true
+                        }
+                    } else if (lineLength != DATA.length || c != ' ') appendData(c)
+                }
+                lineLength++
+            }
+            if (comment) trace?.videoChat?.comment()
+            return lineLength
+        }
+        while (true) {
+            val length = boundedLine()
+            if (length < 0) { trace?.endOfStream(pending); break }
+            if (length == 0 && pending) {
+                trace?.frameReceived()
+                val frame = data.toString()
+                // Do not keep a large image/tool frame live during parsing or the next read.
+                if (data.capacity() > 8192) data = StringBuilder() else data.setLength(0)
+                pending = false
+                if (!consume(frame)) return
             }
         }
-        while(true) {
-            val line=boundedLine()
-            if (line == null) { trace?.endOfStream(data.isNotEmpty()); break }
-            if(line.isEmpty()) {
-                if(data.isNotEmpty()) {trace?.frameReceived();if (!consume(data.toString().removeSuffix("\n"))) return;data.setLength(0)}
-            } else if(line.startsWith("data:")) {
-                val value=line.substring(5).removePrefix(" ")
-                if(data.length+value.length>frameLimit) {
-                    trace?.streamStage = app.daiyu.android.domain.ModelStreamStage.SSE_FRAME
-                    trace?.streamIssue = app.daiyu.android.domain.ModelStreamIssue.CONTENT_LIMIT
-                    throw ModelRequestException(ModelFailure.PROTOCOL)
-                }
-                data.append(value).append('\n')
-            } else if (line.startsWith(':')) trace?.videoChat?.comment()
-        }
         // An unterminated frame is not a confirmed event.
-        if(data.isNotEmpty()) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)
+        if (pending) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)
     }
+
+    private const val DATA = "data:"
 }

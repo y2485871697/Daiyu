@@ -9,6 +9,30 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testSliceWriteCostWithMatchedUpdates() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY NOT NULL,role TEXT,status TEXT,history_segments TEXT,created_at INTEGER)")
+            db.execSQL("INSERT INTO messages VALUES('r','assistant','COMPLETED','[]',0)")
+            val padding = "p".repeat(780_000)
+            val text = """[{"message_id":"r","role":"assistant","blocks":[],"protocol":["""" +
+                List(8) { padding }.joinToString("\",\"") + "\"]}]"
+            val bytes = text.toByteArray().size.toLong()
+            HistoryDisplaySlice.install(db)
+            repeat(5) { round ->
+                for (enabled in if (round % 2 == 0) listOf(false, true) else listOf(true, false)) {
+                    if (enabled) HistoryDisplaySlice.install(db) else db.execSQL("DROP TRIGGER slice_fill_update")
+                    db.execSQL("DELETE FROM history_display_slice")
+                    val start = System.nanoTime()
+                    db.execSQL("UPDATE messages SET history_segments=?", arrayOf(text))
+                    val elapsed = (System.nanoTime() - start) / 1000
+                    val charge = db.compileStatement("SELECT coalesce(sum(bytes),0) FROM history_display_slice").use { it.simpleQueryForLong() }
+                    assertEquals(if (enabled) bytes else 0L, charge)
+                    Log.i("SliceWrite", "round=$round enabled=$enabled bytes=$bytes us=$elapsed")
+                }
+            }
+        }
+    }
+
     fun testDisplaySliceRequiresStrictSingleOwnerAndRejectsRewrites() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
@@ -44,8 +68,10 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             try { assertNull(batch.take(db, replacement)) } finally { db.endTransaction() }
             for (bad in listOf("\\q", "\u0000", "\n", "\"],\"other\":[\"", "\"x\"")) {
                 write(head + padding + bad + tail)
-                assertNull(hit())
+                assertNull("bad suffix: ${bad.map { it.code }}", hit())
             }
+            write(original.replace("\"assistant\"", "\"user\"")); assertNull(hit())
+            write(original.replace("\"blocks\"", "\"other\"")); assertNull(hit())
             write(original.replace("\"r\"", "\"other\"")); assertNull(hit())
             write(original.dropLast(1)); assertNull(hit())
             write(original.replace("\"blocks\":[\"字🙂\"]", "\"blocks\":[{\"a\":2,\"protocol\":[\"$padding\"]}]")); assertNull(hit())

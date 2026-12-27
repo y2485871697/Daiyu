@@ -14,6 +14,17 @@ internal object HistoryDisplaySlice {
     private const val MIN_BYTES = 1048576
     private const val MAX_BYTES = 8388608
 
+    // JsonReader proves syntax, not the segment schema. An extra field after
+    // the first closing bracket must not turn an invalid segment into a hit.
+    private val fields = setOf("message_id", "role", "blocks", "protocol")
+    private fun eligible(tree: JSONArray, id: String): Boolean {
+        if (tree.length() != 1) return false
+        val segment = tree.getJSONObject(0)
+        return segment.opt("message_id") == id && segment.opt("role") == "assistant" &&
+            segment.optJSONArray("blocks") != null && segment.optJSONArray("protocol")?.length() == 0 &&
+            segment.keys().asSequence().toSet() - "created_at" - "reported_reasoning" == fields
+    }
+
     fun install(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS $TABLE(message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE," +
             "bytes INTEGER NOT NULL,head BLOB NOT NULL,tail BLOB NOT NULL,stamp INTEGER)")
@@ -55,9 +66,7 @@ internal object HistoryDisplaySlice {
     // Use the same wire reader to check any JSON round trip; a mismatch is a miss.
     fun remember(db: SQLiteDatabase, id: String, bytes: Long, stamp: Long?, tree: JSONArray) {
         check(db.inTransaction())
-        if (bytes !in MIN_BYTES.toLong()..MAX_BYTES.toLong() || tree.length() != 1) return
-        val segment = tree.getJSONObject(0)
-        if (segment.opt("message_id") != id || segment.optJSONArray("protocol")?.length() != 0) return
+        if (bytes !in MIN_BYTES.toLong()..MAX_BYTES.toLong() || !eligible(tree, id)) return
         val text = tree.toString() ?: return
         if (text.length > MAX || !text.endsWith("}]")) return
         val data = text.toByteArray()
@@ -95,7 +104,7 @@ internal object HistoryDisplaySlice {
                 val first = parse(head + end)
                 if (first.length() != 1 || !first.getJSONObject(0).has("protocol")) return@use null
                 val tree = if (end.contentEquals(tail)) first else parse(head + tail)
-                if (tree.length() != 1 || tree.getJSONObject(0).get("message_id") != id) return@use null
+                if (!eligible(tree, id)) return@use null
                 Hit(cursor.getLong(0), if (cursor.isNull(3)) null else cursor.getLong(3), tree)
             } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }

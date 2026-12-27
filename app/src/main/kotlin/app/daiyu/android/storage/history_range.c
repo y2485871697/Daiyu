@@ -108,3 +108,28 @@ malformed:
     (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, JNI_ABORT);
     return -2;
 }
+
+#include <android/sharedmem.h>
+#include <sys/mman.h>
+
+// Only a read-only SQLite BLOB copy, held open by the immediate Kotlin caller.
+// Reject unknown/mismatched sizes, never map an app database or arbitrary path.
+JNIEXPORT jobject JNICALL Java_app_daiyu_android_storage_HistoryRange_mapCopy(
+        JNIEnv *env, jobject self, jint fd, jint length) {
+    (void) self;
+    if (fd < 0 || length < 1048576 || length > 8388608 ||
+        ASharedMemory_getSize(fd) != (size_t)length) return NULL;
+    void *p = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) return NULL;
+    jobject result = (*env)->NewDirectByteBuffer(env, p, length);
+    if (!result) munmap(p, (size_t)length);
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_app_daiyu_android_storage_HistoryRange_unmapCopy(
+        JNIEnv *env, jobject self, jobject buffer) {
+    (void) self;
+    void *p = (*env)->GetDirectBufferAddress(env, buffer);
+    jlong n = (*env)->GetDirectBufferCapacity(env, buffer);
+    if (p && n >= 1048576 && n <= 8388608) munmap(p, (size_t)n);
+}

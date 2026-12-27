@@ -865,10 +865,11 @@ private fun ArchiveMotionWindow.hiddenPrefix(history: IndexedChatHistory?, count
     } ?: return 0
     val hidden = pending.intValue
     if (hidden > 0 && state != null) LaunchedEffect(pending, hidden, state) {
-        // Let the first chunk be measured. Expose another only near its edge, or
-        // install the entire remainder as soon as there is no motion to interrupt.
+        // A missed frame at high velocity can consume far more than 16 rows.
+        // Feed another key-safe step as soon as this one is measured, not
+        // after the reader has already reached its last screen of runway.
+        snapshotFlow { !state.isScrollInProgress || state.layoutInfo.totalItemsCount >= count - hidden + 1 }.first { it }
         withFrameNanos { }
-        snapshotFlow { !state.isScrollInProgress || state.firstVisibleItemIndex < 16 }.first { it }
         pending.intValue = if (state.isScrollInProgress) (hidden - ArchiveKeyStep).coerceAtLeast(0) else 0
     }
     return hidden

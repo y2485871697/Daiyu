@@ -384,6 +384,16 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             Thread.sleep(1000)
             awaitControl("full list draw") { worker.get() && drawnAll }
             mark("complete,$full,$drawnAll")
+            if (fast && lap == 0 && !flagOnly) {
+                // Capture only the synthetic emulator window, after timed input.
+                instrumentation.uiAutomation.takeScreenshot()?.let { screen ->
+                    try {
+                        File(file.parentFile, "after.png").outputStream().use { out ->
+                            screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                    } finally { screen.recycle() }
+                }
+            }
             if (fast && !flagOnly) {
                 val first = events.first { it.substringAfter(',').startsWith("start,") }.split(',')
                 check(first[2].toFloat() >= 26000f) { "First fling below test floor: $first" }

@@ -66,6 +66,44 @@ internal object SQLiteText {
         } catch (_: android.database.sqlite.SQLiteException) { octets = false; false }
     }
 
+    // Pre-35 substr(CAST(... AS BLOB)) re-materializes a large TEXT for
+    // every cursor chunk. For a bounded near row only, pin one SQLite copy
+    // and use the same strict decoder and cancellation checks as on 35+.
+    // No PFD, pointer, or byte witness is kept in a display receipt.
+    private fun <T> projectedCopy(db: SQLiteDatabase, id: String, bytes: Int, stats: IndexReadStats?,
+        onBudget: (java.io.Reader) -> T, read: (java.io.Reader) -> T): Streamed<T>? {
+        fun active() {
+            HistoryReadStop.checkActive()
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        val copy = stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+            try {
+                db.compileStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use {
+                    it.bindString(1, id)
+                    it.simpleQueryForBlobFileDescriptor()
+                }
+            } catch (_: java.io.IOException) { null }
+        } ?: return null
+        return copy.use { descriptor ->
+            active()
+            HistoryRange.withCopy(descriptor.fd, bytes) { load ->
+                if (stats != null) stats.segmentStarts++
+                NearDisplaySegments.onPhase?.invoke("mapped_bytes", bytes.toLong(), 0L)
+                val field = diagnosticField("messages", "history_segments")
+                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), bytes.toLong())
+                val slab = ByteArray(64 * 1024)
+                fun pass(project: Boolean, parse: (java.io.Reader) -> T) = readSlabs(bytes, slab, ::active,
+                    { offset, count -> load(slab, offset, count) }, project, parse)
+                val result = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                    revision = field, size = bytes.toLong()) {
+                    try { pass(true, read) }
+                    catch (_: NearDisplaySegments.BudgetExceeded) { active(); pass(false, onBudget) }
+                }
+                Streamed(result, null)
+            }
+        }
+    }
+
     // Index and display both consume the complete, strictly decoded column.
     // The bound comes from this transaction (exact column or whole display row).
     // Never carry a statement or body across the index/display revision check.
@@ -76,6 +114,11 @@ internal object SQLiteText {
         check(db.inTransaction())
         check(onBudget == null || displayProjection)
         HistoryReadStop.checkActive()
+        if (android.os.Build.VERSION.SDK_INT < 35 && db !== replayLegacyDb && displayProjection &&
+            onBudget != null && bound in CHUNK_BYTES.toLong()..8L * CHUNK_BYTES) {
+            projectedCopy(db, id, bound.toInt(), stats, onBudget, read)?.let { return it.value }
+            HistoryReadStop.checkActive()
+        }
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
                 indexStats = stats, displayProjection = displayProjection, onBudget = onBudget, read = read)?.value

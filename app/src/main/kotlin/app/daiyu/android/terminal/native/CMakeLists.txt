@@ -19,6 +19,7 @@ endif()
 
 if(ANDROID)
     add_library(daiyu_history SHARED ../../storage/history_range.c)
+    target_link_libraries(daiyu_history PRIVATE android)
     target_compile_features(daiyu_history PRIVATE c_std_11)
     target_compile_options(daiyu_history PRIVATE -Wall -Wextra -Werror)
     target_link_options(daiyu_history PRIVATE -Wl,-z,max-page-size=16384)

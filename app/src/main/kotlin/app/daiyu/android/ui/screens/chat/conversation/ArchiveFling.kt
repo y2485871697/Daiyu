@@ -59,6 +59,7 @@ internal class ArchiveFling(
         var debt = 0f
         val measured = object : ScrollScope {
             override fun scrollBy(pixels: Float): Float {
+                probe?.invoke("request", -pixels, 0f, list)
                 val used = scope.scrollBy(pixels)
                 debt = pixels - used
                 // Capture here. By the time native returns, even a final page may

@@ -40,9 +40,10 @@ internal object MessageDisplayStore {
         // The indexed single-row caller already checked the physical revision in this
         // transaction. Charge its exact byte length, not the smaller display slice.
         // Old SQLite otherwise materializes the entire TEXT just to count it again.
-        val size = if (slice == null) ChatHistoryPayload.displayBytesSql(db) else {
-            check(limit == 1 && !newer && !latestRunOnly && verifiedSegments === slice.tree)
-            "length(CAST(blocks AS BLOB)) + ${slice.bytes} + coalesce(length(CAST(error AS BLOB)),0) + ${ChatHistoryPayload.ROW_OVERHEAD}"
+        val measured = slice?.bytes ?: rememberSliceBytes?.takeIf { verifiedSegments != null && it >= 0L }
+        val size = if (measured == null) ChatHistoryPayload.displayBytesSql(db) else {
+            check(limit == 1 && !newer && !latestRunOnly && (slice == null || verifiedSegments === slice.tree))
+            "length(CAST(blocks AS BLOB)) + $measured + coalesce(length(CAST(error AS BLOB)),0) + ${ChatHistoryPayload.ROW_OVERHEAD}"
         }
         val projection = if (latestRunOnly) "'',NULL,0,0,0" else "$fields,$size"
         timing?.startMetadata()

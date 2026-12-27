@@ -8,6 +8,29 @@ internal object HistoryRange {
     }
     private external fun identical(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int): Int
 
+    private external fun mapCopy(fd: Int, length: Int): java.nio.ByteBuffer?
+    private external fun unmapCopy(buffer: java.nio.ByteBuffer)
+
+    // The native mapping never escapes this scope. Even a retained decoder
+    // can only access the copied slab after the callback returns.
+    fun <T> withCopy(fd: Int, length: Int, read: ((ByteArray, Int, Int) -> Int) -> T): T? {
+        if (!loaded) return null
+        val buffer = try { mapCopy(fd, length) } catch (_: UnsatisfiedLinkError) { null } ?: return null
+        val owner = Thread.currentThread()
+        var open = true
+        try {
+            return read { slab, offset, count ->
+                check(Thread.currentThread() === owner && open)
+                buffer.position(offset)
+                buffer.get(slab, 0, count)
+                count
+            }
+        } finally {
+            open = false
+            unmapCopy(buffer)
+        }
+    }
+
     private external fun project(buffer: ByteArray, offset: Int, n: Int, state: Int): Long
 
     // Only a private decoder buffer can be compacted, never the SQL slab,

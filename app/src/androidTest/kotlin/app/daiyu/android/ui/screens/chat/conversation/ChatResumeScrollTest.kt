@@ -381,9 +381,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             assertEquals(2, first.getInt("admitted_entries"))
             val bodyDraw = events("reply_text_draw").first { it.optString("lane") == "body" &&
                 it.optInt("source_chars") == received.length }
-            assertEquals(received.length, bodyDraw.getInt("visible_chars"))
+            assertEquals(bodyDraw.toString(), received.length, bodyDraw.getInt("visible_chars"))
+            assertEquals(bodyDraw.toString(), received.length, bodyDraw.getInt("ink_cursor_chars"))
             assertTrue(events("reply_presentation_binding").isEmpty())
-            assertTrue(events("workflow_node_animation_start").isEmpty())
+            val replayed = events("workflow_node_animation_start")
+            assertTrue(replayed.toString(), replayed.isEmpty())
             assertTrue(events("reply_body_blocked").isEmpty())
             mainThread {
                 assertSame(control, retention.find(conversation, key))
@@ -393,8 +395,10 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             until("new tool enters live") { ui.onNodeWithTag("tool-step:step-61").isDisplayed() }
             frames(40)
             capture("03-live")
-            assertTrue(events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
-                it.optInt("header_total") == 2 && it.optInt("admitted_entries") == 2 })
+            val live = events("workflow_progress_frontier").filter { it.optBoolean("active") && it.optBoolean("running") &&
+                it.optInt("header_total") == 2 }
+            assertTrue(live.toString(), live.any { it.optInt("admitted_entries") == 2 })
+            assertTrue(live.toString(), live.any { it.optInt("admitted_entries") == 3 })
             assertEquals(1, events("workflow_reopen_snapshot").size)
             mainThread {
                 owner.registry.currentState = Lifecycle.State.CREATED

@@ -4809,6 +4809,7 @@ private fun AssistantTurnSection(
         !turn.workflowPrefixSealed && interlude != null) remember(interlude, turn.listKey, WorkflowSnapshotKey(sourceWorkflow)) {
         interlude.prefix(turn.listKey, sourceWorkflow, hasSuccessor = sectionComplete)
     } else null
+    val receivedBody = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty()
     SectionRevealClock(clock = {
         key(turn.workflowPrefixSealed) {
             if (fixedProse != null) remember(fixedProse, revealResetEpoch, visualScope) {
@@ -4818,13 +4819,18 @@ private fun AssistantTurnSection(
                 onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources,
                 live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true,
                 initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true,
-                streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())
+                streamSnapshot = true, reopenedSources = receivedBody)
         }
     }) { reveal ->
     ChatPageHostProbe.sampleRebuild?.invoke("settlement")
-    val awaitingInterlude = interludePrefix != null && reveal is MarkdownReveal &&
+    // A completed section can arrive in the snapshot itself, not just as a later
+    // interlude. Its cold projection must not install an empty first ink owner.
+    // Keep mounted content, mixed media and the live (still growing) tail in place.
+    val awaitingReceivedBody = receivedBody.isNotEmpty() && reveal is MarkdownReveal &&
         LocalReplyPlayback.current?.let { it.paused || it.control.stopped } != true &&
-        !reveal.interludeReady(interludePrefix)
+        !reveal.interludeReady(receivedBody) && (interludePrefix != null ||
+            sectionComplete && bodyVisible && receivedBody == bodySources && ordered.body.isNotEmpty() &&
+            ordered.body.all { it is MessageContentUi.Text && reveal.existingInk(it.itemId) == null })
     if (ChatGeometryTrace.active && fixedProse != null) {
         val row = LocalArchivePlan.current?.diagnosticRow ?: unplannedRow?.row
         DisposableEffect(reveal) {
@@ -4842,7 +4848,8 @@ private fun AssistantTurnSection(
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
             app.daiyu.android.diagnostics.ChatGeometryTrace.record("reply_body_state",
                 "owner" to reveal.diagnosticOwner, "body_visible" to bodyVisible,
-                "interlude_chars" to interludePrefix?.sumOf { it.text.length }, "await_interlude" to awaitingInterlude,
+                "interlude_chars" to interludePrefix?.sumOf { it.text.length }, "await_interlude" to (interludePrefix != null && awaitingReceivedBody),
+                "await_received_body" to awaitingReceivedBody,
                 "settled_history" to settledHistory, "show_settled_history" to showSettledHistory,
                 "answer_released" to answerReleased, "reasoning_ready" to reasoningReady,
                 "work_running" to ordered.work?.running, "request_complete" to requestComplete,
@@ -5020,7 +5027,7 @@ private fun AssistantTurnSection(
             requestComplete = requestComplete, requireWorkflowClose = requireWorkflowClose,
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
             observedLive = observedLive, imageOffset = imageOffset, settledHistory = showSettledHistory,
-            awaitingInterlude = awaitingInterlude, successorWaiting = successorWaiting)
+            awaitingReceivedBody = awaitingReceivedBody, successorWaiting = successorWaiting)
         if (!turn.error.isNullOrBlank()) {
             ChatFailureDivider(turn.listKey, turn.error)
         }
@@ -5133,7 +5140,7 @@ private fun ReplyBodyWait(workflow: NavigationInput<AssistantWorkflowContent>, s
 private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: NavigationInput<AssistantWorkflowContent>, bodyVisible: Boolean, onAnswerReleased: () -> Unit, bodySources: List<MarkdownTypingSource>, projection: MarkdownProjection?, reveal: MarkdownPresentation, generationComplete: Boolean, revealResetEpoch: Long, onVisibleAdvance: () -> Unit, handoff: ReasoningHandoff, images: State<MessageImageLoader?>, dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit, firstReplyPart: Boolean, replyEntranceAllowed: Boolean,
     requestComplete: Boolean, requireWorkflowClose: Boolean, onWorkflowSettled: (Boolean) -> Unit, streamingPart: String?, observedLive: Boolean, imageOffset: Int, settledHistory: Boolean,
-    awaitingInterlude: Boolean, successorWaiting: Boolean) {
+    awaitingReceivedBody: Boolean, successorWaiting: Boolean) {
     val turn = snapshot.reply
     val ordered = workflow.value
     val work = ordered.work
@@ -5210,7 +5217,7 @@ private fun AssistantTextContent(snapshot: ReplySnapshotKey, workflow: Navigatio
     if (ordered.body.isNotEmpty() && bodyVisible) {
         // Keep the card and leading text mounted. The new body must not create
         // a zero-origin ink cursor while its received prefix is still parsing.
-        if (awaitingInterlude) return
+        if (awaitingReceivedBody) return
         SideEffect { scope?.rememberReleasedBody(turn.listKey) }
         // The answer can advance while a long tool timeline stays unchanged.
         val stepImages = remember(NavigationInput(ordered.steps)) {

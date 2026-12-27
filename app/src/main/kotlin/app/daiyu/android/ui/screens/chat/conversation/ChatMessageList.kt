@@ -2396,8 +2396,30 @@ private fun ChatMessageListContent(
             probe?.position(LandingPosition.START)
             var aligned = false
             try {
-                // Subcomposition may start this effect during measurement.
-                withFrameNanos { }
+                // Subcomposition can start here during measurement. Only the paired replay
+                // can sample the end of that traversal instead of the next clock tick.
+                // A posted callback alone is NOT a placement, a draw, or a handoff.
+                val replay = ChatPageHostProbe.observer
+                val inspectPlaced = replay?.afterTraversal?.invoke() == true && initialPositionPending &&
+                    sidebarLandingOwnsFollow() && tailIndex >= 0 &&
+                    request != null && request.messageId == null && request.listKey == null && passive == null &&
+                    !request.snapToTarget && !request.bottomAlignRecentWindow && currentHistoryReady &&
+                    currentHistoryPrefix == 0 && currentIndexedHistory?.preview != true && chatView.isAttachedToWindow
+                val afterLayout = inspectPlaced && kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { resume ->
+                    val task = Runnable { resume.resumeWith(Result.success(true)) }
+                    if (chatView.post(task)) resume.invokeOnCancellation { chatView.removeCallbacks(task) }
+                    else resume.resumeWith(Result.success(false))
+                } && clearanceLayout.active && clearanceLayout.coordinates?.isAttached == true &&
+                    chatView.isAttachedToWindow && currentHistoryReady && currentHistoryPrefix == 0 &&
+                    currentIndexedHistory?.preview != true && sidebarLandingOwnsFollow() && ownsPlacement() &&
+                    listState.layoutInfo.let { info ->
+                        val end = info.visibleItemsInfo.lastOrNull()
+                        info.viewportSize.width > 0 && info.viewportSize.height > 0 &&
+                            info.totalItemsCount == tailIndex + 1 && end != null && end.index == tailIndex &&
+                            end.key == currentTailKey && end.size > 0
+                    }
+                if (inspectPlaced) replay?.onTraversal?.invoke(afterLayout)
+                if (!afterLayout) withFrameNanos { }
                 if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
                 if (!ownsPlacement()) return@LaunchedEffect
                 if (request != null && (request.messageId != null || request.listKey != null)) {

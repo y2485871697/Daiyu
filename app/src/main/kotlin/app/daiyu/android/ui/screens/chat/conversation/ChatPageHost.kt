@@ -73,6 +73,8 @@ internal object ChatPageHostProbe {
         val onSeedDecision: ((String?, Boolean, Boolean, Int) -> Unit)? = null,
         val onSeedScroll: ((Float) -> Unit)? = null,
         val onHandoff: (Any?, Boolean) -> Unit = { _, _ -> },
+        val afterTraversal: () -> Boolean = { false },
+        val onTraversal: ((Boolean) -> Unit)? = null,
     )
     var observer: Observer? by mutableStateOf(null)
     var drawEpoch by mutableIntStateOf(0)

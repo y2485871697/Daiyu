@@ -26,6 +26,11 @@ internal object ChatHistoryPayload {
         else DISPLAY_BYTES_SQL
     const val RAW_BYTES_SQL = "$DISPLAY_BYTES_SQL + length(CAST(protocol AS BLOB))"
 
+    // Only for sizing an uncached chat window. Unlike the display projection, the
+    // window also reads protocol. Never apply this to mutation or send budgets.
+    fun windowBytesSql(db: SQLiteDatabase) = if (SQLiteText.supportsOctets(db))
+        "${displayBytesSql(db)} + octet_length(protocol)" else RAW_BYTES_SQL
+
     /** Nearest first, in either direction. An indivisible assistant row may carry
      * its blocks twice plus a much larger stream of protocol items. Never let it
      * strand the index behind a trailing supplement. No extra budget for ordinary

@@ -9,6 +9,56 @@ import android.util.Log
  * This is a sizing test, not evidence that a corrupt message can be decoded. */
 @Suppress("DEPRECATION")
 class DisplayByteAdmissionTest : InstrumentationTestCase() {
+    fun testWindowSizingIncludesProtocolAndKeepsTheSamePage() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,role TEXT,run_id TEXT," +
+                "blocks TEXT NOT NULL,history_segments TEXT NOT NULL,error TEXT,protocol TEXT NOT NULL)")
+            db.execSQL("INSERT INTO messages VALUES(1,'a','assistant','a','[]',char(0,20013),NULL,char(0,233,128578))," +
+                "(2,'b','assistant','b',CAST(x'FF0080' AS TEXT),x'FF41',x'FF',x'0041FF')," +
+                "(3,'c','assistant','c','[]','[]',char(0,233),CAST(x'80C00041' AS TEXT))," +
+                "(4,'d','assistant','d',hex(zeroblob(6445444))||'x',hex(zeroblob(14891180)),NULL,'[]')," +
+                "(5,'e','user','d','[]','[]',NULL,'[]')")
+            db.beginTransaction()
+            try {
+                fun costs(expr: String) = db.rawQuery("SELECT id,$expr FROM messages ORDER BY seq DESC", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) }
+                }
+                val old = ChatHistoryPayload.RAW_BYTES_SQL
+                val current = ChatHistoryPayload.windowBytesSql(db)
+                val expected = costs(old)
+                assertEquals(expected, costs(current))
+                assertEquals(42_673_251L + ChatHistoryPayload.ROW_OVERHEAD, expected[1].second)
+                assertEquals(13L + ChatHistoryPayload.ROW_OVERHEAD, expected.last().second)
+                if (SQLiteText.supportsOctets(db)) assertTrue(current.contains("octet_length(protocol)"))
+                else assertEquals(old, current)
+                val saved = SQLiteText.replayLegacyDb
+                val page = try {
+                    SQLiteText.replayLegacyDb = db
+                    assertEquals(old, ChatHistoryPayload.windowBytesSql(db))
+                    ChatHistoryPayload.page(db, expected, { it.first }, { it.second })
+                } finally { SQLiteText.replayLegacyDb = saved }
+                assertEquals(page, ChatHistoryPayload.page(db, costs(current), { it.first }, { it.second }))
+                assertEquals("e", page.first().first)
+                // The protocol alone can cause exclusion. A display-only count
+                // must not silently admit this row as a neighbour.
+                db.execSQL("UPDATE messages SET protocol=zeroblob(?) WHERE id='d'",
+                    arrayOf<Any>(HistoryMemoryBudget.current().pageBytes))
+                assertEquals(costs(old), costs(current))
+                assertEquals(listOf("e"), ChatHistoryPayload.page(db, costs(current), { it.first }, { it.second }).map { it.first })
+                repeat(10) { round ->
+                    for (legacy in listOf(round % 2 == 0, round % 2 != 0)) {
+                        val expr = if (legacy) old else current
+                        val start = System.nanoTime()
+                        val rows = costs(expr)
+                        val us = (System.nanoTime() - start) / 1000L
+                        assertEquals(5, rows.size)
+                        Log.i("WindowAdmission", "round=$round legacy=$legacy octets=${current != old} us=$us")
+                    }
+                }
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testSameSnapshotDisplayCostsAndAdmission() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,role TEXT,run_id TEXT," +

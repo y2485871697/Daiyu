@@ -629,8 +629,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 decodeReuse.readRow(compact, boundBlocks, boundHistory, ::decode, ::validate)
             else decodeReuse?.read(compact, ::decode, ::validate) ?: decode().also(::validate)
         }
+        // The same transaction still reads every admitted column below. Avoid
+        // materializing the entire history again just to select its decoder.
+        val historyLength = if (window != null) SQLiteText.historyLengthSql(db) else "length(CAST(history_segments AS BLOB))"
         val metadata = db.rawQuery("SELECT run_id,role,status,created_at," +
-            "length(CAST(history_segments AS BLOB)) FROM messages WHERE id=? AND conversation_id=?",
+            "$historyLength FROM messages WHERE id=? AND conversation_id=?",
             arrayOf(messageId, conversation.value)).use { c ->
             check(c.moveToFirst()) { "消息不存在" }
             if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && c.getString(2) == RunStatus.STOPPED.name) {
@@ -1793,7 +1796,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val uncached = if (bounded) ids.filter { (_, key, revision) -> previous[key]?.revision != revision }.map { it.second }
                 else emptyList()
             val bytes = if (uncached.isEmpty()) emptyMap() else db.rawQuery(
-                "SELECT id,${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE id IN (${uncached.joinToString(",") { "?" }})",
+                "SELECT id,${ChatHistoryPayload.windowBytesSql(db)} FROM messages WHERE id IN (${uncached.joinToString(",") { "?" }})",
                 uncached.toTypedArray()).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
             fun cost(key: String, revision: Long) = previous[key]?.takeIf { it.revision == revision }?.wireBytes
                 ?: bytes.getValue(key)

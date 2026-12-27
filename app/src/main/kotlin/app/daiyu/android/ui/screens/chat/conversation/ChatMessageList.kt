@@ -2493,14 +2493,27 @@ private fun ChatMessageListContent(
                     // A full index may already have arrived even for a two-message chat.
                     // With no prefix it contributes neither lazy items nor supplements.
                     // Never treat a preview or a partial recent window as a complete list.
+                    // Separate paired probe. Only an attached, complete index
+                    // and its exact, already measured final item can participate.
+                    // No production observer, no change to the deferred-window path.
+                    val indexedSeed = if (replay == null || currentHistoryPrefix <= 0 ||
+                        scrollRequest?.bottomAlignRecentWindow != true || !scrollRequest.followBottom ||
+                        scrollRequest.segmentIndex != null || scrollRequest.ownerMessageId != null ||
+                        runningTail || currentIndexedHistory?.preview != false) false
+                    else replay.indexedSeedOwner() == currentIndexedHistory?.index?.conversation?.value &&
+                        currentIndexedHistory != null && currentTurns.lastOrNull().let { tail ->
+                            tail is ChatTurnUi.Assistant && tail.status == RunStatus.COMPLETED &&
+                                !tail.isStreaming && tail.error == null && !tail.stopRequested &&
+                                !tail.cleanupUnconfirmed && tail.workProcess?.running != true && tail.reconnectSource == null
+                        }
                     var measuredOverflow = 0
                     val blocked = when {
                         !initialPositionPending || !sidebarLandingOwnsFollow() -> "ownership"
-                        !currentHistoryReady || currentHistoryPrefix != 0 || currentIndexedHistory?.preview == true -> "history"
+                        !currentHistoryReady || (currentHistoryPrefix != 0 && !indexedSeed) || currentIndexedHistory?.preview == true -> "history"
                         changedBounds || currentNestedTail.migrating || currentDragging || listState.isScrollInProgress -> "motion"
                         currentEntrance?.request != null || currentRevisionExit != null || passive != null -> "anchor"
-                        scrollRequest == null || scrollRequest.snapToTarget || scrollRequest.bottomAlignRecentWindow -> "window"
-                        currentTailIndex != currentTurns.lastIndex -> "not_tail"
+                        scrollRequest == null || scrollRequest.snapToTarget || (scrollRequest.bottomAlignRecentWindow && !indexedSeed) -> "window"
+                        currentTailIndex != currentHistoryPrefix + currentTurns.lastIndex -> "not_tail"
                         else -> {
                             val measured = listState.layoutInfo
                             val end = measured.visibleItemsInfo.lastOrNull()
@@ -2509,6 +2522,8 @@ private fun ChatMessageListContent(
                                 measured.totalItemsCount != tailIndex + 1 || end == null || end.index != tailIndex ||
                                     end.key != currentTailKey -> "identity"
                                 end.size <= 0 || end.offset >= measured.viewportEndOffset -> "size"
+                                indexedSeed && (listState.canScrollForward || end.offset.toLong() + end.size +
+                                    measured.afterContentPadding != measured.viewportEndOffset.toLong()) -> "indexed_alignment"
                                 listState.canScrollForward -> {
                                     // A tall running item initially exposes its start. Use its *measured*
                                     // remaining extent instead of seeking the same start a second time.

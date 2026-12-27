@@ -70,6 +70,9 @@ internal object ChatPageHostProbe {
         val waitForFrame: (Any?) -> Boolean = { false },
         // Only the replay may require an extra seek, never waive a placement check.
         val repeatAlignedSeek: () -> Boolean = { false },
+        // Isolated replay only: compare a proven stationary end with the repeated
+        // seek on the very same full index. Never grant history or draw readiness.
+        val indexedSeedOwner: () -> String? = { null },
         val onSeedDecision: ((String?, Boolean, Boolean, Int) -> Unit)? = null,
         val onSeedScroll: ((Float) -> Unit)? = null,
         val onHandoff: (Any?, Boolean) -> Unit = { _, _ -> },

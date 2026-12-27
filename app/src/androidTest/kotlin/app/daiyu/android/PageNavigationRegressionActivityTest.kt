@@ -1,7 +1,6 @@
 package app.daiyu.android
 
 import android.os.Build
-import androidx.test.platform.graphics.HardwareRendererCompat
 import androidx.compose.ui.test.*
 import app.daiyu.android.storage.ProviderRegistry
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
@@ -11,17 +10,26 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
-    private var drawingWasEnabled = false
+    // Must be true before WiredActivityTestCase starts the Activity, not after
+    // its first layout. The base class restores drawing after teardown.
+    override val requiresWindowDraw = true
 
-    override fun setUp() {
-        super.setUp()
-        drawingWasEnabled = HardwareRendererCompat.isDrawingEnabled()
-        if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(true)
-    }
-
-    override fun tearDown() {
-        try { super.tearDown() }
-        finally { if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(false) }
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    private fun captureNavigationSurface() {
+        val surface = node("page-back-surface")
+        val view = (surface.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+        try {
+            captureScreenNode(surface)
+        } catch (failure: Throwable) {
+            controlMain {
+                val host = activity.window.decorView
+                val windows = androidx.test.platform.view.inspector.WindowInspectorCompat.getGlobalWindowViews()
+                android.util.Log.e("NavSurface", "nodeAttached=${view.isAttachedToWindow} nodeFocus=${view.hasWindowFocus()} " +
+                    "sameRoot=${view.rootView === host} hostAttached=${host.isAttachedToWindow} hostFocus=${host.hasWindowFocus()} " +
+                    "lifecycle=${activity.lifecycle.currentState} roots=${windows.size} focused=${windows.count { it.hasWindowFocus() }}")
+            }
+            throw failure
+        }
     }
 
     private fun awaitMotion(tag: String) {
@@ -61,7 +69,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
         val before = fixture.controller.providers.snapshot()
         val settings = fixture.settings.load()
         openProviderManagement()
-        captureScreenNode(node("page-back-surface"))
+        captureNavigationSurface()
         val initial = node("page-back-surface").fetchSemanticsNode().boundsInRoot
         withDelayedProviderRead { release ->
             ui.mainClock.autoAdvance = false
@@ -86,7 +94,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
                     ui.mainClock.advanceTimeByFrame()
                     node("page-enter-previous").assertDoesNotExist()
                 }
-                captureScreenNode(node("page-back-surface"))
+                captureNavigationSurface()
                 mainThread { activity.onBackPressedDispatcher.onBackPressed() }
                 awaitMotion("page-back-departure")
                 ui.mainClock.advanceTimeBy(1_000)
@@ -119,7 +127,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
             awaitUniqueTag("terminal-open-environment")
             assertNull("fixture has no matching active Linux session", workspace.state.value.active)
             val openEnvironment = node("terminal-open-environment").assertIsEnabled()
-            captureScreenNode(node("page-back-surface"))
+            captureNavigationSurface()
             val initial = node("page-back-surface").fetchSemanticsNode().boundsInRoot
             ui.mainClock.autoAdvance = false
             try {
@@ -132,7 +140,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
                 }
                 ui.mainClock.advanceTimeBy(1_000)
                 awaitMotion("page:Linux 工具环境")
-                captureScreenNode(node("page-back-surface"))
+                captureNavigationSurface()
                 mainThread { activity.onBackPressedDispatcher.onBackPressed() }
                 if (Build.VERSION.SDK_INT >= 28) {
                     awaitMotion("page-back-departure")

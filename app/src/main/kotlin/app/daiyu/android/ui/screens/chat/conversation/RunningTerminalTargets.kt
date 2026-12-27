@@ -1,6 +1,5 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
-import app.daiyu.android.delivery.DELIVERY_TOOL
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
@@ -54,10 +53,14 @@ internal object RunningTerminalTargets {
         val liveBlocks = live?.blocks.orEmpty()
         val hasPending = liveBlocks.any { it is MessageBlock.Tool && it.result == null }
         val renderedKeys = mutableMapOf<String, MutableSet<String>>()
+        var missingDispatch = false
         // A finished batch needs no occurrence lookup, but stale wait clocks still need clearing below.
         if (scope != null && (hasPending || previousTurns.isNotEmpty() && trace.active)) {
             turns.candidates(scope).visitSteps { value ->
-                if (value.owner == scope) renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
+                if (value.owner == scope) {
+                    renderedKeys.getOrPut(value.id) { mutableSetOf() }.add(value.renderKey)
+                    if (value.awaitingDispatch && value.state == WorkStepState.PENDING) missingDispatch = true
+                }
             }
         }
         val unresolved = if (!hasPending) emptyList() else liveBlocks.filterIsInstance<MessageBlock.Tool>()
@@ -75,23 +78,33 @@ internal object RunningTerminalTargets {
             val label = TerminalToolTarget.from(block.invocation.name, receipt)?.label ?: return@mapNotNull null
             id to (block.invocation.name to label)
         }.toMap()
-        // Screen and file delivery calls have no terminal target. Only bridge the same live occurrence;
-        // a queued call with the same tool name must not inherit another card's admission.
-        val dispatchOnly = unresolved.mapNotNull { block ->
-            val call = block.invocation
-            when (call.name) {
-                "screen", "screen_action", "launch_app", DELIVERY_TOOL -> call.id.value to call.name
-                else -> null
+        // A batch can clear activeToolCalls before the result is published. Admission is
+        // per live occurrence, independent of tool kind. Don't retain a snapshot or payload.
+        val admitted = mutableMapOf<String, String>() // render key -> tool name
+        if (missingDispatch && previousTurns.isNotEmpty() && unresolved.isNotEmpty()) {
+            val eligible = unresolved.associateTo(mutableMapOf()) { it.invocation.id.value to it.invocation.name }
+            previousTurns.candidates(scope).visitSteps { previous ->
+                if (previous.owner != scope) return@visitSteps
+                val name = eligible[previous.id] ?: return@visitSteps
+                val key = renderedKeys.getValue(previous.id).single()
+                // The same occurrence can be projected into content, work and reconnect.
+                // A conflicting occurrence or a retired card disqualifies the whole id.
+                if (previous.renderKey != key || previous.toolName != name || previous.dedicatedKey != null ||
+                    previous.state != WorkStepState.PENDING || !previous.isVisibleInWorkflow) {
+                    eligible.remove(previous.id)
+                    admitted.remove(key)
+                } else admitted[key] = name
             }
-        }.toMap()
-        // Exact live occurrences that were already admitted. A resolved target alone is not a
-        // dispatch receipt, and cannot show a new card while the call is still awaiting dispatch.
-        val admitted = mutableSetOf<String>()
-        if (pending.isNotEmpty() || dispatchOnly.isNotEmpty()) {
-            previousTurns.candidates(scope).visitSteps { step ->
-                if (step.owner == scope && (pending[step.id]?.first ?: dispatchOnly[step.id]) == step.toolName &&
-                    step.state == WorkStepState.PENDING && step.isVisibleInWorkflow) admitted += step.renderKey
+        }
+        fun keepAdmitted(value: WorkStepUi): WorkStepUi {
+            if (!value.awaitingDispatch || value.state != WorkStepState.PENDING || value.dedicatedKey != null ||
+                admitted[value.renderKey] != value.toolName) return value
+            // Only fill the missing display marker. Current controls and all actual receipts win.
+            val activity = when (value.activity) {
+                ToolActivityUi.PENDING, ToolActivityUi.QUEUED -> ToolActivityUi.RUNNING
+                else -> value.activity
             }
+            return value.copy(awaitingDispatch = false, activity = activity)
         }
         fun step(value: WorkStepUi): WorkStepUi {
             if (value.toolName == WaitSecondsTool.NAME) {
@@ -102,20 +115,12 @@ internal object RunningTerminalTargets {
                 }
                 val start = timing?.startedAtNanos?.takeIf { timing.elapsedMillis == null && value.waitElapsedMillis == null }
                 val finished = timing?.elapsedMillis
-                return if (start == value.waitStartedAtNanos && finished == value.liveWaitElapsedMillis) value
+                val timed = if (start == value.waitStartedAtNanos && finished == value.liveWaitElapsedMillis) value
                 else value.copy(waitStartedAtNanos = start, liveWaitElapsedMillis = finished)
+                return if (scope != null && timed.owner == scope) keepAdmitted(timed) else timed
             }
             if (scope == null || value.owner != scope) return value
-            if (dispatchOnly[value.id] == value.toolName && value.renderKey in admitted &&
-                value.awaitingDispatch && value.state == WorkStepState.PENDING) {
-                // Bridge only the missing dispatch marker, never a new receipt or control state.
-                val activity = when (value.activity) {
-                    ToolActivityUi.PENDING, ToolActivityUi.QUEUED -> ToolActivityUi.RUNNING
-                    else -> value.activity
-                }
-                return value.copy(awaitingDispatch = false, activity = activity)
-            }
-            if (value.category != "terminal" && value.category != "background_job") return value
+            if (value.category != "terminal" && value.category != "background_job") return keepAdmitted(value)
             val label = pending[value.id]?.takeIf { it.first == value.toolName }?.second
             val awaiting = value.executionTargetLabel == null && value.state == WorkStepState.PENDING &&
                 value.activity == ToolActivityUi.RUNNING &&
@@ -123,11 +128,8 @@ internal object RunningTerminalTargets {
             val resolved = if (label == null || value.executionTargetLabel != null) {
                 if (value.awaitingExecutionTarget == awaiting) value else value.copy(awaitingExecutionTarget = awaiting)
             } else value.copy(name = "${value.name} · $label", executionTargetLabel = label, awaitingExecutionTarget = false)
-            // The batch can clear activeToolCalls before its durable result is published. Preserve
-            // the running label only on an already visible card. Its outcome stays pending.
-            return if (label != null && resolved.awaitingDispatch && resolved.state == WorkStepState.PENDING &&
-                resolved.renderKey in admitted) resolved.copy(awaitingDispatch = false, activity = ToolActivityUi.RUNNING)
-            else resolved
+            // A previous row is never evidence for a terminal execution target.
+            return if (label != null) keepAdmitted(resolved) else resolved
         }
         fun content(items: List<MessageContentUi>): List<MessageContentUi> = items.mapChanges { item ->
             if (item !is MessageContentUi.Tool) item else {

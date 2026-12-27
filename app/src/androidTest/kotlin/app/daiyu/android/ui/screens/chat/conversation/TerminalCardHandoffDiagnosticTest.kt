@@ -7,6 +7,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -34,6 +36,59 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** Production UI regression for the receipt handoff. No command is executed. */
 class TerminalCardHandoffDiagnosticTest : WiredActivityTestCase() {
     override val requiresWindowDraw: Boolean = true
+
+    fun testHistoryReadAndCommandHoldTheirPositionsUntilBatchReceipts() {
+        val read = ToolInvocation(ToolCallId("history"), "read_compacted_history", "{}")
+        val command = ToolInvocation(ToolCallId("command"), "terminal_exec", "{}")
+        val next = read.copy(id = ToolCallId("queued"))
+        val live = Message(MessageId("assistant"), ConversationId("conversation"), RunId("run"),
+            Message.ASSISTANT_ROLE, listOf(read, command, next).map { MessageBlock.Tool(it) }, RunStatus.RUNNING)
+        val result = """{"ok":true,"backend":"linux:debian","uid":0,"guest_uid":0,"root":true,"exit_code":0,"state":"exited"}"""
+        val returned = live.copy(blocks = listOf(MessageBlock.Tool(read, "{}"), MessageBlock.Tool(command, result),
+            MessageBlock.Tool(next)))
+        val active = ExecutionState(phase = ExecutionPhase.TOOL_EXECUTING, activeToolCalls = setOf(read.id, command.id),
+            terminalTargets = mapOf(command to TerminalExecutionTarget("linux:debian", uid = 0, guestUid = 0, root = true)))
+        val cleared = active.copy(activeToolCalls = emptySet())
+        fun project(message: Message, execution: ExecutionState, previous: ChatTurnUi.Assistant? = null): ChatTurnUi.Assistant {
+            val mapped = ChatTurnMapper.map(listOf(message), toolReceipt = { owner, block ->
+                if (block.result != null) ToolReceiptUi(WorkStepState.OK)
+                else RetainedToolOutcomes.pendingProjection(owner, block, execution)
+            })
+            return ChatTurnMapper.withStreamingOwner(mapped, message, phase = execution.phase,
+                terminalTargets = execution.terminalTargets, previousTurns = listOfNotNull(previous)).single() as ChatTurnUi.Assistant
+        }
+        val displayed = mutableStateOf(project(live, active))
+        mainThread {
+            activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                CompositionLocalProvider(LocalWorkflowVisualScope provides remember { WorkflowVisualScope(baseline = true) }) {
+                    Column(Modifier.safeDrawingPadding().testTag("handoff-workflow")) {
+                        AssistantTurn(displayed.value, ChatScreenActions(), showIdentity = false, showActions = false)
+                    }
+                }
+            } }
+        }
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/tool-handoff").apply { mkdirs() }
+        fun frame(name: String, status: String): List<androidx.compose.ui.geometry.Rect> {
+            val bitmap = captureScreenNode(ui.onNodeWithTag("handoff-workflow", useUnmergedTree = true))
+            java.io.File(directory, "$name.png").outputStream().use {
+                check(bitmap.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            ui.onNodeWithTag("tool-step:queued", useUnmergedTree = true).assertDoesNotExist()
+            return listOf("history", "command").map { id ->
+                val header = ui.onNodeWithTag("tool-step-header:$id", useUnmergedTree = true)
+                header.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "$status · 已折叠"))
+                header.fetchSemanticsNode().boundsInRoot
+            }
+        }
+        val initial = frame("01-running", "执行中")
+        assertTrue(initial.first().bottom <= initial.last().top)
+        mainThread { displayed.value = project(live, cleared, displayed.value) }
+        assertEquals(initial, frame("02-gap", "执行中"))
+        mainThread { displayed.value = project(live, cleared, displayed.value) }
+        assertEquals(initial, frame("03-gap-again", "执行中"))
+        mainThread { displayed.value = project(returned, cleared, displayed.value) }
+        assertEquals(initial, frame("04-returned", "成功"))
+    }
 
     fun testAdmittedTerminalCardSurvivesDispatchClearedBeforeResult() {
         val call = ToolInvocation(ToolCallId("tail"), "terminal_exec", "{}")

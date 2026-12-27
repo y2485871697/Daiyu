@@ -76,6 +76,79 @@ class ChatTurnMapperTest {
         })
     }
 
+    @Test fun ordinaryBatchKeepsOnlyAdmittedCardsUntilTheirOwnReceipts() {
+        val names = listOf("read_compacted_history", "browser_read", "read_text_file", "search_apps",
+            "mcp_live_1_0_call", "future_tool", "wait_seconds")
+        val calls = names.mapIndexed { i, name -> ToolInvocation(ToolCallId("call-$i"), name, "{}") }
+        val queued = calls.first().copy(id = ToolCallId("later"))
+        val live = message(*(calls + queued).map { MessageBlock.Tool(it) }.toTypedArray(), status = RunStatus.RUNNING)
+        val active = ExecutionState(ExecutionPhase.TOOL_EXECUTING, activeToolCalls = calls.map { it.id }.toSet())
+        val cleared = active.copy(activeToolCalls = emptySet())
+        fun publish(owner: Message, previous: List<ChatTurnUi>, state: ExecutionState = cleared,
+            receipt: ToolReceiptUi? = null): List<ChatTurnUi> {
+            val mapped = ChatTurnMapper.map(listOf(owner), toolReceipt = { source, block ->
+                if (block.invocation == queued) null else receipt ?: RetainedToolOutcomes.pendingProjection(source, block, state)
+            })
+            return ChatTurnMapper.withStreamingOwner(mapped, owner, phase = state.phase, previousTurns = previous)
+        }
+        fun visible(turns: List<ChatTurnUi>): List<WorkStepUi> {
+            val workflow = (turns.single() as ChatTurnUi.Assistant).workflowContent().withResolvedTerminalCards()
+            val steps = workflow.steps.filterIsInstance<MessageContentUi.Tool>().map { it.step }
+            assertEquals(steps, workflow.work?.segments.orEmpty().flatMap { it.steps })
+            return steps
+        }
+        val hidden = publish(live, emptyList())
+        assertTrue(visible(hidden).isEmpty())
+        val shown = publish(live, hidden, active)
+        val initial = visible(shown)
+        assertEquals(names, initial.map { it.toolName })
+        assertTrue(initial.all { it.activity == ToolActivityUi.RUNNING && it.state == WorkStepState.PENDING })
+        var gap = shown
+        repeat(4) { pass ->
+            val delayed = if (pass % 2 == 0) null else ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.QUEUED)
+            gap = publish(live, gap, receipt = delayed)
+            assertEquals(initial, visible(gap))
+            assertEquals(0, (gap.single() as ChatTurnUi.Assistant).workProcess!!.completedStepCount)
+        }
+        for (control in listOf(ToolActivityUi.PAUSING, ToolActivityUi.PAUSED, ToolActivityUi.STOPPING)) {
+            val controlled = publish(live, gap, receipt = ToolReceiptUi(WorkStepState.PENDING, control, dispatched = false))
+            assertEquals(names.map { control }, visible(controlled).map { it.activity })
+        }
+        val returned = live.copy(blocks = calls.map { MessageBlock.Tool(it, "{}") } + MessageBlock.Tool(queued))
+        for (outcome in listOf(WorkStepState.OK, WorkStepState.FAILED, WorkStepState.UNKNOWN)) {
+            val result = visible(publish(returned, gap, receipt = ToolReceiptUi(outcome)))
+            assertEquals(initial.map { it.renderKey }, result.map { it.renderKey })
+            assertTrue(result.all { it.state == outcome && it.activity == ToolActivityUi.from(outcome) })
+        }
+        assertTrue(visible(publish(returned, gap, receipt = ToolReceiptUi(WorkStepState.NOT_EXECUTED))).isEmpty())
+    }
+
+    @Test fun historyReadNeverInheritsAnotherOccurrenceOrAFinishedCard() {
+        val call = ToolInvocation(ToolCallId("read"), "read_compacted_history", "{}")
+        val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)
+        val active = ExecutionState(ExecutionPhase.TOOL_EXECUTING, activeToolCalls = setOf(call.id))
+        fun shown(owner: Message) = ChatTurnMapper.map(listOf(owner), toolReceipt = { source, block ->
+            RetainedToolOutcomes.pendingProjection(source, block, active)
+        })
+        fun hidden(owner: Message, previous: List<ChatTurnUi>) {
+            val projected = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(owner)), owner,
+                phase = ExecutionPhase.TOOL_EXECUTING, previousTurns = previous)
+            val flow = (projected.single() as ChatTurnUi.Assistant).workflowContent().withResolvedTerminalCards()
+            assertTrue(flow.steps.isEmpty())
+        }
+        val previous = shown(live)
+        hidden(live.copy(conversationId = ConversationId("other")), previous)
+        hidden(live.copy(runId = RunId("other")), previous)
+        hidden(live.copy(id = MessageId("other")), previous)
+        hidden(live.copy(blocks = listOf(MessageBlock.Tool(call.copy(name = "browser_read")))), previous)
+        hidden(live.copy(blocks = listOf(MessageBlock.Tool(call.copy(id = ToolCallId("later"))))), previous)
+        val repeated = live.copy(blocks = live.blocks + MessageBlock.Tool(call))
+        hidden(repeated, previous)
+        hidden(live, shown(repeated))
+        hidden(live, listOf(mapped(live.copy(blocks = listOf(MessageBlock.Tool(call, "{}"))))))
+        hidden(live.copy(status = RunStatus.STOPPED), previous)
+    }
+
     @Test fun screenCardStaysVisibleBetweenDispatchClearAndReceipt() {
         val call = ToolInvocation(ToolCallId("tail"), "screen", """{"operation":"observe"}""")
         val live = message(MessageBlock.Tool(call), status = RunStatus.RUNNING)

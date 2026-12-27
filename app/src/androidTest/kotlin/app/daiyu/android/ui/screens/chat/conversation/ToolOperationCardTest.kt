@@ -513,7 +513,9 @@ class ToolOperationCardTest : WiredActivityTestCase() {
 
     fun testTypedCategoryBodiesUseTheSharedReadOnlyDisclosure() {
         ToolCardPresentations.categories.forEach { category ->
-            val details = ToolCategoryDetails.project(category, "{}", "{\"count\":0,\"state\":\"unknown\"}")
+            val payload = if (category == "files") """{"ok":true,"data":{"name":"notes.txt","size_bytes":12}}"""
+                else """{"count":0,"state":"unknown"}"""
+            val details = ToolCategoryDetails.project(category, "{}", payload)
             val step = WorkStepUi("typed", "typed-$category", "安全摘要", WorkStepState.UNKNOWN,
                 WorkStepOwnerUi("chat", "run", category), "fixture-only", category,
                 categoryDetails = details,
@@ -523,6 +525,7 @@ class ToolOperationCardTest : WiredActivityTestCase() {
             ui.onNodeWithTag("tool-category:$category").assertDoesNotExist()
             ui.onNodeWithText("typed-$category").performClick()
             ui.onNodeWithTag("tool-category:$category").assertIsDisplayed()
+            if (category == "files") ui.onNodeWithText("notes.txt\n12 B", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithText(details.heading).assertDoesNotExist()
             ui.onNodeWithText(details.notice).assertDoesNotExist()
             ui.onNodeWithText(details.rich.source).assertDoesNotExist()
@@ -862,7 +865,8 @@ class ToolOperationCardTest : WiredActivityTestCase() {
     }
 
     fun testPublicListShowsFirstResultsAndPrivateListRemainsExplicit() {
-        for (category in listOf("files", "personal_search")) {
+        // File reads use the compact summary; the workspace still uses the public entry list.
+        for (category in listOf("workspace", "personal_search")) {
             val result = "{\"items\":[" + (1..5).joinToString { "{\"name\":\"file$it\",\"content\":\"body$it\"}" } + "]}"
             mainThread { activity.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -872,8 +876,10 @@ class ToolOperationCardTest : WiredActivityTestCase() {
                 }
             } }
             ui.waitForIdle()
-            if (category == "files") {
+            if (category == "workspace") {
                 ui.onNodeWithText("body1").assertIsDisplayed()
+                ui.onNodeWithText("body2").assertExists()
+                ui.onNodeWithText("body3").assertExists()
                 ui.onNodeWithText("body4").assertDoesNotExist()
                 ui.onNodeWithText("查看其余 2 项").scrollToVisible().performClick()
                 ui.onNodeWithText("body4").scrollToVisible().assertIsDisplayed()

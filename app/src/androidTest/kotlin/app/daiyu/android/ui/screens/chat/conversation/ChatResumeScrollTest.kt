@@ -294,6 +294,94 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
     }
 
+    fun testStoppedActivityReturnsThroughRetainedPageAndMeasuredChatHost() {
+        val key = "retained-stop-reply"
+        val conversation = "retained-stop-chat"
+        fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("card-$n", "核对记录 $n", "", WorkStepState.OK))
+        fun thought(n: Int) = MessageContentUi.Reasoning(
+            app.daiyu.android.domain.ReportedReasoning("check-$n", "已经读取第 $n 组，继续核对。"))
+        val control = ReplyPresentationControl(key, initiallyLive = true)
+        val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
+        val initial = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true,
+            content = (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
+                (11..16).map(::tool))
+        val received = initial.copy(content = initial.content + (17..20).flatMap { listOf(thought(it), tool(it)) } + tool(21))
+        var page by mutableStateOf(ChatScreenState("确认进度", conversationKey = conversation,
+            scrollRequest = ChatScrollRequest(1), turns = listOf(initial), contentRevision = 1L,
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)))
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val watched = setOf("workflow_reopen_snapshot", "reply_presentation_state", "workflow_progress_frontier",
+            "workflow_node_animation_start", "reply_presentation_binding")
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in watched) rows += row
+        }
+        fun events(name: String) = rows.filter { it.optString("event") == name }
+        fun frames(n: Int) = repeat(n) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun untilTool(n: Int) {
+            repeat(80) { frames(1); if (ui.onNodeWithTag("tool-step:card-$n").isDisplayed()) return }
+            throw ComposeTimeoutException("Missing $n: ${rows.toList().takeLast(8)}")
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner,
+                            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(.75f)) {
+                            app.daiyu.android.ui.navigation.PageRetainedContent(true, true) { _ ->
+                                // Production reads the page outside the measured subcomposition.
+                                val bound = page
+                                ChatPageHost(owner = conversation) { _, ready ->
+                                    androidx.compose.foundation.layout.BoxWithConstraints {
+                                        DaiyuChatScreen(bound, ChatScreenActions(), Modifier.height(maxHeight),
+                                            onPresentationReady = ready, presentationRetention = retention)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            untilTool(16)
+            frames(6)
+            rows.clear()
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.CREATED
+                page = page.copy(turns = listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            frames(5)
+            val snapshots = events("workflow_reopen_snapshot")
+            assertEquals("states=${events("reply_presentation_state")} snapshots=$snapshots",
+                listOf(25), snapshots.map { it.getInt("steps") })
+            mainThread {
+                assertSame(control, retention.find(conversation, key))
+                for (n in 17..21) assertFalse("old card $n must not request feedback",
+                    control.workflowScope.awaitsToolPaint(tool(n).step.renderKey))
+                assertTrue(control.workflowScope.awaitsToolPaint(tool(22).step.renderKey))
+            }
+            untilTool(21)
+            assertTrue(events("reply_presentation_binding").isEmpty())
+            assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
+            val first = events("workflow_progress_frontier").first { it.optBoolean("active") &&
+                it.optBoolean("running") && it.optInt("header_total") == 11 }
+            assertEquals(first.toString(), 15, first.getInt("admitted_entries"))
+            mainThread {
+                page = page.copy(turns = page.turns.dropLast(1) + received.copy(content = received.content + tool(22)),
+                    contentRevision = 3L)
+            }
+            untilTool(22)
+            assertEquals(1, events("workflow_reopen_snapshot").size)
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testStoppedActivityRestoresReceivedWorkflowOnceWithoutCoverOrBackgroundFrames() {
         val key = "stop-return"
         val conversation = "stopped-chat"

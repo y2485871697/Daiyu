@@ -519,6 +519,8 @@ internal fun DaiyuChatScreen(
         // The same control can survive the candidate becoming the owning page. Mount-only
         // flags cannot tell when its already-mounted workflow was allowed to play.
         val reopenSnapshotCaptured = reopenedRunningReply != null
+        val boundRevision = state.contentRevision
+        val boundParts = reply?.content?.size
         DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase, activityReturn) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_state",
                 "screen" to replayScreenId,
@@ -527,7 +529,7 @@ internal fun DaiyuChatScreen(
                 "scope" to presentation.workflowScope.diagnosticId, "status" to bindingStatus,
                 "active" to presentationActive, "history_ready" to bindingHistoryReady,
                 "runtime_phase" to runtimePhase.name, "retained_route_return" to routeReturn,
-                "activity_return" to activityReturn,
+                "activity_return" to activityReturn, "content_revision" to boundRevision, "parts" to boundParts,
                 "reopen_snapshot_captured" to reopenSnapshotCaptured)
             onDispose { }
         }

@@ -376,22 +376,22 @@ class ToolOperationCardTest : WiredActivityTestCase() {
 
     fun testReceiptTargetLabelsRenderInBothProductionPathsWithoutReexecution() {
         var executions = 0
-        for (mixed in listOf(false, true)) for ((name, target) in listOf(
-            "terminal_exec" to Triple("android", 0, "Android • root"),
-            "terminal_exec" to Triple("android", 10444, "Android • user"),
-            "terminal_exec" to Triple("linux:debian", 0, "Debian • root"),
-            "terminal_exec" to Triple("linux:debian", 0, "Debian • root（PRoot）"),
-            "shizuku_execute" to Triple("shizuku", 2000, "Android • Shizuku"),
-            "terminal_job_read" to Triple("linux:debian", 0, "Debian • root"),
-            "terminal_job_read" to Triple("linux:debian", 0, "Debian • root（PRoot）"))) {
-            val (backend, uid, label) = target
-            val fixture = source(mixed, "target-$name-$backend-$uid-$label-$mixed")
+        data class Case(val name: String, val backend: String, val uid: Int, val label: String, val hostRoot: Boolean = uid == 0)
+        for (mixed in listOf(false, true)) for ((name, backend, uid, label, hostRoot) in listOf(
+            Case("terminal_exec", "android", 0, "Android • root"),
+            Case("terminal_exec", "android", 10444, "Android • user"),
+            Case("terminal_exec", "linux:debian", 0, "Debian • root"),
+            Case("terminal_exec", "linux:debian", 0, "Debian • root", hostRoot = false),
+            Case("shizuku_execute", "shizuku", 2000, "Android • Shizuku"),
+            Case("terminal_job_read", "linux:debian", 0, "Debian • root"),
+            Case("terminal_job_read", "linux:debian", 0, "Debian • root", hostRoot = false))) {
+            val fixture = source(mixed, "target-$name-$backend-$uid-$hostRoot-$mixed")
             val jobId = java.util.UUID.randomUUID().toString()
-            val payload = if (name == "terminal_job_read") historicalJobPage(jobId, !label.contains("PRoot"))
+            val payload = if (name == "terminal_job_read") historicalJobPage(jobId, hostRoot)
                 else org.json.JSONObject().put("ok", true).put("backend", backend).put("uid", uid)
                     .put(if (backend == "shizuku") "output" else "stdout", "target-output").put("exit_code", 0)
-                    .also { if (backend != "shizuku") it.put("root", uid == 0 && !label.contains("PRoot"))
-                        .put("host_root", uid == 0 && !label.contains("PRoot")) }.toString()
+                    .also { if (backend != "shizuku") it.put("root", hostRoot)
+                        .put("host_root", hostRoot) }.toString()
             val args = if (name == "terminal_job_read") """{"job_id":"$jobId"}"""
                 else if (backend == "shizuku") """{"script":"printf target-output"}"""
                 else org.json.JSONObject().put("command", "printf target-output")
@@ -424,7 +424,7 @@ class ToolOperationCardTest : WiredActivityTestCase() {
                 } finally {
                     if (!enabled) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(false)
                 }
-                java.io.File(directory, if (label.contains("PRoot")) "proot.png" else "root.png").outputStream().use {
+                java.io.File(directory, if (hostRoot) "root.png" else "proot.png").outputStream().use {
                     assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
                 }
             }

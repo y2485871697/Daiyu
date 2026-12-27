@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Historical receipt metadata only; neither requested identity nor current settings are evidence. */
 internal data class TerminalToolTarget(val environment: String, val identity: String, val hostIdentity: String? = null) {
     val label: String get() = "$environment • $identity" +
-        if (environment != "Android" && identity == "root" && hostIdentity == "user") "（PRoot）" else ""
+        if (environment == "Alpine" && identity == "root" && hostIdentity == "user") "（PRoot）" else ""
 
     companion object {
         // Shizuku can retain 256 KiB of bytes, represented as escaped text plus base64.

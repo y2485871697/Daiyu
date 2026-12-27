@@ -12,6 +12,8 @@ class TerminalToolTargetTest {
     @Test fun actualReceiptSeparatesDistributionAndExecutionIdentity() {
         val cases = mapOf(
             """{"backend":"linux:debian","uid":0,"guest_uid":0,"host_root":true}""" to "Debian • root",
+            """{"backend":"linux:debian","uid":1000,"guest_uid":1000,"host_root":true}""" to "Debian • user",
+            """{"backend":"linux:alpine","uid":0,"guest_uid":0,"host_root":false}""" to "Alpine • root（PRoot）",
             """{"backend":"linux:alpine","uid":1000,"guest_uid":1000,"host_root":false}""" to "Alpine • user",
             """{"backend":"android","uid":0,"root":true,"host_root":true}""" to "Android • root",
             """{"backend":"android","uid":10444,"root":false,"host_root":false}""" to "Android • user",
@@ -32,7 +34,7 @@ class TerminalToolTargetTest {
 
     @Test fun prootGuestRootNeverBecomesAndroidHostRoot() {
         val proot = card("""{"backend":"linux:debian","uid":0,"guest_uid":0,"host_root":false,"host_uid":10444}""")
-        assertEquals("Debian • root（PRoot）", proot.targetLabel)
+        assertEquals("Debian • root", proot.targetLabel)
         assertTrue(proot.details.fields.contains(ToolFieldUi("Android 宿主权限", "user")))
         for (category in listOf("terminal", "background_job")) {
             assertTrue(category, toolBodyLayout(category, proot.details).fields.isEmpty())
@@ -52,7 +54,7 @@ class TerminalToolTargetTest {
             val target = checkNotNull(TerminalToolTarget.from(tool, receipt))
             assertEquals("root", target.identity)
             assertEquals("user", target.hostIdentity)
-            assertEquals("Debian • root（PRoot）", target.label)
+            assertEquals("Debian • root", target.label)
             receipt.put("root", true)
             val conflicting = checkNotNull(TerminalToolTarget.from(tool, receipt))
             assertNull(conflicting.hostIdentity)
@@ -350,7 +352,7 @@ class TerminalToolTargetTest {
         val cases = listOf(
             app.daiyu.android.domain.runtime.TerminalExecutionTarget("android", uid = 0, root = true) to "Android • root",
             app.daiyu.android.domain.runtime.TerminalExecutionTarget("android", uid = 10444, root = false) to "Android • user",
-            app.daiyu.android.domain.runtime.TerminalExecutionTarget("linux:debian", 0, 0, false, false) to "Debian • root（PRoot）",
+            app.daiyu.android.domain.runtime.TerminalExecutionTarget("linux:debian", 0, 0, false, false) to "Debian • root",
             app.daiyu.android.domain.runtime.TerminalExecutionTarget("linux:alpine", 1000, 1000, false, false) to "Alpine • user",
             app.daiyu.android.domain.runtime.TerminalExecutionTarget("shizuku", uid = 2000) to "Android • Shizuku",
         )

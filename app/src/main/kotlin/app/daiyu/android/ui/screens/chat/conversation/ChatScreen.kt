@@ -344,17 +344,11 @@ private class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
     var covered = false
 }
 
-// The selected chat can stay mounted and own input through an Activity stop. No
-// composition (not even one with an inactive page) is guaranteed while stopped.
-// A measured child can resume on the previous page binding even when the host has
-// published the new rows. Hold only the matching tail, never the host or history.
-private class ReplyReturn(val revision: Long, val snapshot: ChatTurnUi.Assistant?)
-
+// Standalone hosts publish directly in composition. The production Activity owns
+// its stop and post-refresh snapshot independently of the measured child's lifecycle.
 @Composable
-private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, row: String, ready: Boolean,
-    revision: Long, readPublished: (() -> ChatScreenState?)?): ReplyReturn? {
+private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, ready: Boolean): ReplyReturn? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val publisher by rememberUpdatedState(readPublished)
     var pending by remember(lifecycle, visit, owner) { mutableStateOf<ReplyReturn?>(null) }
     DisposableEffect(lifecycle, visit, owner) {
         var stopped = false
@@ -366,16 +360,7 @@ private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, row: String,
                 }
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
-                    val read = publisher
-                    // Standalone screens have no separate publisher. Never take their
-                    // previous composition's reply as the return snapshot.
-                    pending = if (read == null) ReplyReturn(0L, null) else read()?.let { page ->
-                        if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING) return@let null
-                        val tail = presentationReply(page.turns) ?: return@let null
-                        if (tail.listKey != row || tail.ownerMessageId != owner || tail.stopRequested ||
-                            tail.reasoningStopped || tail.status != app.daiyu.android.domain.RunStatus.RUNNING) return@let null
-                        ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady })
-                    }
+                    pending = ReplyReturn(0L, null)
                 }
                 else -> Unit
             }
@@ -384,7 +369,7 @@ private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, row: String,
         onDispose { lifecycle.removeObserver(observer) }
     }
     val entry = pending ?: return null
-    if (!ready || revision < entry.revision) return null
+    if (!ready) return null
     SideEffect { if (pending === entry) pending = null }
     return entry
 }
@@ -419,7 +404,7 @@ internal fun DaiyuChatScreen(
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     mediaParameters: MediaParameterState? = null,
     modelPickerVisible: () -> Boolean = { false },
-    readPublishedPage: (() -> ChatScreenState?)? = null,
+    activityReturns: ChatActivityReturns? = null,
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
@@ -492,10 +477,11 @@ internal fun DaiyuChatScreen(
     val readyToReturn = presentationActive && ownsInput && state.historyReady
     // Route coverage has its own handoff. Dropping ownership, changing the live
     // row or entering an edit also discards any unconsumed lifecycle signal.
-    val activityEntry = if (routeActive && ownsInput && runtimePhase == ComposerPhase.RUNNING &&
+    val activityEntry = if (activityReturns != null) {
+        activityReturns.bind(state, reply, readyToReturn)
+    } else if (routeActive && ownsInput && runtimePhase == ComposerPhase.RUNNING &&
         reply != null && state.submissionPreview == null && state.conversationKey != null)
-        returnedFromStop(visit, reply.ownerMessageId, reply.listKey, readyToReturn,
-            state.contentRevision, readPublishedPage) else null
+        returnedFromStop(visit, reply.ownerMessageId, readyToReturn) else null
     val activityReturn = activityEntry != null
     val routeReturn = visit.covered && readyToReturn
     val returning = routeReturn || activityReturn

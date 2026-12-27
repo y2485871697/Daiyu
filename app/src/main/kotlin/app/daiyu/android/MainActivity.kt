@@ -1622,6 +1622,7 @@ class MainActivity : ComponentActivity() {
 
     // A deferred refresh request is not an interaction lock on the retained chat.
     private class ChatReturnRefresh(val conversation: ConversationId?, val editor: Long, var full: Boolean)
+    private val chatActivityReturns = ChatActivityReturns()
     private var chatReturnRefresh by mutableStateOf<ChatReturnRefresh?>(null)
     private val releaseDialogs = ReleaseDialogs()
     private var retainedPageState by mutableStateOf("chat")
@@ -1638,6 +1639,7 @@ class MainActivity : ComponentActivity() {
             val routeWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROUTE)
             app.daiyu.android.diagnostics.synchronousTrace("daiyu.back.route-change") {
             if (value != "chat") chatReturnRefresh = null
+            if (value != "chat") chatActivityReturns.clear()
             if (value != retainedPageState) {
                 revokeWorkspaceVisit()
                 resetRootExitConfirmation()
@@ -1930,7 +1932,7 @@ class MainActivity : ComponentActivity() {
     }
     @Volatile private var editorGeneration = 0L
         set(value) {
-            if (field != value) { chatReturnRefresh = null; closeBrowserVisualVisit() }
+            if (field != value) { chatReturnRefresh = null; chatActivityReturns.clear(); closeBrowserVisualVisit() }
             if (field != value) { revokeChatReferencePick(); revokePlatformActionVisit(); cancelBrowserDownloadVisit(); cancelStaticGenerationVisit(); revokeTerminalJobsVisit(); revokeContextManagementEntry(); cancelGenerationEditor(); invalidateMessageActionEditor(); pauseNonCallVoice(); dictationHost.invalidate(); offlineHost.invalidate() }
             field = value
         }
@@ -3289,10 +3291,7 @@ class MainActivity : ComponentActivity() {
                                         onHistoryHitDraw = ::reportHistoryHitDraw,
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
                                         presentationRetention = controller.replyPresentationRetention,
-                                        readPublishedPage = {
-                                            chatState.takeIf { pageGeneration == editorGeneration &&
-                                                it.conversationKey == switchDrawOwner && selected?.id?.value == switchDrawOwner }
-                                        },
+                                        activityReturns = chatActivityReturns,
                                         onViewportCheckpoint = { bookmark ->
                                             val owner = pageState.conversationKey
                                             if (owner != null && routeActive && presented && !sidebarVisible &&
@@ -7704,6 +7703,9 @@ class MainActivity : ComponentActivity() {
             // actual controller/history changes publish a remapped snapshot through refresh().
             publishChat(rowsChanged = false)
         } else refresh() // Resume an initial read cancelled by onPause.
+        if (retainedPage == "chat" && selected?.id?.value == chatState.conversationKey)
+            chatActivityReturns.resumed(chatState)
+        else chatActivityReturns.clear()
         prepareMessageActionSnapshot()
         if (retainedPage == "platform-settings") platformSettingsRevision++
         controller.attachVideoUi(videoUi)
@@ -7875,6 +7877,9 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
     override fun onStop() {
+        if (retainedPage == "chat" && selected?.id?.value == chatState.conversationKey)
+            chatActivityReturns.stop(chatState)
+        else chatActivityReturns.clear()
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.ACTIVITY_STOP, RuntimeDiagnostics.Code.BEGIN, count = lifecycleTraceId)
         closeBrowserVisualVisit(clearTarget = false)
         if (chatReferencePick?.pickerAway != true) revokeChatReferencePick(preserveShortcut = true)

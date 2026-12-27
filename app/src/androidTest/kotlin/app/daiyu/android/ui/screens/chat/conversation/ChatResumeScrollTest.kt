@@ -298,7 +298,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testStoppedActivityDoesNotSpendReturnOnOldPageBinding() = checkMeasuredReturn(true)
 
-    private fun checkMeasuredReturn(deferBinding: Boolean) {
+    fun testActivityRefreshRestoresWithoutChildLifecycleEdge() = checkMeasuredReturn(true, hostOnly = true)
+
+    private fun checkMeasuredReturn(deferBinding: Boolean, hostOnly: Boolean = false) {
         val key = "retained-stop-reply"
         val conversation = "retained-stop-chat"
         fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("card-$n", "核对记录 $n", "", WorkStepState.OK))
@@ -307,17 +309,24 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val control = ReplyPresentationControl(key, initiallyLive = true)
         val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
         val initial = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true,
-            content = (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
+            content = if (hostOnly) (1..3).map(::tool) else (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
                 (11..16).map(::tool))
-        val received = initial.copy(content = initial.content + (17..20).flatMap { listOf(thought(it), tool(it)) } + tool(21))
+        // Production trace: a short live card grows into two sections (24 parts),
+        // with a Markdown table and a 12-entry tail that was never mounted before.
+        val table = "后台核对完成。\n\n|分组|结果|\n|---|---|\n|第一批|已完成|\n|第二批|已完成|"
+        val received = if (hostOnly) initial.copy(content = (1..11).map(::tool) +
+            MessageContentUi.Text("table", table) + (12..19).map(::tool) +
+            thought(20) + tool(20) + thought(21) + tool(21))
+        else initial.copy(content = initial.content + (17..20).flatMap { listOf(thought(it), tool(it)) } + tool(21))
         var page by mutableStateOf(ChatScreenState("确认进度", conversationKey = conversation,
             scrollRequest = ChatScrollRequest(1), turns = listOf(initial), contentRevision = 1L,
             composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)))
+        val returns = ChatActivityReturns()
         var published = page
         val feedback = java.util.concurrent.CopyOnWriteArrayList<String>()
         val actions = ChatScreenActions(onVisibleToolCard = { _, id -> feedback += id; true })
         val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
-        val watched = setOf("workflow_reopen_snapshot", "reply_presentation_state", "workflow_progress_frontier",
+        val watched = setOf("reply_text_draw", "reply_activity_return", "workflow_reopen_snapshot", "reply_presentation_state", "workflow_progress_frontier",
             "workflow_node_animation_start", "reply_presentation_binding")
         val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
             if (row.optString("event") in watched) rows += row
@@ -346,7 +355,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                                     androidx.compose.foundation.layout.BoxWithConstraints {
                                         DaiyuChatScreen(bound, actions, Modifier.height(maxHeight),
                                             onPresentationReady = ready, presentationRetention = retention,
-                                            readPublishedPage = { published })
+                                            activityReturns = returns)
                                     }
                                 }
                             }
@@ -354,15 +363,18 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     }
                 }
             }
-            untilTool(16)
+            untilTool(if (hostOnly) 3 else 16)
             frames(6)
             rows.clear()
             feedback.clear()
             mainThread {
-                owner.registry.currentState = Lifecycle.State.CREATED
+                // In production the measured child may not observe the Activity stop at all.
+                if (!hostOnly) owner.registry.currentState = Lifecycle.State.CREATED
+                returns.stop(published)
                 published = page.copy(turns = listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
                 if (!deferBinding) page = published
-                owner.registry.currentState = Lifecycle.State.RESUMED
+                returns.resumed(published)
+                if (!hostOnly) owner.registry.currentState = Lifecycle.State.RESUMED
             }
             if (deferBinding) {
                 // The publisher has already advanced. Only the measured child is two frames behind.
@@ -377,7 +389,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             untilTool(21)
             val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
             check(folder.isDirectory || folder.mkdirs())
-            val label = if (deferBinding) "delayed" else "together"
+            val label = if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
             val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
             java.io.File(folder, "$label.png").outputStream().use {
                 check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
@@ -385,10 +397,10 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             java.io.File(folder, "$label.txt").writeText("feedback=$feedback\n" + rows.joinToString("\n"))
             val snapshots = events("workflow_reopen_snapshot")
             assertEquals("feedback=$feedback states=${events("reply_presentation_state")} snapshots=$snapshots",
-                listOf(25), snapshots.map { it.getInt("steps") })
+                listOf(if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
             mainThread {
                 assertSame(control, retention.find(conversation, key))
-                for (n in 17..21) assertFalse("old card $n must not request feedback",
+                for (n in (if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
                     control.workflowScope.awaitsToolPaint(tool(n).step.renderKey))
                 assertTrue(control.workflowScope.awaitsToolPaint(tool(22).step.renderKey))
             }
@@ -396,8 +408,15 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             assertTrue(events("reply_presentation_binding").isEmpty())
             assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
             val first = events("workflow_progress_frontier").first { it.optBoolean("active") &&
-                it.optBoolean("running") && it.optInt("header_total") == 11 }
-            assertEquals(first.toString(), 15, first.getInt("admitted_entries"))
+                it.optBoolean("running") && it.optInt("header_total") == (if (hostOnly) 10 else 11) }
+            assertEquals(first.toString(), if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
+            if (hostOnly) {
+                assertEquals(24, entry.getInt("parts"))
+                val draw = events("reply_text_draw").first { it.optString("lane") == "body" &&
+                    it.optInt("source_chars") == table.length }
+                assertTrue(draw.toString(), draw.getInt("visible_chars") > 0)
+                assertEquals(draw.toString(), draw.getInt("visible_chars"), draw.getInt("ink_cursor_chars"))
+            }
             mainThread {
                 page = page.copy(turns = page.turns.dropLast(1) + received.copy(content = received.content + tool(22)),
                     contentRevision = 3L)

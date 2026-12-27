@@ -875,7 +875,7 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
         // Keep existing numeric geometry apart from noisy frame and text rows.
         // Do not admit per-frame draws or per-chunk handoffs here: these evicted a stall before export.
         private val replyProgressEvents = setOf("reply_switch_entry", "reply_switch_body",
-            "reply_presentation_state", "workflow_reopen_snapshot",
+            "reply_presentation_state", "reply_activity_return", "workflow_reopen_snapshot",
             "reply_running_viewport", "reply_running_body", "reply_ink_wait",
             "reply_reveal_draw_wait", "reply_body_blocked", "reply_terminal_viewport", "reply_terminal_body",
             "chat_composer_primary", "chat_primary_icon_draw")

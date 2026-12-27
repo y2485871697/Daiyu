@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.MessageHistoryCodec
+import app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
 import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnMapper
 import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
@@ -134,9 +135,14 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         awaitUniqueTag(tag)
         val read = activity.paneConversationReader
         val index = activity.paneHistoryIndexReader
+        val probe = ChatPageHostProbe.observer
+        val drawn = java.util.concurrent.CountDownLatch(1)
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         mainThread {
+            ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { owner, _, _ ->
+                if (owner == id.value) drawn.countDown()
+            })
             activity.paneConversationReader = { key -> read(key)?.let { if (key == id.value) it.copy(display = page) else it } }
             activity.paneHistoryIndexReader = { key, before, timestamps, preview ->
                 if (key == id) {
@@ -149,6 +155,8 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
         try {
             node(tag).assertIsDisplayed().performClick()
             assertTrue(entered.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            ui.waitUntil(15_000) { drawn.count == 0L }
+            assertEquals(1L, release.count)
             mainThread {
                 assertEquals(id.value, state().conversationKey)
                 assertEquals(listOf("next", "tail"), state().turns.map { it.id })
@@ -166,13 +174,22 @@ class SegmentedChatRecoveryActivityTest : WiredActivityTestCase() {
             awaitVisualIdle()
             val list = node("chat-messages").assertIsDisplayed()
             awaitNodeWindowFocus(list)
-            list.performScrollToIndex(0)
+            // Release bottom-follow before seeking, as in the long-history replay.
+            // A supplement can be nested inside a single indexed item or expanded
+            // into a separate item after the drawer closes. Seek the bubble itself.
+            list.performTouchInput { swipeDown() }
+            awaitVisualIdle()
+            list.performScrollToNode(hasTestTag("chat-turn:first"))
             captureList("split-ordered", "first")
             list.performScrollToNode(hasTestTag("chat-turn:second"))
             captureList("split-continuation", "second")
         } finally {
             release.countDown()
-            mainThread { activity.paneConversationReader = read; activity.paneHistoryIndexReader = index }
+            mainThread {
+                ChatPageHostProbe.observer = probe
+                activity.paneConversationReader = read
+                activity.paneHistoryIndexReader = index
+            }
         }
     }
 

@@ -87,6 +87,11 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
         }, prepareMarkdown = { checkNotNull(source.markdown(0)) }, detail = { _, _ -> error("unexpected detail") })
     }
 
+    private class Visit(val history: IndexedChatHistory, val segments: ReplySegments) {
+        val state = LazyListState()
+        val pages = ArchiveRenderPages()
+    }
+
     /** Same LazyColumn, same viewport, same data and same per-visit size budget.
      * Nested composition time is included in lazy measurement, not added to it.
      * The manual clock fences verify pixels, not real-time gesture smoothness. */
@@ -108,10 +113,6 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
         var place = 0L
         var workflows = 0
         val turns = mutableSetOf<String>()
-        class Visit(val history: IndexedChatHistory, val segments: ReplySegments) {
-            val state = LazyListState()
-            val pages = ArchiveRenderPages()
-        }
         var current by mutableStateOf<Visit?>(null)
         ui.mainClock.autoAdvance = false
         try {

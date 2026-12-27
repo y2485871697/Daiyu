@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.Button
 import androidx.lifecycle.lifecycleScope
 import app.daiyu.android.ChatApplication
+import app.daiyu.android.ChatOnboarding
 import app.daiyu.android.WiredActivityTestCase
 import app.daiyu.android.domain.haptics.HapticDelivery
 import app.daiyu.android.domain.haptics.HapticKind
@@ -30,6 +31,17 @@ class ImportPanelHapticsTest : WiredActivityTestCase() {
             return HapticDelivery.PLAYED
         }
         override fun cancel() = Unit
+    }
+
+    // A new fixture normally opens first-use UI. The progress bar belongs to
+    // the activity, not that dialog. Keep the focused two-draw check below.
+    override fun createFixture() = super.createFixture().also { fixture ->
+        val startup = fixture.controller.startupContext
+        val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+        check(!visitor.needsMode(false))
+        visitor.guideShown()
+        check(startup.getSharedPreferences("release-reminders", 0).edit()
+            .putBoolean("auto_check_releases", false).commit())
     }
 
     private fun withFeedback(test: (Boolean) -> Unit) {

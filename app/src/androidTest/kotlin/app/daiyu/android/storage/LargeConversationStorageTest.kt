@@ -69,7 +69,11 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         }
     }
 
-    fun testOversizedRefreshStreamsOwnerUnderHeapPressure() {
+    fun testOversizedRefreshStreamsOwnerUnderHeapPressure() = refreshUnderPressure(mixed = false)
+
+    fun testOversizedRefreshWithMixedLiveHeap() = refreshUnderPressure(mixed = true)
+
+    private fun refreshUnderPressure(mixed: Boolean) {
         val db = open(fresh())
         val row = seed(db)
         seedRefreshColumns(db, row)
@@ -90,18 +94,28 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         try {
             // Keep the live set pinned across multiple uncached refreshes. Do not
             // change heap settings, force collection or catch an allocation error.
-            while (pressure.size < (rt.maxMemory() / mib - 88).coerceAtMost(1024L)) {
-                pressure.add(ByteArray(mib).also { it[0] = 7 })
+            // Keep the all-large allocation trial intact. API 26 can run out of
+            // large-object mappings during setup, before the first SELECT. In a
+            // separate run use exactly the same payload, half in 8 KiB arrays.
+            val pinned = (rt.maxMemory() / mib - 88).coerceAtMost(1024L).toInt()
+            android.util.Log.i("WindowRefresh", "pin_start mixed=$mixed target_mib=$pinned")
+            repeat(pinned) { index ->
+                val parts = if (mixed && index % 2 == 0) 128 else 1
+                repeat(parts) { pressure.add(ByteArray(mib / parts).also { it[0] = 7 }) }
             }
-            repeat(4) { round ->
+            assertEquals(pinned.toLong() * mib, pressure.sumOf { it.size.toLong() })
+            android.util.Log.i("WindowRefresh", "pin_end mixed=$mixed pinned=$pinned arrays=${pressure.size}")
+            fun stat(key: String) = android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull() ?: -1L
+            repeat(if (mixed) 24 else 4) { round ->
                 val available = remaining()
                 val start = allocated()
                 val now = System.nanoTime()
                 val message = db.chatMessages(row.conversationId, limit = 1).single().second
                 val elapsed = (System.nanoTime() - now) / 1_000_000
                 val delta = allocated() - start
-                android.util.Log.i("WindowRefresh", "round=$round max=${rt.maxMemory()} pinned=${pressure.size} " +
-                    "free_before=$available free_after=${remaining()} legacy_alloc=$original alloc=$delta ms=$elapsed")
+                android.util.Log.i("WindowRefresh", "round=$round max=${rt.maxMemory()} pinned=$pinned " +
+                    "free_before=$available free_after=${remaining()} legacy_alloc=$original alloc=$delta ms=$elapsed " +
+                    "gc=${stat("gc-count")} blocking=${stat("blocking-gc-count")} mixed=$mixed")
                 assertEquals(row.id, message.id)
                 val segment = message.historySegments.single()
                 assertEquals(32, message.blocks.size)

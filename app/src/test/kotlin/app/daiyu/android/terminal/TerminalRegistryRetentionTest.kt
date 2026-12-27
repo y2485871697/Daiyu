@@ -229,7 +229,14 @@ class TerminalRegistryRetentionTest {
             startProcess = { throw AssertionError("Replay must not launch") }
         }
         try {
-            val historical = reopened.inspectJob(firstId)
+            // The process-wide map still has firstId. Use a distinct disk-only job to exercise fallback.
+            assertEquals("executed", reopened.inspectJob(firstId).getString("execution"))
+            val diskId = UUID.randomUUID().toString()
+            val disk = JSONObject(metadata.toString()).put("job_id", diskId).apply { remove("completion") }
+            File(directory, "$diskId.json").writeText(disk.toString())
+            File(directory, "$diskId.log").writeText("from disk")
+            val historical = reopened.inspectJob(diskId)
+            assertEquals("from disk", historical.getString("stdout"))
             assertEquals(12345, historical.getInt("uid"))
             assertFalse(historical.getBoolean("host_root"))
             assertFalse(historical.getBoolean("live_handle_available"))

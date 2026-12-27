@@ -91,19 +91,25 @@ class MediaRecognitionSceneTest {
             log.appendText("$name decoratedLookup=true originalIdKept=true\n")
             decorated
         }
+        val st = ModelSettings("https://api.123336.xyz/v1", "happywan", "", false, generationOutput = CatalogOutput.VIDEO)
+        val turn = "fixture-$run"
+        StVideoTask(app.noBackupFilesDir, turn).accepted("task_fixture",
+            app.daiyu.android.storage.ConversationModelBinding("fixture", "fixture-model"), st, MediaOption("16:9", "480p", 5))
         val ref = AtomicReference<MediaParameterState?>()
         ui.runOnUiThread { ui.activity.setContent {
             val i = mode.value
-            val settings = samples[i]
+            val settings = samples.getOrNull(i) ?: st
             val id = settings.model
             val selection = ChatGptSpeedSelection(ProviderEditorSlot(run,1L),EditingSettings(settings,false))
             key(i) {
             AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT),applyInterfaceScale = false) {
-                val state = rememberMediaParameters(selection,run,1L,modes[i].startsWith("image"),active=true)
+                val state = rememberMediaParameters(selection,run,1L,modes.getOrNull(i)?.startsWith("image") == true,active=true)
                 SideEffect { ref.set(state) }
                 Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("selection-scene")) {
                     val layer = mediaParameterLayer(run,state,{false},true)
-                    ChatConversationLayers(header=null,messages={ _,_,source -> Box(Modifier.fillMaxSize().then(source.capture)) },
+                    ChatConversationLayers(header=null,messages={ _,_,source -> Box(Modifier.fillMaxSize().then(source.capture)) {
+                        if (i == 4) StVideoTaskCard(turn, false)
+                    } },
                         floatingContent=layer?.takeIf { it.panel.expanded }?.floating,composer={ backdrop ->
                             ChatComposer(ComposerUi(modelLabel=id), ChatScreenActions(onOpenWorkspace={}),backdrop=backdrop,
                                 mediaParameters=state,mediaLayer=layer)
@@ -159,6 +165,19 @@ class MediaRecognitionSceneTest {
             log.appendText("$name chosen=${state.confirmed?.option?.summary}\n")
             ui.runOnIdle { state.choose(null,null,null); check(!state.ready) }
         }
+        ui.runOnIdle { mode.value = 4 }
+        ui.waitUntil(20_000L) { ref.get()?.let { it.target.model == st.model && !it.initialLoading } == true &&
+            ui.onAllNodesWithTag("generated-video-card", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("继续查询原任务", useUnmergedTree = true).assertIsDisplayed()
+        save("st-resume")
+        node("media-parameter-summary").performClick()
+        node("media-ratio:16:9").performClick()
+        node("media-resolution:480p").performClick()
+        ui.onNodeWithContentDescription("延长时长").performClick()
+        ui.waitUntil(10_000L) { ref.get()?.ready == true }
+        check(ref.get()?.confirmed?.option == MediaOption("16:9", "480p", 2))
+        save("st-parameters")
+        log.appendText("ST_VIDEO_OK model=happywan receipt=pending generation_posts=0\n")
         log.appendText("SCENE_OK modes=4 generation_posts=0\n")
     }
 }

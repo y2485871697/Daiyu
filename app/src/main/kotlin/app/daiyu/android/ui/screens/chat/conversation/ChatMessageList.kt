@@ -4231,6 +4231,10 @@ private fun ChatMessageListContent(
                                         else if (detachedControlsReady) playback?.control?.releaseDetachedControls(turn)
                                     }
                                 })
+                            if (turn.finalText.startsWith(app.daiyu.android.model.generation.StChatVideo.PREFIX) ||
+                                turn.status in setOf(RunStatus.INTERRUPTED, RunStatus.STOPPED) && turn.finalText.isEmpty()) {
+                                StVideoTaskCard(turn.listKey, turn.status == RunStatus.RUNNING)
+                            }
                             turnExtras(ReplySnapshotKey(turn))
                         } }
                         }

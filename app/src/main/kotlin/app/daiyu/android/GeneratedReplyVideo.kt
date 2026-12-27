@@ -90,7 +90,10 @@ internal object GeneratedReplyVideo {
     }
 
     suspend fun stage(directory: File, source: GeneratedVideoSource, show: suspend (ChatMediaPreviewItem, VideoMetadata, Int?) -> Unit) =
-        withContext(Dispatchers.IO) {
+        stageFile(directory, { file, load -> download(source.uri.toString(), file, load) }, show)
+
+    suspend fun stageFile(directory: File, fetch: suspend (File, ReplyVideoLoad) -> Unit,
+        show: suspend (ChatMediaPreviewItem, VideoMetadata, Int?) -> Unit) = withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
             val load = ReplyVideoLoad()
             var temporary: File? = null
@@ -98,7 +101,7 @@ internal object GeneratedReplyVideo {
                 val file = File.createTempFile("reply-video-", ".media", directory)
                 temporary = file
                 job.ensureActive()
-                download(source.uri.toString(), file, load)
+                fetch(file, load)
                 load.phase = Phase.VERIFY
                 val inspector = AndroidVideoInspector { load.inspection = it }
                 val info = inspector.inspect(file,

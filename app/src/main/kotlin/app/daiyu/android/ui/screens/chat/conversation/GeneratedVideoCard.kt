@@ -20,6 +20,8 @@ import app.daiyu.android.GeneratedReplyVideo
 import app.daiyu.android.GeneratedVideoSource
 import app.daiyu.android.ReplyVideoLoad
 import app.daiyu.android.model.generation.resultWarning
+import app.daiyu.android.model.generation.MediaOption
+import app.daiyu.android.media.video.VideoMetadata
 import app.daiyu.android.ui.media.ChatMediaPreviewDialog
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 import app.daiyu.android.ui.media.ChatMediaPreviewVideo
@@ -34,8 +36,15 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
     val context = LocalContext.current
+    VideoPlayerCard(generatedReplyOption(video = true)) { show ->
+        GeneratedReplyVideo.stage(context.cacheDir, source, show)
+    }
+}
+
+@Composable
+internal fun VideoPlayerCard(option: MediaOption?, caption: String = "播放视频", loading: String = "正在加载视频…",
+    stage: suspend (suspend (ChatMediaPreviewItem, VideoMetadata, Int?) -> Unit) -> Unit) {
     val active = LocalPageContentActive.current && LocalPageInputOwned.current && LocalChatPresentationActive.current
-    val option = generatedReplyOption(video = true)
     var warning by remember(option) { mutableStateOf<String?>(null) }
     var requested by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -47,7 +56,7 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
         if (!active) { requested = false; loaded = null; fullScreen = false; return@LaunchedEffect }
         if (!requested) return@LaunchedEffect
         try {
-            GeneratedReplyVideo.stage(context.cacheDir, source) { item, info, rotation ->
+            stage { item, info, rotation ->
                 aspect = (info.width.toFloat() / info.height).coerceIn(0.54f, 2.4f)
                 warning = option?.resultWarning(info.width, info.height, rotation, info.durationMs)
                 loaded = item
@@ -55,7 +64,7 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
-            failure = (error as? ReplyVideoLoad.Failure)?.hint ?: "视频加载失败"
+            failure = (error as? VideoTaskNotice)?.hint ?: (error as? ReplyVideoLoad.Failure)?.hint ?: "视频加载失败"
             loaded = null; requested = false
         }
     }
@@ -71,9 +80,9 @@ internal fun GeneratedVideoCard(source: GeneratedVideoSource) = key(source) {
                 if (!requested || item != null) Icon(Icons.Rounded.PlayArrow, "播放视频", tint = Color.White,
                     modifier = Modifier.size(54.dp).background(Color.White.copy(alpha = 0.18f), CircleShape).padding(9.dp))
                 Text(when {
-                    requested && item == null -> "正在加载视频…"
+                    requested && item == null -> loading
                     failure != null -> "$failure\n点按重新加载原视频"
-                    else -> "播放视频"
+                    else -> caption
                 }, color = Color.White, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
             }

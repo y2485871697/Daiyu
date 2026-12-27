@@ -14,6 +14,7 @@ import org.json.JSONObject
 internal class MediaParameterState(val target: MediaTarget,
     private val scope: CoroutineScope, context: Context,
     private val connection: app.daiyu.android.storage.ModelSettings) {
+    private val stVideo = target.video && StVideoSpec.applies(connection) && StVideoSpec.hasManualOptions(target.model)
     private var registry: RegistryFields? = null
     var checking by mutableStateOf(false)
         private set
@@ -69,6 +70,10 @@ internal class MediaParameterState(val target: MediaTarget,
             val saved = withContext(Dispatchers.IO) {
                 runCatching { prefs.getString("last:$key", null)?.let { JSONObject(it) } }.getOrNull()
             }
+            if (stVideo) {
+                acceptVideo(saved)
+                return
+            }
             val local = MediaRegistryStore.cached(app)
             if (local != null) {
                 runCatching { acceptIndex(local, saved) }
@@ -91,9 +96,11 @@ internal class MediaParameterState(val target: MediaTarget,
         querying = true
         job = scope.launch {
             try {
-                val index = MediaRegistryStore.load(app, force = true)
-                ensureActive()
-                acceptIndex(index, null)
+                if (stVideo) acceptVideo(null) else {
+                    val index = MediaRegistryStore.load(app, force = true)
+                    ensureActive()
+                    acceptIndex(index, null)
+                }
                 refreshed = true
                 feedback = scope.launch { delay(950); refreshed = false }
             } catch (cancel: CancellationException) { throw cancel }
@@ -108,6 +115,17 @@ internal class MediaParameterState(val target: MediaTarget,
         choose(null, null, null)
         registry = null
         caps = null
+    }
+
+    private fun acceptVideo(saved: JSONObject?) {
+        val data = StVideoSpec.capabilities(target)
+        val option = choice ?: saved?.let {
+            data.choice(it.opt("ratio") as? String, it.opt("resolution") as? String, it.opt("duration") as? Int)
+        }
+        caps = data
+        error = null
+        if (option != null) choose(option.ratio, option.resolution, option.duration)
+        else choose()
     }
 
     private fun acceptIndex(index: MediaRegistryIndex, saved: JSONObject?) {
@@ -142,13 +160,14 @@ internal class MediaParameterState(val target: MediaTarget,
         this.resolution = resolution
         this.duration = duration
         val option = choice ?: return
-        val fields = registry ?: return
+        val fields = registry
+        if (fields == null && !stVideo) return
         checking = true
         validation = scope.launch {
             try {
                 val plan = withContext(Dispatchers.Default) {
                     MediaWirePlan.resolve(target, option, connection, null,
-                        MediaRegistryWire(fields, MediaServiceFields.lookup(connection)))
+                        fields?.let { MediaRegistryWire(it, MediaServiceFields.lookup(connection)) })
                 }
                 ensureActive()
                 confirmed = MediaSelection(target, option, plan)

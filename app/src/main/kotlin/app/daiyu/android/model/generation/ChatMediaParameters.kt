@@ -137,6 +137,7 @@ internal data class MediaCapabilities private constructor(
         options.forEach { a.put(it.encode()) }
     }).toString()
     companion object {
+        fun fromVideoChoices(options: List<MediaOption>) = MediaCapabilities("video", options)
         fun fromRegistry(fields: RegistryFields) = MediaCapabilities("registry", emptyList(), registry = fields)
         fun parse(raw: String, target: MediaTarget) = parse(raw, target.video, target)
         fun parse(raw: String, video: Boolean) = parse(raw, video, null)

@@ -44,11 +44,17 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
     fun newSend(settings: ModelSettings): MediaWireSend {
         require(settings.requestEndpoint() == endpoint && settings.protocol.wireName == target.protocol)
         if (registry != null) require(settings.model == target.model && registry.current(settings))
+        if (target.video && StVideoSpec.applies(settings)) validateSt(settings)
         checkCustom(settings.requestOptions.customBody, placement)
         val responsesImage = registry != null && !target.video && settings.protocol == ProviderProtocol.RESPONSES
         return MediaWireSend(target, option, endpoint, placement, responsesImage)
     }
     companion object {
+        fun validateSt(settings: ModelSettings) {
+            if (settings.responsesPath.isNotEmpty() || settings.oauth != null ||
+                settings.requestOptions.customBody.let { it.isNotBlank() && MessagesRequest.jsonObject(it, 32, true).length() != 0 })
+                throw MediaConfigurationConflict()
+        }
         const val UNAVAILABLE = "当前接口无法确认这组参数的写法，未发送。"
         const val CONFLICT = "自定义请求与本次参数冲突，未发送。请检查模型设置。"
         private fun checkCustom(raw: String, placement: MediaPlacement) {
@@ -65,7 +71,15 @@ internal class MediaWirePlan private constructor(private val target: MediaTarget
             require(t.protocol == settings.protocol.wireName && t.video == (option.duration != null))
             require(option.ratio != MediaOption.FOLLOW_IMAGE || t.hasImage)
             val endpoint = settings.requestEndpoint()
-            val placement = registry?.placement(t,option,settings) ?: PublisherParameters.resolve(t, option, requireNotNull(publisher))
+            val placement = if (t.video && StVideoSpec.applies(settings)) {
+                require(t.model == settings.model)
+                validateSt(settings)
+                if (!StVideoSpec.hasManualOptions(t.model)) {
+                    require(registry?.fields?.choice(option.ratio, option.resolution, option.duration) == option)
+                }
+                val params = StVideoSpec.parameters(t.model, t.hasImage, option)
+                MediaPlacement(params.keys().asSequence().associateWith { params.get(it) }, "只提交一次，生成后可播放或保存", true)
+            } else registry?.placement(t,option,settings) ?: PublisherParameters.resolve(t, option, requireNotNull(publisher))
             try {
                 checkCustom(settings.requestOptions.customBody, placement)
             }
@@ -82,9 +96,20 @@ class MediaWireSend internal constructor(private val target: MediaTarget, privat
     private val endpoint: String, private val placement: MediaPlacement, internal val responsesImage: Boolean) {
     private val used = AtomicBoolean()
     internal val video get() = target.video
+    internal fun stOption(settings: ModelSettings, hasImage: Boolean): MediaOption {
+        require(video && StVideoSpec.applies(settings) && settings.model == target.model && hasImage == target.hasImage)
+        require(settings.protocol.wireName == target.protocol && settings.requestEndpoint() == endpoint)
+        MediaWirePlan.validateSt(settings)
+        return option
+    }
+    internal fun takeStPermit(settings: ModelSettings, hasImage: Boolean) {
+        stOption(settings, hasImage)
+        check(used.compareAndSet(false, true)) { "生成请求不允许重复提交" }
+    }
     internal fun apply(settings: ModelSettings, body: JSONObject, hosted: Boolean = false) {
         require(used.compareAndSet(false, true)) { "生成请求不允许重复提交" }
         require(settings.protocol.wireName == target.protocol && settings.requestEndpoint() == endpoint)
+        require(!video || !StVideoSpec.applies(settings))
         require(hosted == responsesImage)
         if (hosted) {
             require(settings.protocol == ProviderProtocol.RESPONSES && !video)

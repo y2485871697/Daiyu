@@ -469,6 +469,11 @@ class ChatController internal constructor(private val application:Application,
     internal data class ImageRoute(val actual: ProviderSnapshot, val auxiliaryGeneration: Long?)
     /** Worker-only: native vision takes precedence over the optional auxiliary route. */
     internal fun captureImageRoute(main: ProviderSnapshot): ImageRoute {
+        if (main.generationOutput == app.daiyu.android.model.catalog.CatalogOutput.VIDEO &&
+            StVideoSpec.applies(main.asModelSettings()) && StVideoSpec.hasManualOptions(main.model) &&
+            main.visionOverride != false) {
+            return ImageRoute(ProviderSnapshot.capture(main.asModelSettings().copy(visionOverride = true)), null)
+        }
         if (main.imageInputSupported != false || !independentModels.visionSelection().enabled) return ImageRoute(main, null)
         val generation = independentModels.generation()
         val frozen = independentModels.freeze(IndependentModelSettings.Slot.VISION)
@@ -4708,6 +4713,11 @@ class ChatController internal constructor(private val application:Application,
         val requestConfig = requestProvider.asModelSettings()
         val mediaSend = try { mediaOutput?.let { checkNotNull(it.wire).newSend(requestConfig) } }
         catch (_: Exception) { localProblem(MediaWirePlan.CONFLICT); notifyChanged(); return null }
+        val stVideo = mediaSend?.video == true && StVideoSpec.applies(requestConfig)
+        if (stVideo && videoAttempt != null) {
+            localProblem("当前视频生成仅接收文字和图片，未发送视频附件。")
+            notifyChanged(); return null
+        }
         // sendPrepared runs on the preparation worker. Freeze once, AFTER the exact provider;
         // no settings IO on pause/continue/tool rounds, and no fallback on a corrupt/fenced store.
         val frozenReconnect = try {
@@ -4797,7 +4807,7 @@ class ChatController internal constructor(private val application:Application,
             }))
         val revisionVideos = actionRevision?.videos.orEmpty()
         val modelVideoInputs = modelVideoHistory.inputs + if (reuseStoredUser) emptyList() else revisionVideos
-        val hasVideoFiles = videoAttempt != null || modelVideoInputs.isNotEmpty()
+        val hasVideoFiles = !stVideo && (videoAttempt != null || modelVideoInputs.isNotEmpty())
         var videoPrepared: PreparedControllerVideoSend? = null
         var preparedVideoPlan: ControllerVideoModelPlan? = null
         val projectVideoSettings: (ModelSettings) -> ModelSettings = { saved ->
@@ -4947,7 +4957,7 @@ class ChatController internal constructor(private val application:Application,
         val imageCandidate = preparedContext.frozen.pendingMessages.singleOrNull()
         val auxiliaryEpoch = independentModels.generation()
         val (auxiliarySelection, auxiliaryFrozen) = try {
-            val auxiliaryNeeded = videoPlan == null &&
+            val auxiliaryNeeded = !stVideo && videoPlan == null &&
                 app.daiyu.android.model.auxiliary.requiresAuxiliaryVision(requestProvider, imageHistory)
             val selection = if (auxiliaryNeeded) independentModels.visionSelection()
                 else app.daiyu.android.model.auxiliary.AuxiliaryModelSelection(false, "", "")
@@ -5036,7 +5046,24 @@ class ChatController internal constructor(private val application:Application,
         }
         var modelPreparationStage = "model_factory"
         val preparedModel=try {
-            if (nativeVideo != null) {
+            if (stVideo) {
+                // Only this send's verified originals. Prior turns, quotes, tools and the chat-only
+                // parameter instruction do not belong in a standalone video prompt.
+                modelPreparationStage = "video_generation"
+                val route = if (imageAttempt == null) requestProvider else captureImageRoute(requestProvider).actual
+                val plan = messageImages.freeze(listOf(submittedUser), route, submittedUser) {
+                    preparationCancelled(token) || imageAttempt?.handle?.isCancelled() == true
+                }
+                val refs = submittedUser.blocks.filterIsInstance<MessageBlock.Image>()
+                require(plan.media.size == refs.size)
+                val pictures = refs.zip(plan.media) { block, source -> StVideoApi.Picture(block.reference.mime, source) }
+                val key = app.daiyu.android.references.MessageQuote.turnKey(conversationId.value, run.value, assistant.id.value, 0)
+                val binding = app.daiyu.android.storage.ConversationModelBinding(frozenProvider.editor.slotId,
+                    requireNotNull(frozenProvider.localModelIdentity))
+                StChatVideo(requestConfig, binding, key, StVideoTask(application.noBackupFilesDir, key),
+                    requireNotNull(mediaSend), submittedUser, pictures, StVideoApi(requestConfig,
+                        revoked = { !isRunUnfenced(assistant) }, trace = mainSessionContext.videoChatTrace))
+            } else if (nativeVideo != null) {
                 val nativeModel = messageVideos.wrap(requestProvider, nativeVideo.second, conversationId, assistant.id,
                 checkNotNull(videoPlan), assistantContext.systemPrompt, { nativeVideo.first.isRevoked() },
                 checkNotNull(nativeVideo.first.post), onFrozenPlan = nativeVideo.first::onFrozenPlan,
@@ -5128,7 +5155,8 @@ class ChatController internal constructor(private val application:Application,
                 }
                 is app.daiyu.android.model.UnsupportedProviderException -> "当前模型协议不受支持，请检查模型设置"
                 is app.daiyu.android.domain.ModelRequestException -> failure.userMessage
-                else -> if (modelPreparationStage == "model_factory") "模型初始化失败，请检查模型设置"
+                else -> if (modelPreparationStage == "video_generation") "视频参数或素材不符合要求，请检查提示词、图片数量和格式。未发送。"
+                    else if (modelPreparationStage == "model_factory") "模型初始化失败，请检查模型设置"
                     else "本次上下文的图片或历史记录无法校验"
             })
             notifyChanged();return null

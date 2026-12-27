@@ -2685,8 +2685,8 @@ private fun ChatMessageListContent(
         it.preview && !it.index.nearExhausted
     } == true)
     val physicalPage by rememberUpdatedState(physicalHistory)
-    val archiveFling = remember(listState, nativeFling, archiveMotion) {
-        ArchiveFling(nativeFling, listState, visit = {
+    val archiveFling = remember(listState, nativeFling, archiveMotion, density) {
+        ArchiveFling(nativeFling, listState, density, visit = {
             currentScrollSerial.takeIf { archiveMotion != null && pageActive && presentationActive &&
                 scrollResumed && !currentRetainingRows }
         }, gesture = { touchEpoch }, more = { pendingArchive },

@@ -61,6 +61,18 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             val page = checkNotNull(ChatHistoryIndex.readNear(db, owner, 2L, transfer = batch))
             assertEquals(1, batch.sliceHits)
             assertEquals(ChatHistoryIndex.read(db, owner).rows, page.rows)
+            val fresh = NearDisplaySegments().apply { useSlices = true }
+            val row = page.rows.single()
+            db.beginTransaction()
+            try {
+                fresh.restoreSlice(db, row.copy(segmentBytes = row.segmentBytes + 1))
+                assertNull(fresh.verifiedSlice(db, row))
+                fresh.restoreSlice(db, row)
+                assertNull(fresh.verifiedSlice(db, row.copy(revision = row.revision + 1)))
+                val restored = checkNotNull(fresh.verifiedSlice(db, row))
+                assertSame(restored.tree, fresh.take(db, row))
+                assertNull(fresh.take(db, row))
+            } finally { db.endTransaction() }
             db.execSQL("UPDATE messages SET created_at=45")
             assertNull(hit())
             val replacement = ChatHistoryIndex.read(db, owner).rows.single()

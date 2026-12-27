@@ -91,6 +91,18 @@ internal class NearDisplaySegments(traceFirst: Boolean = false) {
     fun readyForGroup(db: SQLiteDatabase, row: ChatHistoryIndex.Row): Boolean =
         owner === db && row.revision > 0 && (row.segmentBytes in 0L..2L || pending[row.id]?.revision == row.revision)
 
+    fun restoreSlice(db: SQLiteDatabase, row: ChatHistoryIndex.Row) {
+        check(db.inTransaction())
+        if (row.id in pending) return
+        val bytes = slice(db, row.id, row.revision) ?: return
+        if (bytes != row.segmentBytes) {
+            pending.remove(row.id)
+            sliceHits--
+            return
+        }
+        onPhase?.invoke("restored_slice", bytes, 0L)
+    }
+
     fun verifiedSlice(db: SQLiteDatabase, row: ChatHistoryIndex.Row): HistoryDisplaySlice.Hit? {
         check(db.inTransaction())
         if (db !== owner) return null

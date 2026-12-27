@@ -1650,6 +1650,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 arrayOf(row.seq.toString(), row.id, index.conversation.value)).use {
                 it.moveToFirst() && it.getLong(0) == row.revision
             }
+            // The metadata index can reuse an existing row without scanning it.
+            // A subsequent display-cache miss then has no worker transfer. Try the
+            // backfilled slice on this freshly verified snapshot before reading MBs.
+            if (matches && transfer?.useSlices == true && row.role == Message.ASSISTANT_ROLE &&
+                row.segmentBytes >= SQLiteText.CHUNK_BYTES && row.segments.singleOrNull() == row.id) {
+                transfer.restoreSlice(db, row)
+            }
             val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1,
                 slice = transfer?.verifiedSlice(db, row), verifiedSegments = transfer?.take(db, row),
                 rememberSliceBytes = row.segmentBytes.takeIf { transfer?.useSlices == true }) else null

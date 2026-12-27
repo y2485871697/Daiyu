@@ -5,7 +5,8 @@ import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.withContext
+import androidx.compose.animation.SplineBasedFloatDecayAnimationSpec
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import androidx.compose.ui.geometry.Offset
@@ -20,11 +21,26 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class ArchiveFling(
     private val native: FlingBehavior,
     private val list: LazyListState,
+    density: Density,
     private val visit: () -> Long?,
     private val gesture: () -> Long,
     private val more: () -> Boolean,
     private val replacing: () -> Boolean = { false },
 ) : FlingBehavior, NestedScrollConnection {
+    private val spline = SplineBasedFloatDecayAnimationSpec(density)
+
+    // Return to the input / traversal queue, not the current Compose dispatch loop.
+    // There is no timer, second frame request or worker dependency here.
+    private suspend fun dispatchPending() {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            val resume = Runnable { continuation.resume(Unit) }
+            if (main.post(resume)) continuation.invokeOnCancellation { main.removeCallbacks(resume) }
+            else continuation.resume(Unit)
+        }
+        currentCoroutineContext().ensureActive()
+    }
+
     private class Edge(val owner: Long, val finger: Long, val count: Int, val key: Any)
     private var drag: Edge? = null
 
@@ -82,35 +98,52 @@ internal class ArchiveFling(
                 return used
             }
         }
-        // A frame-clock continuation runs before the recomposer applies a prefix already
-        // accepted on main. Only in that race, give the current traversal its turn before
-        // measuring the delta. Keep the original frame time and native decay; never wait
-        // for IO, request an extra tick, change DOWN/UP or defer the first sample.
+        // A synchronous ScrollScope cannot suspend midway through a many-screen
+        // measure. Only for a growing archive, sample the same Android spline at
+        // the original frame times. Drain each target before sampling the next;
+        // never tell the parent that an unexecuted pixel was consumed.
         val clock = currentCoroutineContext()[MonotonicFrameClock]
-        val ordered = if (!watch || clock == null) null else object : MonotonicFrameClock {
-            private var first = true
-            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
-                if (first) {
-                    first = false
-                    return clock.withFrameNanos(onFrame)
-                }
-                val time = clock.withFrameNanos { it }
-                if (owns() && replacing()) {
-                    probe?.invoke("splice", 0f, 0f, list)
-                    // A coroutine yield can drain inside the same UI dispatcher before
-                    // MeasureAndLayout. Return to the Looper, without posting a second
-                    // frame or waiting for the history worker. A new touch cancels us.
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        val main = android.os.Handler(android.os.Looper.getMainLooper())
-                        val resume = Runnable { continuation.resume(Unit) }
-                        if (main.post(resume)) continuation.invokeOnCancellation { main.removeCallbacks(resume) }
-                        else continuation.resume(Unit)
+        suspend fun advance(speed: Float, frames: MonotonicFrameClock): Float {
+            val duration = spline.getDurationNanos(0f, speed)
+            var origin = Long.MIN_VALUE
+            var previous = 0f
+            while (owns()) {
+                val time = frames.withFrameNanos { it }
+                if (!owns()) break
+                if (origin == Long.MIN_VALUE) origin = time
+                val elapsed = (time - origin).coerceIn(0L, duration)
+                val target = spline.getValueFromNanos(elapsed, 0f, speed)
+                var remaining = target - previous
+                previous = target
+                probe?.invoke("sample", -remaining, elapsed / 1_000_000f, list)
+                var began = System.nanoTime()
+                do {
+                    if (!owns()) {
+                        probe?.invoke("retired", -remaining, 0f, list)
+                        return 0f
                     }
-                    currentCoroutineContext().ensureActive()
-                    probe?.invoke("spliced", 0f, 0f, list)
-                }
-                return onFrame(time)
+                    // Split only missed-frame catch-up while there are still
+                    // prepends. A fast measure drains synchronously. A slow one
+                    // lets queued DOWN or publication run between chunks.
+                    val height = list.layoutInfo.viewportSize.height
+                    val chunk = if (height > 0 && more() && remaining < -3f * height)
+                        -2f * height else remaining
+                    val used = measured.scrollBy(chunk)
+                    if (kotlin.math.abs(chunk - used) > .5f) {
+                        debt = remaining - used
+                        return spline.getVelocityFromNanos(elapsed, 0f, speed)
+                    }
+                    remaining -= chunk
+                    if (remaining < -.5f && (replacing() || System.nanoTime() - began >= 8_000_000L)) {
+                        probe?.invoke("splice", -remaining, 0f, list)
+                        dispatchPending()
+                        probe?.invoke("spliced", -remaining, 0f, list)
+                        began = System.nanoTime()
+                    }
+                } while (remaining < -.5f)
+                if (elapsed == duration) break
             }
+            return 0f
         }
         var velocity = initialVelocity
         probe?.invoke("start", -velocity, 0f, list)
@@ -142,8 +175,8 @@ internal class ArchiveFling(
                 if (!list.canScrollBackward) break
             }
             debt = 0f
-            velocity = if (ordered == null) with(native) { measured.performFling(velocity) }
-                else withContext(ordered) { with(native) { measured.performFling(velocity) } }
+            velocity = if (watch && clock != null) advance(velocity, clock)
+                else with(native) { measured.performFling(velocity) }
             currentCoroutineContext().ensureActive()
             if (velocity >= -1f || boundary == null || !owns()) break
         }

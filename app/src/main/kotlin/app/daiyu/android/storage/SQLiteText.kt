@@ -55,14 +55,15 @@ internal object SQLiteText {
     // A missing function must never turn a real history read into an empty page.
     @Volatile internal var replayLegacyDb: SQLiteDatabase? = null
     @Volatile private var octets: Boolean? = null
-    fun historyLengthSql(db: SQLiteDatabase): String {
-        val legacy = "length(CAST(history_segments AS BLOB))"
-        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) return legacy
-        val available = octets ?: try {
+    fun historyLengthSql(db: SQLiteDatabase): String = if (supportsOctets(db))
+        "octet_length(history_segments)" else "length(CAST(history_segments AS BLOB))"
+
+    fun supportsOctets(db: SQLiteDatabase): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) return false
+        return octets ?: try {
             db.compileStatement("SELECT octet_length(char(20013,0,97))").use { it.simpleQueryForLong() == 5L }
                 .also { octets = it }
         } catch (_: android.database.sqlite.SQLiteException) { octets = false; false }
-        return if (available) "octet_length(history_segments)" else legacy
     }
 
     // Index and display both consume the complete, strictly decoded column.

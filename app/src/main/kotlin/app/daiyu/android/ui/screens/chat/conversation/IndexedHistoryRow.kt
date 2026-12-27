@@ -122,11 +122,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     val plan = remember(history, index, pages) {
         if (pages != null && timing != null) timing.measure(pages, index) else pages?.lookup(index)
     }
-    if (pages != null && timing != null) {
-        LaunchedEffect(history, pages, index) { pages.reportMount(index, plan != null, timing) }
-    }
     val mount = remember(history, index, pages) {
-        ScrollTextTiming.IndexedMount(content.turns.size, if (pages == null) null else plan != null)
+        ScrollTextTiming.IndexedMount(content.turns.size, if (pages == null) null else plan != null, timing?.startNs)
     }
     val unplanned = if (plan == null) remember(history, index) {
         UnplannedArchiveRow.at(content, markdown, index)
@@ -149,6 +146,11 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     IndexedHistoryTurns(NavigationInput(content), bindings, details, markdown, plan, unplanned, parts, fallback,
         mount, landing, target, requester, speechKey, speechPreparingKey, onComposed,
         rememberUpdatedState(turnExtras), replySegments, modifier)
+    if (pages != null && timing != null) {
+        LaunchedEffect(history, pages, index) {
+            pages.reportMount(index, plan != null, timing, mount, markdown != null, replySegments != null, parts.size)
+        }
+    }
     // Flags describe the lookup, not the row identity or any delivery receipt.
     rowWork?.finish(if (plan == null) 0 else 1)
 }

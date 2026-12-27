@@ -5349,10 +5349,11 @@ private fun AssistantWorkflow(work: WorkProcessUi, steps: List<MessageContentUi>
         val currentSteps by rememberUpdatedState(steps)
         val currentRunning by rememberUpdatedState(work.running)
         val earlierHistory = LocalEarlierHistory.current
-        DisposableEffect(ownerKey, visualScope, eagerAdmission, deferred, playback?.control, earlierHistory) {
+        val archiveNs = LocalScrollTextOrigin.current?.indexed?.lookupNs
+        DisposableEffect(ownerKey, visualScope, eagerAdmission, deferred, playback?.control, earlierHistory, archiveNs) {
             fun traceWorkflow(phase: String, snapshot: List<MessageContentUi>, running: Boolean) {
                 if (trace.active) trace.sample("workflow_presentation_binding",
-                    "phase" to phase,
+                    "phase" to phase, "archive_ns" to archiveNs,
                     "row" to trace.replayOwnerId(ownerKey), "reply" to playback?.control?.diagnosticId,
                     "scope" to visualScope?.diagnosticId, "steps" to snapshot.size,
                     "admitted" to if (deferred) snapshot.size else eagerAdmission?.admittedCount(snapshot),

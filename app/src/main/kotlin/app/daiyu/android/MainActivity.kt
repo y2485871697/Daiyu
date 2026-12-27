@@ -8762,12 +8762,24 @@ class MainActivity : ComponentActivity() {
         return if (presented === window) this else copy(display = presented)
     }
 
-    private fun readPaneTimeline(snapshot: PaneConversationSnapshot): RefreshTimeline? {
+    private fun readPaneTimeline(snapshot: PaneConversationSnapshot,
+        cost: app.daiyu.android.storage.RecentReadTiming? = null): RefreshTimeline? {
+        var mark = if (cost == null) 0L else System.nanoTime()
+        fun lap(): Long {
+            val now = System.nanoTime()
+            val us = (now - mark) / 1_000L
+            mark = now
+            return us
+        }
         val revision = controller.timelineVersion(snapshot.conversation.id)
+        cost?.timelineVersionUs = lap()
         return try {
             val anchors = snapshot.display?.let { app.daiyu.android.timeline.displayTimelineAnchors(it) }
                 ?: app.daiyu.android.timeline.TimelineAnchor.keys(snapshot.messages.map { it.second })
-            RefreshTimeline(revision, anchors, controller.timelineHistory(snapshot.conversation.id, anchors))
+            cost?.timelineAnchorsUs = lap()
+            val events = try { controller.timelineHistory(snapshot.conversation.id, anchors) }
+                finally { cost?.timelineQueryUs = lap() }
+            RefreshTimeline(revision, anchors, events)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
     }
@@ -8804,7 +8816,7 @@ class MainActivity : ComponentActivity() {
         fun stamp() = if (timing != null) System.nanoTime() else 0L
         var step = stamp()
         onStage?.invoke("timeline_begin")
-        val timeline = readPaneTimeline(snapshot)
+        val timeline = readPaneTimeline(snapshot, timing)
         timing?.timelineUs = (stamp() - step) / 1_000L
         step = stamp()
         checkActive()

@@ -285,9 +285,14 @@ internal class ArchiveRenderPages {
         }
     }
 
-    fun reportMount(index: Int, hit: Boolean, timing: LookupTiming) {
+    fun reportMount(index: Int, hit: Boolean, timing: LookupTiming,
+        mount: app.daiyu.android.diagnostics.ScrollTextTiming.IndexedMount,
+        prepared: Boolean, segmented: Boolean, reconnectOwners: Int) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("archive_render_mount", "row" to index,
-            "plan_hit" to hit, "lookup_ns" to timing.startNs, "lookup_elapsed_ns" to timing.elapsedNs)
+            "plan_hit" to hit, "lookup_ns" to timing.startNs, "lookup_elapsed_ns" to timing.elapsedNs,
+            "turns" to mount.turns, "prepared" to prepared, "segmented" to segmented,
+            "reconnect_owners" to reconnectOwners, "section_bypass" to mount.bypassed,
+            "section_direct" to mount.direct, "section_slot" to mount.slotted, "section_forced" to mount.forced)
     }
 
     private fun recordLatency(duration: Long) {

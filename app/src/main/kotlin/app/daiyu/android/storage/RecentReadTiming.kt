@@ -11,6 +11,9 @@ internal class RecentReadTiming {
     var readOnly = false
     var dispatchUs = 0L
     var timelineUs = 0L
+    var timelineVersionUs = 0L
+    var timelineAnchorsUs = 0L
+    var timelineQueryUs = 0L
     var markdownUs = 0L
     var receiptsUs = 0L
     var modelUs = 0L
@@ -78,6 +81,15 @@ internal class RecentReadTiming {
     var scanRows = 0
     var sizesUs = 0L
     var sizesRows = 0
+    var admissionUs = 0L
+    var selectedUs = 0L
+    fun startAdmission() { subStart = System.nanoTime() }
+    fun admitted() {
+        val end = System.nanoTime()
+        admissionUs = (end - subStart) / 1_000L
+        subStart = end
+    }
+    fun selected() { selectedUs = (System.nanoTime() - subStart) / 1_000L }
     private var metadataCpuStart = 0L
     private var subStart = 0L
 

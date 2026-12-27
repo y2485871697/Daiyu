@@ -282,7 +282,12 @@ private class SectionVisit(val direct: Boolean, interacted: Boolean = false) {
 // must recover its own height, never publish the expanded size as a collapsed one.
 @Composable
 internal fun ArchiveSectionSlot(segment: ReplySegment.Section?, force: Boolean, content: @Composable (Modifier) -> Unit) {
+    val probe = LocalScrollTextOrigin.current?.indexed?.takeIf { it.lookupNs != null }
     if (segment == null) {
+        if (probe != null) androidx.compose.runtime.DisposableEffect(probe) {
+            probe.bypassed++
+            onDispose { }
+        }
         content(Modifier)
         return
     }
@@ -291,6 +296,11 @@ internal fun ArchiveSectionSlot(segment: ReplySegment.Section?, force: Boolean, 
         SectionVisit(session?.sizes?.coldGroup(segment) != false)
     }
     val touched = visit.touched
+    if (probe != null) androidx.compose.runtime.DisposableEffect(probe) {
+        if (visit.direct) probe.direct++ else probe.slotted++
+        if (force || touched.value) probe.forced++
+        onDispose { }
+    }
     ReplySegmentSlot(segment, force = force || touched.value, sectionDirect = visit.direct) {
         CompositionLocalProvider(LocalSectionInteraction provides touched) {
             content(Modifier.keepSectionAfterInteraction(touched))

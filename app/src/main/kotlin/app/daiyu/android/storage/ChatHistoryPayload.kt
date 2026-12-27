@@ -18,7 +18,12 @@ internal object ChatHistoryPayload {
     private const val HEAD = "length(CAST(blocks AS BLOB)) + "
     private const val TAIL = " + coalesce(length(CAST(error AS BLOB)),0) + $ROW_OVERHEAD"
     const val DISPLAY_BYTES_SQL = HEAD + "length(CAST(history_segments AS BLOB))" + TAIL
-    fun displayBytesSql(db: SQLiteDatabase) = HEAD + SQLiteText.historyLengthSql(db) + TAIL
+    // Only display-window admission. A CAST forces SQLite to read the entire
+    // value before counting bytes, even for neighbours we will never decode.
+    // Keep raw mutation costs, the NULL error rule and the old-device path intact.
+    fun displayBytesSql(db: SQLiteDatabase) = if (SQLiteText.supportsOctets(db))
+        "octet_length(blocks) + octet_length(history_segments) + coalesce(octet_length(error),0) + $ROW_OVERHEAD"
+        else DISPLAY_BYTES_SQL
     const val RAW_BYTES_SQL = "$DISPLAY_BYTES_SQL + length(CAST(protocol AS BLOB))"
 
     /** Nearest first, in either direction. An indivisible assistant row may carry
@@ -38,7 +43,7 @@ internal object ChatHistoryPayload {
             if (bytes <= ordinary || used > siblingLimit || used + bytes > ceiling) return normal
             // The exceptional row must use the existing chunked history decoder.
             // Its non-streamed columns must still fit the ordinary page by themselves.
-            val run = db.rawQuery("SELECT run_id,length(CAST(history_segments AS BLOB)) FROM messages " +
+            val run = db.rawQuery("SELECT run_id,${SQLiteText.historyLengthSql(db)} FROM messages " +
                 "WHERE id=? AND role=?", arrayOf(id(row), Message.ASSISTANT_ROLE)).use { c ->
                 if (!c.moveToFirst()) return normal
                 val history = c.getLong(1)

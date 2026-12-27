@@ -15,7 +15,14 @@ internal class ScrollTextTiming {
     enum class RowKind(val label: String) { TAIL("tail"), EARLIER("earlier"), INDEXED("indexed"), OTHER("other") }
     // Shared only by the text origins of one physical lazy mount. Not a stable
     // identifier: a remount is new work. null hit = no lookup, not a miss.
-    class IndexedMount(val turns: Int, val planHit: Boolean?)
+    class IndexedMount(val turns: Int, val planHit: Boolean?, val lookupNs: Long? = null) {
+        // First application only, not a geometry/paint receipt. Never store a turn,
+        // a content key or a child reference. Later placement can build more children.
+        var bypassed = 0
+        var direct = 0
+        var slotted = 0
+        var forced = 0
+    }
     class Origin(val kind: RowKind, val rowNs: Long?, val bodyNs: Long? = null,
         val landing: SidebarLandingWork.Detail? = null, val indexed: IndexedMount? = null)
     data class FirstGroup(val kind: RowKind, val rowOffsetNs: Long?, val bodyOffsetNs: Long?,

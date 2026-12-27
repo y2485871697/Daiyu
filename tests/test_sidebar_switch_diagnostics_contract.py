@@ -90,7 +90,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertNotIn('await() ?:', prepare)
         events = ['if (parallel) async(Dispatchers.Default) { toolCards() }',
                   'if (parallel) async(Dispatchers.IO) { thumbnails() }',
-                  'onStage?.invoke("timeline_begin")', 'readPaneTimeline(snapshot)',
+                  'onStage?.invoke("timeline_begin")', 'readPaneTimeline(snapshot, timing)',
                   'onStage?.invoke("markdown_begin")', 'prepareRestoredMarkdown(',
                   'onStage?.invoke("tool_receipts_begin")', 'toolReceiptReader(',
                   'onStage?.invoke("model_selection_begin")', 'controller.conversationModelEditing(',
@@ -113,8 +113,15 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         offsets = [retry.index(stage) for stage in stages]
         self.assertEqual(sorted(offsets), offsets)
         reader = switch.split('private fun readPaneTimeline(', 1)[1].split('private suspend fun preparePaneSnapshot(', 1)[0]
-        self.assertLess(reader.index('val revision = controller.timelineVersion(snapshot.conversation.id)'),
-                        reader.index('RefreshTimeline(revision, anchors, controller.timelineHistory(snapshot.conversation.id, anchors))'))
+        stages = ['val revision = controller.timelineVersion(snapshot.conversation.id)', 'cost?.timelineVersionUs = lap()',
+                  'val anchors = snapshot.display', 'cost?.timelineAnchorsUs = lap()',
+                  'val events = try { controller.timelineHistory(snapshot.conversation.id, anchors) }',
+                  'finally { cost?.timelineQueryUs = lap() }', 'RefreshTimeline(revision, anchors, events)']
+        offsets = [reader.index(stage) for stage in stages]
+        self.assertEqual(sorted(offsets), offsets)
+        trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
+        for field in ['timeline_version_us', 'timeline_anchors_us', 'timeline_query_us', 'admission_us', 'selected_us']:
+            self.assertIn(f'"{field}" to timing.', trace)
 
     def test_projection_readiness_is_bounded_and_can_follow_the_first_draw(self):
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()

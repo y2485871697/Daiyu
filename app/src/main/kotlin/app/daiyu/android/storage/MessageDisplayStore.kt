@@ -73,8 +73,10 @@ internal object MessageDisplayStore {
             }
         }
         val nearest = if (newer) inScope else inScope.asReversed()
+        timing?.startAdmission()
         val admitted = ChatHistoryPayload.page(db, nearest, { it.id }, { it.bytes })
             .let { if (newer) it else it.asReversed() }
+        timing?.admitted()
         val ids = if (!latestRunOnly || admitted.isEmpty()) admitted else {
             val selected = admitted.associateBy { it.seq }
             val binds = admitted.joinToString(",") { "?" }
@@ -91,6 +93,7 @@ internal object MessageDisplayStore {
             }
             admitted.map { details.getValue(it.seq) }
         }
+        timing?.selected()
         check(ids.isNotEmpty() || inScope.isEmpty()) { "单条消息超出历史页面读取上限" }
         timing?.finishMetadata()
         // Reuse at most one bounded encoding slab for this page. It is never a SQL

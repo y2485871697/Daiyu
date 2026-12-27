@@ -1177,10 +1177,14 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val direct = remember(session, identity, compact) {
             compact && session != null && identity != null && !session.sizes.hasTableRows(identity, outerWidth)
         }
-        if (probe != null && selection != null) DisposableEffect(identity, session, direct, compact) {
-            trace.sample("history_table_mount", "rows" to table.rows.size, "columns" to table.header.size,
-                "layout" to probe.id, "restored" to restored, "compact" to compact, "direct" to direct)
-            onDispose { }
+        if (probe != null && selection != null) {
+            val archiveNs = LocalScrollTextOrigin.current?.indexed?.lookupNs
+            DisposableEffect(identity, session, direct, compact, archiveNs) {
+                trace.sample("history_table_mount", "rows" to table.rows.size, "columns" to table.header.size,
+                    "layout" to probe.id, "restored" to restored, "compact" to compact, "direct" to direct,
+                    "archive_ns" to archiveNs)
+                onDispose { }
+            }
         }
         val viewport = LocalMarkdownTableViewport.current
         val forceRows = LocalSelectionSignal.current?.allTableRows

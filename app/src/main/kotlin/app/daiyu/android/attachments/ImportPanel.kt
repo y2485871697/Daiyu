@@ -12,6 +12,9 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.daiyu.android.ui.haptics.TouchHaptics
+import app.daiyu.android.ui.haptics.setHapticClickListener
+import app.daiyu.android.ui.haptics.setHapticNegativeButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -20,8 +23,16 @@ import kotlin.coroutines.resume
 /** Non-modal progress; a provider is never re-opened automatically after a failure. */
 internal class ImportPanel(private val activity: Activity, private val signal: CancellationSignal) {
     private val status = TextView(activity).apply { maxLines = 3; setTextColor(0xff202832.toInt()) }
-    private val retry = Button(activity).apply { text = "重试"; visibility = View.GONE }
-    private val cancel = Button(activity).apply { text = "取消"; setOnClickListener { stop() } }
+    private var pending: ((Boolean) -> Unit)? = null
+    private val retry = Button(activity).apply {
+        text = "重试"; visibility = View.GONE
+        setHapticClickListener { pending?.invoke(true) }
+    }
+    private val cancel = Button(activity).apply {
+        text = "取消"
+        // A pending decision declines just this file. During a read, stop the import.
+        setHapticClickListener { pending?.invoke(false) ?: stop() }
+    }
     private val row = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(24, 12, 16, 12); setBackgroundColor(0xffedf2f7.toInt())
@@ -30,7 +41,6 @@ internal class ImportPanel(private val activity: Activity, private val signal: C
     }
     private var closed = false
     private var dialog: AlertDialog? = null
-    private var pending: ((Boolean) -> Unit)? = null
     private fun show(message: String) {
         if (closed || signal.isCanceled || activity.isFinishing || activity.isDestroyed) return
         status.text = message
@@ -57,12 +67,11 @@ internal class ImportPanel(private val activity: Activity, private val signal: C
             })
             pending = { again ->
                 pending = null
-                retry.visibility = View.GONE; cancel.text = "取消"; cancel.setOnClickListener { stop() }
+                retry.visibility = View.GONE; cancel.text = "取消"
                 if (continuation.isActive) continuation.resume(again)
             }
-            retry.visibility = View.VISIBLE; retry.setOnClickListener { pending?.invoke(true) }
-            if (skip) cancel.text = "跳过"
-            cancel.setOnClickListener { pending?.invoke(false) }
+            retry.visibility = View.VISIBLE
+            cancel.text = if (skip) "跳过" else "取消"
         }
     }
     fun stop() { signal.cancel(); close() }
@@ -102,10 +111,9 @@ internal class ImportPanel(private val activity: Activity, private val signal: C
             val back = if (offset > 0) options.size.also { options.add("上一页") } else -1
             val up = if (stack.size > 1) options.size.also { options.add("返回上级目录") } else -1
             val choice = suspendCancellableCoroutine<Int> { c ->
-                dialog = AlertDialog.Builder(activity).setTitle(if (children.isEmpty()) "目录为空" else "选择要导入的文件")
-                    .setItems(options.toTypedArray()) { _, i -> if (c.isActive) c.resume(i) }
-                    .setNegativeButton("取消") { _, _ -> if (c.isActive) c.resume(-1) }
-                    .setOnCancelListener { if (c.isActive) c.resume(-1) }.show()
+                dialog = importChoiceDialog(activity, children.isEmpty(), options) { index ->
+                    if (c.isActive) c.resume(index)
+                }.show()
             }
             dialog = null
             when (choice) {
@@ -125,3 +133,12 @@ internal class ImportPanel(private val activity: Activity, private val signal: C
     private data class Child(val id: String, val name: String, val folder: Boolean)
     companion object { private const val PAGE = 100 }
 }
+
+internal fun importChoiceDialog(activity: Activity, empty: Boolean, options: List<String>,
+    choose: (Int) -> Unit): AlertDialog.Builder = AlertDialog.Builder(activity)
+    .setTitle(if (empty) "目录为空" else "选择要导入的文件")
+    .setItems(options.toTypedArray()) { dialog, index ->
+        TouchHaptics.action((dialog as? AlertDialog)?.listView) { choose(index) }
+    }
+    .setHapticNegativeButton("取消") { _, _ -> choose(-1) }
+    .setOnCancelListener { choose(-1) }

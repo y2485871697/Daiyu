@@ -15,11 +15,20 @@ fi
 diagnostic_motion_start() {
   # Only the isolated synthetic real-clock probe on the disposable cloud emulator.
   motion_trace=false
+  local config=motion-timeline.pbtxt
+  if [[ ${SMOKE_DIAGNOSTIC:-} == true && $api -ge 31 && ${SMOKE_DRAG_TIMELINE:-} == true &&
+        ( $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockSustainedHistory' ||
+          $test_classes == 'app.daiyu.android.SidebarSwitchReplayTest#testRunningDrawerTravel' ) ]]; then
+    # Do not change the animation settings, clocks or gesture sequence for the drag replay.
+    motion_trace=true
+    config=motion-drag.pbtxt
+  fi
   if [[ ${SMOKE_DIAGNOSTIC:-} == true && $api -ge 31 &&
         ( $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockArchiveAndNavigation' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockRetainedPixelProbe' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockLiveCrossover' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockEntryCrossover' ||
+          $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockPreparedEntry' ||
           $test_classes == 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockRichTailWork' ) ]]; then
     motion_trace=true
     for key in animator_duration_scale transition_animation_scale window_animation_scale; do
@@ -28,10 +37,12 @@ diagnostic_motion_start() {
       printf '%s=%s\n' "$key" "$value" >> smoke/animation-scales.txt
       [[ $value =~ ^1(\.0+)?$ ]]
     done
+  fi
+  if $motion_trace; then
     motion_path=/data/misc/perfetto-traces/daiyu-motion.perfetto-trace
     # Feed the config on stdin: perfetto's SELinux domain cannot traverse shell_data_file.
     adb_stage motion-start 30 shell -T perfetto --background-wait --txt -c - -o "$motion_path" \
-      < "$SCRIPT_DIR/diagnostics/motion-timeline.pbtxt" > smoke/motion-start.txt
+      < "$SCRIPT_DIR/diagnostics/$config" > smoke/motion-start.txt
     motion_pid=$(tr -d '\r' < smoke/motion-start.txt | grep -E '^[0-9]+$' | tail -1)
     # --background-wait already confirmed data-source startup. The shell has
     # no permission to signal perfetto, even for a signal-zero liveness probe.

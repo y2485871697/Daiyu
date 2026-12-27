@@ -14,7 +14,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -152,6 +154,72 @@ class PageEnterActivityTest : WiredActivityTestCase() {
             assertEquals("settings", screen)
         } finally { ui.mainClock.autoAdvance = true }
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testPendingChildCaptureKeepsOriginalSurface() {
+        // Suspend only the return of a real capture. Change the live draw colour
+        // to expose a single premature fallback on fast and slow renderers alike.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sampled = java.util.concurrent.CountDownLatch(1)
+        var tint by mutableStateOf(Color.Red)
+        var copies = 0
+        lateinit var path: PageBackStackPath
+        lateinit var source: PageBackPreviewLayers.Frame
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    val child = screen != "chat"
+                    PageBackGestureHost(routeKey = screen, canNavigateBack = child,
+                        swipeDismissEnabled = false, predictiveBackEnabled = false, dispatchBack = {},
+                        backTargetKey = if (child) "chat" else null, captureFromContent = !child,
+                        previewCapture = { frame ->
+                            copies++
+                            source = frame
+                            val image = frame.layer.toImageBitmap()
+                            sampled.countDown()
+                            gate.await()
+                            image
+                        }) {
+                        if (child) Box(Modifier.fillMaxSize().background(Color.Blue))
+                        else {
+                            val root = checkNotNull(LocalPageBackStackPath.current)
+                            androidx.compose.runtime.SideEffect { path = root }
+                            Box(Modifier.fillMaxSize().pageBackPreviewSource().drawBehind { drawRect(tint) })
+                        }
+                    }
+                }
+            }
+        }
+        fun sample(stem: String, blue: Boolean) {
+            val shot = captureScreenNode(ui.onNodeWithTag("page-back-surface"))
+            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/entry-hold")
+            check(dir.isDirectory || dir.mkdirs())
+            java.io.File(dir, "$stem.png").outputStream().use {
+                check(shot.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            val pixel = shot.toPixelMap()[shot.width / 2, shot.height / 2]
+            check(pixel.green < .1f && if (blue) pixel.blue > .9f && pixel.red < .1f
+                else pixel.red > .9f && pixel.blue < .1f) { "$stem: $pixel" }
+        }
+        try {
+            dismissIme()
+            sample("before", false)
+            mainThread { path.registry.freezeCurrent(listOf("child")) }
+            check(sampled.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            mainThread { tint = Color.Green }
+            sample("pending", false)
+            mainThread {
+                check(source.childChangeCaptured == true && source.pendingChildRead?.job?.isActive == true &&
+                    source.holdingForChild && source.image == null && copies == 1)
+            }
+            gate.complete(Unit)
+            ui.waitUntil(timeoutMillis = 5000) { source.canDrawPreview && source.pendingChildRead == null }
+            sample("ready", false)
+            mainThread { check(source.childChangeCaptured == true); screen = "settings" }
+            ui.waitForIdle()
+            sample("destination", true)
+            mainThread { check(copies == 1) }
+        } finally { gate.complete(Unit) }
     }
 
     fun testEnteringPageUsesOriginalMotionWithBothGesturesDisabled() = assertEntryMotion(rtl = false)

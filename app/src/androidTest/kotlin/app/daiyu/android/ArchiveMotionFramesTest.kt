@@ -344,14 +344,13 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     check(!page && source.key == "chat" && source.navigationFrozen && source.holdingForChild &&
                         source.readyGeneration == source.generation && source.readySize == source.size &&
                         source.canDrawPreview && copy.isCompleted && !copy.isCancelled)
-                    // Preflight can redraw the unchanged source while the read is in flight.
-                    // That correctly vetoes a late animation for *that* child change. Commit
-                    // the actual new route now, with the already completed copy. Never reset
-                    // a flag by hand, synthesize a displacement, or submit a second read.
+                    // Check the *original* hold before committing. Re-arming a vetoed
+                    // change must not let an intermediate live draw pass this probe.
                     val before = source.childChangeCaptured
+                    preparedCommits.add("$retain,$round,$before,${source.generation},${System.nanoTime()}")
+                    check(before == true) { "lost original hold: retained=$retain round=$round" }
                     checkNotNull(stack).registry.freezeCurrent(listOf("child"))
                     check(source.capture === copy && source.image === pixels && source.childChangeCaptured == true)
-                    preparedCommits.add("$retain,$round,$before,${source.generation},${System.nanoTime()}")
                     mark(tag + "enter$round"); idle = null; page = true
                 }
             }
@@ -439,7 +438,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     f.getMetric(FrameMetrics.SYNC_DURATION), f.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION),
                     f.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION), drops.toLong(), f.getMetric(FrameMetrics.FIRST_DRAW_FRAME),
                     if (Build.VERSION.SDK_INT >= 36) f.getMetric(FrameMetrics.FRAME_TIMELINE_VSYNC_ID) else -1L,
-                    if (Build.VERSION.SDK_INT >= 31) f.getMetric(FrameMetrics.GPU_DURATION) else -1L))
+                    if (Build.VERSION.SDK_INT >= 31) f.getMetric(FrameMetrics.GPU_DURATION) else -1L,
+                    f.getMetric(FrameMetrics.INPUT_HANDLING_DURATION), f.getMetric(FrameMetrics.VSYNC_TIMESTAMP)))
             }
             var host: MainActivity? = null
             var attached = false
@@ -493,7 +493,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     File(dir, "captures.csv").writeText("start_ns,end_ns,returned\n" +
                         captures.joinToString("\n") { it.joinToString(",") })
                     File(dir, "phases.csv").writeText("phase,start_ns,java_bytes,native_bytes\n" + phases.joinToString("\n"))
-                    File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first,surface_token,gpu\n" +
+                    File(dir, "frames.csv").writeText("vsync_ns,total,deadline,delay,animation,layout,draw,sync,commands,swap,lost,first,surface_token,gpu,input,actual_vsync_ns\n" +
                         frames.joinToString("\n") { it.joinToString(",") })
                 }
             }

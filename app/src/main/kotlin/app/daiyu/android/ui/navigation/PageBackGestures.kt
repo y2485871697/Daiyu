@@ -907,12 +907,24 @@ internal fun PageBackGestureHost(
                         frame.holdingForChild && frame.childChangeCaptured == true && state.previewAllowed -> frame.image
                         else -> null
                     }
-                    if (held != null) drawImage(held)
-                    else {
-                        if (frame.holdingForChild) frame.childChangeCaptured = false
-                        drawContent()
+                    // On an asynchronous renderer the unchanged parent may draw again
+                    // before its final image arrives. Do not reveal live content or veto
+                    // entry just for that draw. Once the registry has actually changed,
+                    // never replay a layer whose descendants may have been replaced.
+                    val pendingLayer = if (held == null && frame.holdingForChild && resumed && !showDeparture &&
+                        !state.active && !state.gestureVisualActive && state.previewAllowed &&
+                        stack.routeKey(routeKey) == visualRouteKey) {
+                        layers.pendingChildLayer(frame, IntSize(size.width.toInt(), size.height.toInt()))
+                    } else null
+                    when {
+                        held != null -> drawImage(held)
+                        pendingLayer != null -> drawLayer(pendingLayer)
+                        else -> {
+                            if (frame.holdingForChild) frame.childChangeCaptured = false
+                            drawContent()
+                        }
                     }
-                    surfaceWork?.finish(if (held == null) 0 else 1)
+                    surfaceWork?.finish(if (held == null && pendingLayer == null) 0 else 1)
                 }.drawWithContent {
                     if (captureFromContent || frame.frozen) drawContent()
                     else {

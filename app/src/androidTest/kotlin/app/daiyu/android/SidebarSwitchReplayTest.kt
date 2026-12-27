@@ -259,6 +259,42 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         check(sample.getBoolean("hardware") && sample.getInt("draws") > 1)
         File(output, "surface-control.json").writeText(sample.toString())
         Thread.sleep(400) // drain in-flight reports, excluded from both windows
+        clockControl(host, output)
+    }
+
+    // Same foreground window, after both the real list and the drawing control.
+    // Do not request invalidation or infer any presented frames from these ticks.
+    private fun clockControl(host: MainActivity, output: File) {
+        val done = CountDownLatch(1)
+        val ticks = LongArray(2 * 8192)
+        val warmup = 12
+        val firstCallback = 2 * warmup + 1
+        var count = 0
+        var lostFocus = false
+        val callback = object : android.view.Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                val now = System.nanoTime()
+                ticks[2 * count] = frameTimeNanos
+                ticks[2 * count + 1] = now
+                count++
+                lostFocus = !host.hasWindowFocus()
+                if (count * 2 >= ticks.size || lostFocus ||
+                    (count > warmup && now - ticks[firstCallback] >= TimeUnit.SECONDS.toNanos(30))) {
+                    done.countDown()
+                } else android.view.Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+        controlMain { android.view.Choreographer.getInstance().postFrameCallback(callback) }
+        try {
+            check(done.await(50, TimeUnit.SECONDS)) { "clock control did not finish" }
+        } finally {
+            controlMain { android.view.Choreographer.getInstance().removeFrameCallback(callback) }
+        }
+        check(!lostFocus && count > warmup + 1 && count * 2 < ticks.size && ticks[2 * count - 1] - ticks[firstCallback] >= 30_000_000_000L)
+        File(output, "clock-control.csv").bufferedWriter().use { out ->
+            out.write("warmup,frame_time_ns,callback_ns\n")
+            repeat(count) { i -> out.write("${i < warmup},${ticks[2 * i]},${ticks[2 * i + 1]}\n") }
+        }
     }
 
     // One warmup block then 20 measured blocks. Each has both B,A directions
@@ -386,7 +422,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.GPU_DURATION) else -1L,
                 m.getMetric(FrameMetrics.INPUT_HANDLING_DURATION), m.getMetric(FrameMetrics.SYNC_DURATION),
                 m.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION), m.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION),
-                if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.DEADLINE) else -1L)
+                if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.DEADLINE) else -1L,
+                if (Build.VERSION.SDK_INT >= 36) m.getMetric(FrameMetrics.FRAME_TIMELINE_VSYNC_ID) else -1L,
+                m.getMetric(FrameMetrics.VSYNC_TIMESTAMP))
         }
         val selectionJob = MainActivity::class.java.getDeclaredField("paneSelectionJob").apply { isAccessible = true }
         val stateField = MainActivity::class.java.getDeclaredField("chatState\$delegate").apply { isAccessible = true }
@@ -662,7 +700,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 .put("api", Build.VERSION.SDK_INT).toString())
             check(!worker.isAlive)
             File(output, "frames.tsv").bufferedWriter().use { out ->
-                out.write("vsync_ns\ttotal_ns\tfirst\tdrops\tdelay_ns\tanimation_ns\tlayout_ns\tdraw_ns\tgpu_ns\tinput_ns\tsync_ns\tcommands_ns\tswap_ns\tdeadline_ns\n")
+                out.write("vsync_ns\ttotal_ns\tfirst\tdrops\tdelay_ns\tanimation_ns\tlayout_ns\tdraw_ns\tgpu_ns\tinput_ns\tsync_ns\tcommands_ns\tswap_ns\tdeadline_ns\tsurface_token\tactual_vsync_ns\n")
                 frames.forEach { out.write(it.joinToString("\t") + "\n") }
             }
         }

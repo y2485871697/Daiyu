@@ -27,6 +27,10 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
     private val snapshot: suspend (Frame) -> ImageBitmap = { frame -> frame.layer.toImageBitmap() }) {
     internal class GestureRedraw(val generation: Long, val recorded: () -> Unit)
 
+    // A draw-only bridge for the still-visible parent. It is not a historical snapshot.
+    internal class ChildRead(val job: Job, val generation: Long, val size: IntSize,
+        val previewEpoch: Long, val captureEpoch: Long)
+
     internal class Frame(val key: Any, createLayer: () -> GraphicsLayer, var sourceKey: Any = key, var contentKey: Any = key) {
         // A returning visit can draw inherited pixels without recording a new layer yet.
         private val recordingLayer = lazy(LazyThreadSafetyMode.NONE) {
@@ -58,6 +62,7 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
         var gestureRedraw by mutableStateOf<GestureRedraw?>(null)
         val imageForGesture get() = if (gestureRedraw == null) image else null
         var capture: Job? = null
+        var pendingChildRead by mutableStateOf<ChildRead?>(null)
         // Each launched job is registered at most once. Only suspended reads need storage.
         val captures = ArrayList<Job>()
 
@@ -159,6 +164,20 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             } ?: return@synchronousTrace null
             Departure(source, key, 0f, predictive = false, direction = previous.returnDirection, forward = true)
         }
+    }
+
+    // Only the very same current visit can show its recording during a suspended
+    // child copy. A covered page, gesture, departed layer or failed read never
+    // supplies these pixels to transition(), find() or the historical back stack.
+    fun pendingChildLayer(frame: Frame, size: IntSize): GraphicsLayer? {
+        val read = frame.pendingChildRead ?: return null
+        if (!active || closed || pending != null || frames[currentKey] !== frame || frame.key != frame.sourceKey ||
+            !frame.holdingForChild || frame.childChangeCaptured != true || !frame.navigationFrozen || !frame.frozen ||
+            frame.capture !== read.job || !read.job.isActive || frame.generation != read.generation ||
+            previewEpoch != read.previewEpoch || frame.captureEpoch != read.captureEpoch ||
+            frame.size != size || read.size != size || frame.releaseRequested || !frame.hasRecordingLayer ||
+            frame.layerReleased || frame.layer.size != size) return null
+        return frame.layer
     }
 
     fun freezeCurrent(targetKey: Any? = null) {
@@ -383,7 +402,12 @@ internal class PageBackPreviewLayers(private val context: GraphicsContext, priva
             // completion callback + remove for an already drained snapshot.
             if (!capture.isCompleted || frame.releaseRequested) {
                 frame.captures.add(capture)
+                if (frame.holdingForChild && capture.isActive) {
+                    frame.pendingChildRead = ChildRead(capture, generation, size, epoch, captureEpoch)
+                }
                 capture.invokeOnCompletion {
+                    // Also invalidate a pending draw when the read fails without publishing an image.
+                    if (frame.pendingChildRead?.job === capture) frame.pendingChildRead = null
                     frame.captures.remove(capture)
                     if (frame.releaseRequested && frame.captures.isEmpty() && frame.hasRecordingLayer) context.releaseGraphicsLayer(frame.layer)
                 }

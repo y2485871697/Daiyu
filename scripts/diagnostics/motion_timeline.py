@@ -8,10 +8,39 @@ from perfetto.trace_processor import TraceProcessor
 import motion_links
 
 root = Path(sys.argv[1])
-with (root / 'visual-diagnostics/motion/phases.csv').open() as src:
-    phases = list(csv.DictReader(src))
-with (root / 'visual-diagnostics/motion/frames.csv').open() as src:
-    frames = list(csv.DictReader(src))
+source = json.loads((root / 'diagnostic-source.json').read_text())
+drag = source.get('trace_drag') is True
+motion_dir = root / 'visual-diagnostics/motion'
+if drag and source['target'] == 'app.daiyu.android.SidebarSwitchReplayTest#testRunningDrawerTravel':
+    directory = root / 'visual-diagnostics/sidebar-switch/testRunningDrawerTravel'
+    visits = json.loads((directory / 'visits.json').read_text())['visits']
+    control = json.loads((directory / 'surface-control.json').read_text())
+    phases = motion_links.drag_phases(visits, control)
+    with (directory / 'frames.tsv').open() as src:
+        frames = [{(k if k == 'vsync_ns' else k.removesuffix('_ns')): v for k, v in row.items()}
+                  for row in csv.DictReader(src, delimiter='\t')]
+else:
+    with (motion_dir / 'phases.csv').open() as src:
+        phases = list(csv.DictReader(src))
+    with (motion_dir / 'frames.csv').open() as src:
+        frames = list(csv.DictReader(src))
+    if drag:
+        if source['target'] != 'app.daiyu.android.ArchiveMotionFramesTest#testRealClockSustainedHistory':
+            raise ValueError('unexpected synthetic drag case')
+        times = {p['phase']: int(p['start_ns']) for p in phases}
+        if len(times) != len(phases):
+            raise ValueError('ambiguous history marker')
+        with (motion_dir / 'history-travel.csv').open() as src:
+            visits = []
+            for row in csv.DictReader(src):
+                n = int(row['index'])
+                key = f'retained_travel{n}'
+                older = n % 2 == 0
+                ok = (row['older'] == str(older).lower() and row['warmup'] in ('true', 'false') and
+                      (float(row['consumed_px']) if older else -float(row['consumed_px'])) > 0)
+                visits.append(dict(ordinal=n, start=times[key], up=times[key + '_up'],
+                                   warmup=row['warmup'] == 'true', verified=ok))
+        phases = motion_links.drag_phases(visits)
 # Do not match by nearest timestamp: blocked UI threads can skip multiple VSyncs.
 windows = {int(f['surface_token']): f for f in frames if int(f.get('surface_token', -1)) > 0}
 window_counts = Counter(int(f.get('surface_token', -1)) for f in frames)
@@ -102,7 +131,7 @@ with TraceProcessor(trace=str(root / 'motion.perfetto-trace')) as tp:
             log.writerow([r.start-offset, r.token, r.surface, r.kind, r.jank,
                           r.present-offset if r.present is not None else '', r.matches,
                           surfaces[r.surface], window_counts[r.surface], *(window.get(k, '') for k in fields)])
-motion_links.export(root, frames)
+linked = motion_links.export(root, frames, allow_missing_listener=drag)
 # Report boundary gaps separately: grouping solely by frame start misses a
 # long layout that straddles UP. Neither metric identifies the pixels changed.
 visible = sorted((r.start, r.present) for r in rows if r.present is not None and r.present >= r.start
@@ -123,7 +152,10 @@ for first, last in zip(phases, phases[1:]):
     crossing = sorted({ts for begin, ts in visible if begin < start <= ts < end})
     gaps = [(b-a, a, b) for a, b in zip(during, during[1:])]
     longest = max(gaps, default=None)
+    paired = motion_links.in_phase_presentations(linked, start-offset, end-offset)
     results[first['phase']] = dict(
+        paired_presentations=len(paired),
+        max_paired_interval_ms=max(((b-a)/1e6 for a,b in zip(paired, paired[1:])), default=None),
         first_present_after_marker_ms=(during[0]-start)/1e6 if during else None,
         crossing_present_ms=[(ts-start)/1e6 for ts in crossing],
         largest_observed_interval_ms=[(ts-start)/1e6 for ts in longest[1:]] if longest else None,
@@ -140,6 +172,12 @@ for first, last in zip(phases, phases[1:]):
 (root / 'timeline.json').write_text(json.dumps(dict(clock_offset_ns=offset, phases=results), indent=2))
 if frames and 'surface_token' in frames[0] and not any(r['unique_window_links'] for r in results.values()):
     raise ValueError('No unambiguous window/SurfaceFrame token link')
+if drag:
+    for key in [f'drag{n}' for n in range(2, 66)] + (['control'] if 'control' in results else []):
+        phase = results.get(key, {})
+        if not phase.get('paired_presentations'):
+            raise ValueError(f'Missing display evidence in {key}')
+    sys.exit(0)
 modes = ['', 'retained_'] if 'retained_attach' in results else ['']
 for mode in modes:
     for i in range(3):

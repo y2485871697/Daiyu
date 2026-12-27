@@ -142,7 +142,7 @@ internal class StaticGenerationBranch(
 
 internal fun staticMessageRows(messages: List<Message>): JSONArray = JSONArray(messages.map(::staticMessageRow))
 
-private fun staticMessageRow(message: Message): org.json.JSONObject =
+internal fun staticMessageRow(message: Message): org.json.JSONObject =
     org.json.JSONObject().put("id", message.id.value).put("conversation_id", message.conversationId.value)
         .put("run_id", message.runId.value).put("role", message.role).put("blocks", ArchiveCodec.blocks(message.blocks))
         .put("history_segments", MessageHistoryCodec.encode(message.historySegments))

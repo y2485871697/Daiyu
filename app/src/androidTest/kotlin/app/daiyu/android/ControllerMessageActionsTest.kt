@@ -661,6 +661,37 @@ class ControllerMessageActionsTest : InstrumentationTestCase() {
         assertTrue(app.daiyu.android.context.PrivateBlobs(f.app).read(hash).isNotEmpty())
     }
 
+    fun testEditResendCommitsLongToolPrefixAndPreservesIndependentDraft() {
+        val f = fresh()
+        val owner = seed(f, n = 6)
+        val db = f.db.writableDatabase
+        val original = history(f, owner.id)
+        val before = original.dropLast(2).mapIndexed { index, row ->
+            if (row.role == Message.USER_ROLE) return@mapIndexed row
+            val tools = List(8) { n ->
+                MessageBlock.Tool(ToolInvocation(ToolCallId("call-$index-$n"), "report", "{}"),
+                    "$index:$n:" + "填".repeat(25_076))
+            }
+            val changed = row.copy(blocks = tools, historySegments = listOf(
+                MessageHistorySegment(row.id, row.role, tools)))
+            check(db.update("messages", ContextService.messageValues(changed), "id=?", arrayOf(row.id.value)) == 1)
+            changed
+        }
+        f.db.draft(owner.id, "keep draft")
+        val user = original[original.size - 2]
+        val target = snapshot(f, owner.id).targets.getValue(user.id.value)
+        val result = action(f, MessageAction.SAVE_EDIT, target, "replacement") as MessageActionResult.Regenerated
+        assertEquals(RegenerationSendOutcome.ACCEPTED, result.outcome)
+        awaitRunFinished(f)
+        val rows = history(f, owner.id)
+        assertEquals(original.size, rows.size)
+        assertEquals(before, rows.dropLast(2))
+        assertEquals(user.id, rows[before.size].id)
+        assertEquals("replacement", (rows[before.size].blocks.single() as MessageBlock.Text).text)
+        assertEquals("keep draft", f.db.conversations().single { it.id == owner.id }.draft)
+        assertEquals(1, f.opens.get())
+    }
+
     fun testRepeatedInPlaceEditPreservesUserIdentityAndIndependentComposer() {
         val f = fresh(); val owner = seed(f); val user = history(f, owner.id).first()
         f.db.draft(owner.id, "independent composer")

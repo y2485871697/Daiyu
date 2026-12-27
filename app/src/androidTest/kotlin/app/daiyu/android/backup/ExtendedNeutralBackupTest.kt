@@ -102,6 +102,66 @@ class ExtendedNeutralBackupTest : InstrumentationTestCase() {
         try { action() } catch (_: Exception) { return }
         fail("must fail closed")
     }
+    fun testRevisionCutSkipsAllColdValuesWithoutGenerationRows() {
+        val source = fresh()
+        val id = source.db.create("default").id
+        var reads = 0
+        // More than a 512 MiB heap if the tool results are retained as one JSON array.
+        // Count access directly; a regression must fail without exhausting the test process.
+        val cold = object : AbstractList<MessageBlock>() {
+            override val size = 48
+            override fun get(index: Int): MessageBlock {
+                check(++reads <= 1) { "Unrelated cold history expanded" }
+                return MessageBlock.Tool(ToolInvocation(ToolCallId("call-$index"), "report", "{}"),
+                    "填".repeat(25_076))
+            }
+        }
+        val original = List(275) { index ->
+            val key = MessageId("a-$index")
+            Message(key, id, RunId("r-$index"), Message.ASSISTANT_ROLE, cold, RunStatus.COMPLETED,
+                historySegments = listOf(MessageHistorySegment(key, Message.ASSISTANT_ROLE, cold)))
+        }
+        val retained = original.dropLast(1)
+        DatabaseTransactions { source.db.writableDatabase }.run { db ->
+            MessageGenerationCut.retain(db, id, original, retained)
+            MessageGenerationCut.verify(db, id, retained)
+        }
+        assertEquals(0, reads)
+        android.util.Log.i("DyRevisionCut", "rows=${original.size} results=${original.size * cold.size} reads=$reads")
+    }
+
+    fun testRevisionCutOnlyOpensReferencedOwnerAndRejectsDuplicateOrMissingCall() {
+        val f = fresh()
+        val generated = generate(f, closeTool = true)
+        val id = ConversationId(generated.binding.conversationId)
+        val original = ContextService.read(f.db.readableDatabase, id)
+        val owner = original.last()
+        val unrelated = owner.copy(id = MessageId("unrelated"), historySegments = emptyList(),
+            blocks = object : AbstractList<MessageBlock>() {
+                override val size = 1
+                override fun get(index: Int): MessageBlock = throw AssertionError("Opened unrelated owner")
+            })
+        val cut = DatabaseTransactions { f.db.writableDatabase }
+        val all = original + unrelated
+        cut.run { db ->
+            MessageGenerationCut.retain(db, id, all, all)
+            MessageGenerationCut.verify(db, id, all)
+        }
+        val segment = owner.historySegments.single()
+        val duplicate = owner.copy(historySegments = listOf(segment.copy(blocks = segment.blocks + segment.blocks)))
+        for (invalid in listOf(original.dropLast(1), original + owner, original.dropLast(1) + duplicate,
+            original.dropLast(1) + owner.copy(runId = RunId("wrong-run")))) {
+            rejects { cut.run { db -> MessageGenerationCut.retain(db, id, invalid, emptyList()) } }
+            assertEquals(1, f.count("generation_outputs"))
+        }
+        cut.run { db ->
+            MessageGenerationCut.retain(db, id, original, original.dropLast(1))
+            MessageGenerationCut.verify(db, id, original.dropLast(1))
+        }
+        assertEquals(0, f.count("generation_outputs"))
+        assertEquals(1, f.count("generation_attempts"))
+    }
+
     fun testGenerationAndChildHistorySurviveReopenWithTombstonesAndZeroNetwork() {
         val source = fresh(); val g = generate(source); val command = children(source, g)
         val sourceText = source.db.exportBackup()

@@ -6,6 +6,7 @@ import app.daiyu.android.model.generation.*
 import app.daiyu.android.storage.GenerationAttemptBinding
 import app.daiyu.android.storage.GenerationOutputReference
 import app.daiyu.android.storage.MessageHistoryCodec
+import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -77,9 +78,18 @@ internal object BackupGenerationCodec {
     }
     fun validate(value: JSONObject?, messages: JSONArray, contents: Map<String, ByteArray>? = null): Validated {
         if (value == null) return Validated(emptyList(), emptyList())
+        return validateRows(value, contents, BackupHistoryRows.messageMap(messages)::get)
+    }
+
+    // A revision has already checked the physical rows. Do not serialize the conversation
+    // to validate a handful of references. Use the same codec, one referenced owner at a time.
+    fun validateCut(value: JSONObject, messages: Map<String, Message>): Validated =
+        validateRows(value, null) { id -> messages[id]?.let(::staticMessageRow) }
+
+    private fun validateRows(value: JSONObject, contents: Map<String, ByteArray>?,
+        lookup: (String) -> JSONObject?): Validated {
         with(BackupHistoryRows) {
             fields(value, listOf("version", "attempts", "outputs")); require(number(value, "version") == 1L)
-            val owners = messageMap(messages)
             val attempts = rows(value.getJSONArray("attempts")); val outputs = rows(value.getJSONArray("outputs"))
             val byAttempt = linkedMapOf<Pair<String, String>, JSONObject>()
             attempts.forEach { row ->
@@ -87,13 +97,14 @@ internal object BackupGenerationCodec {
                 require(byAttempt.put(attemptKey(row), row) == null) { "重复生成防重身份" }
                 // A cut can retire a call inside a surviving owner. Its identity remains a
                 // tombstone, never an execution capability; output-bearing attempts stay exact.
-                val owner = owners[id(row, "assistant_id")]
+                val owner = lookup(id(row, "assistant_id"))
                 if (owner != null && hasOwnerCall(row, owner))
-                    validateOwner(row, owners)
+                    validateOwner(row, owner)
             }
             val slots = mutableSetOf<String>(); val receipts = mutableSetOf<String>()
             outputs.forEach { row ->
-                fields(row, outputColumns); validateIdentity(row); validateOwner(row, owners)
+                fields(row, outputColumns); validateIdentity(row)
+                validateOwner(row, lookup(id(row, "assistant_id")) ?: error("备份历史缺少准确父消息"))
                 require(slots.add(key(row)) && receipts.add(text(row, "receipt")))
                 val attempt = byAttempt[attemptKey(row)] ?: error("生成引用缺少防重墓碑")
                 attemptsColumns.forEach { require(row.get(it) == attempt.get(it)) { "生成引用与原尝试不一致" } }
@@ -130,9 +141,8 @@ internal object BackupGenerationCodec {
             blocks.getJSONObject(it).optString("type") == "tool" && blocks.getJSONObject(it).optString("id") == row.getString("tool_call_id")
         } }
     }
-    private fun validateOwner(row: JSONObject, messages: Map<String, JSONObject>) = with(BackupHistoryRows) {
-        owner(row, messages, "conversation_id", "assistant_id", "run_id")
-        val message = messages.getValue(text(row, "assistant_id"))
+    private fun validateOwner(row: JSONObject, message: JSONObject) = with(BackupHistoryRows) {
+        owner(row, mapOf(text(message, "id") to message), "conversation_id", "assistant_id", "run_id")
         val history = if (message.has("history_segments")) MessageHistoryCodec.decode(message.getJSONArray("history_segments")) else emptyList()
         val names = if (history.isNotEmpty()) history.filter { it.role == "assistant" }.flatMap {
             require(it.messageId.value == text(row, "assistant_id")); it.blocks.filterIsInstance<MessageBlock.Tool>()

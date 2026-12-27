@@ -3244,8 +3244,7 @@ class MainActivity : ComponentActivity() {
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
                                 completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let {
                                     it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null
-                                } == true || app.daiyu.android.ui.screens.chat.conversation.ChatPageHostProbe
-                                    .compareIndexedWindow(pageState),
+                                } == true || pageState.canHandOffIndexedSidebar(),
                                 onPresentedDraw = reportSwitchDraw,
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,

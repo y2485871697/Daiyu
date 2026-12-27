@@ -146,7 +146,22 @@ data class ChatScreenState(
     val indexedPrefixSize: Int = 0,
     val localSendFailure: LocalSendFailure? = null,
     val screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON,
-)
+) {
+    // This only permits the host to consume an existing ready signal. It cannot
+    // grant readiness, shorten the history wait or move a bookmarked visit.
+    internal fun canHandOffIndexedSidebar(): Boolean {
+        if (!historyReady || indexedPrefixSize <= 0) return false
+        val history = indexedHistory ?: return false
+        val request = scrollRequest ?: return false
+        if (history.preview || history.index.conversation.value != conversationKey ||
+            !request.allowPendingProjection || !request.followBottom || !request.bottomAlignRecentWindow ||
+            request.messageId != null || request.snapToTarget || request.viewportOffsetPx != null ||
+            request.listKey != null || request.ownerMessageId != null || request.segmentIndex != null) return false
+        val tail = turns.lastOrNull() as? ChatTurnUi.Assistant ?: return false
+        return tail.status == RunStatus.COMPLETED && !tail.isStreaming && !tail.stopRequested &&
+            !tail.cleanupUnconfirmed && tail.workProcess?.running != true && tail.reconnectSource == null && tail.error == null
+    }
+}
 
 /** The host copies chrome state on each binding. Compare that state only within one
  * immutable rows publication: a fresh list must invalidate even if its contents are equal. */

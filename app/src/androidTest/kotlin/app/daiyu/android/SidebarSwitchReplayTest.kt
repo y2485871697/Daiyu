@@ -455,7 +455,6 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 check(previous == null)
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
-                    compareIndexedHandoff = deferred && compareHandoff,
                     waitForFrame = { owner -> target?.let { it.owner == owner && it.handoff == Handoff.FRAME } == true },
                     afterTraversal = { target?.row?.optString("arm") == "POST" },
                     inspectExisting = {
@@ -702,6 +701,16 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 if (!compareOrder) Thread.sleep(300) // outside switch; let asynchronous presents arrive
                 if (deferred && handoff != null && ordinal >= count - 4) {
                     saveWindow(host, output, "settled-$handoff-${ordinal % 2}")
+                }
+            }
+            if (deferred && compareHandoff) {
+                val measured = (4 until visits.length()).map { visits.getJSONObject(it) }
+                check(measured.count { it.getString("arm") == "FRAME" } == 40)
+                for (direction in 0..1) {
+                    val current = measured.filter { it.getString("arm") == "CURRENT" && it.getInt("ordinal") % 2 == direction }
+                    check(current.size == 20 && current.count { it.getBoolean("direct") } >= 16) {
+                        "indexed handoff not exercised in direction $direction"
+                    }
                 }
             }
             if (compareTraversal) {

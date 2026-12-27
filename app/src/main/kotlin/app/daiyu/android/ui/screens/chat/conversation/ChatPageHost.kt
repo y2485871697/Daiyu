@@ -77,20 +77,8 @@ internal object ChatPageHostProbe {
         val inspectExisting: () -> Boolean = { false },
         val afterTraversal: () -> Boolean = { false },
         val onTraversal: ((Boolean) -> Unit)? = null,
-        // Replay only: compare the two handoff paths after the full index has arrived.
-        val compareIndexedHandoff: Boolean = false,
     )
     var observer: Observer? by mutableStateOf(null)
-
-    fun compareIndexedWindow(state: ChatScreenState): Boolean {
-        if (observer?.compareIndexedHandoff != true || !state.historyReady || state.indexedPrefixSize <= 0) return false
-        val history = state.indexedHistory ?: return false
-        val request = state.scrollRequest ?: return false
-        return !history.preview && history.index.conversation.value == state.conversationKey &&
-            request.allowPendingProjection && request.followBottom && request.bottomAlignRecentWindow &&
-            request.messageId == null && !request.snapToTarget && request.viewportOffsetPx == null
-    }
-
     var drawEpoch by mutableIntStateOf(0)
 }
 
@@ -166,8 +154,8 @@ internal fun ChatPageHost(
     val allowed = wanted.ready &&
         (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
     // The ready signal already invalidated this composition. Use that pass only for
-    // an unchanged, fully loaded sidebar visit. Never advance a newly rebound body,
-    // an archive landing, a cold entry, or an inactive page on a previous layout.
+    // an unchanged sidebar visit with a complete window or confirmed index.
+    // Never advance a rebound body, cold entry or inactive page on a previous layout.
     val direct = completeSidebarWindow && retained != null && retained !== wanted &&
         active && parentAuthorized && routeVisible && allowed && wanted.placed &&
         wanted.content === content && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) &&

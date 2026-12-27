@@ -89,6 +89,12 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val pushes = mutableListOf<PushRead>()
     private val preparedCommits = mutableListOf<String>()
     private var probe = Probe.ORIGINAL
+    // Pre-28 can commit an ordinary push before the asynchronous preview exists.
+    // The crossover needs real transforms on both arms; use the same preflight as
+    // the positive control there. Never treat a fallback as a measured transition.
+    private val prepareEntry: Boolean
+        get() = probe == Probe.PREPARED_ENTRY || Build.VERSION.SDK_INT < 28 &&
+            (probe == Probe.ENTRY_CROSSOVER || probe == Probe.LIVE_CROSSOVER)
     private var roundIndex = -1
     private var retained = false
 
@@ -215,7 +221,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                         // Measure the same freeze read, not a second capture. No extra frame callback.
                         previewCapture = { frame ->
                             val start = System.nanoTime()
-                            if (probe == Probe.PREPARED_ENTRY && frame.key == "chat") prepared = frame
+                            if (prepareEntry && frame.key == "chat") prepared = frame
                             val read = push?.takeIf { frame.key == "chat" }
                             read?.let {
                                 check(it.submitted == 0L)
@@ -234,7 +240,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                             idle = child
                             if (!child) richTail?.onChatIdle()
                         }) {
-                        if (!child && probe == Probe.PREPARED_ENTRY) {
+                        if (!child && prepareEntry) {
                             val path = app.daiyu.android.ui.navigation.LocalPageBackStackPath.current
                             SideEffect { stack = path }
                         }
@@ -322,7 +328,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 if ((work != null || probe == Probe.ORIGINAL) && Build.VERSION.SDK_INT < 28) {
                     push = PushRead(retain, round).also { pushes.add(it) }
                 }
-                if (probe == Probe.PREPARED_ENTRY) {
+                if (prepareEntry) {
                     // Independent positive control for asynchronous renderers. Submit the real
                     // navigation copy before changing the route. No invented pixels or offsets.
                     prepared = null
@@ -332,7 +338,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     mark(tag + "enter$round"); idle = null; page = true
                 }
             }
-            if (probe == Probe.PREPARED_ENTRY) {
+            if (prepareEntry) {
                 awaitControl("final image for entry $round") {
                     prepared?.let { it.navigationFrozen && it.canDrawPreview && it.readyGeneration == it.generation &&
                         it.readySize == it.size && it.capture?.isCompleted == true } == true
@@ -511,11 +517,13 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 check(duration >= 30_000_000_000L)
                 return@use
             }
-            if (mode == Probe.PREPARED_ENTRY) {
+            if (prepareEntry) {
                 check(preparedCommits.size == 6)
                 for (held in 0L..1L) for (round in 0L..2L) {
                     val steps = previews.filter { it[5] == held && it[4] == round }.map { Float.fromBits(it[2].toInt()) }
-                    check(steps.distinct().size >= 2 && steps.any { it != kotlin.math.round(it) }) {
+                    val snapped = held == 1L && mode == Probe.ENTRY_CROSSOVER && round != 1L
+                    check(steps.distinct().size >= 2 && (if (snapped) steps.all { it == kotlin.math.round(it) }
+                        else steps.any { it != kotlin.math.round(it) })) {
                         "no actual prepared transition: retained=$held round=$round"
                     }
                 }

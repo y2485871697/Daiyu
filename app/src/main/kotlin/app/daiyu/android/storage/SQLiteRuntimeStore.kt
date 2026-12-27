@@ -372,7 +372,11 @@ internal class SQLiteRuntimeStore private constructor(
                 }
                 pressure?.priorChecked(priorStart)
                 val rowStart = pressure?.mark() ?: 0L
-                val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse)
+                // A verified prior payload may have no live row witness. For
+                // unchanged messages propose the incoming tree, never the result:
+                // SQL must prove every byte again, even after checkpoint triggers.
+                val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse,
+                    compareExpected = prior?.second != null && supplement == null && m.status == RunStatus.RUNNING)
                     else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)
                 check(persisted.status == RunStatus.RUNNING) { "消息已终结，不允许接管运行" }
                 pressure?.rowChecked(rowStart)

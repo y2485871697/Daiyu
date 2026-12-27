@@ -648,13 +648,22 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // The preceding checkpoint, pre-trigger row or proposed UPDATE is a
         // source of candidate trees only, never a substitute for reading SQL.
         val hint = decodedPrior ?: updated
+        // Rotating long runs also miss BELOW the witness limit. A composite
+        // history cannot use the single-text cold pair. Compare all three
+        // physical columns in slabs instead of first rebuilding their Strings.
+        // Keep hot witnesses and the post-UPDATE bound pair on their own paths.
         if (streamed && !strictBlocks && decodeReuse != null && hint != null &&
-            android.os.Build.VERSION.SDK_INT >= 35 && metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES &&
+            android.os.Build.VERSION.SDK_INT >= 35 &&
             metadata.historyBytes <= 64L * SQLiteText.CHUNK_BYTES && hint.id.value == messageId &&
             hint.conversationId == conversation && hint.runId.value == metadata.runId &&
             metadata.role == Message.ASSISTANT_ROLE && hint.role == metadata.role &&
             metadata.status == RunStatus.RUNNING.name && hint.status == RunStatus.RUNNING &&
-            hint.createdAt == metadata.createdAt && hint.error == null && hint.historySegments.isNotEmpty()) {
+            hint.createdAt == metadata.createdAt && hint.error == null && hint.historySegments.isNotEmpty() &&
+            (metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES ||
+                (boundHistory == null && boundBlocks == null && !decodeReuse.hasRow(messageId) &&
+                    (hint.blocks.size > 1 || hint.historySegments.size > 1 ||
+                        hint.historySegments.first().protocolItems.isNotEmpty() ||
+                        hint.historySegments.first().blocks.size > 1)))) {
             readOversizedRunning(db, hint, metadata.historyBytes, decodeReuse,
                 runtimePoint ?: RuntimeRowRead.Point.AFTER_MESSAGE)?.let { return it }
         }
@@ -1121,13 +1130,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun runtimeMessage(db: SQLiteDatabase, expected: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, decodedPrior: Message? = null,
-        priorWriter: CheckpointJsonWriter? = null): Message {
+        priorWriter: CheckpointJsonWriter? = null, compareExpected: Boolean = false): Message {
         check(db.rawQuery("SELECT 1 FROM conversations WHERE id=?", arrayOf(expected.conversationId.value)).use { it.moveToFirst() }) {
             "所属会话已不存在"
         }
         return readMessageRow(db, expected.conversationId, expected.id.value, decodeReuse, strictBlocks = false,
             compactRead = false, boundHistory = null, decodedPrior = decodedPrior, priorWriter = priorWriter,
-            runtimePoint = RuntimeRowRead.Point.BEFORE).also {
+            updated = if (compareExpected) expected else null, runtimePoint = RuntimeRowRead.Point.BEFORE).also {
             require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)
         }
     }

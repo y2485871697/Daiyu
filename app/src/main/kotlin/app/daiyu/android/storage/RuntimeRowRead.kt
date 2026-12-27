@@ -26,8 +26,8 @@ internal object RuntimeRowRead {
         }
     }
 
-    // A running history larger than the entire witness limit cannot use the
-    // lease cache. Compare its canonical spelling against fresh SQL instead.
+    // Oversized histories and cold composite rows with a candidate can
+    // compare their canonical spelling against fresh SQL without caching.
     // This comparison owns no row, and no statement or byte proof survives a
     // trigger. Only immutable leaves of the verified trees may be shared.
     @android.annotation.TargetApi(35)

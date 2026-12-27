@@ -304,6 +304,65 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         sample(9, true, "history_segments")
     }
 
+    // Same row, cold cache on every arm. Include multibyte, escaped and
+    // repeated leaves; compare full reads, not merely JSON construction.
+    fun testColdCompositeThreeColumnProofAndAllocation() {
+        val db = database.writableDatabase
+        val leaf = "界".repeat(16 * 1024) + "\u0000\"</🙂"
+        val body = List(44) { MessageBlock.Text("part-$it", "$it:$leaf") } + MessageBlock.Text("tail", "body-A")
+        val history = body + List(54) { MessageBlock.Text("old-$it", "$it:$leaf") } + MessageBlock.Text("end", "history-A")
+        val protocol = listOf("item-A", "p".repeat(320 * 1024))
+        val segment = MessageHistorySegment(assistant.id, "assistant", history, protocol, createdAt = assistant.createdAt)
+        val owner = assistant.copy(blocks = body, protocolItems = protocol, historySegments = listOf(segment))
+        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        val modern = android.os.Build.VERSION.SDK_INT >= 35
+        db.beginTransaction()
+        try {
+            database.writeRuntimeMessage(db, owner, writer = writer)
+            val size = db.compileStatement("SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE id='assistant'")
+                .use { it.simpleQueryForLong() }
+            check(size in 4L * SQLiteText.CHUNK_BYTES..CommitMessageDecodeReuse.MAX_WITNESS_BYTES)
+            for ((i, propose) in listOf(false, true, true, false).withIndex()) {
+                CommitMessageDecodeReuse().use { reuse ->
+                    val before = allocated()
+                    val start = System.nanoTime()
+                    val row = database.runtimeMessage(db, owner, reuse, compareExpected = propose)
+                    val elapsed = System.nanoTime() - start
+                    val delta = allocated() - before
+                    assertEquals(owner, row)
+                    assertNotSame(owner, row)
+                    assertNotSame(body, row.blocks)
+                    assertNotSame(segment.blocks, row.historySegments.single().blocks)
+                    assertEquals(if (modern && propose) 1 else 0, reuse.oversizedProofs)
+                    if (modern && propose) assertEquals(0, reuse.retainedEntries)
+                    android.util.Log.i("DyColdProof", "i=$i propose=$propose size=$size allocated=$delta ns=$elapsed")
+                }
+            }
+            CommitMessageDecodeReuse().use { reuse ->
+                val prior = database.runtimeMessage(db, owner, reuse, owner, writer)
+                database.writeRuntimeMessage(db, owner, reuse, writer, allowUnchanged = true, beforeCheckpoint = prior)
+                if (modern) assertEquals(3, reuse.oversizedProofs)
+            }
+            for ((name, marker) in listOf("blocks" to "body", "protocol" to "item", "history_segments" to "history")) {
+                db.execSQL("UPDATE messages SET $name=replace($name,'$marker-A','$marker-B') WHERE id='assistant'")
+                CommitMessageDecodeReuse().use { reuse ->
+                    val actual = database.runtimeMessage(db, owner, reuse, compareExpected = true)
+                    assertEquals(0, reuse.oversizedProofs)
+                    assertFalse(actual == owner)
+                    assertEquals(database.storedMessage(db, owner.conversationId, owner.id.value), actual)
+                }
+                db.execSQL("UPDATE messages SET $name=replace($name,'$marker-B','$marker-A') WHERE id='assistant'")
+            }
+            db.execSQL("UPDATE messages SET history_segments=history_segments||'!' WHERE id='assistant'")
+            CommitMessageDecodeReuse().use { reuse ->
+                rejected { database.runtimeMessage(db, owner, reuse, compareExpected = true) }
+                assertEquals(0, reuse.oversizedProofs)
+            }
+        } finally { db.endTransaction(); writer.clear() }
+        assertEquals(assistant, rows().last())
+    }
+
     fun testOversizedColumnAllocationCrossover() {
         if (android.os.Build.VERSION.SDK_INT < 35) return
         val db = database.writableDatabase

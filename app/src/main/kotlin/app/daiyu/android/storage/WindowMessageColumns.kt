@@ -14,8 +14,12 @@ import java.util.concurrent.CancellationException
 /** Private to one physical chat row. The three arrays have independent contents:
  * owner blocks need not be the concatenated segments. Share only immutable strings
  * after a complete decoded match; never reuse an owner, block, list or validation. */
-internal class WindowMessageColumns {
-    val scratch = HistoryStringReader.Scratch(checkpoint = CheckpointReadStrings(null))
+internal class WindowMessageColumns(displayed: Message? = null) {
+    // The UI already owns the previous publication through this read. Only a
+    // bounded set of its immutable strings enters this one-row scratch, never
+    // the graph or a revision verdict. Both owner columns still go through SQL.
+    val scratch = HistoryStringReader.Scratch(checkpoint = CheckpointReadStrings(displayed, skipPacked = true),
+        windowColumn = true)
 
     // A long reply can also be made up of hundreds of medium-sized fields
     // below the token reader's cutoff. Use ordinal only as a candidate lookup.

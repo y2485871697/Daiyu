@@ -1749,12 +1749,12 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
 
     internal fun chatMessages(id: ConversationId, before: Long = Long.MAX_VALUE, limit: Int = 50,
-        first: Long? = null): List<Pair<Long, Message>> =
+        first: Long? = null, displayed: List<Pair<Long, Message>> = emptyList()): List<Pair<Long, Message>> =
         ChatHistoryPayload.readOne {
             val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
-            if (probe == null) readMessages(id, before, limit, bounded = true, first = first)
+            if (probe == null) readMessages(id, before, limit, bounded = true, first = first, displayed = displayed)
             else probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.RECENT_READ) {
-                readMessages(id, before, limit, bounded = true, first = first)
+                readMessages(id, before, limit, bounded = true, first = first, displayed = displayed)
             }
         }
 
@@ -1769,7 +1769,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readMessages(id, before, limit, bounded = false)
 
     private fun readMessages(id: ConversationId, before: Long, limit: Int, bounded: Boolean, newer: Boolean = false,
-        first: Long? = null): List<Pair<Long,Message>> {
+        first: Long? = null, displayed: List<Pair<Long, Message>> = emptyList()): List<Pair<Long,Message>> {
         require(first == null || bounded && !newer)
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
@@ -1805,10 +1805,15 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     val cached = previous[key]?.takeIf { it.revision == revision }
                     val wireBytes = if (bounded) cost(key, revision) else 0L
                     val entry = cached ?: run {
-                        val decoded = if (bounded && wireBytes >= SQLiteText.CHUNK_BYTES)
+                        val decoded = if (bounded && wireBytes >= SQLiteText.CHUNK_BYTES) {
+                            // Candidate strings only, never a cached row. Keep the page
+                            // and its revision/byte admission entirely SQL-owned.
+                            val hint = displayed.takeIf { it.size <= ChatHistoryPayload.MAX_ROWS }?.singleOrNull { (position, row) ->
+                                position == seq && row.id.value == key && row.conversationId == id
+                            }?.second
                             readMessageRow(db, id, key, decodeReuse = null, strictBlocks = false,
-                                compactRead = false, boundHistory = null, window = WindowMessageColumns())
-                        else storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
+                                compactRead = false, boundHistory = null, window = WindowMessageColumns(hint))
+                        } else storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
                         val stored = if (newer) decoded else shareTerminalHistoryLeaves(decoded)
                         val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
                         app.daiyu.android.model.LegacySearchDisplay.prepare(message)

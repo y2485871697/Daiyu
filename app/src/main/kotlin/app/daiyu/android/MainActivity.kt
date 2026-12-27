@@ -7208,7 +7208,7 @@ class MainActivity : ComponentActivity() {
                             val before = if (newOwner || last == null || last == Long.MAX_VALUE) Long.MAX_VALUE else last + 1
                             val limit = if (count == 0) 50 else (count + if (newOwner) 2 else 0).coerceAtMost(ChatHistoryPayload.MAX_ROWS)
                             if (first != null && read === databaseWindowReader)
-                                controller.database.chatMessages(id, before, limit, first = first)
+                                controller.database.chatMessages(id, before, limit, first = first, displayed = capturedWindow)
                             else read(id, before, limit).filter { first == null || it.first >= first }
                         } }
                         val context = coroutineContext

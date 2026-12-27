@@ -14,6 +14,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
     // Reset before reuse; neither a token ordinal nor a source escapes this reader.
     internal class Scratch(val hint: String? = null, val sendBudget: SendHistoryBudget? = null,
         val checkpoint: CheckpointReadStrings? = null,
+        val windowColumn: Boolean = false,
     ) {
         val input = CharArray(8192)
         var spare: StringBuilder? = null
@@ -262,14 +263,25 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         if (text.length >= 1024 * 1024) scratch.completedLongStrings++
         // The streamed checkpoint may still contain many other fields. Do not keep
         // a multi-megabyte scratch buffer beside the immutable result until EOF.
-        val retain = if (scratch.checkpoint != null) 256 * 1024 else 2 * 1024 * 1024
+        // A window may contain dozens of medium fields in the same column.
+        // Reuse only the already-grown, emptied builder here. Allow the small
+        // growth overhead above 1 Mi chars, not the next doubling. No change to
+        // sends, checkpoint readers, or the cross-column scratch ceiling.
+        val retain = when {
+            scratch.windowColumn -> 1152 * 1024
+            scratch.checkpoint != null -> 256 * 1024
+            else -> 2 * 1024 * 1024
+        }
         if (text.capacity() > retain) prefix = null else text.setLength(0)
         return result
     }
 
     fun finish() {
         check(!quoted && !escaped && consumed == opened && pending == 0 && matched == null && end < 0)
-        prefix?.let { check(it.isEmpty()); scratch.spare = it }
+        prefix?.let {
+            check(it.isEmpty())
+            if (!scratch.windowColumn || it.capacity() <= 256 * 1024) scratch.spare = it
+        }
         prefix = null
     }
 

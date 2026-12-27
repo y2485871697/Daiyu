@@ -77,7 +77,12 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
     // reference remains reachable through the next read; never pin a growing list.
     fun testRepeatedOversizedRefreshWithPreviousOwner() = refreshUnderPressure(mixed = true, overlap = true)
 
-    private fun refreshUnderPressure(mixed: Boolean, overlap: Boolean = false) {
+    // One priming read then 24 balanced ABBA blocks. Both arms pin the same
+    // previous owner and re-read the same oversized physical row under pressure.
+    fun testDisplayedLeavesUnderRefreshPressure() =
+        refreshUnderPressure(mixed = true, overlap = true, compareDisplayed = true)
+
+    private fun refreshUnderPressure(mixed: Boolean, overlap: Boolean = false, compareDisplayed: Boolean = false) {
         val db = open(fresh())
         val row = seed(db)
         seedRefreshColumns(db, row)
@@ -111,25 +116,53 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
             android.util.Log.i("WindowRefresh", "pin_end mixed=$mixed pinned=$pinned arrays=${pressure.size}")
             fun stat(key: String) = android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull() ?: -1L
             var previous: Message? = null
-            repeat(if (overlap) 96 else if (mixed) 24 else 4) { round ->
+            var position = -1L
+            repeat(if (compareDisplayed) 97 else if (overlap) 96 else if (mixed) 24 else 4) { round ->
+                val hint = compareDisplayed && (round % 4 == 2 || round % 4 == 3)
+                val displayed = if (hint) listOf(position to checkNotNull(previous)) else emptyList()
                 val available = remaining()
                 val start = allocated()
+                val cpu = android.os.Debug.threadCpuTimeNanos()
                 val now = System.nanoTime()
-                val message = db.chatMessages(row.conversationId, limit = 1).single().second
+                val entry = db.chatMessages(row.conversationId, limit = 1,
+                    first = if (compareDisplayed && round > 0) position else null, displayed = displayed).single()
+                val message = entry.second
                 val elapsed = (System.nanoTime() - now) / 1_000_000
+                val cpuMs = (android.os.Debug.threadCpuTimeNanos() - cpu) / 1_000_000
                 val delta = allocated() - start
                 android.util.Log.i("WindowRefresh", "round=$round max=${rt.maxMemory()} pinned=$pinned " +
                     "free_before=$available free_after=${remaining()} legacy_alloc=$original alloc=$delta ms=$elapsed " +
                     "gc=${stat("gc-count")} blocking=${stat("blocking-gc-count")} mixed=$mixed " +
-                    "overlap=$overlap native=${android.os.Debug.getNativeHeapAllocatedSize()}")
+                    "overlap=$overlap native=${android.os.Debug.getNativeHeapAllocatedSize()} hint=$hint cpu_ms=$cpuMs")
                 if (overlap) {
                     if (round > 0) {
                         val old = checkNotNull(previous)
                         assertEquals(row.id, old.id)
+                        if (compareDisplayed) {
+                            assertEquals(position, entry.first)
+                            assertNotSame(old, message)
+                            val before = old.historySegments.single()
+                            val after = message.historySegments.single()
+                            assertNotSame(before, after)
+                            assertNotSame(before.blocks, after.blocks)
+                            assertNotSame(before.protocolItems, after.protocolItems)
+                            for (i in before.blocks.indices) {
+                                val a = before.blocks[i] as MessageBlock.Text
+                                val b = after.blocks[i] as MessageBlock.Text
+                                assertNotSame(a, b)
+                                check(a.text == b.text && (a.text === b.text) == hint)
+                            }
+                            for (i in before.protocolItems.indices) {
+                                val a = before.protocolItems[i]
+                                val b = after.protocolItems[i]
+                                check(a == b && (a === b) == hint)
+                            }
+                        }
                         assertEquals(32, old.blocks.size)
                         assertTrue(old.historySegments.single().protocolItems.last().endsWith("-done"))
                     }
                     previous = message
+                    position = entry.first
                 }
                 assertEquals(row.id, message.id)
                 val segment = message.historySegments.single()
@@ -150,6 +183,55 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
             }
             assertTrue(pressure.isNotEmpty() && pressure.all { it[0].toInt() == 7 })
         } finally { pressure.clear() }
+    }
+
+    fun testDisplayedWindowReadsChangedColumnsAndRejectsCorruptTails() {
+        val db = open(fresh())
+        val row = seed(db)
+        val sql = db.writableDatabase
+        val common = "前🙂" + "x".repeat(540_000) + "\\\"\n"
+        val block = MessageBlock.Text("same", common + "old-end")
+        val protocol = listOf(common + "old-end")
+        val history = listOf(MessageHistorySegment(row.id, row.role, listOf(block), protocol))
+        sql.execSQL("UPDATE messages SET blocks=?,protocol=?,history_segments=? WHERE id=?", arrayOf(
+            db.encodeStoredBlocks(listOf(block)).toString(), org.json.JSONArray(protocol).toString(),
+            MessageHistoryCodec.encode(history).toString(), row.id.value))
+        val shown = db.chatMessages(row.conversationId, limit = 1)
+        val old = shown.single().second
+        val original = (old.blocks.single() as MessageBlock.Text).text
+        // Force a cold graph in the transaction; hints must never become a revision hit.
+        fun read(source: List<Pair<Long, Message>>) = db.chatMessages(row.conversationId, limit = 1,
+            displayed = source).single().second
+        sql.beginTransaction()
+        try {
+            val pos = shown.single().first
+            for (wrong in listOf(listOf(pos + 1 to old), shown + shown,
+                listOf(pos to old.copy(conversationId = ConversationId("other"))),
+                listOf(pos to old.copy(id = MessageId("other"))))) {
+                val fresh = read(wrong)
+                check(fresh.id == old.id && fresh.conversationId == old.conversationId)
+                val text = (fresh.blocks.single() as MessageBlock.Text).text
+                check(text == original && text !== original)
+            }
+            val same = read(shown)
+            check((same.blocks.single() as MessageBlock.Text).text === original)
+            check(same !== old && same.blocks !== old.blocks && same.historySegments !== old.historySegments)
+        } finally { sql.endTransaction() }
+        for (field in listOf("blocks", "protocol", "history_segments")) {
+            sql.beginTransaction()
+            try {
+                sql.execSQL("UPDATE messages SET $field=replace($field,'old-end','new-end') WHERE id=?", arrayOf(row.id.value))
+                val next = read(shown)
+                val segment = next.historySegments.single()
+                fun expected(column: String) = if (field == column) common + "new-end" else original
+                check((next.blocks.single() as MessageBlock.Text).text == expected("blocks"))
+                check(next.protocolItems.single() == expected("protocol"))
+                check((segment.blocks.single() as MessageBlock.Text).text == expected("history_segments"))
+                check(segment.protocolItems.single() == expected("history_segments"))
+                sql.execSQL("UPDATE messages SET $field=CAST($field || X'80' AS TEXT) WHERE id=?", arrayOf(row.id.value))
+                try { read(shown); fail("accepted a damaged column") } catch (_: Exception) { }
+            } finally { sql.endTransaction() }
+        }
     }
 
     fun testOversizedRefreshKeepsDistinctOwnerTailsAndRejectsBadEof() {

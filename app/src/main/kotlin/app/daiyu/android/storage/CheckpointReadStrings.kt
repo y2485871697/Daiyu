@@ -8,7 +8,7 @@ import app.daiyu.android.domain.ReportedReasoning
  * Store references, never copy/hash whole leaves to index them. Even a collision or a stale
  * caller can only cause a miss: the reader has to compare up to the actual closing quote.
  */
-internal class CheckpointReadStrings(message: Message?) {
+internal class CheckpointReadStrings(message: Message?, private val skipPacked: Boolean = false) {
     private val leaves = arrayOfNulls<String>(64)
     private var size = 0
     private var cursor = 0
@@ -24,6 +24,10 @@ internal class CheckpointReadStrings(message: Message?) {
 
     private inline fun <T> newest(rows: List<T>, action: (T) -> Unit) {
         if (rows is ColdHistoryList<*> || remaining == 0 || size == leaves.size) return
+        // A mounted window can have compact receipt views. Expanding an old
+        // receipt just to look for a candidate defeats the allocation bound.
+        if (skipPacked && (rows is app.daiyu.android.context.SharedReceiptProtocol ||
+                rows is app.daiyu.android.context.SharedReceiptProtocol.ToolList)) return
         for (i in rows.indices.reversed()) {
             if (remaining == 0 || size == leaves.size) break
             remaining--

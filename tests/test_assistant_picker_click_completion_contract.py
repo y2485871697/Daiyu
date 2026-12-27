@@ -54,7 +54,7 @@ class AssistantPickerClickCompletionContractTest(unittest.TestCase):
 
     def test_real_single_selection_click_completes_before_original_oracles(self):
         body = SOURCE.read_text(encoding='utf-8').split(
-            'fun testSearchStillFiltersRealProfilesAndSelectionUsesOriginalId()', 1)[1]
+            'fun testSearchStillFiltersRealProfilesAndSelectionUsesOriginalId()', 1)[1].split('\n    }', 1)[0]
         click = 'ui.onNodeWithTag("assistant-item-visual-b").performClick()'
         completion = 'ui.waitUntil(5_000) { ui.runOnIdle { selected != null } }'
         self.assertEqual(1, body.count(click))

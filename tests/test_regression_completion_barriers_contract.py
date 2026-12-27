@@ -470,11 +470,14 @@ class RegressionCompletionBarriersContractTest(unittest.TestCase):
                   'ui.onAllNodes(hasContentDescription("复制回答") and',
                   'hasAnyAncestor(hasTestTag("chat-turn:retained-answer")), useUnmergedTree = true)',
                   'terminalClearanceReleased.get()',
-                  'val baselinePixels = captureScreenNode(',
+                  'val baselinePixels = returnPixels("before")',
                   'val originalMessage = answer.fetchSemanticsNode().id', 'route = "settings"',
                   'assertEquals(originalMessage, answer.fetchSemanticsNode().id)',
                   'assertEquals(originalBounds, answer.fetchSemanticsNode().boundsInRoot)',
                   'assertSame(originalMessagesIdentity, messagesIdentity)', 'assertEquals(0, disposals)']
+        capture = body.split('fun returnPixels(label: String)', 1)[1].split('\n        }', 1)[0]
+        self.assertIn('val image = captureScreenNode(ui.onNodeWithTag("page-back-host"))', capture)
+        self.assertIn('return image.toPixelMap()', capture)
         cursor = 0
         for token in tokens:
             position = body.index(token, cursor)

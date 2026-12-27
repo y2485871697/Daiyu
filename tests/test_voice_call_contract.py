@@ -218,7 +218,9 @@ class VoiceCallContractTest(unittest.TestCase):
         self.assertNotIn('succeeded = true', candidate)
         self.assertIn('override fun compactionApplied()', runtime)
         runner = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/ChatRunner.kt').read_text()
-        self.assertIn('applied = true\n                runtime?.compactionApplied()', runner)
+        self.assertIn('if (committed != expected) { persistenceFailure = failure; throw failure } '
+                      'revision = expected.revision } reopenAfterCompaction = true applied = true '
+                      'compactedSinceSuccess = true runtime?.compactionApplied()', ' '.join(runner.split()))
     def test_caption_and_completion_state_live_above_presentation_branch(self):
         overlay = (SRC / 'ui/screens/chat/conversation/DoubaoCallOverlay.kt').read_text()
         session = overlay.split('private fun DoubaoCallSession(', 1)[1].split('private fun callClock', 1)[0]

@@ -13,7 +13,7 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         gate = trace.split('fun beginReplySample()', 1)[1].split('private var drawOrdinal', 1)[0]
         self.assertIn('if (replySampleStarted || !captureGeometry) return null', gate)
         self.assertLess(gate.index('replySampleStarted = true'), gate.index('return token'))
-        draw = listing.split('switchListDraw?.invoke {', 1)[1].split('switchTrace.recordSwitchGeometry(', 1)[0]
+        draw = listing.split('switchListDraw?.invoke describe@{ switchTrace ->', 1)[1].split('switchTrace.recordSwitchGeometry(', 1)[0]
         for guard in ('switchTrace?.captureGeometry == true', 'reply?.listKey == runningReply.listKey', 'last != null'):
             self.assertLess(draw.index(guard), draw.index('switchTrace.beginReplySample()'))
         self.assertLess(draw.index('switchProbe(visit, selection, started)'), draw.index('kotlinx.coroutines.delay(remaining)'))

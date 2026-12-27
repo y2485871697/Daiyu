@@ -115,11 +115,19 @@ class ReasoningMismatchContractTest(unittest.TestCase):
     def test_post_diagnostic_uses_actual_payload_not_error_message(self):
         for name in ('ResponsesModel.kt', 'MessagesModel.kt', 'NativeCompletionModel.kt'):
             source = (SRC / 'model' / name).read_text()
-            self.assertIn('ProviderHttpFailure.from(conn, status, cancelled::get, request = ', source)
+            if name.startswith('MessagesModel'):
+                self.assertIn('ProviderHttpFailure.from(conn, status, cancelled::get, request = request)', source)
+            else:
+                wire = 'wireRequest' if name.startswith('ResponsesModel') else 'request'
+                self.assertIn(f'ProviderHttpFailure.nativeInput(conn, status, cancelled::get, {wire},', source)
+                self.assertIn('rejection.exception', source)
         source = (SRC / 'model/ProviderHttpFailure.kt').read_text()
-        exact = source.split('val effort = if (', 1)[1].split('return ModelRequestDiagnostic', 1)[0]
+        self.assertIn('from({ connection.errorStream }, connection::disconnect, status, cancelled, 1500, request,', source)
+        exact = source.split('val effortParam = ', 1)[1].split('return ModelRequestDiagnostic', 1)[0]
         self.assertIn('rejection == RequestRejection.UNSUPPORTED_VALUE', exact)
-        self.assertIn('ReasoningRequestPolicy.wireEffort(request, raw)', exact)
+        self.assertIn('gatewayField ?: raw?.takeIf', exact)
+        self.assertIn('status in setOf(400, 422) && request != null && effortParam != null', exact)
+        self.assertIn('ReasoningRequestPolicy.wireEffort(request, effortParam)', exact)
         self.assertNotIn('message', exact)
 
 if __name__ == '__main__':

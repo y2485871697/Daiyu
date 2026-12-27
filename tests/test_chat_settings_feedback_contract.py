@@ -21,7 +21,7 @@ class ChatSettingsFeedbackContractTest(unittest.TestCase):
         self.assertIn('if (problem != lastChatProblemNotice)', notice)
         self.assertIn('problem?.let(::toast)', notice)
         self.assertIn('preparingSendKey = pendingTextSend?.takeIf', host)
-        media = host.split('mediaSubmissionKey =', 1)[1].split('editorGeneration =', 1)[0]
+        media = host.split('mediaSubmissionKey = pendingMedia?.preview?.key ?: queuedMediaDraftKey ?: ', 1)[1].split('editorGeneration =', 1)[0]
         self.assertIn('imageHost.submissionVisualKey', media)
         controller = (SRC / "ChatController.kt").read_text()
         self.assertIn("initialStatus = null", controller)

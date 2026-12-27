@@ -75,7 +75,7 @@ class ConversationReferenceContractTest(unittest.TestCase):
         self.assertIn('id in ids || (uniqueName && name in ids)', skill)
         self.assertNotIn('it.skill.enabled', main)
         controller = (A / 'ChatController.kt').read_text()
-        self.assertIn('selection = assistantContext.enabledSkillIds.toSet()', controller)
+        self.assertIn('selection = liveAssistant.current.enabledSkillIds.toSet()', controller)
         scoped = (A / 'integration/tools/ScopedSkillTools.kt').read_text()
         self.assertIn('用户用/skill:<id>选择技能时先按索引读取对应SKILL.md', scoped)
         self.assertIn('scope.indexJson(authorization)', scoped)

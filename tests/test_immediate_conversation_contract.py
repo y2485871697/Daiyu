@@ -27,7 +27,11 @@ class ImmediateConversationContractTest(unittest.TestCase):
         self.assertIn('controller.database.create(assistant, workspaceBinding = workspaces, modelSource = source)', create)
         self.assertLess(create.index('reasoningPreference.retainAccepted(it.id.value, reasoning)'), create.index('select(created)'))
         self.assertLess(create.index('select(created)'), create.index('updatePane()'))
-        self.assertNotIn('database.draft(', create)
+        # The sole access checks the saved source draft; never write a new or stale draft here.
+        self.assertEqual(1, create.count('database.draft('))
+        self.assertIn('if (source == null) database.draft() else database.visibleConversation(source)?.draft', create)
+        self.assertLess(create.index('check(saved == text)'), create.index('DatabaseTransactions {'))
+        self.assertIn('draftRevision != request.draftVersion', create)
         self.assertNotIn('workspaceBinding(null)', create)
 
     def test_fallback_null_selection_keeps_its_non_creating_meaning(self):

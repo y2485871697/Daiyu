@@ -59,7 +59,7 @@ class DefaultSkillsRemovalContractTest(unittest.TestCase):
         self.assertIn('assistant_memory_read', base)
         self.assertIn('assistant_memory_search', base)
         self.assertIn('assertEquals(setOf("user:demo"), ids.toSet())', tests)
-        self.assertIn('selection = assistantContext.enabledSkillIds.toSet()', (SRC / 'ChatController.kt').read_text())
+        self.assertIn('selection = liveAssistant.current.enabledSkillIds.toSet()', (SRC / 'ChatController.kt').read_text())
 
     def test_existing_builtin_safety_tests_use_injected_not_packaged_defaults(self):
         fixture = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/skills/SkillInstallManagementTest.kt').read_text()

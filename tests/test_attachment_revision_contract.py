@@ -51,9 +51,18 @@ class AttachmentRevisionContract(unittest.TestCase):
         self.assertNotIn('OpenRouterVideoCapability.grant', store)
         context = (SRC / 'context/ContextService.kt').read_text()
         action = context.split('internal fun prepareActionSend(', 1)[1].split('internal fun validateActionArchives', 1)[0]
-        self.assertIn('MessageHistory.expand(retained).flatMap { it.inlineVideoInputs() }', action)
-        self.assertIn('effective(db, id, retained, suppliedVideos = inputs, keepUser = keepUser)', action)
-        self.assertIn('it.videoTokens + DaiyuCompaction.videoTokens(pendingVideos)', action)
+        self.assertIn('validateActionArchives(db, id, retained)', action)
+        self.assertIn('effective(db, id, retained, keepUser = keepUser)', action)
+        video = (SRC / 'ControllerVideoHistory.kt').read_text()
+        self.assertIn('MessageHistory.expand(this.rows).flatMap { it.inlineVideoInputs() }', video)
+        controller = (SRC / 'ChatController.kt').read_text()
+        for step in ('regenerationCut ?: actionRevision.original', 'physicalVideoHistory.retaining(actionRevision.prefix)',
+                     'physicalVideoHistory.retaining(retainedVideoModelRows(preparedContext.messages',
+                     'val revisionVideos = actionRevision?.videos.orEmpty()',
+                     'modelVideoHistory.inputs + if (reuseStoredUser) emptyList() else revisionVideos',
+                     'FrozenVideoApprovalRequest.forText(conversationId.value,',
+                     'retainedSnapshot = retainedVideoHistory, resubmission = actionRevision != null'):
+            self.assertIn(step, controller)
 
     def test_resubmission_requires_fresh_explicit_decision_and_binds_real_editor(self):
         session = (SRC / 'ControllerVideoSession.kt').read_text()

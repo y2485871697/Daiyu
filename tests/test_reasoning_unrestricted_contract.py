@@ -25,7 +25,12 @@ class UnrestrictedReasoningContract(unittest.TestCase):
     def test_provider_rejections_keep_actual_request_context(self):
         for name in ("ResponsesModel", "MessagesModel", "NativeCompletionModel"):
             source = (SRC / f"model/{name}.kt").read_text()
-            self.assertIn("ProviderHttpFailure.from(conn, status, cancelled::get, request = ", source)
+            if name.startswith('MessagesModel'):
+                self.assertIn('ProviderHttpFailure.from(conn, status, cancelled::get, request = request)', source)
+            else:
+                wire = 'wireRequest' if name.startswith('ResponsesModel') else 'request'
+                self.assertIn(f'ProviderHttpFailure.nativeInput(conn, status, cancelled::get, {wire},', source)
+                self.assertIn('rejection.exception', source)
     def test_previously_restricted_gpt_is_the_real_picker_fixture(self):
         source = (ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ChatThinkingPickerActivityTest.kt").read_text()
         self.assertIn('val model = "gpt-6.1-sol"', source)

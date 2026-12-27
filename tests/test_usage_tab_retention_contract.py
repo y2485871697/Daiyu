@@ -107,8 +107,8 @@ class UsageTabRetentionContractTest(unittest.TestCase):
         self.assertNotIn('Brush.', surface)
         usage_card = presentation.split('internal fun UsageSurface(', 1)[1].split('\n@Composable', 1)[0]
         self.assertIn('.usageCardSurface()', usage_card)
-        for name in ('SettingsHomeScreen.kt', 'SettingsUiComponents.kt'):
-            self.assertIn('.settingsOptionCardSurface()', (ui / 'screens/settings' / name).read_text())
+        for name, args in (('SettingsHomeScreen.kt', 'first, last'), ('SettingsUiComponents.kt', '')):
+            self.assertIn(f'.settingsOptionCardSurface({args})', (ui / 'screens/settings' / name).read_text())
         screen = SCREEN.read_text()
         style = STYLE.read_text()
         self.assertIn('StatsUsageSurface as Card', screen)

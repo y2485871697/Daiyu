@@ -343,7 +343,9 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn('retainedRootIdentityKey: Any? = previewScopeKey', self.host)
         self.assertNotIn('key(layers, previewScopeKey, retainedRootScopeKey)', surface)
         self.assertIn('if (retainedRootContent != null && retainedRootVisible) null else departure.targetImage', surface)
-        self.assertIn('if (held != null) drawImage(held)', surface)
+        self.assertIn('held != null -> drawImage(held)', surface)
+        self.assertLess(surface.index('held != null -> drawImage(held)'),
+                        surface.index('pendingLayer != null -> drawLayer(pendingLayer)'))
         self.assertIn('drawContent()', surface)
         self.assertEqual(1, surface.count('{ content() }'))
         self.assertNotIn('drawPreview(target)', surface)

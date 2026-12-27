@@ -17,7 +17,8 @@ class MessageEditRevalidationContract(unittest.TestCase):
     def test_initial_editor_captures_the_snapshot_that_authorized_its_source(self):
         source = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('val baseline: app.daiyu.android.storage.MessageActionSnapshot', source)
-        self.assertIn('InlineMessageEditor(key, outcome.text, target,\n                                checkNotNull(actionSnapshot)', source)
+        self.assertIn('InlineMessageEditor(key, outcome.text, target, checkNotNull(actionSnapshot),',
+                      ' '.join(source.split()))
         self.assertIn('messageActionSnapshot == null -> "暂时无法核对消息；未保存编辑已保留"', source)
 
     def test_revalidation_keeps_owner_binding_and_history_structure_checks(self):

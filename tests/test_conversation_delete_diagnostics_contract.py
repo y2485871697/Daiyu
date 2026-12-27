@@ -23,7 +23,7 @@ class ConversationDeleteDiagnosticsContractTest(unittest.TestCase):
             ("unacceptedTools.isNotEmpty()", "UNACCEPTED_TOOLS"),
             ("mainRuns.values.any { !it.allowsParallelConversations }", "NON_PARALLEL_MAIN_RUN"),
             ("owners.any { conversationDeletionBlocked(ConversationId(it)) }", "SELECTED_OWNER_BUSY"),
-            ("!idleAvailable()", "IDLE_UNAVAILABLE"), ("hasLiveChildTasks()", "LIVE_CHILD_TASKS"),
+            ("!idleAvailable() || drainingRuns.isNotEmpty()", "IDLE_UNAVAILABLE"), ("hasLiveChildTasks()", "LIVE_CHILD_TASKS"),
             ("managedTerminalJobs.isNotEmpty()", "MANAGED_TERMINAL_JOBS"),
         ):
             self.assertIn(f"{guard} -> DeleteBlock.{reason}", gate)

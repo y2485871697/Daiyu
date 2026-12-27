@@ -209,7 +209,10 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         row = source.split('val turnModifier = Modifier.testTag("chat-turn:${turn.id}")', 1)[1].split('tailCompressions.forEach', 1)[0]
         self.assertIn('if (turn is ChatTurnUi.Assistant && viewportState != null) {', row)
         self.assertIn('StreamingTailContainer(viewportState,', row)
-        self.assertRegex(row, r'modifier = turnModifier,\s*'
+        self.assertRegex(row, r'modifier = turnModifier,\s*rowStartVisible = \{\s*'
+                              r'val layout = listState\.layoutInfo\s*'
+                              r'layout\.visibleItemsInfo\.lastOrNull \{ it\.key == turn\.listKey \}\s*'
+                              r'\?\.let \{ it\.offset >= visibleTop\(layout\) \} == true\s*\},\s*'
                               r'relayTopEdge = \{ relayTailTopEdge\(turn\.listKey, viewportState, it\) \}, '
                               r'content = turnContent\)\s*\} else Column\(turnModifier\)')
         self.assertIn('else Column(turnModifier) { turnContent() }', row)

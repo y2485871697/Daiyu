@@ -81,7 +81,11 @@ class PageEnterContractTest(unittest.TestCase):
     def test_nested_content_holds_only_its_outgoing_visit_and_cold_children_do_not_push(self):
         self.assertIn('it.childChangeCaptured = it.animateReturn && it.size != IntSize.Zero', self.layers)
         self.assertIn('it.holdingForChild = it.childChangeCaptured == true', self.layers)
-        self.assertIn('if (held != null) drawImage(held)', self.host)
+        self.assertIn('val pendingLayer = if (held == null && frame.holdingForChild && resumed && !showDeparture', self.host)
+        self.assertIn('layers.pendingChildLayer(frame, IntSize(size.width.toInt(), size.height.toInt()))', self.host)
+        self.assertIn('held != null -> drawImage(held) pendingLayer != null -> drawLayer(pendingLayer) '
+                      'else -> { if (frame.holdingForChild) frame.childChangeCaptured = false drawContent()',
+                      ' '.join(self.host.split()))
         self.assertIn('drawContent()', self.host)
         self.assertIn('var holdingForChild by mutableStateOf(false)', self.layers)
         self.assertIn('layers.frame(visualRouteKey, sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey, contentKey = contentKey)', self.host)

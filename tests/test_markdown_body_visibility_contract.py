@@ -82,7 +82,19 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
         draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1].split('}.graphicsLayer()', 1)[0]
         inputs, feedback = draw.split('drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true, drawCursor,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)', 1)
-        self.assertNotIn('withoutReadObservation', inputs)
+        # Only the read-only geometry probe may escape observation before painting.
+        start = inputs.index('if (ink != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {')
+        end = inputs.index('\n            }', start)
+        self.assertEqual(' '.join(inputs[start:end].split()),
+                         'if (ink != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) { '
+                         'androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { '
+                         'if (ink.dynamicPlayback && ink.feedbackFrontier < ink.position) { '
+                         'app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_pending_leaf", '
+                         '"goal" to ink.position.toInt(), "offset" to inkOffset, '
+                         '"candidate" to candidateText.length, "native" to frame.rendered?.layoutInput?.text?.length, '
+                         '"selected" to selected?.layoutInput?.text?.length, "paint" to completePaint, '
+                         '"available" to available.toInt(), "height" to frame.layout?.let(::inkHeight)) } }')
+        self.assertNotIn('withoutReadObservation', inputs[:start] + inputs[end:])
         for token in ('minOf(frame.availableHeight, clearance.availableHeight(frame.coordinates))',
                       'val frozen = playback?.paused == true',
                       'val selected = if (frozen) frame.drawn else frame.committed',

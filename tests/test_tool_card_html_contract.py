@@ -183,7 +183,7 @@ class ToolCardHtmlContractTest(unittest.TestCase):
         for token in ['PreviewDialog(onDismiss,', 'Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp))',
                       'SelectionContainer(Modifier.weight(1f, fill = false))', 'detectTapGestures { }',
                       'testTag("tool-output-meta")', 'testTag("tool-output-text")', 'testTag("tool-output-copy")',
-                      'clipboard.setText(AnnotatedString(document.text))', 'Text("复制全文"']:
+                      'clipboard.setText(AnnotatedString(document.text))', 'Text(if (thoughtState != null && thoughtState != "已思考") "复制当前内容" else "复制全文"']:
             self.assertIn(token, dialog)
 
     def test_terminal_preview_omits_trailing_empty_rows_without_mutating_full_output(self):

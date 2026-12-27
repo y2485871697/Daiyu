@@ -22,11 +22,12 @@ class FormalContextFixtureContractTests(unittest.TestCase):
                       'policy.shouldCompress(28_800)'):
             self.assertIn(token, tests)
 
-    def test_preparation_pressure_fixture_uses_the_current_send_estimator(self):
+    def test_preparation_pressure_fixture_leaves_compression_to_the_runner(self):
         source = (DEVICE / 'ContextServiceTest.kt').read_text()
         body = source.split('fun testProductionPreparationLeavesHarnessPressureToTheRunner()', 1)[1].split('fun testOverflowWithoutConfirmedCloudInput', 1)[0]
-        for token in ('seed(3, repetitions = 4500)', 'val local = estimateSendContextTokens(policy, original)',
-                      'assertTrue(policy.shouldCompress(local))', 'assertTrue(policy.fitsSendBudget(local))',
+        for token in ('seed(3, repetitions = 4500)', 'val original = service.displayHistory(owner)',
+                      'CompressionPolicy(true, 131072, reserveTokens = 0, tokenTail = true)',
+                      'service.prepareSend(owner, policy, ContextSummarizer { summaries++;',
                       'assertEquals(0, summaries)', 'assertEquals(original, prepared.messages)',
                       'assertTrue(compressionRows(owner).isEmpty())'):
             self.assertIn(token, body)
@@ -36,7 +37,8 @@ class FormalContextFixtureContractTests(unittest.TestCase):
         source = (DEVICE / 'ProductionContextPreparationTest.kt').read_text()
         body = source.split('fun testTokenTailPreparationKeepsOversizedPendingWithoutSummaryReadOrLocalRejection()', 1)[1].split('\n    fun ', 1)[0]
         for token in ('assertEquals(1948L, frozen.policy.sendBudgetTokens)',
-                      'estimateSendContextTokens(frozen.policy, listOf(pending)) >',
+                      'val text = "too large ".repeat(1000)', 'assertTrue(frozen.policy.tokenTail)',
+                      'assertFalse(frozen.policy.enabled)', 'val prepared = coordinator.prepare(frozen)',
                       'assertEquals(listOf(pending), prepared.messages)',
                       'assertTrue(prepared.history.messages.isEmpty())', 'assertNull(prepared.archiveId)',
                       'prepared.expectedHistoryRevision',
@@ -44,13 +46,19 @@ class FormalContextFixtureContractTests(unittest.TestCase):
                       'assertEquals(text, db.draft())', 'assertTrue(db.conversations().isEmpty())'):
             self.assertIn(token, body)
         service = (ROOT / 'app/src/main/kotlin/app/daiyu/android/context/ContextService.kt').read_text()
-        self.assertIn('if (policy.tokenTail) return', service)
+        prepare = service.split('private fun prepareSendInternal(', 1)[1].split('return before to revision', 1)
+        self.assertEqual(2, len(prepare))
+        self.assertIn('effective(db, id, originals, activeOnly = true)', prepare[0])
+        for local_gate in ('estimateSendContextTokens(', 'shouldCompress(', 'fitsSendBudget(', 'summarizer.summarize('):
+            self.assertNotIn(local_gate, prepare[0] + body)
 
     def test_explicit_summary_uses_frozen_model_and_keeps_wire_and_original_history_oracles(self):
         source = (DEVICE / 'SummaryProfilePreparationTest.kt').read_text()
         body = source.split('fun testSavedProfileFreezeThenExplicitCompressionUsesFrozenOptionsAndPublishesSummary()', 1)[1].split('\n    private fun ', 1)[0]
-        order = ('estimateSendContextTokens(frozen.policy, original)', 'store.save(profile(',
+        order = ('val original = service.displayHistory(owner)', 'val frozen = coordinator.freeze(',
+                 'assertTrue(frozen.policy.enabled)', 'assertEquals(0, connections)', 'store.save(profile(',
                  'val uncompressed = coordinator.prepare(frozen)', 'assertEquals(0, connections)',
+                 'assertNull(uncompressed.archiveId)', 'assertEquals(original, uncompressed.history.messages)',
                  'val bound = checkNotNull(frozen.runtimeModel)', 'val archive = service.compress(',
                  'val prepared = coordinator.prepare(afterCompression)', 'assertEquals(1, connections)')
         cursor = 0

@@ -59,8 +59,10 @@ class WorkflowBodySmokeScopeTests(unittest.TestCase):
         self.assertIn('ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey]', chat)
         reconnected = (chat_dir / 'ReconnectedAssistantTurn.kt').read_text()
         ordinary_row = reconnected.split('if (current.parts.isEmpty()) {', 1)[1].split('return', 1)[0]
-        self.assertIn('AssistantTurn(turn, actions', ordinary_row)
-        self.assertNotIn('showActions =', ordinary_row)
+        self.assertIn('AssistantTurn(turn, bindings, speaking', ordinary_row)
+        self.assertIn('showActions = true, actionTurn = turn', ordinary_row)
+        self.assertIn('actionSlotOwner = true', ordinary_row)
+        self.assertIn('actionSlotOwner = index == parts.parts.lastIndex', reconnected)
         self.assertIn('showActions = index == parts.parts.lastIndex && actionsReady', reconnected)
 
     def test_recorder_requires_exact_scope_and_accepts_reverse_order(self):

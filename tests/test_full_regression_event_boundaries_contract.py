@@ -68,7 +68,9 @@ class FullRegressionEventBoundariesContractTest(unittest.TestCase):
         source = (ANDROID / 'ProductionBodyHapticsTest.kt').read_text()
         case = source.split('fun testReplyCompletedInBackgroundResumesPaintTicksWithoutReopeningTheModel()', 1)[1].split('    fun ', 1)[0]
         for token in ('"reply_text_draw" -> draws', '"reply_presentation", "reply_reveal_source", "reply_body_state" -> states',
-                      'if (trace.size == 80) trace.removeFirst()', '(states + draws).joinToString',
+                      '"background_reply_handoff", "reply_drain_frame", "reply_pending_leaf" -> handoffs',
+                      'if (trace.size == (if (trace === handoffs) 32 else 48)) trace.removeFirst()',
+                      '(states + handoffs + draws).joinToString',
                       'HapticTrace.observe', 'hapticObservation.close()',
                       'times.size >= beforeResume + 2', '1, fixture.opens.get()',
                       'assertEquals("Settled history remains silent", settled, times.size)'):

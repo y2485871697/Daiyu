@@ -472,6 +472,8 @@ private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionOb
     }
 }
 
+private val plainWrapStyle = androidx.compose.ui.text.ParagraphStyle()
+
 private fun TextLayoutResult?.measureInputChange(input: AnnotatedString): ScrollTextTiming.InputChange = when {
     this == null -> ScrollTextTiming.InputChange.FIRST_LAYOUT
     layoutInput.text == input -> ScrollTextTiming.InputChange.SAME_TEXT
@@ -586,7 +588,10 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                         ink.pendingDrainBatch(inkOffset + latestCandidateText.length) &&
                         latestCandidateText.length > fallback.length &&
                         latestCandidateText.text.startsWith(fallback.text) &&
-                        latestCandidateText.spanStyles.isEmpty() && latestCandidateText.paragraphStyles.isEmpty() &&
+                        // StreamingWordWrap marks each locked line with an empty
+                        // ParagraphStyle. Keep those cuts and still reject rich text.
+                        latestCandidateText.spanStyles.isEmpty() &&
+                        latestCandidateText.paragraphStyles.all { it.item == plainWrapStyle } &&
                         latestCandidateText.getLinkAnnotations(0, latestCandidateText.length).isEmpty() &&
                         latestCandidateText.subSequence(0, fallback.length) == fallback) {
                         return@derivedStateOf latestCandidateText

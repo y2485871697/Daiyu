@@ -108,8 +108,9 @@ internal class SegmentSizes(private val capacity: Int = 512) {
 internal class ReplySegments(
     // The unfiltered control is used only by the synthetic cold-mount comparison.
     val deferFirstArchivePlacement: Boolean = true,
-    // Measured control in the dense archive replay. No separate cache or additional entries beyond SegmentSizes' budget.
-    val shareFoldedHeaders: Boolean = false,
+    // Reuse the exact title + progress + constraints in dense static archives only.
+    // Keep the existing per-visit SegmentSizes budget; tests can opt into the eager control.
+    val shareFoldedHeaders: Boolean = true,
     // Tests can select the original eager sealed path with the same data and size budget.
     val reuseSealedSections: Boolean = true,
     val viewport: () -> LayoutCoordinates?,

@@ -164,7 +164,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                         if (cold || remount) {
                             viewport = null
                             // Keep both original controls fixed so lazy item granularity is the only variable.
-                            val segments = if (cold) ReplySegments(reuseSealedSections = false) { viewport }
+                            val segments = if (cold) ReplySegments(shareFoldedHeaders = false, reuseSealedSections = false) { viewport }
                                 else checkNotNull(current).segments
                             current = Visit(if (byTurn) split else whole, segments)
                         }
@@ -268,7 +268,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/$group")
         check(dir.mkdirs() || dir.isDirectory)
         var viewport: LayoutCoordinates? = null
-        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false, reuseSealedSections = false) { viewport })
+        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false,
+            shareFoldedHeaders = false, reuseSealedSections = false) { viewport })
         var position by mutableIntStateOf(0)
         var visit by mutableIntStateOf(0)
         var height = 0
@@ -326,6 +327,15 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 assertEquals("table association: $line", 16, tables)
                 assertEquals(69, sectionCount(if (sealedRow) "bypass" else "direct"))
             }
+            if (phase == "share-cold" || phase.startsWith("base-")) {
+                val headers = diff(Kind.CARD_HEADER)
+                // The exact same 69 workflows must still be rendered. Only offscreen
+                // copies of the same collapsed header may skip first measurement.
+                assertEquals(line, 69, mounts)
+                assertEquals(line, 69, sectionCount("direct"))
+                if (phase == "share-cold") assertTrue(line, headers in 1L..68L)
+                else assertTrue(line, headers >= 69L)
+            }
             if (sealedRow && phase == "cold") assertEquals(line, 69, sectionCount("direct"))
             if (sealedRow && phase.startsWith("eager-")) {
                 assertEquals(line, 69, sectionCount("bypass"))
@@ -372,7 +382,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             sample("full-bottom", 2)
             sample("full-middle", 1)
             val eager = segments
-            val candidate = ReplySegments { viewport }
+            // Keep the section-only comparison independent of folded header sharing.
+            val candidate = ReplySegments(shareFoldedHeaders = false) { viewport }
             sample("cold", 0, true) { segments = candidate }
             sample("reenter-bottom", 2, true)
             sample("jump", 0)
@@ -400,7 +411,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     }
                 }
             }
-            sample("share-cold", 0, true) { segments = ReplySegments(shareFoldedHeaders = true) { viewport } }
+            // Exercise the production default, not a forced-on probe.
+            sample("share-cold", 0, true) { segments = ReplySegments { viewport } }
             sample("share-jump", 2)
             sample("share-reverse", 1)
             sample("share-return", 0)

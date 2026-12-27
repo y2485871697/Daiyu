@@ -222,6 +222,7 @@ internal class StVideoApi(
         }
         fun validate(settings: ModelSettings, prompt: String, pictures: List<Picture>, option: MediaOption): JSONObject {
             require(prompt.isNotBlank() && StVideoSpec.applies(settings))
+            MediaWirePlan.validateSt(settings)
             require(pictures.size <= when (settings.model) {
                 H3 -> 8
                 "kling-4.5-preview" -> 2

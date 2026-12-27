@@ -23,8 +23,13 @@ internal data class MediaTarget(val model: String, val host: String, val protoco
                 CatalogOutput.OTHER -> return null
             }
             val options = settings.requestOptions
-            val model = runCatching { ReasoningRequestPolicy.requestModel(settings.model, options) }.getOrNull()
-                ?.takeIf { it == settings.model } ?: return null
+            // A null target is ordinary chat in both the composer and the send gate. Keep the
+            // selected ST video target even when a custom body tries to replace the model;
+            // validateSt must reject the conflict instead of opening a text session.
+            val model = if (StVideoSpec.applies(settings)) settings.model else {
+                runCatching { ReasoningRequestPolicy.requestModel(settings.model, options) }.getOrNull()
+                    ?.takeIf { it == settings.model } ?: return null
+            }
             val host = runCatching { URI(settings.endpoint).host }.getOrNull().orEmpty()
             val protocol = settings.protocol.wireName
             val key = listOf("v1", slot, settings.endpoint, settings.responsesPath, model, protocol,

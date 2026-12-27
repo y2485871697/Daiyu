@@ -94,7 +94,8 @@ class MediaRecognitionSceneTest {
         }
         val st = ModelSettings("https://api.123336.xyz/v1", "happywan", "", false, generationOutput = CatalogOutput.VIDEO)
         val station = listOf(st, st.copy(model = "kling-4.5-preview"), st.copy(model = "seedance-2.5"),
-            st.copy(model = StVideoApi.H3))
+            st.copy(model = StVideoApi.H3),
+            st.copy(requestOptions = st.requestOptions.copy(customBody = """{"model":"other"}""")))
         val turn = "fixture-$run"
         StVideoTask(app.noBackupFilesDir, turn).apply {
             check(begin(ConversationModelBinding("fixture", "fixture-model"), st, MediaOption("16:9", "480p", 5)) == null)
@@ -199,6 +200,19 @@ class MediaRecognitionSceneTest {
             save("st-" + listOf("kling", "seedance", "h3")[offset])
             log.appendText("ST_VIDEO_OK model=${entry.model} chosen=${choice.summary} generation_posts=0\n")
         }
+        // An overridden model must leave the ST video guard visible, never become ordinary chat.
+        ui.runOnIdle { mode.value = modes.size + station.lastIndex }
+        ui.waitUntil(20_000L) { ref.get()?.let { it.target.model == st.model && !it.initialLoading } == true }
+        val conflict = requireNotNull(ref.get())
+        node("media-parameter-summary").assertIsDisplayed().performClick()
+        node("media-ratio:16:9").performClick()
+        node("media-resolution:480p").performClick()
+        ui.onNodeWithContentDescription("延长时长").performClick()
+        ui.waitUntil(10_000L) { conflict.ready || conflict.blocked != null }
+        check(!conflict.ready && conflict.confirmed == null && conflict.blocked == MediaWirePlan.CONFLICT)
+        ui.onNodeWithText(MediaWirePlan.CONFLICT, useUnmergedTree = true).assertIsDisplayed()
+        save("st-conflict")
+        log.appendText("ST_CONFLICT_OK override=blocked generation_posts=0\n")
         log.appendText("SCENE_OK modes=4 generation_posts=0\n")
     }
 }

@@ -103,6 +103,28 @@ class StVideoFlowTest {
         rejected { permit(s) }
         rejected { permit(connection.copy(requestOptions = connection.requestOptions.copy(customBody = "{\"size\":\"1x1\"}"))) }
     }
+    @Test fun customModelCannotTurnAnStVideoIntoChatOrStartAnUpload() {
+        val f = Fixture { _, _, _ -> error("must not send") }
+        for (id in listOf("happywan", StVideoApi.H3, "future-video")) {
+            val s = connection.copy(model = id, requestOptions = connection.requestOptions.copy(
+                customBody = """{"model":"other"}"""))
+            // A valid connection may still have a body incompatible with the video protocol.
+            s.validate()
+            for (image in listOf(false, true)) {
+                val target = requireNotNull(MediaTarget.from("slot", s, image))
+                assertTrue(target.video && target.model == id && target.hasImage == image)
+                assertThrows(MediaConfigurationConflict::class.java) {
+                    MediaWirePlan.resolve(target, option, s, null)
+                }
+                assertThrows(MediaConfigurationConflict::class.java) {
+                    StVideoApi(s, calls = f.client).submit(prompt, if (image) listOf(pic()) else emptyList(), option)
+                }
+            }
+            assertNull(MediaTarget.from("slot", s.copy(generationOutput = CatalogOutput.OTHER), false))
+        }
+        assertTrue(f.requests.isEmpty())
+    }
+
     @Test fun h3UploadsOncePerOriginalAndUsesOnlyGenerationId() {
         val s = connection.copy(model = StVideoApi.H3)
         val f = Fixture { n, _, raw ->

@@ -566,7 +566,11 @@ internal class CommitMessageDecodeReuse(
     }
 
     internal class BoundPair(val history: SQLiteText.Streamed<List<MessageHistorySegment>>, val blocks: ByteArray,
-        val spelling: CheckpointJsonWriter.Spelling? = null)
+        val spelling: CheckpointJsonWriter.Spelling? = null,
+        // Borrowed only through the current read, never part of a retained entry.
+        val verified: RuntimeRowRead.Written? = null)
+    internal var verifiedTreePairs = 0L
+        private set
     internal var coldPairHits = 0L
         private set
     internal fun hasRow(id: String) = entries.any { it.columns.messageId == id }
@@ -584,12 +588,13 @@ internal class CommitMessageDecodeReuse(
     // the caller's domain objects nor the checkpoint cache have an array alias.
     // Never transfer an externally supplied buffer through this entry point.
     internal fun takeWrittenPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
-        textHint: String?, writer: CheckpointJsonWriter? = null, segment: MessageHistorySegment? = null): BoundPair? =
-        checkedPair(db, id, history, blocks, textHint, true, writer, segment)
+        textHint: String?, writer: CheckpointJsonWriter? = null, segment: MessageHistorySegment? = null,
+        written: RuntimeRowRead.Written? = null): BoundPair? =
+        checkedPair(db, id, history, blocks, textHint, true, writer, segment, written)
 
     private fun checkedPair(db: SQLiteDatabase, id: String, history: ByteArray, blocks: ByteArray,
         textHint: String?, owned: Boolean, writer: CheckpointJsonWriter? = null,
-        segment: MessageHistorySegment? = null): BoundPair? {
+        segment: MessageHistorySegment? = null, written: RuntimeRowRead.Written? = null): BoundPair? {
         check(!closed && db.inTransaction())
         val limit = historyWitnessLimit
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
@@ -605,7 +610,8 @@ internal class CommitMessageDecodeReuse(
             val single = MessageHistorySegment(segment.messageId, segment.role, listOf(block), createdAt = segment.createdAt)
             MessageHistoryCodec.encode(listOf(single), historyReceipts)
         } else null
-        val pair = provePair(db, id, history, witness, textHint, cold = false, writer = writer, canonical = candidate) ?: return null
+        val pair = provePair(db, id, history, witness, textHint, cold = false, writer = writer,
+            canonical = candidate, written = if (owned && candidate == null) written else null) ?: return null
         if (owned && packing) {
             ownedHistory = history; ownedBody = witness; ownedSpelling = pair.spelling
         }
@@ -639,7 +645,7 @@ internal class CommitMessageDecodeReuse(
 
     private fun provePair(db: SQLiteDatabase, id: String, history: ByteArray, copy: ByteArray,
         textHint: String?, cold: Boolean, writer: CheckpointJsonWriter? = null,
-        canonical: org.json.JSONArray? = null): BoundPair? {
+        canonical: org.json.JSONArray? = null, written: RuntimeRowRead.Written? = null): BoundPair? {
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(history_segments AS BLOB)=? AND CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, history)
@@ -651,15 +657,23 @@ internal class CommitMessageDecodeReuse(
         if (!same) return null
         // Both origins require the complete SQL proof AND a non-replacing
         // canonical byte match. Decode fresh with the same segment validator.
+        // Multi-block writes already constructed both private trees. Prove both
+        // against the complete post-trigger BLOBs *before* using either. Never
+        // reuse the proposed Message or skip the history / owner validators.
+        val trees = written?.takeIf { source ->
+            !cold && writer === source.writer && source.body?.let { source.writer.matchesColumn(it, copy) } == true &&
+                source.history?.let { source.writer.matchesColumn(it, history) } == true
+        }
         var spelling: CheckpointJsonWriter.Spelling? = null
-        val decoded = if (canonical != null && writer != null && writer.matchesColumn(canonical, history,
-                if (packing && !cold) textHint else null, { spelling = it })) {
+        val tree = trees?.history ?: canonical?.takeIf { writer != null && writer.matchesColumn(it, history,
+            if (packing && !cold) textHint else null, { span -> spelling = span }) }
+        val decoded = if (tree != null) {
             if (!cold) {
                 boundHistoryHits++
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_READ, RuntimeDiagnostics.Code.HISTORY_BOUND_VERIFIED,
                     size = history.size.toLong())
             }
-            SQLiteText.Streamed(MessageHistoryCodec.decode(canonical, historyReceipts), history)
+            SQLiteText.Streamed(MessageHistoryCodec.decode(tree, historyReceipts), history)
         } else decodeProvenHistory(history, textHint)
         if (cold) {
             coldPairHits++
@@ -669,7 +683,8 @@ internal class CommitMessageDecodeReuse(
             pairHits++
             RuntimeDiagnostics.checkpointPressure?.boundBlocks(copy.size)
         }
-        return BoundPair(decoded, copy, spelling)
+        if (trees != null) verifiedTreePairs++
+        return BoundPair(decoded, copy, spelling, trees)
     }
 
     // Only the post-UPDATE validation can supply the writer-owned, non-recycled array.

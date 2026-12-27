@@ -656,7 +656,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             boundBlocks != null && boundHistory != null && metadata.historyBytes == boundHistory.size.toLong())
-            decodeReuse?.takeWrittenPair(db, messageId, boundHistory, boundBlocks, textHint, priorWriter, writtenText)
+            decodeReuse?.takeWrittenPair(db, messageId, boundHistory, boundBlocks, textHint, priorWriter, writtenText,
+                candidate?.takeIf { runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE })
         else if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&
             decodedPrior != null && priorWriter != null && decodedPrior.conversationId == conversation &&
             decodedPrior.runId.value == metadata.runId && decodedPrior.role == metadata.role &&
@@ -716,6 +717,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
             verified?.witness ?: history?.witness, blockBytes)
         fun decodeColumns(): Message {
             if (runtimePoint != null) RuntimeDiagnostics.checkpointPressure?.decodingRow(runtimePoint.ordinal)
+            // Only these two arrays have a local proof. Metadata, protocol and
+            // error still come from this SQL read; the normal cache charge is unchanged.
+            if (pair?.verified != null) return decodeStoredMessage(columns, strictBlocks,
+                pair.history.value, receipts, verified = pair.verified)
             return decodeStoredMessage(columns, strictBlocks,
                 verified?.segments ?: history?.value, receipts, priorWriter)
         }

@@ -6770,9 +6770,10 @@ class MainActivity : ComponentActivity() {
         finally { archivePreparation.unlock() }
     }
 
-    // Keep publishing from the reading edge, not from the oldest record. Four rows
-    // at a time for the first 128 visible records; then grow geometrically so
-    // repeated immutable suffix copies and gallery walks stay linear overall.
+    // Preserve the first four-row preview. On an unsegmented reading edge,
+    // amortize repeated SQL boundaries, immutable suffix copies and offers.
+    // Return to the small step at segmented edges. Never widen the per-row
+    // projection budget, publish an unverified prefix or delay the first offer.
     private fun buildHistoryIndex(id: ConversationId, before: Long?, timestamps: Boolean,
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val tracing = ChatGeometryTrace.active
@@ -6784,7 +6785,10 @@ class MainActivity : ComponentActivity() {
             val boundary = if (suffix == null) before else suffix.index.nearLowerBound ?: break
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
             val prepared = try {
-                val limit = ((suffix?.index?.rows?.size ?: 0) / 32).coerceAtLeast(4)
+                val ready = suffix?.index?.rows
+                val step = if (ready != null && ready.size >= 4 &&
+                    (0 until 4).all { ready[it].segmentBytes in 0L..2L }) 24 else 4
+                val limit = ((ready?.size ?: 0) / 32).coerceAtLeast(step)
                 val transfer = app.daiyu.android.storage.NearDisplaySegments()
                 val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
                 val started = if (sample != null) System.nanoTime() else 0L

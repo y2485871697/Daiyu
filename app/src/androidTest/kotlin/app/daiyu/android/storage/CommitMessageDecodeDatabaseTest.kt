@@ -252,6 +252,58 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         } finally { diagnostics.enabled = enabled }
     }
 
+    // Both columns change. The old assistant is different in every transaction,
+    // so allowUnchanged can only enable a local proof, never suppress the UPDATE.
+    fun testPostUpdateLargeTreesAllocationAndTriggerCrossover() {
+        val db = database.writableDatabase
+        val leaf = "x".repeat(48 * 1024) + "\u0000\"</尾🙂"
+        val body = List(62) { MessageBlock.Text("part-$it", leaf) } + MessageBlock.Text("last", "pair-body-A")
+        val history = body + List(56) { MessageBlock.Text("older-$it", leaf) }
+        val items = List(2) { "{\"key\":$it,\"value\":\"" + "p".repeat(590000) + "\"}" }
+        val segment = MessageHistorySegment(assistant.id, "assistant", history, items, createdAt = assistant.createdAt)
+        val next = assistant.copy(blocks = body, protocolItems = items, historySegments = listOf(segment))
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        fun sample(index: Int, trees: Boolean, changed: String? = null) {
+            val writer = CheckpointJsonWriter()
+            db.beginTransaction()
+            try {
+                // A same-size replacement in either physical column defeats the whole pair.
+                if (changed != null) db.execSQL("CREATE TRIGGER alter_pair AFTER UPDATE ON messages " +
+                    "WHEN NEW.id='assistant' AND instr(NEW.$changed,'pair-body-A')>0 BEGIN " +
+                    "UPDATE messages SET $changed=replace(NEW.$changed,'pair-body-A','pair-body-B') WHERE id=NEW.id; END")
+                CommitMessageDecodeReuse().use { reuse ->
+                    check(database.runtimeMessage(db, next, reuse) == assistant)
+                    val start = allocated()
+                    val before = System.nanoTime()
+                    database.writeRuntimeMessage(db, next, reuse, writer, allowUnchanged = trees, beforeCheckpoint = assistant)
+                    val elapsed = System.nanoTime() - before
+                    val delta = allocated() - start
+                    val hits = reuse.verifiedTreePairs
+                    check(hits == if (trees && changed == null) 1L else 0L)
+                    val sizes = db.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(history_segments AS BLOB)) " +
+                        "FROM messages WHERE id='assistant'", null).use { c -> check(c.moveToFirst()); c.getLong(0) to c.getLong(1) }
+                    check(sizes.first >= SQLiteText.CHUNK_BYTES && sizes.second in 6L * SQLiteText.CHUNK_BYTES..CommitMessageDecodeReuse.MAX_WITNESS_BYTES)
+                    android.util.Log.i("DyPairTree", "i=$index trees=$trees changed=$changed hits=$hits body=${sizes.first} " +
+                        "history=${sizes.second} allocated=$delta ns=$elapsed")
+                    fun change(block: MessageBlock) = if (block is MessageBlock.Text && block.itemId == "last")
+                        block.copy(text = "pair-body-B") else block
+                    val expected = when (changed) {
+                        "blocks" -> next.copy(blocks = body.map(::change))
+                        "history_segments" -> next.copy(historySegments = listOf(segment.copy(blocks = history.map(::change))))
+                        else -> next
+                    }
+                    val actual = database.runtimeMessage(db, next, reuse)
+                    check(actual == expected && actual.blocks !== body && actual.historySegments.single().blocks !== history)
+                    check(database.storedMessage(db, next.conversationId, next.id.value) == expected)
+                }
+            } finally { db.endTransaction(); writer.clear() }
+            check(assistant == rows().last())
+        }
+        listOf(false, true, true, false, true, false, false, true).forEachIndexed { i, trees -> sample(i, trees) }
+        sample(8, true, "blocks")
+        sample(9, true, "history_segments")
+    }
+
     fun testOversizedColumnAllocationCrossover() {
         if (android.os.Build.VERSION.SDK_INT < 35) return
         val db = database.writableDatabase

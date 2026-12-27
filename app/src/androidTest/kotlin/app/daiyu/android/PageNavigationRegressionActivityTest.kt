@@ -14,6 +14,23 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
     // its first layout. The base class restores drawing after teardown.
     override val requiresWindowDraw = true
 
+    // Each wired controller has its own onboarding preferences. Establish a returning
+    // visitor here; otherwise a focusable guide can cover every page in the test.
+    override fun createFixture(): RunControlFixture = super.createFixture().also { fixture ->
+        val startup = fixture.controller.startupContext
+        val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+        check(!visitor.needsMode(false))
+        visitor.guideShown()
+        check(startup.getSharedPreferences("release-reminders", 0).edit()
+            .putBoolean("auto_check_releases", false).commit())
+    }
+
+    private fun awaitChatWindow() {
+        node("first-mode").assertDoesNotExist()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     private fun captureNavigationSurface() {
         val surface = node("page-back-surface")
@@ -66,6 +83,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
 
     fun testProviderEntryAnimatesWhileItsRealReadIsPendingAndReadyDoesNotReplay() {
         if (Build.VERSION.SDK_INT < 28) return
+        awaitChatWindow()
         val before = fixture.controller.providers.snapshot()
         val settings = fixture.settings.load()
         openProviderManagement()
@@ -107,6 +125,7 @@ class PageNavigationRegressionActivityTest : WiredActivityTestCase() {
     }
 
     fun testTerminalEnvironmentEntryAndSystemReturnKeepTheChatParentAndFreshOwner() {
+        awaitChatWindow()
         val provider = (instrumentation.targetContext.applicationContext as ChatApplication).terminalProvider
         awaitControl("terminal provider ready") {
             provider.state.value is app.daiyu.android.terminal.TerminalApplicationState.Ready

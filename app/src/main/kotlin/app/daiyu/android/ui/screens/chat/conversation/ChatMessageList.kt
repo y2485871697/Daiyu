@@ -151,6 +151,21 @@ internal val LocalChatBottomFollowIntent = compositionLocalOf { DefaultChatBotto
 
 internal val ChatTailClearance = 8.dp
 internal val ChatTurnSpacing = 26.dp
+internal val ArchiveTurnSpacing = 10.dp
+
+// A LazyColumn has only one spacing value. Inside a split owner use the
+// original 10dp. At every other boundary supply exactly the missing pixels,
+// including at fractional density. Never trim an interactive child's bounds.
+internal fun androidx.compose.ui.unit.Density.archiveExtraPx() =
+    ChatTurnSpacing.roundToPx() - ArchiveTurnSpacing.roundToPx()
+
+@Composable
+internal fun ArchiveBoundaryGap() {
+    val extra = with(androidx.compose.ui.platform.LocalDensity.current) {
+        archiveExtraPx().toDp()
+    }
+    androidx.compose.foundation.layout.Spacer(Modifier.height(extra))
+}
 
 // A cold historical row may grow a second time without any change to the item count.
 // Keep only the measured leading row's geometry, never the list or its message content.
@@ -237,8 +252,8 @@ private data class ScrollSlot(val index: Int, val key: String, val owner: String
 private fun scrollSlot(index: Int, history: IndexedChatHistory?, prefix: Int, turns: List<ChatTurnUi>,
     offset: Int = 0): ScrollSlot? {
     if (index < 0) return null
-    if (index < prefix) return history?.index?.rows?.getOrNull(index)?.let {
-        ScrollSlot(index, it.key, it.id, live = false, assistant = false, offset = offset)
+    if (index < prefix) return history?.slotKey(index)?.let {
+        ScrollSlot(index, it, history.slotOwner(index) ?: return null, live = false, assistant = false, offset = offset)
     }
     return turns.getOrNull(index - prefix)?.let {
         ScrollSlot(index, it.listKey, it.ownerMessageId, live = true, assistant = it is ChatTurnUi.Assistant, offset = offset)
@@ -805,7 +820,7 @@ private class ArchiveMotionWindow {
     // A distant prepend can remount the same prepared item. If its first measure is
     // shorter, LazyColumn clamps the scroll offset. Restoring its height during
     // Compose draw then moves the whole suffix *after* the Android pre-draw check.
-    fun promotedRow(history: IndexedChatHistory, count: Int, tailKey: String?): ArchiveRowFloor? {
+    fun promotedRow(history: IndexedChatHistory, count: Int, tailKey: String?, boundaryPx: Int): ArchiveRowFloor? {
         val near = preview ?: return null
         val state = list ?: return null
         if (tailKey == null || state.isScrollInProgress || pointer?.pressed != false) return null
@@ -816,9 +831,11 @@ private class ArchiveMotionWindow {
         val first = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex } ?: return null
         val target = relocatedArchiveIndex(shown, count, first.index, first.key, history)
         if (target < 0 || first.size <= 0) return null
-        val content = near.content(first.index) ?: return null
-        if (history.content(target) !== content) return null
-        return ArchiveRowFloor(target, first.size)
+        if (!near.sameSlot(first.index, history, target)) return null
+        // LazyListItemInfo includes all children of the slot, the floor applies to the body only.
+        val gap = if (near.separateTurns && !near.continuedAfter(first.index) && first.index < last.index)
+            boundaryPx else 0
+        return ArchiveRowFloor(target, (first.size - gap).coerceAtLeast(0))
     }
 }
 
@@ -927,8 +944,8 @@ private fun ChatMessageListContent(
     onPresentationReady: (Boolean) -> Unit,
     onHistoryHitDraw: (Long) -> Unit,
     historyReady: Boolean,
-    publishedHistory: IndexedChatHistory?,
-    publishedPrefix: Int,
+    physicalHistory: IndexedChatHistory?,
+    physicalPrefix: Int,
     retainUnconfirmedRows: Boolean,
     onTurnComposed: ((String) -> Unit)?,
     userMessageEntrance: UserMessageEntranceMotion?,
@@ -951,9 +968,14 @@ private fun ChatMessageListContent(
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
     val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
-    val incomingTurns = remember(publication, publishedHistory, publishedPrefix) {
-        publishedHistory?.recentTurns(publishedPrefix, publication.turns) ?: publication.turns
+    val incomingTurns = remember(publication, physicalHistory, physicalPrefix) {
+        physicalHistory?.recentTurns(physicalPrefix, publication.turns) ?: publication.turns
     }
+    val exploration = rememberChatTouchExploration()
+    val publishedHistory = remember(physicalHistory, exploration) {
+        physicalHistory?.listView(exploration)
+    }
+    val publishedPrefix = publishedHistory?.listCount(physicalPrefix) ?: physicalPrefix
     val joinedSupplement = incomingTurns !== publication.turns
     var retainedTurns by remember { mutableStateOf(incomingTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
     val retainingRows = retainUnconfirmedRows && !joinedSupplement && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
@@ -1058,7 +1080,7 @@ private fun ChatMessageListContent(
     val currentTailIndex by rememberUpdatedState(tailIndex)
     val currentTailKey by rememberUpdatedState(
         localSendFailureKey ?: tailCompressions.lastOrNull()?.let { "chat-context-compressing:${it.id}" }
-            ?: turns.lastOrNull()?.listKey ?: indexedHistory?.index?.rows?.getOrNull(tailIndex)?.key)
+            ?: turns.lastOrNull()?.listKey ?: indexedHistory?.slotKey(tailIndex))
     // Seed the first measure at the destination, not at the oldest loaded message.
     // LazyListState's saver still owns an existing reader position on restoration.
     val archiveTarget = remember(indexedHistory, indexedPrefixSize, scrollRequest) {
@@ -1098,7 +1120,7 @@ private fun ChatMessageListContent(
     // A live segment can have joined an archived row since the bookmark was written.
     // Keep the owner in view in that case, but do not apply an offset from a different slot.
     val restoreOffset = if (requestedIndex >= 0 && (liveTarget >= 0 ||
-        indexedHistory?.index?.rows?.getOrNull(archiveTarget)?.key == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
+        indexedHistory?.slotKey(archiveTarget) == scrollRequest?.listKey)) viewportRestore ?: 0 else 0
     val requestSlot = scrollSlot(requestedIndex, indexedHistory, indexedPrefixSize, turns, restoreOffset)
     val currentRequestSlot by rememberUpdatedState(requestSlot)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
@@ -1860,7 +1882,7 @@ private fun ChatMessageListContent(
         val tail = currentTailKey
         remember(archiveMotion, indexedHistory, indexedPrefixSize, tail, density) {
             Snapshot.withoutReadObservation {
-                if (canFollowBottom()) archiveMotion.promotedRow(indexedHistory, indexedPrefixSize, tail) else null
+                if (canFollowBottom()) archiveMotion.promotedRow(indexedHistory, indexedPrefixSize, tail, density.archiveExtraPx()) else null
             }
         }
     } else null
@@ -2751,7 +2773,7 @@ private fun ChatMessageListContent(
                     val prefix = currentHistoryPrefix
                     val history = currentIndexedHistory
                     val turn = if (item.index < prefix) {
-                        if (history?.index?.rows?.getOrNull(item.index)?.key != item.key) continue
+                        if (history?.slotKey(item.index) != item.key) continue
                         history?.content(item.index)?.turns?.firstOrNull()
                     } else window.getOrNull(item.index - prefix)?.takeIf { it.listKey == item.key }
                     if (turn == null) continue
@@ -3292,7 +3314,7 @@ private fun ChatMessageListContent(
             val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return@snapshotFlow null
             val key = row.key as? String ?: return@snapshotFlow null
             val owner = if (index < currentHistoryPrefix) {
-                currentIndexedHistory?.index?.rows?.getOrNull(index)?.takeIf { it.key == key }?.id
+                currentIndexedHistory?.let { if (it.slotKey(index) == key) it.slotOwner(index) else null }
             } else currentTurns.getOrNull(index - currentHistoryPrefix)?.takeIf { it.listKey == key }?.ownerMessageId
             if (owner.isNullOrBlank() || owner.length > 200 || key.isBlank() || key.length > 1024) return@snapshotFlow null
             ViewportCheckpoint(ChatViewportAnchor(owner, key, listState.firstVisibleItemScrollOffset
@@ -3591,13 +3613,14 @@ private fun ChatMessageListContent(
     // Separate from live playback: a settled return must not rearm tail clearance or follow.
     val settledPins = if (canRetainReplies && historyPin == null && !liveReply)
         remember(listState, currentTailKey) { SettledReplyPins() } else null
-    val touchExploration = rememberChatTouchExploration()
+    val touchExploration = exploration
     val exposeSemantics = exposeChatSemantics(touchExploration)
     // Keep the list's semantics policy independent of the physical viewport. A screen
     // reader still receives every cell, including those well outside the visible clip.
     val tableViewport = if (touchExploration) null else remember(clearanceLayout) {
         MarkdownTableViewport { clearanceLayout.coordinates }
     }
+    val turnSpacing = indexedHistory?.separateTurns == true && indexedPrefixSize > 0
     val replySegments = rememberReplySegments(listState, exposeSemantics) { clearanceLayout.coordinates }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -3776,7 +3799,7 @@ private fun ChatMessageListContent(
                                 val exposed = currentHistoryPrefix > 0 && layout.visibleItemsInfo.any { item ->
                                     item.index < currentHistoryPrefix && item.size > 0 &&
                                         item.offset + item.size > top && item.offset < bottom &&
-                                        archive?.index?.rows?.getOrNull(item.index)?.key == item.key
+                                        archive?.slotKey(item.index) == item.key
                                 }
                                 switchTrace.firstHistoryFrame(touchEpoch,
                                     historyGestureObserved && historyScrollForward == false, handoffPointer.pressed,
@@ -3836,7 +3859,7 @@ private fun ChatMessageListContent(
                                     "live_turns" to currentTurns.size, "first_exposed_index" to firstExposed?.index,
                                     "top_gap_px" to firstExposed?.let { (it.offset - top).coerceAtLeast(0) },
                                     "first_indexed" to firstExposed?.let { item ->
-                                        item.index < currentHistoryPrefix && currentIndexedHistory?.index?.rows?.getOrNull(item.index)?.key == item.key
+                                        item.index < currentHistoryPrefix && currentIndexedHistory?.slotKey(item.index) == item.key
                                     },
                                     "first_projected" to firstReply?.let(::projectionReady),
                                     "first_revealed" to firstReply?.let(::revealSettled),
@@ -3991,11 +4014,15 @@ private fun ChatMessageListContent(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerTopInset + 11.dp, bottom = composerBottomInset + tailClearance + pendingReplyGap),
             // A partial recent window is the end of a longer list, not a complete short chat.
             // Put spare space above it on the first measure, before the archive can fill that space.
-            verticalArrangement = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom)
+            verticalArrangement = if (turnSpacing) {
+                if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom)
+                    Arrangement.spacedBy(ArchiveTurnSpacing, Alignment.Bottom)
+                else Arrangement.spacedBy(ArchiveTurnSpacing)
+            } else if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom)
                 Arrangement.spacedBy(ChatTurnSpacing, Alignment.Bottom)
             else Arrangement.spacedBy(ChatTurnSpacing)) {
             if (indexedHistory != null && indexedPrefixSize > 0) {
-                items(indexedPrefixSize, key = { indexedHistory.index.rows[it].key }, contentType = { "indexed-history" }) { index ->
+                items(indexedPrefixSize, key = { checkNotNull(indexedHistory.slotKey(it)) }, contentType = { "indexed-history" }) { index ->
                     val exact = scrollRequest?.takeIf { it.viewportOffsetPx == null && index == archiveTarget &&
                         it.serial != consumedScrollSerial && liveTarget < 0 }
                     // Reuse the list's viewport and pin budget across the archive boundary.
@@ -4007,7 +4034,7 @@ private fun ChatMessageListContent(
                             else if (settledPins != null) RetainSettledReply(settledPins, listState, rowKey)
                         }
                     }
-                    val edge = if (index == 0) topEdge.firstRow(indexedHistory.index.rows[index].key) else Modifier
+                    val edge = if (index == 0) topEdge.firstRow(checkNotNull(indexedHistory.slotKey(index))) else Modifier
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
                         if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge,
@@ -4017,6 +4044,8 @@ private fun ChatMessageListContent(
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)
                         }
                     }
+                    if (turnSpacing && !indexedHistory.continuedAfter(index) &&
+                        (index < tailIndex || replacementSpace.placeholderKey != null)) ArchiveBoundaryGap()
                 }
             }
             // Keep the lazy provider on the installed order. A content update invalidates
@@ -4249,11 +4278,14 @@ private fun ChatMessageListContent(
                         },
                         relayTopEdge = { relayTailTopEdge(turn.listKey, viewportState, it) }, content = turnContent)
                 } else Column(turnModifier) { turnContent() }
+                if (turnSpacing && (!isTailRow || replacementSpace.placeholderKey != null ||
+                    tailCompressions.isNotEmpty() || localSendFailureKey != null)) ArchiveBoundaryGap()
             }
             replacementSpace.placeholderKey?.let { key ->
                 item(key = key, contentType = "revision-tail-space") {
                     Box(Modifier.height((replacementClearance - ChatTurnSpacing).coerceAtLeast(0.dp))
                         .testTag("revision-tail-space"))
+                    if (turnSpacing && (tailCompressions.isNotEmpty() || localSendFailureKey != null)) ArchiveBoundaryGap()
                 }
             }
             val betweenProgressGap = 14.dp
@@ -4272,6 +4304,7 @@ private fun ChatMessageListContent(
                     }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier)
                         .graphicsLayer { alpha = entrance.value },
                         externalGapDelta = followingGap - precedingGap)
+                    if (turnSpacing && (index < tailCompressions.lastIndex || localSendFailureKey != null)) ArchiveBoundaryGap()
                 }
             }
             if (visibleLocalSendFailure != null && localSendFailureKey != null) {

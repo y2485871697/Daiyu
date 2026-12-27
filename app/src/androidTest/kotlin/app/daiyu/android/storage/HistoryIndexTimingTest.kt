@@ -82,6 +82,60 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             assertEquals(listOf("v1"), fallback.segments)
             db.beginTransaction()
             try { assertNull(heavy.take(db, fallback)) } finally { db.endTransaction() }
+
+            assertEquals(0, batch.metadataFallbacks)
+            assertEquals(1, heavy.metadataFallbacks)
+            // IDs after the exhausted display budget, including a later key and
+            // a repeated owner, must still be scanned through the last SQL chunk.
+            val longBody = "字🙂".repeat(6000)
+            val across = """[{"blocks":["$longBody"],"message_id":"late","protocol":["$padding"]},
+                {"message_id":"next","protocol":[]},{"message_id":"late"}]"""
+            db.execSQL("UPDATE messages SET history_segments=?", arrayOf(across))
+            val delayed = NearDisplaySegments()
+            val afterLimit = scan(delayed)
+            assertEquals(listOf("late", "next", "late"), afterLimit.segments)
+            assertEquals(1, delayed.metadataFallbacks)
+            db.beginTransaction()
+            try { assertNull(delayed.take(db, afterLimit)) } finally { db.endTransaction() }
+            db.beginTransaction()
+            try {
+                val stats = IndexReadStats()
+                val bytes = across.toByteArray().size.toLong()
+                val ids = SQLiteText.readSegments<List<String>>(db, "row", bytes, stats, displayProjection = true,
+                    onBudget = { ChatHistoryIndex.scanIds(it, "row") }) { r ->
+                    check(r.read() == '['.code)
+                    throw NearDisplaySegments.BudgetExceeded()
+                }
+                assertEquals(afterLimit.segments, ids)
+                assertEquals(1, stats.segmentStarts)
+                val cancel = java.util.concurrent.CancellationException()
+                val failure = runCatching {
+                    SQLiteText.readSegments<Unit>(db, "row", bytes, stats, displayProjection = true,
+                        onBudget = { throw cancel }) { throw NearDisplaySegments.BudgetExceeded() }
+                }.exceptionOrNull()
+                assertSame(cancel, failure)
+                assertEquals(2, stats.segmentStarts)
+                val signal = android.os.OperationCanceledException()
+                val aborted = runCatching {
+                    SQLiteText.readSegments<Unit>(db, "row", bytes, stats, displayProjection = true,
+                        onBudget = { error("cancellation must not retry") }) { throw signal }
+                }.exceptionOrNull()
+                assertSame(signal, aborted)
+                assertEquals(3, stats.segmentStarts)
+            } finally { db.endTransaction() }
+            val tooMany = (0..9).joinToString(",", "[", "]") {
+                val body = if (it == 9) padding else "x"
+                """{"protocol":["$body"],"message_id":"i$it"}"""
+            }
+            db.execSQL("UPDATE messages SET history_segments=?", arrayOf(tooMany))
+            val skipLimit = NearDisplaySegments()
+            assertEquals((0..9).map { "i$it" }, scan(skipLimit).segments)
+            assertEquals(1, skipLimit.metadataFallbacks)
+            // No partial IDs even if only the last byte is corrupt.
+            db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT)", arrayOf(across.toByteArray() + 0xc2.toByte()))
+            val broken = NearDisplaySegments()
+            assertTrue(scan(broken).segments.isEmpty())
+            assertEquals(1, broken.metadataFallbacks)
         }
     }
 

@@ -166,7 +166,7 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         for token in ('topEdge.begin()', 'topEdge.phase("pointer_end")', 'topEdge.preScroll(replayY)',
                       'topEdge.postScroll(consumed.y, available.y, source == NestedScrollSource.UserInput)',
                       'topEdge.phase("pre_fling", available.y)', 'topEdge.phase("post_fling", available.y, consumed.y)',
-                      'topEdge.beforeDraw()', 'topEdge.firstRow(indexedHistory.index.rows[index].key)',
+                      'topEdge.beforeDraw()', 'topEdge.firstRow(checkNotNull(indexedHistory.slotKey(index)))',
                       'topEdge.firstRow(turn.listKey)'):
             self.assertIn(token, chat)
         self.assertIn('Column(modifier.fillMaxWidth()', (folder / 'IndexedHistoryRow.kt').read_text())

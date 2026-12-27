@@ -27,6 +27,7 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.timeline.TimelineAnchor
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -47,7 +48,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             .putBoolean("auto_check_releases", false).commit())
     }
 
-    private fun publication(seal: Boolean = false, single: Boolean = false): IndexedChatHistory {
+    private fun publication(seal: Boolean = false, single: Boolean = false, mapped: Boolean = false): IndexedChatHistory {
         val perTurn = if (single) 69 else 3
         val turns = List(69 / perTurn) { row ->
             val content = buildList<MessageContentUi> {
@@ -62,30 +63,118 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     add(MessageContentUi.Text("text-$n", prose + grid))
                 }
             }
-            ChatTurnUi.Assistant("turn-$row", content = content, status = RunStatus.COMPLETED,
-                workflowPrefixSealed = seal)
+            val id = "turn-$row"
+            val key = if (mapped) TimelineAnchor("archive", "run", id, 0).listKey else id
+            ChatTurnUi.Assistant(id, content = content, status = RunStatus.COMPLETED,
+                ownerMessageId = if (mapped) "answer" else id, listKey = key, workflowPrefixSealed = seal)
         }
         val index = ChatHistoryIndex(ConversationId("archive"), listOf(
-            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
+            ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0,
+                if (mapped) turns.map { it.id } else emptyList(), if (mapped) turns.first().listKey else "bundle")))
         return IndexedChatHistory.prepare(index, 1, {}, load = {
             IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
     }
 
-    // A presentation-only index over the exact same virtual replies and Markdown.
-    // No new storage reads, no splitting a reply, and no change to the chat route.
-    private fun turnItems(source: IndexedChatHistory): IndexedChatHistory {
-        val row = checkNotNull(source.content(0))
-        val original = source.index.rows.single()
-        check(row.timeline.isEmpty() && row.videos.isEmpty() && row.copyText.isEmpty())
-        val keys = row.turns.mapIndexed { i, turn ->
-            original.copy(seq = i.toLong() + 1, key = turn.listKey)
+    fun testMappedOwnerKeepsOriginalKeysAndExactRestoreAcrossPrepend() {
+        val owner = "answer"
+        fun key(id: String, n: Int) = TimelineAnchor("archive", "run", id, n).listKey
+        val pieces = List(9) { i ->
+            val id = if (i % 2 == 0) owner else "user-$i"
+            val n = i / 2 + if (i > 0) 1 else 0
+            if (id != owner) ChatTurnUi.User(id, "正文", ownerMessageId = owner, listKey = key(id, 0))
+            else ChatTurnUi.Assistant(id, finalText = "回答 $i", segmentIndex = n, listKey = key(id, n),
+                sourceListKeys = if (i == 0) listOf(key(id, 0), key(id, 1)) else listOf(key(id, n)),
+                sourceSegmentIndices = if (i == 0) listOf(0, 1) else listOf(n))
         }
-        return IndexedChatHistory.prepare(ChatHistoryIndex(source.index.conversation, keys), keys.size, {}, load = {
-            val i = it.seq.toInt() - 1
-            row.copy(turns = row.turns.subList(i, i + 1), bytes = row.bytes / keys.size +
-                (if (i == 0) row.bytes % keys.size else 0L))
-        }, prepareMarkdown = { checkNotNull(source.markdown(0)) }, detail = { _, _ -> error("unexpected detail") })
+        val ids = listOf(owner) + pieces.map { it.id }
+        val dense = ChatHistoryIndex.Row(2, owner, "run", "assistant", 1, ids, key(owner, 0))
+        val after = ChatTurnUi.Assistant("after", finalText = "尾行", listKey = key("after", 0))
+        val rows = listOf(dense.copy(seq = 1, id = "before", key = key("before", 0), segments = emptyList()),
+            dense, dense.copy(seq = 3, id = after.id, key = after.listKey, segments = emptyList()))
+        val calls = mutableListOf<Int>()
+        fun prepare(items: List<ChatTurnUi>, table: List<ChatHistoryIndex.Row> = rows) = IndexedChatHistory.prepare(
+            ChatHistoryIndex(ConversationId("archive"), table), 3, {}, load = { row ->
+                val turns = when (row.seq) {
+                    1L -> listOf(ChatTurnUi.Assistant(row.id, listKey = row.key))
+                    2L -> items
+                    else -> listOf(after)
+                }
+                IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 4096L)
+            }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { pos, _ -> calls.add(pos); null })
+        val original = prepare(pieces)
+        val view = original.listView(false)
+        assertSame(original.index, view.index)
+        assertEquals(11, view.listCount(3))
+        assertEquals(10, view.listCount(2))
+        assertEquals(9, original.content(1)?.turns?.size)
+        assertSame(original.markdown(2), view.expandedMarkdown(10, after))
+        assertEquals(after.listKey, view.retainableReplyKey(10))
+        assertNull(view.retainableReplyKey(9))
+        for (i in pieces.indices) {
+            val slot = i + 1
+            val turn = pieces[i]
+            assertEquals(i != pieces.lastIndex, view.continuedAfter(slot))
+            assertSame(turn, view.content(slot)?.turns?.single())
+            assertEquals(owner, view.slotOwner(slot))
+            assertEquals(turn.listKey, view.slotKey(slot))
+            val request = ChatScrollRequest(1, listKey = turn.listKey, ownerMessageId = owner, viewportOffsetPx = 13)
+            assertEquals(slot, view.target(request, 11))
+            assertEquals(-1, view.target(request, slot))
+            assertEquals(-1, view.target(request.copy(ownerMessageId = "before"), 11))
+            assertEquals(slot, view.target(request.copy(messageId = turn.id, listKey = null,
+                segmentIndex = turn.segmentIndex, viewportOffsetPx = null), 11))
+        }
+        assertEquals(1, view.target(ChatScrollRequest(2, listKey = key(owner, 1)), 11))
+        assertEquals(-1, view.target(ChatScrollRequest(3, messageId = owner, segmentIndex = 99), 11))
+        val tail = view.visibleSuffix(4)
+        assertEquals(7, tail.listCount(3))
+        assertEquals(after.listKey, tail.retainableReplyKey(6))
+        assertEquals(4, relocatedArchiveIndex(7, 11, 0, tail.slotKey(0), view))
+        assertEquals(-1, relocatedArchiveIndex(7, 11, 0, "unknown", view))
+        kotlinx.coroutines.runBlocking {
+            view.loadToolDetail(9, "a"); tail.loadToolDetail(0, "b"); tail.loadToolDetail(6, "c")
+        }
+        assertEquals(listOf(1, 1, 2), calls)
+        assertFalse(prepare(pieces.dropLast(1)).listView(false).separateTurns)
+        assertFalse(prepare(pieces.toMutableList().also { it[1] = (it[1] as ChatTurnUi.User).copy(pending = true) })
+            .listView(false).separateTurns)
+        assertFalse(prepare(pieces, rows.dropLast(1) + rows.last().copy(key = pieces[2].listKey)).listView(false).separateTurns)
+        for (scale in listOf(1f, 1.15625f, 1.375f, 2.625f, 3.5f)) with(androidx.compose.ui.unit.Density(scale)) {
+            assertEquals(26.dp.roundToPx(), 10.dp.roundToPx() + archiveExtraPx().toDp().roundToPx())
+        }
+    }
+
+    fun testProductionListRestoresInteriorSlotWithoutMountingWholeArchive() {
+        val history = publication(seal = true, mapped = true)
+        val turns = checkNotNull(history.content(0)).turns
+        val target = turns[11]
+        val visited = mutableSetOf<String>()
+        val request = ChatScrollRequest(1, followBottom = false, listKey = target.listKey,
+            ownerMessageId = target.ownerMessageId, viewportOffsetPx = 37)
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/dense-granularity")
+        check(dir.mkdirs() || dir.isDirectory)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    ChatMessageList(emptyList(), remember { ChatScreenActions() }, indexedHistory = history,
+                        indexedPrefixSize = 1, scrollRequest = request, onTurnComposed = { visited.add(it) })
+                }
+            }
+        }
+        ui.waitForIdle()
+        val read = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).fetchSemanticsNode().config[ChatListMeasurePosition]
+        mainThread {
+            val position = read()
+            assertEquals(11, position.index)
+            assertEquals(37, position.offset)
+            assertTrue(target.listKey in visited)
+            assertTrue(visited.size < turns.size)
+        }
+        ui.onNodeWithTag("chat-turn:turn-11", useUnmergedTree = true).assertIsDisplayed()
+        File(dir, "production-restore.png").outputStream().use {
+            check(ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
     }
 
     private class Visit(val history: IndexedChatHistory, val segments: ReplySegments) {
@@ -126,7 +215,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                         val visit = current
                         if (visit != null) key(visit) {
                             val history = visit.history
-                            val keys = history.index.rows
+                            val count = history.listCount(1)
                             val actions = remember { ChatScreenActions() }
                             LazyColumn(state = visit.state, verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize().onPlaced { viewport = it }.layout { child, constraints ->
@@ -139,7 +228,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                                         place += System.nanoTime() - before
                                     }
                                 }) {
-                                items(keys.size, key = { keys[it].key }, contentType = { "indexed-history" }) { i ->
+                                items(count, key = { checkNotNull(history.slotKey(it)) }, contentType = { "indexed-history" }) { i ->
                                     IndexedHistoryRow(history, i, actions, null, {}, null, null, null,
                                         { turns.add(it) }, {}, visit.segments, pages = visit.pages) { }
                                 }
@@ -149,8 +238,10 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 }
             }
             for (seal in listOf(true, false)) {
-                val whole = publication(seal)
-                val split = turnItems(whole)
+                val whole = publication(seal, mapped = true)
+                val split = whole.listView(touchExploration = false)
+                assertSame(whole, whole.listView(touchExploration = true))
+                assertEquals(23, split.listCount(1))
                 val source = checkNotNull(whole.content(0)).turns
                 check(source.size == 23 && source.indices.all {
                     checkNotNull(split.content(it)).turns.single() === source[it] && split.markdown(it) === whole.markdown(0)

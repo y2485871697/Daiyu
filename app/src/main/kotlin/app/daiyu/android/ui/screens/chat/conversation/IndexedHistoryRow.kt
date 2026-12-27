@@ -75,10 +75,11 @@ private fun ChatTurnUi.Assistant.closedArchiveTools(section: AssistantWorkflowCo
 // The lazy item key belongs to the archive, not the individual message. Never pin a
 // bundle of turns just because their combined height exceeds the viewport.
 internal fun IndexedChatHistory.retainableReplyKey(index: Int): String? {
+    if (turnSlice(index)) return null
     val reply = content(index)?.turns?.singleOrNull() as? ChatTurnUi.Assistant ?: return null
     if (reply.status != RunStatus.COMPLETED || reply.isStreaming || reply.stopRequested ||
         reply.workflowPrefixSealed) return null
-    return this.index.rows[index].key
+    return slotKey(index)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -184,7 +185,7 @@ private fun IndexedHistoryTurns(
     ChatPageHostProbe.sampleRebuild?.invoke("indexedTurns")
     val content = publication.value
     Column(modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        verticalArrangement = Arrangement.spacedBy(ArchiveTurnSpacing)) {
         content.turns.forEachIndexed { ordinal, turn -> key(turn.listKey) {
             val anchored = Modifier.testTag("chat-turn:${turn.id}").then(
                 if (ordinal == target && requester != null) Modifier.bringIntoViewRequester(requester) else Modifier)

@@ -74,8 +74,13 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('allowPendingProjection = prepared?.sidebarSwitch == true,', landing)
         self.assertIn('bottomAlignRecentWindow = (initialSelection || prepared?.sidebarSwitch == true) && (prepared?.display?.deferredRows ?: 0) > 0', landing)
         chat = ' '.join(CHAT.read_text().split())
-        self.assertIn('verticalArrangement = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) '
-                      'Arrangement.spacedBy(ChatTurnSpacing, Alignment.Bottom) else Arrangement.spacedBy(ChatTurnSpacing)', chat)
+        layout = chat.split('verticalArrangement = if (turnSpacing) {', 1)[1].split('if (indexedHistory != null', 1)[0]
+        for gap in ('ArchiveTurnSpacing', 'ChatTurnSpacing'):
+            self.assertIn('if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) '
+                          f'Arrangement.spacedBy({gap}, Alignment.Bottom) else Arrangement.spacedBy({gap})', layout)
+        self.assertIn('ChatTurnSpacing.roundToPx() - ArchiveTurnSpacing.roundToPx()', chat)
+        self.assertIn('physicalHistory?.listView(exploration)', chat)
+        self.assertIn('if (turnSpacing && !indexedHistory.continuedAfter(index)', chat)
 
     def test_selection_publishes_target_and_fresh_bottom_request_together(self):
         host = HOST.read_text()

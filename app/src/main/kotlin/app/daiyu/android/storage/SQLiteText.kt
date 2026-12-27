@@ -71,16 +71,19 @@ internal object SQLiteText {
     // Never carry a statement or body across the index/display revision check.
     fun <T> readSegments(db: SQLiteDatabase, id: String, bound: Long, stats: IndexReadStats?,
         displayProjection: Boolean = false,
+        onBudget: ((java.io.Reader) -> T)? = null,
         read: (java.io.Reader) -> T): T? {
         check(db.inTransaction())
+        check(onBudget == null || displayProjection)
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
-                indexStats = stats, displayProjection = displayProjection, read = read)?.value
+                indexStats = stats, displayProjection = displayProjection, onBudget = onBudget, read = read)?.value
         fun cancelled() {
             if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
                 throw java.util.concurrent.CancellationException()
         }
         cancelled()
+        if (stats != null) stats.segmentStarts++
         return db.createRawStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use { query ->
             val size = stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
                 query.bindText(1, id)
@@ -92,11 +95,18 @@ internal object SQLiteText {
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
                 val slab = ByteArray(minOf(size, 64 * 1024))
-                return readSlabs(size, slab, ::cancelled, { offset, count ->
-                    stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
-                        query.readColumnBlob(0, slab, 0, count, offset)
-                    }
-                }, displayProjection, read)
+                fun pass(project: Boolean, parse: (java.io.Reader) -> T) =
+                    readSlabs(size, slab, ::cancelled, { offset, count ->
+                        stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+                            query.readColumnBlob(0, slab, 0, count, offset)
+                        }
+                    }, project, parse)
+                return try { pass(displayProjection, read) }
+                catch (limit: NearDisplaySegments.BudgetExceeded) {
+                    cancelled()
+                    // Fresh strict decoder at byte zero; no second SELECT / BLOB materialization.
+                    pass(false, onBudget ?: throw limit)
+                }
             }
             if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
                 revision = field, size = size.toLong(), work = ::decode)
@@ -247,12 +257,15 @@ internal object SQLiteText {
         beginHistory: (() -> PackedSqlBytes.Encoder.MatchedColumn)? = null,
         indexStats: IndexReadStats? = null,
         displayProjection: Boolean = false,
+        onBudget: ((java.io.Reader) -> T)? = null,
         read: (java.io.Reader) -> T): Streamed<T>? {
         check(db.inTransaction())
+        check(onBudget == null || displayProjection && cancellationSignal == null)
         check(!displayProjection || (table == "messages" && column == "history_segments" &&
             key == "id" && witnessLimit == 0L && beginHistory == null))
         check(beginHistory == null || (table == "messages" && column == "history_segments" &&
             key == "id" && witnessLimit == 0L && cancellationSignal == null))
+        if (indexStats != null) indexStats.segmentStarts++
         val (length, first) = indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
             firstChunk(db, table, column, key, id, maxBytes, cancellationSignal)
         } ?: return null
@@ -262,20 +275,28 @@ internal object SQLiteText {
         // the original strict reader can finish this read, including its EOF.
         val fold = if (length in CHUNK_BYTES.toLong()..(4L * CHUNK_BYTES)) beginHistory?.invoke() else null
         var packed = fold?.append(first, 0L, first.size, first.size.toLong() == length)
-        fun decode(): T = run {
+        fun pass(project: Boolean, parse: (java.io.Reader) -> T): T = run {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
                 if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-            }, displayProjection) { consumed ->
+            }, project) { consumed ->
                 indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
                     nextChunk(db, table, column, key, id, cancellationSignal, consumed)
                 }.also { part ->
                     witness?.let { part.copyInto(it, consumed.toInt()) }
                     if (fold != null) packed = fold.append(part, consumed, part.size, consumed + part.size == length)
                 }
-            }.use { source -> read(source).also {
-                if (witness != null || fold != null) check(source.read() == -1)
+            }.use { source -> parse(source).also {
+                if (witness != null || fold != null || onBudget != null) check(source.read() == -1)
             } }
+        }
+        fun decode(): T = try { pass(displayProjection, read) }
+        catch (limit: NearDisplaySegments.BudgetExceeded) {
+            if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
+                throw java.util.concurrent.CancellationException()
+            // Projection compacts decoder-owned bytes only. Reuse the unmodified
+            // first cursor chunk; any later chunks still come from this transaction.
+            pass(false, onBudget ?: throw limit)
         }
         val result = if (length < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(
             RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = diagnosticField(table, column), size = length, work = ::decode)

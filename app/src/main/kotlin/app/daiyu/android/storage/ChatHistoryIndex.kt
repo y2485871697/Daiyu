@@ -191,32 +191,34 @@ class ChatHistoryIndex internal constructor(
         }
 
         internal fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?): List<String> = try {
-            SQLiteText.readSegments(db, id, bytes, stats) { source ->
-                // android.util.JsonReader.skipValue can still grow a StringBuilder for
-                // escaped strings. Gson skips quoted bodies in the reader buffer. Only
-                // direct segment IDs and property names are materialized by this scan.
-                val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
-                reader.beginArray()
-                buildList {
-                    while (reader.hasNext()) {
-                        checkActive()
-                        var messageId: String? = null
-                        reader.beginObject()
-                        while (reader.hasNext()) {
-                            if (reader.nextName() == "message_id") messageId = reader.nextString()
-                            else reader.skipValue()
-                        }
-                        reader.endObject()
-                        val sourceId = requireNotNull(messageId)
-                        add(if (sourceId == id) id else sourceId)
-                    }
-                    reader.endArray()
-                    require(reader.peek() == JsonToken.END_DOCUMENT)
-                }
-            }.orEmpty()
+            SQLiteText.readSegments(db, id, bytes, stats) { source -> scanIds(source, id) }.orEmpty()
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
         catch (_: Exception) { emptyList() } // Corrupt payload must not hide other indexed owners.
+
+        internal fun scanIds(source: java.io.Reader, id: String): List<String> {
+            // android.util.JsonReader.skipValue can still grow a StringBuilder for
+            // escaped strings. Gson skips quoted bodies in the reader buffer. Only
+            // direct segment IDs and property names are materialized by this scan.
+            val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
+            reader.beginArray()
+            return buildList {
+                while (reader.hasNext()) {
+                    checkActive()
+                    var messageId: String? = null
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "message_id") messageId = reader.nextString()
+                        else reader.skipValue()
+                    }
+                    reader.endObject()
+                    val sourceId = requireNotNull(messageId)
+                    add(if (sourceId == id) id else sourceId)
+                }
+                reader.endArray()
+                require(reader.peek() == JsonToken.END_DOCUMENT)
+            }
+        }
 
         private fun checkActive() {
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
@@ -232,6 +234,8 @@ internal class IndexReadStats(private val timing: Boolean = false) {
     var scannedBytes = 0L
     var reusedBytes = 0L
     var scannedSegments = 0
+    // A row SELECT on the raw path or the initial cursor chunk on the legacy path.
+    var segmentStarts = 0
 
     fun start(): Long? = if (spans != null) System.nanoTime() else null
     fun finish(phase: Phase, started: Long) {

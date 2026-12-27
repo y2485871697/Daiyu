@@ -74,5 +74,5 @@ internal fun relocatedArchiveIndex(previousPrefix: Int, newPrefix: Int, first: I
     archive: IndexedChatHistory?): Int {
     if (first !in 0 until previousPrefix || newPrefix <= previousPrefix) return -1
     val shifted = first + (newPrefix - previousPrefix)
-    return if (key != null && archive?.index?.rows?.getOrNull(shifted)?.key == key) shifted else -1
+    return if (key != null && archive?.slotKey(shifted) == key) shifted else -1
 }

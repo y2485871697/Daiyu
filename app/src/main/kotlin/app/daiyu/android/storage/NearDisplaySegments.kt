@@ -19,17 +19,22 @@ internal class NearDisplaySegments {
     // Only try very small display trees in protocol-heavy rows. Gson may have one
     // buffer of lookahead per skip, so cap both skips and charged input. On overflow
     // fall back to the original metadata-only scanner (never truncate a body).
+    // A policy limit, not an unreadable SQL column. Only this exact signal
+    // allows a second decoder on the already pinned row / original first chunk.
+    internal class BudgetExceeded : RuntimeException()
+    internal var metadataFallbacks = 0
+        private set
     class Budget(source: java.io.Reader) : java.io.FilterReader(source) {
         private var left = 8192
         private var skips = 0
         private var skipping = false
         override fun read(buffer: CharArray, off: Int, len: Int): Int {
             val n = super.read(buffer, off, len)
-            if (!skipping && n > 0) { left -= n; require(left >= 0) }
+            if (!skipping && n > 0) { left -= n; if (left < 0) throw BudgetExceeded() }
             return n
         }
         fun protocol(skip: () -> Unit) {
-            require(++skips <= 8)
+            if (++skips > 8) throw BudgetExceeded()
             skipping = true
             try { skip() } finally { skipping = false }
         }
@@ -38,18 +43,34 @@ internal class NearDisplaySegments {
     fun scan(db: SQLiteDatabase, id: String, revision: Long, bytes: Long): List<String>? {
         if (revision <= 0 || bytes < SQLiteText.CHUNK_BYTES || pending.size >= 4 ||
             (owner != null && owner !== db) || db === replaySeparateDb) return null
+        var scanningIds = false
         return try {
-            val tree = SQLiteText.readSegments(db, id, bytes, timing, displayProjection = true) {
+            var candidate: JSONArray? = null
+            val ids = SQLiteText.readSegments(db, id, bytes, timing, displayProjection = true,
+                onBudget = { source ->
+                    scanningIds = true
+                    metadataFallbacks++
+                    ChatHistoryIndex.scanIds(source, id)
+                }) {
                 val source = Budget(it)
-                MessageDisplayStore.stripProtocols(source, source)
+                val tree = MessageDisplayStore.stripProtocols(source, source)
+                val names = List(tree.length()) { i -> tree.getJSONObject(i).get("message_id") as String }
+                candidate = tree
+                names
             } ?: return null
-            val ids = List(tree.length()) { tree.getJSONObject(it).get("message_id") as String }
-            owner = db
-            pending[id] = Entry(revision, tree)
+            // Publish only a complete display tree, after successful strict EOF.
+            candidate?.let { tree ->
+                owner = db
+                pending[id] = Entry(revision, tree)
+            }
             ids
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
-        catch (_: Exception) { null }
+        catch (_: Exception) {
+            // A failed strict ID pass has the same result as readSegments on corrupt data.
+            // Only a projection-only failure still needs the independent metadata reader.
+            if (scanningIds) emptyList() else null
+        }
     }
 
     fun take(db: SQLiteDatabase, row: ChatHistoryIndex.Row): JSONArray? {

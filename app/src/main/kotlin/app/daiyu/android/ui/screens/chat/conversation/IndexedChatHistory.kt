@@ -16,16 +16,48 @@ class IndexedChatHistory private constructor(
     private val gallery: Gallery,
     private val galleryStart: Int = 0,
     internal val displayReceipts: DisplayReceipts? = null,
+    private val layout: ArchiveTurnSlots? = null,
+    private val slotStart: Int = 0,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
         val copyText: Map<String, String>, val videos: List<MessageMediaVideoBinding>, val bytes: Long)
+
+    // Only ChatMessageList receives this view. The host, storage and gallery
+    // always see physical positions; installation and prepending stay O(1).
+    internal fun listView(touchExploration: Boolean): IndexedChatHistory {
+        if (touchExploration) return this
+        val plan = gallery.slots ?: return this
+        if (layout != null || galleryStart != 0) return this
+        val detail = loadToolDetail
+        return IndexedChatHistory(index, prepared, markdown, media, preview, gallery, layout = plan) { slot, key ->
+            detail(plan.row(slot), key)
+        }
+    }
+    internal fun listCount(physical: Int) = layout?.count(physical)?.minus(slotStart) ?: physical
+    private fun position(slot: Int) = if (slot < 0) -1 else layout?.row(slotStart + slot) ?: slot
+    internal fun sameSlot(slot: Int, other: IndexedChatHistory, otherSlot: Int): Boolean {
+        val source = prepared.getOrNull(position(slot)) ?: return false
+        if (source !== other.prepared.getOrNull(other.position(otherSlot))) return false
+        // A preview and a full pass may have distinct wrappers for the same immutable turn.
+        return turnSlice(slot) == other.turnSlice(otherSlot) && slotKey(slot) == other.slotKey(otherSlot)
+    }
+    internal fun slotOwner(slot: Int) = index.rows.getOrNull(position(slot))?.id
+    internal fun slotKey(slot: Int): String? {
+        if (slot < 0) return null
+        return layout?.slice(slotStart + slot)?.turns?.single()?.listKey ?: index.rows.getOrNull(position(slot))?.key
+    }
+    internal val separateTurns get() = layout != null
+    internal fun continuedAfter(slot: Int) = layout?.continues(slotStart + slot) == true
+    internal fun turnSlice(slot: Int) = layout?.slice(slotStart + slot) != null
 
     // O(1) list view for a large prepend in motion. Keep absolute detail positions and reuse
     // already prepared rows, layouts and media. The host always retains the complete archive.
     internal fun visibleSuffix(skip: Int): IndexedChatHistory {
         if (skip == 0) return this
         val detail = loadToolDetail
+        if (layout != null) return IndexedChatHistory(index, prepared, markdown, media, preview, gallery,
+            layout = layout, slotStart = slotStart + skip) { position, key -> detail(skip + position, key) }
         return IndexedChatHistory(ChatHistoryIndex(index.conversation, index.rows.subList(skip, index.rows.size)),
             prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), media, preview,
             gallery, galleryStart + skip) { position, key ->
@@ -36,24 +68,27 @@ class IndexedChatHistory private constructor(
     internal fun prefixSize(before: Long?): Int = minOf(index.prefixSize(before), prepared.size)
     internal fun sourceBytes() = prepared.sumOf { it.bytes }
     internal fun preparedDocumentCount() = markdown.count { it != null }
-    internal fun markdown(position: Int): PreparedHistoryMarkdown? = markdown.getOrNull(position)
+    internal fun markdown(position: Int): PreparedHistoryMarkdown? = markdown.getOrNull(this.position(position))
     // A physical archive item may split into several lazy items. Only the slice
     // leaving the prefix is eligible, never the still-indexed rows or live suffix.
     internal fun expandedMarkdown(prefix: Int, turn: ChatTurnUi.Assistant): PreparedHistoryMarkdown? {
-        if (prefix !in 0 until prepared.size || turn.isStreaming ||
+        val firstLive = layout?.endRow(slotStart + prefix) ?: prefix
+        if (firstLive !in 0 until prepared.size || turn.isStreaming ||
             turn.status == app.daiyu.android.domain.RunStatus.RUNNING) return null
-        for (position in prefix until prepared.size) {
+        for (position in firstLive until prepared.size) {
             if (index.rows[position].id != turn.ownerMessageId) continue
             val matches = prepared[position].turns.any {
                 it is ChatTurnUi.Assistant && it.listKey == turn.listKey && it.ownerMessageId == turn.ownerMessageId
             }
             // PreparedHistoryMarkdown still requires the requested sources/windows.
-            return if (matches) markdown(position) else null
+            // This loop has already converted the prefix into physical coordinates.
+            return if (matches) markdown[position] else null
         }
         return null
     }
 
-    internal fun content(position: Int): Content? = prepared.getOrNull(position)
+    internal fun content(position: Int): Content? = if (position < 0) null else
+        layout?.slice(slotStart + position) ?: prepared.getOrNull(this.position(position))
     // Built once on the preparation worker. A streaming update needs neither a scan
     // of text-only rows nor a new list of every video. Positions are physical rows:
     // never deduplicate segments, keys or mirrored bindings at this layer.
@@ -83,7 +118,7 @@ class IndexedChatHistory private constructor(
         }
     }
 
-    private class Gallery(rows: List<Content>, checkActive: () -> Unit) {
+    private class Gallery(rows: List<Content>, checkActive: () -> Unit, val slots: ArchiveTurnSlots?) {
         val turns = Sparse<ChatTurnUi>()
         val bindings = Sparse<MessageMediaVideoBinding>()
         // Prepared turns, not the full DB index, prove which supplements are mounted.
@@ -109,18 +144,20 @@ class IndexedChatHistory private constructor(
         fun mirrored(turn: ChatTurnUi): Boolean {
             if (turn !is ChatTurnUi.User || turn.pending || turn.ownerMessageId != turn.id) return false
             val row = gallery.supplements[turn.listKey] ?: return false
-            return row in galleryStart until end
+            return row in firstGalleryRow until end
         }
         // Preserve the streaming partition and reference identity on the common path.
         return if (recent.none(::mirrored)) recent else recent.filterNot(::mirrored)
     }
 
+    private val firstGalleryRow: Int get() = layout?.endRow(slotStart) ?: galleryStart
     private fun galleryEnd(prefix: Int): Int {
         require(prefix >= 0)
+        if (layout != null) return layout.endRow(slotStart + minOf(prefix, listCount(prepared.size)))
         return galleryStart + minOf(prefix, prepared.size)
     }
-    internal fun mediaTurns(prefix: Int) = gallery.turns.slice(galleryStart, galleryEnd(prefix))
-    internal fun mediaBindings(prefix: Int) = gallery.bindings.slice(galleryStart, galleryEnd(prefix))
+    internal fun mediaTurns(prefix: Int) = gallery.turns.slice(firstGalleryRow, galleryEnd(prefix))
+    internal fun mediaBindings(prefix: Int) = gallery.bindings.slice(firstGalleryRow, galleryEnd(prefix))
     internal fun findTurn(key: String): ChatTurnUi? {
         for (i in prepared.indices) {
             val turns = prepared[i].turns
@@ -144,9 +181,16 @@ class IndexedChatHistory private constructor(
     internal fun target(request: ChatScrollRequest?, prefix: Int): Int {
         if (request == null || request.messageId == null && request.listKey == null) return -1
         require(prefix >= 0)
-        for (i in 0 until minOf(prefix, prepared.size)) {
-            val row = index.rows[i]
+        for (i in 0 until minOf(prefix, listCount(prepared.size))) {
+            val row = index.rows[position(i)]
             if (request.ownerMessageId != null && request.ownerMessageId != row.id) continue
+            val slice = layout?.slice(slotStart + i)
+            if (slice != null) {
+                // Keep the old first key (including offsets spanning later turns)
+                // and resolve joined source aliases to the exact displayed turn.
+                if (request.targetIndex(slice.turns) == 0) return i
+                continue
+            }
             if (request.viewportOffsetPx != null && row.key == request.listKey ||
                 row.matches(request.messageId, request.segmentIndex, request.listKey, index.conversation)) return i
         }
@@ -224,7 +268,7 @@ class IndexedChatHistory private constructor(
                 // The gallery and the row payloads are complete without a thumbnail.
                 // Never wait for a file, controller lock or codec to extend a preview.
                 // Its visible rows can still use the normal owner-checked image loader.
-                val gallery = Gallery(rows, checkActive)
+                val gallery = Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
                 checkActive()
                 if (from > 0) {
                     val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))

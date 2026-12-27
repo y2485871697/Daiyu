@@ -20,7 +20,7 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             HistoryDisplaySlice.install(db)
             repeat(5) { round ->
                 for (enabled in if (round % 2 == 0) listOf(false, true) else listOf(true, false)) {
-                    if (enabled) HistoryDisplaySlice.install(db) else db.execSQL("DROP TRIGGER slice_fill_update")
+                    if (enabled) HistoryDisplaySlice.install(db) else db.execSQL("DROP TRIGGER IF EXISTS slice_fill_update")
                     db.execSQL("DELETE FROM history_display_slice")
                     val start = System.nanoTime()
                     db.execSQL("UPDATE messages SET history_segments=?", arrayOf(text))
@@ -85,6 +85,7 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             } finally { db.endTransaction() }
             assertNotNull(hit())
             db.execSQL("DELETE FROM messages"); assertNull(hit())
+            Log.i("SliceWrite", "strictOwnerAndInvalidation=passed invalidSuffixes=5")
         }
     }
 

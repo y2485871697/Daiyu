@@ -30,6 +30,11 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
 
     fun testFastNoSlice500() = arm(500, separate = false, burst = true, fast = true, noSlice = true)
     fun testFastRolling500() = arm(500, separate = false, burst = true, fast = true, rolling = true)
+    // Independent cold fixtures. Vary only the first touch packet, never the platform cap,
+    // drawer exit, subsequent sprint packets, or the original full-speed arm.
+    fun testLegacyCold12() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 12)
+    fun testLegacyCold30() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 30)
+    fun testLegacyCold48() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 48)
     fun testFastBurst160() = arm(160, separate = false, burst = true, fast = true)
     fun testFastBurst500() = arm(500, separate = false, burst = true, fast = true)
 
@@ -118,7 +123,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false,
-        switchDuringScan: Boolean = false, noSlice: Boolean = false, rolling: Boolean = false) {
+        switchDuringScan: Boolean = false, noSlice: Boolean = false, rolling: Boolean = false, lead: Int = 60) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -135,6 +140,11 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             check(prefs.edit().putString("selected", other.id.value).commit())
         }).use { fixture ->
             awaitControl("fixture ready") { fixture.controller.ready }
+            val startup = fixture.controller.startupContext
+            val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            check(!ChatOnboarding(startup).needsGuide && !ChatOnboarding(startup).needsMode(false))
             val original = app.controller
             var host: MainActivity? = null
             check(ChatPageHostProbe.replayFlingCap == null)
@@ -151,7 +161,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 val selected = MainActivity::class.java.getDeclaredField("selected").apply { isAccessible = true }
                 // Wait on the committed visit, not the lifetime of its worker slot or
                 // the window focus callback. Input is sent only to this host's root.
-                awaitControl("published origin") { ready.getBoolean(activity) && activity.window.decorView.isAttachedToWindow }
+                awaitControl("published origin") { ready.getBoolean(activity) && activity.window.decorView.isAttachedToWindow && activity.hasWindowFocus() }
                 controlMain { activity.select(other) }
                 awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
                 if (separate) NearDisplaySegments.replaySeparateDb = fixture.database.writableDatabase
@@ -165,7 +175,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 android.util.Log.i("JointHistory", "seedMs=$seedMs pairs=$pairs slices=$sliceCount")
                 val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (separate) "separate" else "shared")
                 check(dir.mkdirs() || dir.isDirectory)
-                repeat(if (switchDuringScan) 6 else 3) { round ->
+                repeat(if (lead != 60) 1 else if (switchDuringScan) 6 else 3) { round ->
                     // Alternate order, keeping the last pair as preloaded controls.
                     val lap = if (switchDuringScan) round / 2 else round
                     val flagOnly = switchDuringScan && round in listOf(1, 2, 5)
@@ -173,7 +183,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
                     val label = if (flagOnly) "flag-$lap" else lap.toString()
-                    measure(activity, target, pairs, lap, File(dir, "$label.csv"), burst, fast, old, flagOnly)
+                    measure(activity, target, pairs, lap, File(dir, "$label.csv"), burst, fast, old, flagOnly, lead)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
                 if (mb == 160) scanControl(fixture.database, target, File(dir, "scan.csv"))
@@ -193,7 +203,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean, fast: Boolean,
-        old: Conversation?, flagOnly: Boolean) {
+        old: Conversation?, flagOnly: Boolean, lead: Int) {
         val events = ConcurrentLinkedQueue<String>()
         val start = System.nanoTime()
         fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
@@ -343,7 +353,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             awaitControl("list visible") { height > 0 }
             if (lap == 2) awaitControl("fully loaded control") { worker.get() && drawnAll && full }
             Thread.sleep(310) // drawer exit; do not wait for index or scroll idle in the measured arms
-            val speeds = intArrayOf(60, 30, 25, -15, 20, 15, 10, 5, 60, 60)
+            val speeds = intArrayOf(lead, 30, 25, -15, 20, 15, 10, 5, 60, 60)
             for (speed in speeds) {
                 var h = 0
                 controlMain { h = minOf(height, (root.height * .72f).toInt()) }
@@ -394,11 +404,15 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     } finally { screen.recycle() }
                 }
             }
-            if (fast && !flagOnly) {
+            if (fast && !flagOnly && lead == 60) {
                 val first = events.first { it.substringAfter(',').startsWith("start,") }.split(',')
                 check(first[2].toFloat() >= 26000f) { "First fling below test floor: $first" }
             }
-            if (fast) check(peak >= 26000f) { "High speed not exercised: $peak" }
+            if (fast && lead == 60) check(peak >= 26000f) { "High speed not exercised: $peak" }
+            if (lead != 60) {
+                val packet = events.dropWhile { !it.contains(",down,") }.drop(1).takeWhile { !it.contains(",down,") }
+                check(packet.any { it.contains(",start,") && it.split(',')[2].toFloat() > 0f })
+            }
             check(consumed > 0f) { "No forward travel into archive" }
             if (old != null) {
                 mark("handoff,${interrupted.get()},${aborted.get()},${staleBatches.get()},${staleOffers.get()}")

@@ -3,7 +3,10 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -19,6 +22,7 @@ internal class ArchiveFling(
     private val visit: () -> Long?,
     private val gesture: () -> Long,
     private val more: () -> Boolean,
+    private val replacing: () -> Boolean = { false },
 ) : FlingBehavior, NestedScrollConnection {
     private class Edge(val owner: Long, val finger: Long, val count: Int, val key: Any)
     private var drag: Edge? = null
@@ -69,6 +73,28 @@ internal class ArchiveFling(
                 return used
             }
         }
+        // A frame-clock continuation runs before the recomposer applies a prefix already
+        // accepted on main. Only in that race, give the current traversal its turn before
+        // measuring the delta. Keep the original frame time and native decay; never wait
+        // for IO, request an extra tick, change DOWN/UP or defer the first sample.
+        val clock = currentCoroutineContext()[MonotonicFrameClock]
+        val ordered = if (!watch || clock == null) null else object : MonotonicFrameClock {
+            private var first = true
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                if (first) {
+                    first = false
+                    return clock.withFrameNanos(onFrame)
+                }
+                val time = clock.withFrameNanos { it }
+                if (owns() && replacing()) {
+                    probe?.invoke("splice", 0f, 0f, list)
+                    yield()
+                    currentCoroutineContext().ensureActive()
+                    probe?.invoke("spliced", 0f, 0f, list)
+                }
+                return onFrame(time)
+            }
+        }
         var velocity = initialVelocity
         probe?.invoke("start", -velocity, 0f, list)
         if (watch && boundary == null && !list.canScrollBackward) boundary = edge()
@@ -99,7 +125,8 @@ internal class ArchiveFling(
                 if (!list.canScrollBackward) break
             }
             debt = 0f
-            velocity = with(native) { measured.performFling(velocity) }
+            velocity = if (ordered == null) with(native) { measured.performFling(velocity) }
+                else withContext(ordered) { with(native) { measured.performFling(velocity) } }
             currentCoroutineContext().ensureActive()
             if (velocity >= -1f || boundary == null || !owns()) break
         }

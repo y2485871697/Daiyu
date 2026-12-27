@@ -20,6 +20,9 @@ class IndexedChatHistory private constructor(
     private val slotStart: Int = 0,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
+    // Main-thread scheduling hint only. No snapshot, payload, or link to another visit.
+    internal var replacedOnMain = false
+
     internal data class Content(val turns: List<ChatTurnUi>, val timeline: List<ChatTimelineEntry>,
         val copyText: Map<String, String>, val videos: List<MessageMediaVideoBinding>, val bytes: Long)
 

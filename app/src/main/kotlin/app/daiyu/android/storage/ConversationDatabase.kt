@@ -1637,6 +1637,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
         Pair<app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory.Content?, Boolean> {
         val db = writableDatabase
         val index = pass.index; val variant = pass.variant
+        val trace = NearDisplaySegments.onPhase
+        var lap = if (trace != null) System.nanoTime() else 0L
+        fun phase(name: String) {
+            if (trace == null) return
+            val now = System.nanoTime()
+            trace(name, (now - lap) / 1000, if (row.segmentBytes > 2L) 1L else 0L)
+            lap = System.nanoTime()
+        }
         val codec = app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
         val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
         val waiting = System.nanoTime()
@@ -1653,8 +1661,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 db.setTransactionSuccessful()
                 return cached to true
             }
+            phase("open_miss")
             val source = indexedHistoryDisplay(index, row, pass.transfer) ?: return null to false
+            phase("display")
             val result = project(source)
+            phase("project")
             checkActive()
             if (result.bytes <= 2L * 1024 * 1024) PreparedChatDisplayStore.save(db, index, row, variant, codec.encode(result))
             db.setTransactionSuccessful()
@@ -1662,6 +1673,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         } finally {
             if (probe) RecentReadTiming.overlap(db, 2, held)
             db.endTransaction()
+            phase("persist_close")
         }
     }
 

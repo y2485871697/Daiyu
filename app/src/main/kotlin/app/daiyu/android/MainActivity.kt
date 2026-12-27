@@ -6906,7 +6906,12 @@ class MainActivity : ComponentActivity() {
         val result = try {
             IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
             displayReceipts = pass.receipts, load = ::readContent,
-            prepareMarkdown = { computed++; PreparedHistoryMarkdown(it.turns, sharing, checkActive).also { document ->
+            prepareMarkdown = {
+                val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
+                val started = if (sample != null) System.nanoTime() else 0L
+                computed++
+                PreparedHistoryMarkdown(it.turns, sharing, checkActive).also { document ->
+                    sample?.invoke("markdown", (System.nanoTime() - started) / 1000, 0L)
             app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.MARKDOWN, document, 1L)
         } },
@@ -8602,6 +8607,9 @@ class MainActivity : ComponentActivity() {
                         val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)
                         // Delayed worker offers can only extend this visit's prefix.
                         if (history.preview && prefix <= chatState.indexedPrefixSize) return
+                        if (prefix > chatState.indexedPrefixSize) {
+                            chatState.indexedHistory?.takeIf { it.preview && it !== history }?.replacedOnMain = true
+                        }
                         indexedHistory = history
                         indexedHistoryData = revision.data
                         indexedHistoryTimeline = historyTimeline

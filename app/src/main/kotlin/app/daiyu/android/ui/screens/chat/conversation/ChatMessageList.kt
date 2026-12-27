@@ -869,7 +869,7 @@ private fun ArchiveMotionWindow.hiddenPrefix(history: IndexedChatHistory?, count
         // Feed another key-safe step as soon as this one is measured, not
         // after the reader has already reached its last screen of runway.
         snapshotFlow { !state.isScrollInProgress || state.layoutInfo.totalItemsCount >= count - hidden + 1 }.first { it }
-        withFrameNanos { }
+        // A measured stable key is sufficient. A second frame can lose a whole fling step.
         pending.intValue = if (state.isScrollInProgress) (hidden - ArchiveKeyStep).coerceAtLeast(0) else 0
     }
     return hidden
@@ -2684,11 +2684,13 @@ private fun ChatMessageListContent(
     val pendingArchive by rememberUpdatedState(hidden > 0 || indexedHistory == null || indexedHistory.let {
         it.preview && !it.index.nearExhausted
     } == true)
+    val physicalPage by rememberUpdatedState(physicalHistory)
     val archiveFling = remember(listState, nativeFling, archiveMotion) {
         ArchiveFling(nativeFling, listState, visit = {
             currentScrollSerial.takeIf { archiveMotion != null && pageActive && presentationActive &&
                 scrollResumed && !currentRetainingRows }
-        }, gesture = { touchEpoch }, more = { pendingArchive })
+        }, gesture = { touchEpoch }, more = { pendingArchive },
+            replacing = { physicalPage?.replacedOnMain == true })
     }
     val historyGestures = remember(listState) {
         object : NestedScrollConnection {

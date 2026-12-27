@@ -577,6 +577,18 @@ class ConversationDatabase internal constructor(context: Context, private val af
         readMessageRow(db, conversation, messageId, decodeReuse, strictBlocks, compactRead, null,
             runtimePoint = runtimePoint, updated = proofSource)
 
+    // The action index has already admitted this physical row, not a display
+    // projection. Its byte count only selects a reader; never a revision or a
+    // cached result. No mounted UI strings, checkpoint witnesses or send path.
+    internal fun storedActionMessage(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
+        rowBytes: Long, compactRead: Boolean): Message {
+        check(db.inTransaction())
+        if (rowBytes < SQLiteText.CHUNK_BYTES) return storedMessage(db, conversation, messageId,
+            strictBlocks = true, compactRead = compactRead)
+        return readMessageRow(db, conversation, messageId, decodeReuse = null, strictBlocks = true,
+            compactRead = false, boundHistory = null, window = WindowMessageColumns())
+    }
+
     private fun readMessageRow(db: SQLiteDatabase, conversation: ConversationId, messageId: String,
         decodeReuse: CommitMessageDecodeReuse?, strictBlocks: Boolean, compactRead: Boolean,
         boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
@@ -696,14 +708,23 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 readTerminalOwner(db, conversation, metadata, segment, strictBlocks, checkNotNull(receipts))?.let { return it }
             }
         }
-        // Only a large, already admitted chat window gets this reader. Neither
-        // write verification, recovery nor strict archive reads come through it.
+        // Large chat windows and admitted action rows stream the two independent
+        // owner columns. Actions must use the archive decoder, not display rules.
         if (window != null) {
-            check(db.inTransaction() && !strictBlocks && decodeReuse == null && runtimePoint == null)
+            check(db.inTransaction() && decodeReuse == null && runtimePoint == null)
             val segments = history?.value ?: MessageHistoryCodec.decode(JSONArray(requireNotNull(
                 SQLiteText.read(db, "messages", historyColumn, "id", messageId))), receipts)
+            val blocks = if (strictBlocks) {
+                // Same count and cross-block identity rules as ArchiveCodec.decodeBlocks.
+                val tools = HashSet<String>()
+                var count = 0
+                window.blocks(db, messageId, segments) { block ->
+                    require(++count <= ArchiveCodec.MAX_BLOCKS) { "消息块数量超限" }
+                    ArchiveCodec.decodeBlock(block, tools)
+                }
+            } else window.blocks(db, messageId, segments, ::decodeStoredBlock)
             val owner = Message(MessageId(messageId), conversation, RunId(metadata.runId), metadata.role,
-                window.blocks(db, messageId, segments, ::decodeStoredBlock), RunStatus.valueOf(metadata.status),
+                blocks, RunStatus.valueOf(metadata.status),
                 SQLiteText.read(db, "messages", "error", "id", messageId), window.protocol(db, messageId, segments),
                 segments, createdAt = metadata.createdAt)
             MessageHistoryCodec.validate(owner, receipts)

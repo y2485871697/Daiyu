@@ -138,8 +138,9 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         val calls = linkedMapOf<MessageId, List<ToolCallId>>()
         val baseline = ArrayList<MessageEditBaseline.Row>(ids.size)
         fun read(key: String, occupied: Long = 0): Message {
-            require(sizes.getValue(key) <= rowBudget - occupied) { "单条消息超出安全核对上限" }
-            return database.storedMessage(db, id, key, strictBlocks = true, compactRead = mutation)
+            val bytes = sizes.getValue(key)
+            require(bytes <= rowBudget - occupied) { "单条消息超出安全核对上限" }
+            return database.storedActionMessage(db, id, key, bytes, compactRead = mutation)
         }
         val revision = ContextRevision.digest(ids.asSequence().map { key ->
             if (cancelled() || Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
@@ -301,7 +302,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
             arrayOf(id.value, key)).use { check(it.moveToFirst()) { "消息读回缺失" }; it.getLong(0) }
         require(bytes <= budget) { "单条消息超出安全核对上限" }
         admit(bytes)
-        return database.storedMessage(db, id, key, strictBlocks = true, compactRead = true)
+        return database.storedActionMessage(db, id, key, bytes, compactRead = true)
     }
 
     private fun commitStreamedCut(db: SQLiteDatabase, target: MessageActionTarget, cut: StreamedMessageCut,

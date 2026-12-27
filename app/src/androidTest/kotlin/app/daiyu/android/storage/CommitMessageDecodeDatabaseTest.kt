@@ -453,6 +453,73 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         } finally { diagnostics.enabled = saved }
     }
 
+    // Same physical row, same archive rules. Contrast the original full-column
+    // read with the action reader, then exercise the actual authorization path.
+    fun testLargeActionOwnerStreamCrossoverAndStrictValidation() {
+        val db = database.writableDatabase
+        val id = assistant.conversationId
+        val key = assistant.id.value
+        val leaf = "x".repeat(96 * 1024) + "界\u0000\"\\</🙂"
+        val text = List(30) { MessageBlock.Text("part-$it", "$it:$leaf") }
+        fun tool(name: String) = MessageBlock.Tool(ToolInvocation(ToolCallId(name), "probe", "{}"), "done")
+        val body = listOf(tool("call-a")) + text + listOf(tool("call-b"), MessageBlock.Text("tail", "owner-A"))
+        val protocol = listOf("p".repeat(600_000), "q".repeat(600_000), "protocol-A")
+        val segment = MessageHistorySegment(assistant.id, assistant.role,
+            body.dropLast(1) + MessageBlock.Text("tail", "segment-A"), protocol.dropLast(1) + "history-A")
+        val expected = assistant.copy(status = RunStatus.COMPLETED, blocks = body,
+            protocolItems = protocol, historySegments = listOf(segment))
+        val service = app.daiyu.android.context.ContextService(context, database)
+        val assets = app.daiyu.android.media.MessageImageAssetStore(java.io.File(context.cacheDir, "action-stream"))
+        val store = MessageActionStore(database, service, assets)
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        db.beginTransaction()
+        try {
+            check(db.update("messages", app.daiyu.android.context.ContextService.messageValues(expected),
+                "id=?", arrayOf(key)) == 1)
+            val size = db.compileStatement("SELECT ${ChatHistoryPayload.RAW_BYTES_SQL} FROM messages WHERE id=?").use {
+                it.bindString(1, key); it.simpleQueryForLong()
+            }
+            check(size > 7L * SQLiteText.CHUNK_BYTES)
+            fun streamed() = database.storedActionMessage(db, id, key, size, compactRead = true)
+            for ((i, stream) in listOf(false, true, true, false, false, true).withIndex()) {
+                val before = allocated()
+                val start = System.nanoTime()
+                val row = if (stream) streamed() else database.storedMessage(db, id, key, strictBlocks = true)
+                val elapsed = System.nanoTime() - start
+                val delta = allocated() - before
+                check(expected == row)
+                if (stream) {
+                    val actual = row.historySegments.single()
+                    assertNotSame(actual.blocks, row.blocks)
+                    assertSame((actual.blocks[1] as MessageBlock.Text).text, (row.blocks[1] as MessageBlock.Text).text)
+                    assertSame(actual.protocolItems.first(), row.protocolItems.first())
+                }
+                android.util.Log.i("DyActionRow", "i=$i stream=$stream size=$size allocated=$delta ns=$elapsed")
+            }
+            val snapshot = store.snapshot(id)
+            val target = snapshot.targets.getValue(key)
+            check(snapshot.revision == app.daiyu.android.domain.context.ContextRevision.digest(listOf(user, expected)))
+            check(snapshot.steps.keys == setOf("call-a", "call-b"))
+            fun update(column: String, sql: String) = db.execSQL("UPDATE messages SET $column=$sql WHERE id=?", arrayOf(key))
+            for ((column, marker) in listOf("blocks" to "owner", "protocol" to "protocol", "history_segments" to "segment")) {
+                update(column, "replace($column,'$marker-A','$marker-B')")
+                check(store.snapshot(id).revision != snapshot.revision)
+                check(runCatching { store.validate(target) }.exceptionOrNull() is IllegalArgumentException)
+                update(column, "replace($column,'$marker-B','$marker-A')")
+            }
+            update("blocks", "' '||blocks")
+            update("protocol", "protocol||' '")
+            store.validate(target)
+            update("blocks", "replace(blocks,'call-b','call-a')")
+            check(runCatching { streamed() }.exceptionOrNull() is IllegalArgumentException)
+            update("blocks", "'[]'")
+            check(streamed().blocks.isEmpty())
+            update("protocol", "protocol||'!'")
+            check(runCatching { streamed() }.exceptionOrNull() is Exception)
+        } finally { db.endTransaction() }
+        assertEquals(assistant, rows().last())
+    }
+
     fun testOversizedColumnAllocationCrossover() {
         if (android.os.Build.VERSION.SDK_INT < 35) return
         val db = database.writableDatabase

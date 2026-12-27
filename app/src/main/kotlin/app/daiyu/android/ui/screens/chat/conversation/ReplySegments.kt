@@ -110,6 +110,8 @@ internal class ReplySegments(
     val deferFirstArchivePlacement: Boolean = true,
     // Measured control in the dense archive replay. No separate cache or additional entries beyond SegmentSizes' budget.
     val shareFoldedHeaders: Boolean = false,
+    // Tests can select the original eager sealed path with the same data and size budget.
+    val reuseSealedSections: Boolean = true,
     val viewport: () -> LayoutCoordinates?,
 ) {
     val sizes = SegmentSizes()

@@ -47,11 +47,12 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             .putBoolean("auto_check_releases", false).commit())
     }
 
-    private fun publication(seal: Boolean = false): IndexedChatHistory {
-        val turns = List(23) { row ->
+    private fun publication(seal: Boolean = false, single: Boolean = false): IndexedChatHistory {
+        val perTurn = if (single) 69 else 3
+        val turns = List(69 / perTurn) { row ->
             val content = buildList<MessageContentUi> {
-                repeat(3) { section ->
-                    val n = row * 3 + section
+                repeat(perTurn) { section ->
+                    val n = row * perTurn + section
                     repeat(5) { step ->
                         add(MessageContentUi.Tool(WorkStepUi("step-$n-$step", "查询", "完成", WorkStepState.OK)))
                     }
@@ -162,7 +163,9 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                         measure = 0L; place = 0L; workflows = 0; turns.clear(); records.clear()
                         if (cold || remount) {
                             viewport = null
-                            val segments = if (cold) ReplySegments { viewport } else checkNotNull(current).segments
+                            // Keep both original controls fixed so lazy item granularity is the only variable.
+                            val segments = if (cold) ReplySegments(reuseSealedSections = false) { viewport }
+                                else checkNotNull(current).segments
                             current = Visit(if (byTurn) split else whole, segments)
                         }
                         val state = checkNotNull(current).state
@@ -232,13 +235,40 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
         }
     }
 
-    fun testDenseRowReentryAndReversal() {
-        val history = publication()
+    fun testDenseRowReentryAndReversal() = denseReplay(sealedRow = false, single = false)
+
+    fun testSealedBundleReentry() = denseReplay(sealedRow = true, single = false)
+
+    fun testSealedSingleReplyReentry() = denseReplay(sealedRow = true, single = true)
+
+    private fun denseReplay(sealedRow: Boolean, single: Boolean) {
+        val history = publication(sealedRow, single)
         val pages = ArchiveRenderPages()
-        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/dense-archive")
+        if (sealedRow) {
+            val reply = checkNotNull(history.content(0)).turns.first() as ChatTurnUi.Assistant
+            val section = reply.workflowContent().presentationSections().first()
+            val step = (section.steps.first() as MessageContentUi.Tool).step
+            assertTrue(reply.staticSealedArchive(section))
+            for (status in RunStatus.values()) if (status != RunStatus.COMPLETED) {
+                assertFalse(reply.copy(status = status).staticSealedArchive(section))
+            }
+            for (changed in listOf(reply.copy(workflowPrefixSealed = false), reply.copy(isStreaming = true),
+                reply.copy(stopRequested = true), reply.copy(cleanupUnconfirmed = true), reply.copy(error = "error"))) {
+                assertFalse(changed.staticSealedArchive(section))
+            }
+            for (changed in listOf(step.copy(dedicatedKey = "question"), step.copy(deliveryReceipt = "result"),
+                step.copy(state = WorkStepState.UNKNOWN), step.copy(awaitingDispatch = true),
+                step.copy(waitStartedAtNanos = 1L), step.copy(liveWaitElapsedMillis = 1L))) {
+                assertFalse(reply.staticSealedArchive(section.copy(steps = listOf(MessageContentUi.Tool(changed)))))
+            }
+            assertFalse(reply.staticSealedArchive(section.copy(pending = section.body)))
+            assertFalse(reply.staticSealedArchive(section.copy(work = checkNotNull(section.work).copy(running = true))))
+        }
+        val group = if (!sealedRow) "dense-archive" else if (single) "sealed-single" else "sealed-bundle"
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/$group")
         check(dir.mkdirs() || dir.isDirectory)
         var viewport: LayoutCoordinates? = null
-        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false) { viewport })
+        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false, reuseSealedSections = false) { viewport })
         var position by mutableIntStateOf(0)
         var visit by mutableIntStateOf(0)
         var height = 0
@@ -294,7 +324,16 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 assertNotNull("missing mount: $line", trace)
                 assertEquals("workflow association: $line", 69, mounts)
                 assertEquals("table association: $line", 16, tables)
-                assertEquals(69, sectionCount("direct"))
+                assertEquals(69, sectionCount(if (sealedRow) "bypass" else "direct"))
+            }
+            if (sealedRow && phase == "cold") assertEquals(line, 69, sectionCount("direct"))
+            if (sealedRow && phase.startsWith("eager-")) {
+                assertEquals(line, 69, sectionCount("bypass"))
+                assertTrue(line, workflows >= 69)
+            }
+            if (sealedRow && (phase.startsWith("reenter-") || phase.startsWith("reuse-"))) {
+                assertEquals(line, 69, sectionCount("slot"))
+                assertTrue(line, workflows in 1..68 && tables < 16)
             }
             assertEquals("row height: $phase", refHeight, height)
             val reference = references[target]
@@ -332,12 +371,25 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             }
             sample("full-bottom", 2)
             sample("full-middle", 1)
-            sample("cold", 0, true) { segments = ReplySegments { viewport } }
+            val eager = segments
+            val candidate = ReplySegments { viewport }
+            sample("cold", 0, true) { segments = candidate }
             sample("reenter-bottom", 2, true)
             sample("jump", 0)
             sample("reenter-middle", 1, true)
             sample("reverse", 2)
             sample("reenter-start", 0, true)
+            if (sealedRow) {
+                // Same immutable owner, same offsets, both budgets already visited. Include
+                // both ends and a reversal, alternating which arm goes first on remount.
+                for ((round, target) in listOf(2, 1, 0, 1).withIndex()) {
+                    for (reuse in listOf(round % 2 == 1, round % 2 == 0)) {
+                        val arm = if (reuse) "reuse" else "eager"
+                        sample("$arm-$round", target, true) { segments = if (reuse) candidate else eager }
+                    }
+                }
+                return
+            }
             // Measure the full controls and candidate on the same row, each with a fresh
             // size budget. Alternate order, then exercise a move without measurement.
             repeat(4) { round ->

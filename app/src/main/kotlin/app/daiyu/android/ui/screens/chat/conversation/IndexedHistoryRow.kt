@@ -45,8 +45,19 @@ private fun WorkProcessUi.inactiveForArchive() = !running &&
 // measured size. Never defer the error/stop footer, an active or ambiguous step, a
 // delivery, or a live thought. This grants no receipt and does not affect pinning.
 internal fun ChatTurnUi.Assistant.staticArchivePrefix(section: AssistantWorkflowContent): Boolean {
-    if (status != RunStatus.STOPPED && status != RunStatus.FAILED || cleanupUnconfirmed ||
-        stopRequested || isStreaming || workflowPrefixSealed || workProcess?.running == true ||
+    return !workflowPrefixSealed && (status == RunStatus.STOPPED || status == RunStatus.FAILED) &&
+        closedArchiveTools(section)
+}
+
+// Sealing alone is not terminal: a live run can also own a sealed prefix. The
+// caller additionally requires an indexed, prepared, multi-section/turn row,
+// historical baseline and no playback. Do not infer any presentation receipts.
+internal fun ChatTurnUi.Assistant.staticSealedArchive(section: AssistantWorkflowContent): Boolean =
+    workflowPrefixSealed && status == RunStatus.COMPLETED && reconnectSource == null && error == null &&
+        closedArchiveTools(section)
+
+private fun ChatTurnUi.Assistant.closedArchiveTools(section: AssistantWorkflowContent): Boolean {
+    if (cleanupUnconfirmed || stopRequested || isStreaming || workProcess?.running == true ||
         workProcess?.controlActivity != null || section.work?.running != false ||
         section.work.controlActivity != null || section.pending.isNotEmpty() || section.steps.isEmpty()) return false
     if (section.leading.any { it !is MessageContentUi.Text || it.replyImageOwner != null || it.markdownWindow != null } ||

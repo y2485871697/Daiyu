@@ -4579,7 +4579,9 @@ private fun AssistantTurnContent(
                     historicalSections && playbackControl == null &&
                     (turn.status == RunStatus.COMPLETED || turn.staticInterruptedArchive(archiveTurns, section) ||
                         !last && remember(ReplySnapshotKey(turn), WorkflowSnapshotKey(section)) { turn.staticArchivePrefix(section) }) &&
-                    !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed &&
+                    !turn.isStreaming && !turn.stopRequested &&
+                    (!turn.workflowPrefixSealed || LocalReplySegments.current?.reuseSealedSections == true &&
+                        remember(ReplySnapshotKey(turn), WorkflowSnapshotKey(section)) { turn.staticSealedArchive(section) }) &&
                     section.work?.running == false && section.pending.isEmpty() &&
                     section.leading.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&
                     section.body.all { it is MessageContentUi.Text && it.markdownWindow?.streaming != true } &&

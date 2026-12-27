@@ -73,7 +73,11 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
 
     fun testOversizedRefreshWithMixedLiveHeap() = refreshUnderPressure(mixed = true)
 
-    private fun refreshUnderPressure(mixed: Boolean) {
+    // Model publication while the previous full reply still owns the UI. A local
+    // reference remains reachable through the next read; never pin a growing list.
+    fun testRepeatedOversizedRefreshWithPreviousOwner() = refreshUnderPressure(mixed = true, overlap = true)
+
+    private fun refreshUnderPressure(mixed: Boolean, overlap: Boolean = false) {
         val db = open(fresh())
         val row = seed(db)
         seedRefreshColumns(db, row)
@@ -106,7 +110,8 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
             assertEquals(pinned.toLong() * mib, pressure.sumOf { it.size.toLong() })
             android.util.Log.i("WindowRefresh", "pin_end mixed=$mixed pinned=$pinned arrays=${pressure.size}")
             fun stat(key: String) = android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull() ?: -1L
-            repeat(if (mixed) 24 else 4) { round ->
+            var previous: Message? = null
+            repeat(if (overlap) 96 else if (mixed) 24 else 4) { round ->
                 val available = remaining()
                 val start = allocated()
                 val now = System.nanoTime()
@@ -115,7 +120,17 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
                 val delta = allocated() - start
                 android.util.Log.i("WindowRefresh", "round=$round max=${rt.maxMemory()} pinned=$pinned " +
                     "free_before=$available free_after=${remaining()} legacy_alloc=$original alloc=$delta ms=$elapsed " +
-                    "gc=${stat("gc-count")} blocking=${stat("blocking-gc-count")} mixed=$mixed")
+                    "gc=${stat("gc-count")} blocking=${stat("blocking-gc-count")} mixed=$mixed " +
+                    "overlap=$overlap native=${android.os.Debug.getNativeHeapAllocatedSize()}")
+                if (overlap) {
+                    if (round > 0) {
+                        val old = checkNotNull(previous)
+                        assertEquals(row.id, old.id)
+                        assertEquals(32, old.blocks.size)
+                        assertTrue(old.historySegments.single().protocolItems.last().endsWith("-done"))
+                    }
+                    previous = message
+                }
                 assertEquals(row.id, message.id)
                 val segment = message.historySegments.single()
                 assertEquals(32, message.blocks.size)

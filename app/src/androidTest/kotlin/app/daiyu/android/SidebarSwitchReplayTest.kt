@@ -42,6 +42,13 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     fun testRunningHandoffPairs() = replay(deferred = false, running = true, compareHandoff = true)
     fun testCommittedTailDuringWrite() = replay(deferred = false, contention = true)
     fun testRunningTraversalPairs() = replay(deferred = false, running = true, compareTraversal = true)
+    fun testRunningPlacementAndIndex() = replay(deferred = false, running = true, compareLanding = true)
+
+    // One complete window, two factors. Delay the return of the ALREADY READ
+    // index, never a database operation, an incomplete window or the main thread.
+    private enum class Landing(val now: Boolean, val late: Boolean) {
+        FRAME(false, false), NOW(true, false), LATE(false, true), BOTH(true, true)
+    }
     fun testRunningDrawerTravel() = replay(deferred = false, running = true, drawerTravel = true)
     fun testRunningSeedPlacementPairs() = replay(deferred = false, running = true, compareSeed = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
@@ -314,6 +321,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
         val done = CountDownLatch(1)
         val ownerDrawn = CountDownLatch(1)
+        var landing: Landing? = null
+        val readDone = AtomicLong()
+        val indexReturn = AtomicLong()
         fun mark(key: String, time: Long = System.nanoTime()) {
             if (!row.has(key)) row.put(key, time)
         }
@@ -410,7 +420,8 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
 
     private fun measure(host: MainActivity, fixture: RunControlFixture, pair: List<Conversation>,
         deferred: Boolean, compareOrder: Boolean, running: Boolean, compareHandoff: Boolean,
-        contention: Boolean, drawerTravel: Boolean, compareSeed: Boolean, compareTraversal: Boolean) {
+        contention: Boolean, drawerTravel: Boolean, compareSeed: Boolean, compareTraversal: Boolean,
+        compareLanding: Boolean) {
         val output = File(checkNotNull(host.getExternalFilesDir(null)), "visual-diagnostics/sidebar-switch/$name")
         check(output.mkdirs() || output.isDirectory)
         val visits = JSONArray()
@@ -445,7 +456,14 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
                     waitForFrame = { owner -> target?.let { it.owner == owner && it.handoff == Handoff.FRAME } == true },
                     afterTraversal = { target?.row?.optString("arm") == "POST" },
-                    onTraversal = { ready -> target?.row?.put("posted_layout", ready) },
+                    inspectExisting = {
+                        val visit = target
+                        if (compareLanding && visit != null) visit.mark("position_start")
+                        visit?.landing?.now == true
+                    },
+                    onTraversal = { ready ->
+                        target?.row?.put(if (compareLanding) "existing_layout" else "posted_layout", ready)
+                    },
                     repeatAlignedSeek = {
                         val current = target
                         if (current == null) false else {
@@ -454,14 +472,14 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         }
                     },
                     onSeedDecision = { blocked, indexed, reused, overflow ->
-                        if (compareSeed || compareTraversal) target?.let { visit ->
+                        if (compareSeed || compareTraversal || compareLanding) target?.let { visit ->
                             visit.row.put("seed_attempts", visit.row.optInt("seed_attempts") + 1)
                                 .put("seed_block", blocked ?: "none").put("seed_index", indexed)
                                 .put("seed_reused", reused).put("seed_overflow", overflow)
                         }
                     },
                     onSeedScroll = { consumed ->
-                        if (compareSeed || compareTraversal) target?.row?.put("seed_consumed", consumed.toDouble())
+                        if (compareSeed || compareTraversal || compareLanding) target?.row?.put("seed_consumed", consumed.toDouble())
                     },
                     onHandoff = { owner, direct ->
                         target?.takeIf { it.owner == owner && !it.row.has("handoff") }?.let {
@@ -504,6 +522,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             if (drawerTravel) saveWindow(host, output, "drawer")
             val count = when {
                 drawerTravel -> 0
+                compareLanding -> 200 // 8 warmups, 24 blocks of four policies x two directions
                 contention -> 4
                 compareSeed || compareTraversal -> 104 // four warmups, then 25 blocks with each policy in both directions
                 compareHandoff -> 84
@@ -522,9 +541,23 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     val frame = (ordinal / 4 + ordinal / 2) % 2 == 0
                     visit.row.put("warmup", ordinal < 4).put("arm", if (frame) "FRAME" else "POST")
                 }
+                val landing = if (compareLanding) Landing.values()[(ordinal / 8 + ordinal / 2) % 4] else null
+                if (landing != null) {
+                    visit.landing = landing
+                    visit.row.put("warmup", ordinal < 8).put("arm", landing.name)
+                }
                 visits.put(visit.row)
                 controlMain {
                     target = visit
+                    if (landing != null) host.paneHistoryIndexReader = { id, beforeRow, timestamps, preview ->
+                        check(Looper.myLooper() != Looper.getMainLooper() && preview == null && id.value == visit.owner)
+                        readIndex(id, beforeRow, timestamps, preview).also { full ->
+                            check(!full.preview && full.prefixSize(beforeRow) == 0)
+                            check(visit.readDone.compareAndSet(0L, System.nanoTime()))
+                            if (landing.late) check(visit.ownerDrawn.await(12, TimeUnit.SECONDS)) { "empty prefix gate expired" }
+                            visit.indexReturn.set(System.nanoTime())
+                        }
+                    }
                     if (trial != null) {
                         // Capture this visit, not mutable target. The natural arm takes
                         // the same probes but never waits. Both call the real readers.
@@ -611,7 +644,18 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         check(listOf("recent", "placed", "ready", "handoff", "list_draw")
                             .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
                     }
-                    if (compareSeed || compareTraversal && !row.getBoolean("warmup")) {
+                    if (landing != null) {
+                        row.put("read_done", visit.readDone.get()).put("index_return", visit.indexReturn.get())
+                        check(listOf("recent", "read_done", "index_return", "index")
+                            .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b }) { "invalid index: $row" }
+                        check(listOf("recent", "placed", "ready", "handoff", "list_draw", "first_draw", "owner_draw")
+                            .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
+                        check(!landing.late || row.getLong("index_return") >= row.getLong("owner_draw"))
+                        check(landing.now || !row.has("existing_layout"))
+                        check(!row.optBoolean("existing_layout") || row.getLong("position_start") >= row.getLong("placed"))
+                        check(state.indexedHistory != null && state.indexedPrefixSize == 0 && row.has("position_start"))
+                    }
+                    if (compareSeed || (compareTraversal || compareLanding) && !row.getBoolean("warmup")) {
                         if (row.optBoolean("seed_reused") && row.optInt("seed_overflow") > 0) {
                             check(row.getBoolean("running") && row.getDouble("seed_consumed") > 0.0)
                         } else check(!row.has("seed_consumed"))
@@ -646,7 +690,15 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     check(direction.count { it.optBoolean("posted_layout") && it.optBoolean("seed_reused") } >= 20)
                 }
             }
-            if (compareSeed || compareTraversal) {
+            if (compareLanding) {
+                controlMain { host.paneHistoryIndexReader = readIndex }
+                val measured = (8 until visits.length()).map { visits.getJSONObject(it) }
+                for (arm in Landing.values()) for (live in listOf(false, true)) {
+                    val group = measured.filter { it.getString("arm") == arm.name && it.getBoolean("running") == live }
+                    check(group.size == 24 && group.all { it.getBoolean("verified") && it.has("content_verified") })
+                }
+            }
+            if (compareSeed || compareTraversal || compareLanding) {
                 // Separate from the timing loop. Capture the actual, uncovered last target,
                 // not the generic startup screenshot from the smoke runner.
                 controlMain {
@@ -707,8 +759,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
             lease.close()
             controlMain {
                 target?.trial?.drawn?.countDown()
+                target?.ownerDrawn?.countDown()
                 target = null
-                if (compareOrder) {
+                if (compareOrder || compareLanding) {
                     host.paneHistoryIndexReader = readIndex
                     host.paneDisplayWindowReader = readWindow
                 }
@@ -731,7 +784,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
 
     private fun replay(deferred: Boolean, compareOrder: Boolean = false, running: Boolean = false,
         compareHandoff: Boolean = false, contention: Boolean = false, drawerTravel: Boolean = false,
-        compareSeed: Boolean = false, compareTraversal: Boolean = false) {
+        compareSeed: Boolean = false, compareTraversal: Boolean = false, compareLanding: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -798,7 +851,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     openRun()
                 }
                 measure(activity, fixture, pair, deferred, compareOrder, running, compareHandoff, contention, drawerTravel,
-                    compareSeed, compareTraversal)
+                    compareSeed, compareTraversal, compareLanding)
             } finally {
                 try {
                     controlMain { host?.finish() }

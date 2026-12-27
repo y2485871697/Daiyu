@@ -2400,16 +2400,21 @@ private fun ChatMessageListContent(
                 // can sample the end of that traversal instead of the next clock tick.
                 // A posted callback alone is NOT a placement, a draw, or a handoff.
                 val replay = ChatPageHostProbe.observer
-                val inspectPlaced = replay?.afterTraversal?.invoke() == true && initialPositionPending &&
+                val existing = replay?.inspectExisting?.invoke() == true
+                val inspectPlaced = (existing || replay?.afterTraversal?.invoke() == true) && initialPositionPending &&
                     sidebarLandingOwnsFollow() && tailIndex >= 0 &&
                     request != null && request.messageId == null && request.listKey == null && passive == null &&
                     !request.snapToTarget && !request.bottomAlignRecentWindow && currentHistoryReady &&
                     currentHistoryPrefix == 0 && currentIndexedHistory?.preview != true && chatView.isAttachedToWindow
-                val afterLayout = inspectPlaced && kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { resume ->
+                // Never scroll reentrantly from a measure pass. A missing/stale measurement
+                // still falls back to the original clock; don't count it as a hit.
+                val inspected = if (existing) inspectPlaced && !chatView.isInLayout && !chatView.isLayoutRequested
+                else inspectPlaced && kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { resume ->
                     val task = Runnable { resume.resumeWith(Result.success(true)) }
                     if (chatView.post(task)) resume.invokeOnCancellation { chatView.removeCallbacks(task) }
                     else resume.resumeWith(Result.success(false))
-                } && clearanceLayout.active && clearanceLayout.coordinates?.isAttached == true &&
+                }
+                val afterLayout = inspected && clearanceLayout.active && clearanceLayout.coordinates?.isAttached == true &&
                     chatView.isAttachedToWindow && currentHistoryReady && currentHistoryPrefix == 0 &&
                     currentIndexedHistory?.preview != true && sidebarLandingOwnsFollow() && ownsPlacement() &&
                     listState.layoutInfo.let { info ->

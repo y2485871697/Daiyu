@@ -65,7 +65,11 @@ internal class ChatWindowRows(private val turns: List<ChatTurnUi>, previous: Bas
 
     // A shared stamp proves the *same immutable row objects*, including aliases.
     // Equal sizes/keys or two ordinary (unstamped) lists do not prove that.
-    private val prefix = (turns as? StreamingTurns)?.stamp
+    private val prefix = when (turns) {
+        is StreamingTurns -> turns.stamp
+        is PendingSubmissionRows -> turns.stream.stamp
+        else -> null
+    }
     private val unchanged = if (prefix != null && previous?.prefix === prefix) prefix.size else 0
     val structure = previous?.structure?.takeIf { it.matches(turns, unchanged) } ?: Structure(turns)
     val basis = previous?.takeIf { it.structure === structure && it.prefix === prefix } ?: Basis(structure, prefix)

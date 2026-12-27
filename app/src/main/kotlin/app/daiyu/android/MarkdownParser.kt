@@ -46,7 +46,13 @@ internal object MarkdownParser {
         val trace: MarkdownSourceTrace? = null,
     ) {
         fun slice(text: String, start: Int, end: Int = text.length): String = trace?.slice(text, start, end) ?: text.substring(start, end)
-        fun trim(text: String): String = trace?.trim(text) ?: text.trim()
+        fun trimmedCell(line: String, start: Int, end: Int): String {
+            var from = start
+            var until = end
+            while (from < until && line[from].isWhitespace()) from++
+            while (until > from && line[until - 1].isWhitespace()) until--
+            return slice(line, from, until)
+        }
         fun join(lines: List<String>): String = trace?.join(lines) ?: lines.joinToString("\n")
         var openRootFence: String? = null
         private var remaining = 1024
@@ -390,7 +396,7 @@ internal object MarkdownParser {
                     i = runEnd; continue
                 }
                 '|' -> {
-                    cells += cancel.trim(cancel.slice(line, start, i)); start = i + 1
+                    cells += cancel.trimmedCell(line, start, i); start = i + 1
                     if (firstPipe < 0) firstPipe = i
                     lastPipe = i
                 }
@@ -398,7 +404,7 @@ internal object MarkdownParser {
             i++
         }
         if (firstPipe < 0) return null
-        cells += cancel.trim(cancel.slice(line, start))
+        cells += cancel.trimmedCell(line, start, line.length)
         if (line.substring(0, firstPipe).isBlank()) cells.removeAt(0)
         val terminated = line.substring(lastPipe + 1).isBlank()
         if (terminated) cells.removeAt(cells.lastIndex)
@@ -437,7 +443,10 @@ internal object MarkdownParser {
 
     private data class Token(val node: MarkdownInline? = null, val delimiter: Char = ' ',
         val count: Int = 0, val open: Boolean = false, val close: Boolean = false, val pendingOpen: Boolean = false,
-        val origins: IntArray? = null)
+        val origins: IntArray? = null) {
+        fun suffix(length: Int) = copy(count = length,
+            origins = origins?.let { it.copyOfRange(it.size - length, it.size) })
+    }
 
     /** Deterministic work counter for destination scans/copies, including failed candidates. */
     internal class LinkWork(sourceLength: Int) {
@@ -470,13 +479,14 @@ internal object MarkdownParser {
     }
 
     private fun mappedText(text: String, cancel: ParseCheck, origins: IntArray? = null): MarkdownInline.Text =
-        MarkdownInline.Text(text).also { node -> cancel.trace?.let { it.record(node, origins ?: it.positions(text)) } }
+        MarkdownInline.Text(text).also { node -> cancel.trace?.let { if (origins == null) it.record(node, text) else it.record(node, origins) } }
 
     private fun mappedCode(text: String, language: String = "", closed: Boolean = true, cancel: ParseCheck): MarkdownBlock.Code =
-        MarkdownBlock.Code(text, language, closed).also { node -> cancel.trace?.let { it.record(node, it.positions(text)) } }
+        MarkdownBlock.Code(text, language, closed).also { node -> cancel.trace?.record(node, text) }
 
     private fun literalToken(token: Token, cancel: ParseCheck, count: Int = token.count): MarkdownInline.Text =
-        mappedText(token.delimiter.toString().repeat(count), cancel, token.origins?.take(count)?.toIntArray())
+        mappedText(token.delimiter.toString().repeat(count), cancel,
+            token.origins?.let { if (count == it.size) it else it.copyOfRange(0, count) })
 
     private fun inline(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
         inline(source, 0, true, LinkWork(source.length), cancel, pendingTail)
@@ -484,7 +494,7 @@ internal object MarkdownParser {
     // Only table cells consult the whole inline list for source ownership.
     // Paragraphs and headings already carry exact origins on their leaves.
     private fun cell(source: String, cancel: ParseCheck, pendingTail: Boolean = false): List<MarkdownInline> =
-        inline(source, cancel, pendingTail).also { cancel.trace?.recordList(it, source) }
+        inline(source, cancel, pendingTail).also { cancel.trace?.record(it, source) }
 
     // Stop before every character handled specially by the tokenizer below. Keep cancellation
     // cooperative even when the whole input is a single unformatted run.
@@ -596,7 +606,7 @@ internal object MarkdownParser {
                         mapped = cancel.slice(mapped, 1, mapped.length - 1); text = text.substring(1, text.length - 1)
                     }
                     val node = MarkdownInline.Code(text)
-                    cancel.trace?.let { it.record(node, it.positions(mapped)) }
+                    cancel.trace?.record(node, mapped)
                     tokens += Token(node); i = end.second; continue
                 }
                 if (pendingTail) {
@@ -605,7 +615,7 @@ internal object MarkdownParser {
                     val text = mapped.replace('\n', ' ')
                     if (text.isNotEmpty()) {
                         val node = MarkdownInline.Code(text)
-                        cancel.trace?.let { it.record(node, it.positions(mapped)) }
+                        cancel.trace?.record(node, mapped)
                         tokens += Token(node)
                     }
                     i = source.length; continue
@@ -661,7 +671,7 @@ internal object MarkdownParser {
                         open = left && (c != '_' || !right || beforePunctuation),
                         close = right && (c != '_' || !left || afterPunctuation),
                         pendingOpen = after == null && (c != '_' || beforeSpace || beforePunctuation),
-                        origins = cancel.trace?.positions(cancel.slice(source, i, end)))
+                        origins = cancel.trace?.delimiterPositions(source, i, end))
                     i = end; continue
                 }
                 append(i, end); i = end; continue
@@ -760,12 +770,12 @@ internal object MarkdownParser {
             if (closing >= 0) {
                 val close = if (virtualClose) t.copy(count = opening, open = false, close = true) else input[closing]
                 val inner = input.subList(i + 1, closing).toMutableList()
-                if (split > 0) inner.add(0, t.copy(count = split, origins = t.origins?.takeLast(split)?.toIntArray()))
+                if (split > 0) inner.add(0, t.suffix(split))
                 // A shared *** run can finish inner emphasis or start an adjacent one:
                 // **bold *italic*** versus **bold***italic*.
-                if (inside > 0) inner += close.copy(count = inside, open = false, origins = close.origins?.take(inside)?.toIntArray())
+                if (inside > 0) inner += close.copy(count = inside, open = false, origins = close.origins?.copyOfRange(0, inside))
                 val remaining = close.count - opening - inside
-                if (remaining > 0) input[closing] = close.copy(count = remaining, origins = close.origins?.takeLast(remaining)?.toIntArray())
+                if (remaining > 0) input[closing] = close.suffix(remaining)
                 // Inherit the old renderer's virtual EOF: only the display AST receives closure.
                 if (virtualClose && inner.lastOrNull()?.let { it.node == null && it.delimiter == t.delimiter && it.close && it.count < opening } == true) {
                     inner.removeAt(inner.lastIndex)
@@ -785,7 +795,7 @@ internal object MarkdownParser {
             } else {
                 if (split > 0) {
                     result += literalToken(t, cancel, opening)
-                    input[i] = t.copy(count = split, origins = t.origins?.takeLast(split)?.toIntArray())
+                    input[i] = t.suffix(split)
                     continue
                 }
                 if (!pendingTail || i != input.lastIndex || !t.pendingOpen) {

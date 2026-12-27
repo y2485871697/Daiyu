@@ -157,19 +157,24 @@ class BalanceProductionOwnershipTest {
         assertTrue(chat.contains("state.progressText?.let"))
         assertTrue(chat.contains("val composer = state.composer.copy("))
         assertTrue(chat.contains("val composerActions = actions.copy("))
-        assertTrue(Regex(
-            """ChatComposer\(\s*composer\s*,\s*composerActions\s*,\s*assistant\s*=\s*assistant\s*,\s*balanceState\s*=\s*state\.balanceState\s*(?=[,)])"""
+        assertTrue("ChatComposer must receive the selected provider balance", Regex(
+            """ChatComposer\(\s*composer\s*,\s*composerActions\s*,\s*""" +
+                """mediaParameters\s*=\s*floatingPanel\s*,\s*mediaLayer\s*=\s*mediaLayer\s*,\s*""" +
+                """assistant\s*=\s*assistant\s*,\s*balanceState\s*=\s*state\.balanceState\s*(?=[,)])"""
         ).containsMatchIn(chat))
         val composer = source("ui/screens/chat/conversation/ChatComposer.kt")
-        assertTrue(composer.contains("ProviderBalanceIndicator("))
-        assertTrue(composer.contains("state = balanceState, modifier = Modifier.testTag(\"chat-composer-provider-balance\")"))
+        // Both indicators share the same tagged, bounded modifier and typography.
+        assertTrue(composer.contains("val balanceModifier = Modifier.testTag(\"chat-composer-provider-balance\").widthIn(max = 72.dp)"))
+        assertTrue(composer.contains("val balanceStyle = MiuixTheme.textStyles.footnote1.copy(fontSize = 14.sp, lineHeight = 28.sp)"))
+        assertTrue(composer.contains("StComposerBalance(st, balanceModifier, balanceStyle)"))
+        assertTrue("The provider indicator must use the shared modifier and animate changes", Regex(
+            """ProviderBalanceIndicator\(\s*state\s*=\s*balanceState\s*,\s*modifier\s*=\s*balanceModifier\s*,\s*""" +
+                """animateChanges\s*=\s*true\s*,\s*iconSize\s*=\s*16\.dp\s*,\s*textStyle\s*=\s*balanceStyle\s*,?\s*\)"""
+        ).containsMatchIn(composer))
         assertFalse(composer.contains("testTag(\"chat-provider-balance\")"))
         val topBar = source("ui/screens/chat/conversation/ChatTopBar.kt")
         assertFalse(topBar.contains("chat-provider-balance"))
         assertFalse(topBar.contains("ProviderBalanceIndicator("))
-        assertTrue(composer.contains("animateChanges = true"))
-        assertTrue(composer.contains(".widthIn(max = 72.dp), animateChanges = true, iconSize = 16.dp"))
-        assertTrue(composer.contains("fontSize = 14.sp, lineHeight = 28.sp"))
         val screen = source("balance/ui/BalanceSettingsScreen.kt")
         assertTrue(screen.contains("BalanceLifecycleBinding(lifecycle, scope, runtime, poll = false)"))
         assertTrue(screen.contains("manualOwner?.requestRefresh()"))

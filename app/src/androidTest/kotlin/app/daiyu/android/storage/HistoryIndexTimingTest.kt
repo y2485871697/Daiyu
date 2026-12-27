@@ -151,9 +151,64 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
             for (field in listOf("index_scan_bytes", "index_segment_rows", "index_segment_sql_us", "index_segment_reader_us")) {
                 assertEquals(field, 0L, warm.getValue(field))
             }
+            // The four-row preview excludes all eight large owners. Final validation
+            // must still reuse them from the preceding visit, on both sides of the page.
+            val preview = checkNotNull(cache.near(db, owner, 202L, 4))
+            assertEquals(4, preview.rows.size)
+            val (validated, partial) = read(preview)
+            assertEquals(coldIndex.rows, validated.rows)
+            assertEquals(232L, partial.getValue("index_reused_rows"))
+            assertEquals(0L, partial.getValue("index_segment_rows"))
+            assertEquals(0L, partial.getValue("index_scan_bytes"))
             assertTrue(IndexReadStats().diagnosticFields().isEmpty())
             Log.i("DaiyuHistoryIndexTiming", "fixture=cold $cold")
             Log.i("DaiyuHistoryIndexTiming", "fixture=warm $warm")
+        }
+    }
+
+    fun testPreviewAndRecentReuseOnlyCurrentRowsAndRebuildEmbeddedUsers() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val owner = ConversationId("mixed")
+            val cache = RecentHistoryIndexes()
+            fun segment(id: String) = """[{"message_id":"$id"}]"""
+            fun update(seq: Int, body: String) {
+                db.execSQL("UPDATE messages SET history_segments=? WHERE seq=?", arrayOf<Any>(body, seq))
+            }
+            for (i in 1..6) {
+                db.execSQL("INSERT INTO messages VALUES(?,?,'mixed',?,?,?)", arrayOf<Any>(i, "m$i",
+                    if (i <= 2) "pair" else "run$i", if (i == 1) "user" else "assistant",
+                    if (i == 1) "[]" else segment("m$i")))
+            }
+            cache.read(db, owner, null, null)
+            update(4, segment("fresh")) // Only the preview has this revision.
+            val preview = checkNotNull(cache.near(db, owner, 6L, 2))
+            update(2, segment("m1")) // Newly hides a cached physical user.
+            update(5, "[broken") // Neither candidate is valid.
+            val stats = IndexReadStats()
+            val result = cache.read(db, owner, preview, stats)
+            assertEquals(ChatHistoryIndex.read(db, owner).rows, result.rows)
+            assertEquals(listOf("m2", "m3", "m4", "m5", "m6"), result.rows.map { it.id })
+            assertEquals(4, stats.reused)
+            assertEquals(2, stats.scannedSegments)
+            assertEquals(segment("m1").toByteArray().size.toLong() + 7L, stats.scannedBytes)
+
+            // A failed parse cannot become a cache hit. Removing the embedding
+            // must also restore the user missing from both candidate lists.
+            update(2, segment("m2"))
+            val retry = IndexReadStats()
+            val restored = cache.read(db, owner, preview, retry)
+            assertEquals(ChatHistoryIndex.read(db, owner).rows, restored.rows)
+            assertEquals(6, restored.rows.size)
+            assertEquals(2, retry.scannedSegments)
+            assertEquals(3, retry.reused)
+            cache.clear()
+            val cleared = IndexReadStats()
+            cache.read(db, owner, preview, cleared)
+            assertEquals(1, cleared.reused)
         }
     }
 

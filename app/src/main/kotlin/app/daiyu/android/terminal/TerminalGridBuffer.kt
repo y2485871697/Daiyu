@@ -12,7 +12,9 @@ internal data class TerminalGridFrame(val lines: List<List<TerminalGridCell>>, v
 /** Incremental VT screen; unknown escape sequences never become visible terminal text. */
 internal class TerminalGridBuffer(val columns: Int, val rows: Int, private val historyLimit: Int = 500) {
     init { require(columns in 1..500 && rows in 1..500 && historyLimit >= 0) }
-    private fun blank() = MutableList(columns) { TerminalGridCell() }
+    // Cells and styles are immutable. Each row still needs its own mutable list.
+    private val blankCell = TerminalGridCell()
+    private fun blank() = MutableList(columns) { blankCell }
     private var screen = MutableList(rows) { blank() }
     private val history = ArrayDeque<List<TerminalGridCell>>()
     private var savedScreen: MutableList<MutableList<TerminalGridCell>>? = null

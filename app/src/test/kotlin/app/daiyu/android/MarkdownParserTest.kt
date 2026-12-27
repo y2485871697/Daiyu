@@ -33,6 +33,22 @@ class MarkdownParserTest {
         }
     }
 
+    @Test fun splitDelimitersKeepLiteralMarkersAtTheirExactSourceOffsets() {
+        fun checkOffsets(raw: String, visible: Set<Int>, streaming: Boolean = false) {
+            val doc = MarkdownParser.parseDocument(raw, streaming)
+            assertEquals(if (streaming) MarkdownParser.parseStreaming(raw) else MarkdownParser.parse(raw), doc.blocks)
+            for (i in raw.indices) {
+                val actual = doc.window(i, i + 1).joinToString("") { text((it as MarkdownBlock.Paragraph).content) }
+                assertEquals("$raw at $i streaming=$streaming", if (i in visible) raw[i].toString() else "", actual)
+            }
+        }
+        checkOffsets("***a*", setOf(0, 1, 3))
+        checkOffsets("***a* b**", setOf(3, 5, 6))
+        checkOffsets("**a *b***** c", setOf(2, 3, 5, 9, 10, 11, 12))
+        checkOffsets("***a* b", setOf(3, 5, 6), streaming = true)
+        checkOffsets("*".repeat(48) + "a*", (0 until 47).toSet() + 48)
+    }
+
     @Test fun longMappedFormattingKeepsExactOutputAcrossSurrogatesHardBreaksAndEntities() {
         val left = "正文".repeat(160)
         val right = "尾部".repeat(175)

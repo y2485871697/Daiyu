@@ -49,6 +49,33 @@ class ChatGptSpeedActivityTest : WiredActivityTestCase() {
         try { super.cleanupFixture() } finally { balanceHost.close() }
     }
 
+    fun testOnlyLatestQueuedModelLabelReadRunsAndLaterRefreshStillReads() {
+        val primary = ProviderRegistry.PRIMARY
+        val runtime = runBlocking { balanceHost.get(primary) }
+        awaitUniqueTag("chat-composer-provider-balance")
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val jobs = mutableListOf<kotlinx.coroutines.Job>()
+        fun enqueue() {
+            jobs += activity.requestModelLabel(java.util.UUID.randomUUID().toString()) { owner ->
+                reads.incrementAndGet()
+                fixture.controller.conversationModelEditing(owner)
+            }
+        }
+        mainThread {
+            repeat(3) { enqueue() }
+            assertNull(invokeHost(activity, "getBalanceRuntime"))
+        }
+        runBlocking { jobs.forEach { it.join() } }
+        assertEquals(1, reads.get())
+        mainThread {
+            assertSame(runtime, invokeHost(activity, "getBalanceRuntime"))
+            enqueue()
+        }
+        runBlocking { jobs.last().join() }
+        assertEquals(2, reads.get())
+        mainThread { assertSame(runtime, invokeHost(activity, "getBalanceRuntime")) }
+    }
+
     fun testSpeedReloadRetainsOnlyTheMatchingProviderBalanceBeforeReadBack() {
         val primary = ProviderRegistry.PRIMARY
         val runtime = runBlocking { balanceHost.get(primary) }

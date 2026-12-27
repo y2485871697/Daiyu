@@ -10,7 +10,7 @@ import org.junit.Test
 
 class MarkdownBlockReuseTest {
     @Test fun appendingKeepsEveryUnchangedTopLevelBlockAndItsPreparedTextInputs() = runBlocking {
-        val cache = MarkdownProjectionCache()
+        val cache = MarkdownProjectionCache(constrained = { false })
         val first = projectMarkdown(listOf("# Heading\n\nFirst **paragraph**.\n\nTail"), cache = cache)
         val next = projectMarkdown(listOf(first.sources.single() + " grows"), cache = cache, previous = first)
         val old = first.blocks.getValue(first.sources.single())

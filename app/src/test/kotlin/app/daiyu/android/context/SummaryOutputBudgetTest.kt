@@ -45,4 +45,36 @@ class SummaryOutputBudgetTest {
         budget.observe(ModelEvent.ReasoningFinal("r", "abcdef"))
         reject { budget.observe(ModelEvent.ReasoningDelta("r", "g")) }
     }
+
+    @Test fun longDeltaStreamMatchesJoinedUtf8AtTheExactLimit() {
+        val parts = listOf("a中", "\uD83D", "", "\uDE00", "\uDC00", "\uD800")
+        val expected = parts.joinToString("").repeat(1024).toByteArray(Charsets.UTF_8).size
+        val budget = SummaryOutputBudget(8192, textLimit = expected)
+        repeat(1024) {
+            parts.forEach { budget.observe(ModelEvent.TextDelta("one", it)) }
+        }
+        reject { budget.observe(ModelEvent.TextDelta("one", "x")) }
+    }
+
+    @Test fun surrogatePairsCannotCrossItemsChannelsOrReplacements() {
+        val budget = SummaryOutputBudget(3, textLimit = 3)
+        budget.observe(ModelEvent.TextDelta("one", "\uD83D"))
+        budget.observe(ModelEvent.TextDelta("two", "\uDE00"))
+        budget.observe(ModelEvent.ReasoningDelta("one", "\uDE00"))
+        budget.observe(ModelEvent.TextFinal("one", "\uDE00"))
+        budget.observe(ModelEvent.ReasoningFinal("one", "\uD83D"))
+        budget.observe(ModelEvent.ReasoningDelta("one", "", cumulative = true))
+        budget.observe(ModelEvent.ReasoningDelta("one", "\uDE00"))
+        reject { budget.observe(ModelEvent.TextDelta("two", "x")) }
+    }
+
+    @Test fun terminalReplacesOnlyProseAndKeepsSplitReasoningAndSeparators() {
+        val budget = SummaryOutputBudget(8, textLimit = 8)
+        budget.observe(ModelEvent.TextFinal("one", "abcd"))
+        budget.observe(ModelEvent.ReasoningDelta("one", "old"))
+        budget.observe(ModelEvent.ReasoningDelta("one", "\uD83D", cumulative = true))
+        budget.observe(ModelEvent.ReasoningDelta("one", "\uDE00"))
+        budget.validateTerminal(listOf("中", ""))
+        reject { budget.validateTerminal(listOf("中", "a")) }
+    }
 }

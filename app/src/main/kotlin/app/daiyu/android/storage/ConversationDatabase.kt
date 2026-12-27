@@ -352,18 +352,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val length=db.rawQuery("SELECT length(CAST(draft AS BLOB)) FROM composer WHERE id=1",null).use {
             check(it.moveToFirst()) {"发送草稿不存在"}; it.getLong(0)
         }
-        val bytes=java.io.ByteArrayOutputStream(); var start=1L
-        while(start<=length) {
-            val part=db.rawQuery("SELECT substr(CAST(draft AS BLOB),?,65536) FROM composer WHERE id=1",arrayOf(start.toString())).use {
+        return decodeComposerDraft(length) { start ->
+            db.rawQuery("SELECT substr(CAST(draft AS BLOB),?,65536) FROM composer WHERE id=1",arrayOf(start.toString())).use {
                 check(it.moveToFirst()) {"发送草稿不存在"}; it.getBlob(0)
             }
-            check(part.isNotEmpty() && bytes.size().toLong()+part.size<=length)
-            bytes.write(part); start+=part.size
         }
-        check(bytes.size().toLong()==length)
-        return Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
     }
     internal fun writeSuccessorDraft(owner: ConversationId?, successor: app.daiyu.android.ComposerSuccessorDraft,
         text: String) = draftTransaction { db ->

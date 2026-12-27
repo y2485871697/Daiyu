@@ -106,6 +106,25 @@ internal object ResponsesStream {
             output?.let { put("output",org.json.JSONArray(it)) }
         }.toString()
 
+        // A validated single-part append can only extend the last cumulative event.
+        // Keep the uncommitted suffix local to this read. It must never outlive its batch.
+        private class PendingAppend(
+            val type: String, val rawId: String, val slot: Int?, val index: Int,
+            val part: SortedMap<Int, String>, val prefix: String,
+        ) {
+            val suffix = StringBuilder()
+            fun materialize(events: MutableList<ModelEvent>) {
+                if (suffix.isEmpty()) return
+                val text = prefix + suffix
+                part[index] = text
+                events[events.lastIndex] = when (val last = events.last()) {
+                    is ModelEvent.TextFinal -> last.copy(text = text)
+                    is ModelEvent.ReasoningDelta -> last.copy(text = text)
+                    else -> error("Missing cumulative event")
+                }
+            }
+        }
+
         private data class Memory(val id: String?, val sequence: Long?, val output: List<String>?,
             val usage: ModelEvent.Usage?, val calls: Map<String, ToolInvocation>, val callSlots: Map<String, Int>,
             val parts: Map<String, SortedMap<Int, String>>,
@@ -153,6 +172,11 @@ internal object ResponsesStream {
         var pendingKey: String? = null
         var pendingCharacters = 0
         var pendingFrames = 0
+        var append: PendingAppend? = null
+        fun finishAppend() {
+            append?.materialize(pending)
+            append = null
+        }
         var startedNanos = 0L
         var deliveryFailure: Exception? = null
         val trace = (reader as? ProviderRequestTrace.Reader)?.trace
@@ -163,12 +187,13 @@ internal object ResponsesStream {
                 throw ModelRequestException(ModelFailure.PROTOCOL)
             }
         }
-        fun clearPending() { pending.clear(); base = null; tail = null; pendingKey = null; pendingCharacters = 0; pendingFrames = 0 }
+        fun clearPending() { append = null; pending.clear(); base = null; tail = null; pendingKey = null; pendingCharacters = 0; pendingFrames = 0 }
         fun discardPending() { base?.let(::restore); clearPending() }
         fun flushPending() {
             val saved = base ?: return
             if (cancelled()) { discardPending(); throw InterruptedException() }
             try {
+                finishAppend()
                 if (acknowledgedSink != null) {
                     val sequence = checkNotNull(tail)
                     val checkpoint = TransportCheckpoint(responseId ?: throw ModelRequestException(ModelFailure.PROTOCOL),
@@ -330,9 +355,11 @@ internal object ResponsesStream {
                 if (part != index) content.putIfAbsent(part, text)
             }
             content[index] = if (final) value else content.getOrDefault(index, "") + value
-            val combined = content.values.joinToString("")
+            val combined = if (content.size == 1) content.getValue(index) else content.values.joinToString("")
             checkProtocol(combined.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.TextFinal(id, combined))
+            if (bufferDeltas && !final && content.size == 1)
+                append = PendingAppend(event.getString("type"), rawId, slot, index, content, combined)
         }
         fun resolveTextIds(finalText: Map<Int, Pair<String, String>>): Map<Int, String> {
             val resolved = linkedMapOf<Int, String>()
@@ -405,9 +432,11 @@ internal object ResponsesStream {
             val content=summaries.getOrPut(id) {sortedMapOf()}
             content[index]=if(final) value.takeUnless { it.isBlank() && content[index]?.isNotBlank() == true }
                 ?: content.getValue(index) else content.getOrDefault(index,"")+value
-            val combined=content.values.joinToString("")
+            val combined = if (content.size == 1) content.getValue(index) else content.values.joinToString("")
             checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.ReasoningDelta(id,combined, cumulative = true))
+            if (bufferDeltas && !final && content.size == 1)
+                append = PendingAppend(event.getString("type"), event.getString("item_id"), slot, index, content, combined)
         }
         fun summaryItem(item:JSONObject, outputIndex: Int? = null) {
             if(item.getString("type")!="reasoning") return
@@ -428,6 +457,14 @@ internal object ResponsesStream {
             checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             summaries[id]=finalContent
             sink(ModelEvent.ReasoningFinal(id,combined))
+        }
+        fun advanceFrame(seq: Long?, key: String?, length: Int) {
+            tail = seq
+            pendingKey = key
+            pendingFrames++
+            pendingCharacters += length
+            if (key == null || pendingCharacters >= 512 || pendingFrames >= 512 || nanoTime() - startedNanos >= 250_000_000L)
+                flushPending()
         }
         try {
         SseReader.read(reader, beforeBlockingRead = ::flushPending,
@@ -490,6 +527,25 @@ internal object ResponsesStream {
             val deltaFrame = bufferDeltas && type in setOf("response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta")
             val key = if (deltaFrame) "$type:${event.optString("item_id")}:${event.optInt("content_index", 0)}:${event.optInt("summary_index", 0)}" else null
             if (!deltaFrame || key != pendingKey) flushPending()
+            // Only an exact repeat of validated coordinates can skip capture(). In particular
+            // the permissive optInt batching key is not sufficient proof. Fall back on an
+            // unusual field type or a limit so rejection still uses normal rollback/poisoning.
+            val run = append
+            if (run != null && type == run.type && event.opt("item_id") == run.rawId &&
+                !event.has("response") && event.opt("output_index") == run.slot) {
+                val part = event.opt("content_index") ?: 0
+                val at = if (type == "response.reasoning_summary_text.delta") event.opt("summary_index") ?: part else part
+                val delta = event.opt("delta") as? String
+                if (part is Int && part >= 0 && at == run.index && delta != null &&
+                    delta.length <= 2_000_000 - chars &&
+                    delta.length <= 2_000_000 - run.prefix.length - run.suffix.length) {
+                    run.suffix.append(delta)
+                    chars += delta.length
+                    advanceFrame(seq, key, delta.length)
+                    return@read true
+                }
+            }
+            finishAppend()
             batch.clear()
             val saved = capture()
             val response = event.optJSONObject("response")
@@ -831,13 +887,8 @@ internal object ResponsesStream {
                 }
             }
             if (base == null) { base = saved; startedNanos = nanoTime() }
-            tail = seq
-            pendingKey = key
             batch.forEach(::appendPending)
-            pendingFrames++
-            if (deltaFrame) pendingCharacters += event.getString("delta").length
-            if (!deltaFrame || pendingCharacters >= 512 || pendingFrames >= 512 || nanoTime() - startedNanos >= 250_000_000L)
-                flushPending()
+            advanceFrame(seq, key, if (deltaFrame) event.getString("delta").length else 0)
             } catch (failure: Exception) {
                 if (failure !== deliveryFailure) {
                     restore(saved)

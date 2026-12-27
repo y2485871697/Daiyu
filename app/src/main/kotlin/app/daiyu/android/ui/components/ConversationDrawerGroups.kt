@@ -57,15 +57,24 @@ internal fun List<ConversationSummaryUi>.groupForDrawer(
         if (sortByLastOutput) it.value.first().lastMessageAtMillis ?: Long.MIN_VALUE
         else (it.key as? ConversationDrawerSection.Dated)?.date?.toEpochDay() ?: Long.MIN_VALUE
     })
-        .map { (section, items) -> ConversationDrawerGroup(section, items.toList()) }
-    if (!reverse) return grouped
-    return (grouped.filter { it.section == ConversationDrawerSection.Pinned } +
-        grouped.filter { it.section != ConversationDrawerSection.Pinned && it.section != ConversationDrawerSection.UnknownOutput }.asReversed() +
-        grouped.filter { it.section == ConversationDrawerSection.UnknownOutput })
-        .map {
-            it.copy(items = if (sortByLastOutput) it.items.filter { row -> row.lastMessageAtMillis != null }.asReversed() +
-                it.items.filter { row -> row.lastMessageAtMillis == null } else it.items.asReversed())
+        .mapTo(ArrayList<ConversationDrawerGroup>(groups.size)) { (section, items) ->
+            val rows = when {
+                !reverse || section == ConversationDrawerSection.UnknownOutput -> items.toList()
+                sortByLastOutput && section == ConversationDrawerSection.Pinned -> {
+                    // Only pinned rows can mix known and unknown output times.
+                    val (known, unknown) = items.partition { it.lastMessageAtMillis != null }
+                    known.asReversed() + unknown
+                }
+                else -> items.reversed()
+            }
+            ConversationDrawerGroup(section, rows)
         }
+    if (reverse) {
+        val start = if (grouped.firstOrNull()?.section == ConversationDrawerSection.Pinned) 1 else 0
+        val end = if (grouped.lastOrNull()?.section == ConversationDrawerSection.UnknownOutput) grouped.lastIndex else grouped.size
+        if (end - start > 1) grouped.subList(start, end).reverse()
+    }
+    return grouped
 }
 
 internal fun List<ConversationSummaryUi>.filterDrawerStatus(

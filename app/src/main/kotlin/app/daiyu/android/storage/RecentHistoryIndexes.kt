@@ -20,12 +20,14 @@ internal class RecentHistoryIndexes {
     fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?, stats: IndexReadStats?): ChatHistoryIndex {
         if (db.inTransaction()) return ChatHistoryIndex.read(db, id, null, stats)
         val epoch: Long
-        val prior = synchronized(this) {
+        // A progressive preview may cover only a few rows before the reading edge.
+        // Keep the last full index available for rows missing or stale in that preview.
+        val recent = synchronized(this) {
             epoch = generation
-            previous?.takeIf { it.conversation == id && it.belongsTo(db) } ?: saved[id]?.takeIf { it.belongsTo(db) }
+            saved[id]
         }
         // Never hold the cache lock while waiting for SQLite or walking strings.
-        val next = ChatHistoryIndex.read(db, id, prior, stats)
+        val next = ChatHistoryIndex.read(db, id, previous, stats, recent)
         val small = fits(next)
         synchronized(this) {
             if (generation == epoch && !Thread.currentThread().isInterrupted) {

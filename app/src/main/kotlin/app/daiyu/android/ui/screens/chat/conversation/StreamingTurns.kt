@@ -12,6 +12,9 @@ internal class StreamingTurns private constructor(
     private class History(val rows: List<ChatTurnUi>, val owner: WorkStepOwnerUi) {
         val stamp = Stamp(rows.size)
         val replies by lazy { replyIndex(rows) }
+        // Submission settlement checks id on both roles, including segmented rows.
+        // Build only for a preview with a receipt, once per immutable history.
+        val rowIds by lazy { rows.mapTo(hashSetOf()) { it.id } }
         // The display gate selects *all* segments by physical message id. Run
         // separation alone does not prove an id cannot also occur in history.
         val isolatedReplyId by lazy {
@@ -33,6 +36,7 @@ internal class StreamingTurns private constructor(
     val earlierRows get() = history.rows
     val runRows get() = tail
     val runOwner get() = history.owner
+    fun containsRowId(id: String): Boolean = tail.any { it.id == id } || id in history.rowIds
     override val size = history.rows.size + tail.size
     override fun get(index: Int): ChatTurnUi =
         if (index < stamp.size) history.rows[index] else tail[index - stamp.size]

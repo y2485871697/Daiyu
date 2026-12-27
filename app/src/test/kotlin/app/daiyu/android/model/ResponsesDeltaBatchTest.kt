@@ -122,4 +122,73 @@ class ResponsesDeltaBatchTest {
         assertFalse(state.canResume)
     }
 
+
+    @Test fun bufferedRunsRespectCorrectionAndDoNotCoalesceInsertionBeforeALaterPart() {
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val delivered = mutableListOf<String>()
+        fun part(seq: Int, content: Int, value: String) = wire("response.output_text.delta", seq,
+            JSONObject().put("item_id", "text").put("content_index", content).put("delta", value))
+        val frames = created() + delta(1, "甲") + delta(2, "🙂") + delta(3, "乙") + part(4, 2, "!") +
+            part(5, 0, "x") + part(6, 0, "y") + wire("response.output_text.done", 7,
+            JSONObject().put("item_id", "text").put("content_index", 0).put("text", "修正"))
+        assertThrows(ModelRequestException::class.java) { read(state, frames) { batch ->
+            batch.events.filterIsInstance<ModelEvent.TextFinal>().forEach { delivered += it.text }
+            ModelDeliveryAck.ACCEPTED
+        } }
+        assertEquals(listOf("甲🙂乙", "甲🙂乙!", "甲🙂乙x!", "甲🙂乙xy!", "修正!"), delivered)
+        assertEquals(7L, state.acknowledgedSequence)
+    }
+
+    @Test fun invalidIndexInBufferedRunCommitsOnlyValidPrefixAndPoisonsState() {
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val events = mutableListOf<ModelEvent>()
+        val bad = wire("response.output_text.delta", 3, JSONObject().put("item_id", "text")
+            .put("content_index", "0").put("delta", "invalid"))
+        val failure = assertThrows(ModelRequestException::class.java) {
+            read(state, created() + delta(1, "a") + delta(2, "b") + bad) {
+                events.addAll(it.events); ModelDeliveryAck.ACCEPTED
+            }
+        }
+        assertEquals(ModelFailure.PROTOCOL, failure.failure)
+        assertEquals("ab", events.filterIsInstance<ModelEvent.TextFinal>().single().text)
+        assertEquals(2L, state.acknowledgedSequence)
+        assertFalse(state.canResume)
+    }
+
+    @Test fun bufferedThoughtKeepsCumulativeCheckpointAcrossRejectedResume() {
+        fun thought(seq: Int, value: String) = wire("response.reasoning_summary_text.delta", seq,
+            JSONObject().put("item_id", "r").put("output_index", 1).put("summary_index", 2).put("delta", value))
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val batches = mutableListOf<ModelEventBatch>()
+        fun accept(batch: ModelEventBatch): ModelDeliveryAck { batches += batch; return ModelDeliveryAck.ACCEPTED }
+        assertThrows(ModelRequestException::class.java) { read(state, created() + thought(1, "甲") + thought(2, "乙"), ::accept) }
+        assertThrows(ModelDeliveryRejectedException::class.java) {
+            read(state, thought(3, "不") + thought(4, "保留")) { ModelDeliveryAck.REJECTED }
+        }
+        assertEquals(2L, state.acknowledgedSequence)
+        assertThrows(ModelRequestException::class.java) { read(state, thought(3, "丙") + thought(4, "丁"), ::accept) }
+        val seen = batches.flatMap { it.events }.filterIsInstance<ModelEvent.ReasoningDelta>()
+        assertEquals(listOf("甲乙", "甲乙丙丁"), seen.map { it.text })
+        assertTrue(seen.all { it.cumulative })
+        assertEquals(listOf(0L, 2L, 4L), batches.map { it.checkpoint.sequence })
+        assertEquals(listOf("甲乙", "甲乙丙丁"), batches.drop(1).map {
+            JSONObject(it.checkpoint.decoderState).getJSONObject("summaries").getJSONObject("r").getString("2")
+        })
+    }
+
+    @Test fun rejectedSlotCannotAbsorbPriorContentOrChangeTheAcknowledgedPrefix() {
+        val state = ResponsesStream.State(bufferDeltas = true, nanoTime = { 0 })
+        val batches = mutableListOf<ModelEventBatch>()
+        fun frame(seq: Int, slot: Int) = wire("response.output_text.delta", seq, JSONObject()
+            .put("item_id", "t").put("output_index", slot).put("delta", seq.toString()))
+        val failure = assertThrows(ModelRequestException::class.java) {
+            read(state, created() + frame(1, 0) + frame(2, 0) + frame(3, 1)) {
+                batches += it; ModelDeliveryAck.ACCEPTED
+            }
+        }
+        assertEquals(ModelFailure.PROTOCOL, failure.failure)
+        assertEquals(2L, batches.last().checkpoint.sequence)
+        assertEquals("12", (batches.last().events.single() as ModelEvent.TextFinal).text)
+        assertEquals("12", JSONObject(batches.last().checkpoint.decoderState).getJSONObject("parts").getJSONObject("t").getString("0"))
+    }
 }

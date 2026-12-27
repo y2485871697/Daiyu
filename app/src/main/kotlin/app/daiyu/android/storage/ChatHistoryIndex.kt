@@ -89,6 +89,7 @@ class ChatHistoryIndex internal constructor(
             try {
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
+                checkActive()
                 val segmentSize = SQLiteText.historyLengthSql(db)
                 val size = if (old == null) segmentSize else "-1"
                 // A fixed four-row cut can separate a supplementary user from
@@ -221,7 +222,7 @@ class ChatHistoryIndex internal constructor(
         }
 
         private fun checkActive() {
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            HistoryReadStop.checkActive()
         }
     }
 }

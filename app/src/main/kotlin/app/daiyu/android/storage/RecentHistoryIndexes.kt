@@ -28,7 +28,7 @@ internal class RecentHistoryIndexes {
         val next = ChatHistoryIndex.read(db, id, prior, stats)
         val small = fits(next)
         synchronized(this) {
-            if (generation == epoch && !Thread.currentThread().isInterrupted) {
+            if (generation == epoch && !HistoryReadStop.cancelled()) {
                 saved.remove(id)
                 if (small) {
                     if (saved.size == 2) saved.remove(saved.keys.first())

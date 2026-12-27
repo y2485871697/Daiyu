@@ -75,11 +75,12 @@ internal object SQLiteText {
         read: (java.io.Reader) -> T): T? {
         check(db.inTransaction())
         check(onBudget == null || displayProjection)
+        HistoryReadStop.checkActive()
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
                 indexStats = stats, displayProjection = displayProjection, onBudget = onBudget, read = read)?.value
         fun cancelled() {
-            if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
+            if (HistoryReadStop.cancelled() || CheckpointInterrupt.shouldCancel())
                 throw java.util.concurrent.CancellationException()
         }
         cancelled()
@@ -278,7 +279,8 @@ internal object SQLiteText {
         fun pass(project: Boolean, parse: (java.io.Reader) -> T): T = run {
             chunkReader(length, first, {
                 cancellationSignal?.throwIfCanceled()
-                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+                if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled())
+                    throw java.util.concurrent.CancellationException()
             }, project) { consumed ->
                 indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
                     nextChunk(db, table, column, key, id, cancellationSignal, consumed)
@@ -292,7 +294,7 @@ internal object SQLiteText {
         }
         fun decode(): T = try { pass(displayProjection, read) }
         catch (limit: NearDisplaySegments.BudgetExceeded) {
-            if (Thread.currentThread().isInterrupted || CheckpointInterrupt.shouldCancel())
+            if (HistoryReadStop.cancelled() || CheckpointInterrupt.shouldCancel())
                 throw java.util.concurrent.CancellationException()
             // Projection compacts decoder-owned bytes only. Reuse the unmodified
             // first cursor chunk; any later chunks still come from this transaction.

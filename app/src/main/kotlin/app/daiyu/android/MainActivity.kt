@@ -102,6 +102,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import app.daiyu.android.storage.HistoryReadStop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -6780,6 +6781,7 @@ class MainActivity : ComponentActivity() {
         val zone = java.time.ZoneId.systemDefault()
         var near: IndexedChatHistory? = null
         if (onPreview != null && before != null) while (true) {
+            HistoryReadStop.checkActive()
             val suffix = near
             val boundary = if (suffix == null) before else suffix.index.nearLowerBound ?: break
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
@@ -6805,6 +6807,7 @@ class MainActivity : ComponentActivity() {
                         sample("index", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
                         transfer.timing?.diagnosticFields()?.forEach { (phase, value) -> sample(phase, (value as Number).toLong(), 0L) }
                     }
+                    HistoryReadStop.checkActive()
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
                     val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: run {
                         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_DISCONTINUOUS, null)
@@ -6820,7 +6823,7 @@ class MainActivity : ComponentActivity() {
                 archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_FAILURE, null)
                 null
             }
-            if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException()
+            HistoryReadStop.checkActive()
             if (prepared == null) {
                 archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
                 break
@@ -6833,8 +6836,10 @@ class MainActivity : ComponentActivity() {
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
         val start = if (tracing) used() else 0L
+        HistoryReadStop.checkActive()
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_SCAN, null)
         val index = paneHistoryMetadataReader(id, near?.index ?: previous?.index, stats)
+        HistoryReadStop.checkActive()
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size, stats)
         if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
@@ -6851,7 +6856,7 @@ class MainActivity : ComponentActivity() {
         val id = index.conversation
         val tracing = ChatGeometryTrace.active
         val archiveTrace = sidebarArchiveTrace.get()
-        val checkActive = { if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException() }
+        val checkActive = { HistoryReadStop.checkActive() }
         val variant = "${PreparedHistoryCodec.VERSION}:$timestamps:${if (timestamps) zone.id else ""}"
         val count = index.prefixSize(before)
         var computed = 0
@@ -6935,7 +6940,7 @@ class MainActivity : ComponentActivity() {
         val videos = linkedMapOf<app.daiyu.android.media.video.MessageVideoReference, androidx.compose.ui.graphics.ImageBitmap>()
         val edge = 96
         var remaining = app.daiyu.android.storage.ChatCacheBudget.THUMBNAIL_BYTES
-        val cancelled = { Thread.currentThread().isInterrupted }
+        val cancelled = { HistoryReadStop.cancelled() }
         for (row in rows.asReversed()) for (media in messageMediaSequence(row.turns)) {
             checkActive()
             if (remaining < edge * edge * 4 || controller.isMainContextCompressing(id)) break
@@ -8615,6 +8620,7 @@ class MainActivity : ComponentActivity() {
                         // fling, replace a queued preview, not the job or its validity checks.
                         val pendingNear = java.util.concurrent.atomic.AtomicReference<IndexedChatHistory?>()
                         val offer: ((IndexedChatHistory) -> Unit)? = if (firstWindow.deferredRows == 0) null else { near ->
+                            HistoryReadStop.checkActive()
                             switchTrace?.stage("history_near_prepared", attempt)
                             switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.NEAR_PREPARED, attempt, near.prefixSize(before))
                             if (pendingNear.getAndSet(near) == null) selection.launch {
@@ -8628,7 +8634,11 @@ class MainActivity : ComponentActivity() {
                                 if (switchTrace != null) {
                                     sidebarArchiveTrace.set(SidebarArchiveTrace(switchTrace, attempt))
                                 }
-                                try { readHistoryIndex(snapshot.conversation.id, before, timestamps, offer) }
+                                try {
+                                    HistoryReadStop.during(checkNotNull(selection.coroutineContext[Job])) {
+                                        readHistoryIndex(snapshot.conversation.id, before, timestamps, offer)
+                                    }
+                                }
                                 finally { sidebarArchiveTrace.remove() }
                             }.also { switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.READ_READY, attempt, it.prefixSize(before)) }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

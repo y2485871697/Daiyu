@@ -19,6 +19,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * No user data, model requests, test-clock advances or waits for a page before the first fling. */
 @Suppress("DEPRECATION")
 class JointHistoryMotionTest : InstrumentationTestCase() {
+    fun testSwitchDuringBlockedScanFast500() =
+        arm(500, separate = false, burst = true, fast = true, switchDuringScan = true)
     fun testLoad50() = runLoad(50)
     fun testLoad100() = runLoad(100)
     fun testLoad200() = runLoad(200)
@@ -70,15 +72,15 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 else -> ""
             }
 
-    private fun seed(db: ConversationDatabase, mb: Int, pairs: Int): Conversation {
+    private fun seed(db: ConversationDatabase, mb: Int, pairs: Int, prefix: String = ""): Conversation {
         val c = db.create("default")
         repeat(pairs + 1) { i ->
-            val q = Message(MessageId("q-$i"), c.id, RunId("joint-$i"), Message.USER_ROLE,
+            val q = Message(MessageId("${prefix}q-$i"), c.id, RunId("${prefix}joint-$i"), Message.USER_ROLE,
                 listOf(MessageBlock.Text("q", "合成问题 $i")), RunStatus.COMPLETED)
             val text = answer(i, pairs)
             val tools = if (i >= pairs - 6 || i % 8 != 0) emptyList() else listOf(
-                MessageBlock.Tool(ToolInvocation(ToolCallId("t-$i"), "unknown_tool", "{}"), "{\"ok\":true}"))
-            val a = q.copy(id = MessageId("a-$i"), role = Message.ASSISTANT_ROLE,
+                MessageBlock.Tool(ToolInvocation(ToolCallId("${prefix}t-$i"), "unknown_tool", "{}"), "{\"ok\":true}"))
+            val a = q.copy(id = MessageId("${prefix}a-$i"), role = Message.ASSISTANT_ROLE,
                 blocks = tools + MessageBlock.Text("a", text), status = RunStatus.RUNNING)
             db.send(q, a)
             db.save(a.copy(status = RunStatus.COMPLETED))
@@ -91,7 +93,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         try {
             val padding = List(16) { "hex(zeroblob($unit))" }.joinToString(" || '\",\"' || ")
             repeat(pairs) { i ->
-                sql.execSQL("""UPDATE messages SET history_segments='[{"message_id":"a-$i","role":"assistant","blocks":' || blocks || ',"protocol":["' || $padding || '"]}]' WHERE id=?""", arrayOf("a-$i"))
+                sql.execSQL("""UPDATE messages SET history_segments='[{"message_id":"${prefix}a-$i","role":"assistant","blocks":' || blocks || ',"protocol":["' || $padding || '"]}]' WHERE id=?""", arrayOf("${prefix}a-$i"))
             }
             sql.setTransactionSuccessful()
         } finally { sql.endTransaction() }
@@ -113,7 +115,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false) {
+    private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false,
+        switchDuringScan: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -150,14 +153,19 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 controlMain { activity.select(other) }
                 awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
                 if (separate) NearDisplaySegments.replaySeparateDb = fixture.database.writableDatabase
+                val old = if (switchDuringScan) seed(fixture.database, 50, 32, "old-") else null
                 val target = seed(fixture.database, mb, pairs)
                 val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (separate) "separate" else "shared")
                 check(dir.mkdirs() || dir.isDirectory)
-                repeat(3) { lap ->
-                    if (lap > 0) controlMain { activity.select(other) }
+                repeat(if (switchDuringScan) 6 else 3) { round ->
+                    // Alternate order, keeping the last pair as preloaded controls.
+                    val lap = if (switchDuringScan) round / 2 else round
+                    val flagOnly = switchDuringScan && round in listOf(1, 2, 5)
+                    if (round > 0) controlMain { activity.select(other) }
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
-                    measure(activity, target, pairs, lap, File(dir, "$lap.csv"), burst, fast)
+                    val label = if (flagOnly) "flag-$lap" else lap.toString()
+                    measure(activity, target, pairs, lap, File(dir, "$label.csv"), burst, fast, old, flagOnly)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
                 if (mb == 160) scanControl(fixture.database, target, File(dir, "scan.csv"))
@@ -176,7 +184,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         }
     }
 
-    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean, fast: Boolean) {
+    private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean, fast: Boolean,
+        old: Conversation?, flagOnly: Boolean) {
         val events = ConcurrentLinkedQueue<String>()
         val start = System.nanoTime()
         fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
@@ -186,6 +195,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         var full = false
         var drawnAll = false
         val worker = java.util.concurrent.atomic.AtomicBoolean()
+        val blocked = java.util.concurrent.CountDownLatch(1)
+        val released = java.util.concurrent.CountDownLatch(1)
+        val interrupted = java.util.concurrent.atomic.AtomicBoolean()
+        val aborted = java.util.concurrent.atomic.AtomicBoolean()
+        val staleBatches = java.util.concurrent.atomic.AtomicInteger()
+        val staleOffers = java.util.concurrent.atomic.AtomicInteger()
+        val inOldReader = ThreadLocal<Boolean>()
         var height = 0
         var peak = 0f
         var consumed = 0f
@@ -194,9 +210,44 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             controlMain {
                 check(prior == null && ChatPageHostProbe.sampleList == null && ChatPageHostProbe.sampleMotion == null)
                 ChatPageHostProbe.sampleAttach = { count, preview -> mark("attach,$count,$preview") }
-                NearDisplaySegments.onPhase = { phase, wall, cpu -> mark("work,$phase,$wall,$cpu") }
+                NearDisplaySegments.onPhase = { phase, wall, cpu ->
+                    if (inOldReader.get() == true) {
+                        if (phase == "index" && blocked.count != 0L) {
+                            // Inside the real preparation lock, after SQLite has closed its transaction.
+                            // Model a blocking reader that consumes the interrupt instead of propagating it.
+                            mark("old_blocked")
+                            blocked.countDown()
+                            try { released.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+                            catch (_: InterruptedException) {
+                                interrupted.set(!Thread.currentThread().isInterrupted)
+                                mark("old_interrupt_consumed")
+                            }
+                        }
+                        if (phase == "batch") staleBatches.incrementAndGet()
+                    } else mark("work,$phase,$wall,$cpu")
+                }
                 NearDisplaySegments.onReuse = { mark("reuse") }
-                host.paneHistoryIndexReader = { id, before, timestamps, preview ->
+                host.paneHistoryIndexReader = history@{ id, before, timestamps, preview ->
+                    if (id == old?.id) {
+                        inOldReader.set(true)
+                        try {
+                            fun readOld() = reader(id, before, timestamps, preview?.let { offer -> { page ->
+                                staleOffers.incrementAndGet()
+                                offer(page)
+                            } })
+                            // Same interrupt, lock and SQL. Only the old reader ignores job cancellation
+                            // in this diagnostic arm. Selection/publication guards remain in force.
+                            if (!flagOnly) return@history readOld()
+                            val independent = kotlinx.coroutines.Job()
+                            try {
+                                return@history app.daiyu.android.storage.HistoryReadStop.during(independent) { readOld() }
+                            } finally { independent.cancel() }
+                        } catch (e: java.util.concurrent.CancellationException) {
+                            aborted.set(true)
+                            mark("old_cancelled")
+                            throw e
+                        } finally { inOldReader.remove() }
+                    }
                     mark("read")
                     reader(id, before, timestamps, preview?.let { offer -> { page ->
                         mark("ready,${page.prefixSize(before)}")
@@ -264,6 +315,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                             "${rt.totalMemory() - rt.freeMemory()},${android.os.Debug.getNativeHeapAllocatedSize()},$pending")
                     }
                 }
+                if (old != null) {
+                    MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
+                        .apply { isAccessible = true }.invoke(host, old.id.value)
+                }
+            }
+            if (old != null) check(blocked.await(15, java.util.concurrent.TimeUnit.SECONDS)) { "old scan not exercised" }
+            controlMain {
                 mark("select")
                 MainActivity::class.java.getDeclaredMethod("selectPaneConversation", String::class.java)
                     .apply { isAccessible = true }.invoke(host, target.id.value)
@@ -320,7 +378,17 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             mark("complete,$full,$drawnAll")
             if (fast) check(peak >= 26000f) { "High speed not exercised: $peak" }
             check(consumed > 0f) { "No forward travel into archive" }
+            if (old != null) {
+                mark("handoff,${interrupted.get()},${aborted.get()},${staleBatches.get()},${staleOffers.get()}")
+                check(interrupted.get()) { "Lost interrupt not exercised" }
+                if (flagOnly) {
+                    check(staleBatches.get() > 0 && staleOffers.get() > 0) { "Control did not reproduce stale work" }
+                } else {
+                    check(aborted.get() && staleBatches.get() == 0 && staleOffers.get() == 0) { "Stale worker continued" }
+                }
+            }
         } finally {
+            released.countDown()
             controlMain {
                 ChatPageHostProbe.sampleAttach = null
                 NearDisplaySegments.onPhase = null

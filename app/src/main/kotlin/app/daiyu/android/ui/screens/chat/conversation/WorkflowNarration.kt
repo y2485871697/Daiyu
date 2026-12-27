@@ -173,7 +173,8 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             val steps = section.withResolvedTerminalCards().steps
             if (steps.isNotEmpty()) advanceBackgroundEntry(key, steps, through = steps.size)
             val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
-            if (reasoning.isNotEmpty()) reopenedThoughts[key] = reasoning.associateBy { it.reported.itemId }
+            if (reasoning.isEmpty()) reopenedThoughts.remove(key)
+            else reopenedThoughts[key] = reasoning.associateBy { it.reported.itemId }
             val sealed = section.delivery != null ||
                 (index < sections.lastIndex && section.body.isNotEmpty() && section.pending.isEmpty())
             if (sealed && section.work?.running == false && reasoning.all { it.reported.activeSinceNanos == null }) {
@@ -193,10 +194,13 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             // rewritten sources, bounds restoration even when history seeded this row.
             historicalBodies[key] = false
         }
-        reopenedSectionCounts[row] = sections.size
+        reopenedLayouts[row] = ReopenedLayout(sections.size)
     }
-    private val reopenedSectionCounts = mutableStateMapOf<String, Int>()
-    fun reopenedSectionCount(row: String): Int = reopenedSectionCounts[row] ?: 0
+    // Two visits can have the same section count but different live tails.
+    class ReopenedLayout(val count: Int)
+    private val reopenedLayouts = mutableStateMapOf<String, ReopenedLayout>()
+    fun reopenedLayout(row: String) = reopenedLayouts[row]
+    fun receivedThoughts(key: String) = reopenedThoughts[key].orEmpty()
     private val reopenedThoughts = mutableStateMapOf<String, Map<String, MessageContentUi.Reasoning>>()
     fun reopenedThought(key: String, itemId: String): MessageContentUi.Reasoning? = reopenedThoughts[key]?.get(itemId)
     private val reopenedBodies = mutableStateMapOf<String, List<MarkdownTypingSource>>()

@@ -4560,11 +4560,12 @@ private fun AssistantTurnContent(
     val observedLive = remember(turn.listKey, turn.workflowPrefixSealed) { !turn.workflowPrefixSealed && turn.status == RunStatus.RUNNING }
     val scope = LocalWorkflowVisualScope.current
     val playbackControl = LocalReplyPlayback.current?.control
-    val reopenedSections = scope?.reopenedSectionCount(turn.listKey) ?: 0
+    val reopenedLayout = scope?.reopenedLayout(turn.listKey)
+    val reopenedSections = reopenedLayout?.count ?: 0
     val backgroundSections = scope?.backgroundSectionCount(turn.listKey, sections) ?: 1
     val handoffBody = if (observedLive && sections.size > 1) replies.bodyBeforeWaitingSection(
         playbackControl, sections.size, passedThrough, reopenedSections, backgroundSections) else null
-    val laidOutSections = remember(turn.listKey, revealResetEpoch) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
+    val laidOutSections = remember(turn.listKey, revealResetEpoch, reopenedLayout) { mutableStateMapOf<Int, AssistantWorkflowContent>() }
     // A saved stop has no moving frontier. Never open a live or retained stop-at-visible cursor.
     val savedStop = turn.status == RunStatus.STOPPED && !turn.isStreaming && scope?.historicalBaseline == true &&
         playbackControl?.hasObservedLive() != true
@@ -4602,8 +4603,12 @@ private fun AssistantTurnContent(
     val allDrawn = turn.status == RunStatus.COMPLETED && allReady && allSettled &&
         sections.indices.all { drawn[it] == receiptSources[it] }
     receiptWork?.finish()
+    // Background playback and Activity refresh have distinct frontiers. A stop
+    // with no background frames can still restore a later, taller live section.
     val allBackgroundSectionsLaidOut = (0 until backgroundSections).all {
         it in receiptSources.indices && laidOutSections[it] == receiptSources[it]
+    } && (backgroundSections until minOf(reopenedSections, receiptSources.size)).all {
+        laidOutSections[it] == receiptSources[it]
     }
     ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -4640,7 +4645,7 @@ private fun AssistantTurnContent(
                 ArchiveSectionSlot(segment, force = speaking || preparing || sectionKey in actions.workflowClosingKeys ||
                     turn.listKey in actions.workflowClosingKeys) { modifier ->
                     val source = receiptSources[index]
-                    DisposableEffect(sectionKey, revealResetEpoch) {
+                    DisposableEffect(sectionKey, revealResetEpoch, reopenedLayout) {
                         onDispose { laidOutSections.remove(index) }
                     }
                     Box(modifier.onGloballyPositioned { coordinates ->
@@ -4795,6 +4800,11 @@ private fun AssistantTurnSection(
     }
     val handoff = remember(turn.listKey, visualScope) {
         visualScope?.handoff(turn.listKey, reportedReasoning) ?: ReasoningHandoff(reportedReasoning)
+    }.let { retained ->
+        if (visualScope == null || reportedReasoning.isEmpty()) retained else {
+            val received = visualScope.receivedThoughts(turn.listKey)
+            remember(retained, ordered.steps, received) { retained.forPublication(ordered.steps, received) }
+        }
     }
     // A request boundary is not a display boundary: a thought that is still typing or closing keeps
     // later tools, narration and the answer out until its own card reports the handoff.

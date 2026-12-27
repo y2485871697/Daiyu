@@ -300,7 +300,9 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testActivityRefreshRestoresWithoutChildLifecycleEdge() = checkMeasuredReturn(true, hostOnly = true)
 
-    private fun checkMeasuredReturn(deferBinding: Boolean, hostOnly: Boolean = false) {
+    fun testResumeAlignsWholeRetainedWorkflowBeforeLiveFollowing() = checkMeasuredReturn(false, longTail = true)
+
+    private fun checkMeasuredReturn(deferBinding: Boolean, hostOnly: Boolean = false, longTail: Boolean = false) {
         val key = "retained-stop-reply"
         val conversation = "retained-stop-chat"
         fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("card-$n", "核对记录 $n", "", WorkStepState.OK))
@@ -310,7 +312,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
         val initial = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = true,
             content = if (hostOnly) (1..3).map(::tool) else (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
-                (11..16).map(::tool))
+                (if (longTail) (101..142).map(::tool) else emptyList()) + (11..16).map(::tool))
         // Production trace: a short live card grows into two sections (24 parts),
         // with a Markdown table and a 12-entry tail that was never mounted before.
         val table = "后台核对完成。\n\n|分组|结果|\n|---|---|\n|第一批|已完成|\n|第二批|已完成|"
@@ -326,7 +328,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val feedback = java.util.concurrent.CopyOnWriteArrayList<String>()
         val actions = ChatScreenActions(onVisibleToolCard = { _, id -> feedback += id; true })
         val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
-        val watched = setOf("reply_text_draw", "reply_activity_return", "workflow_reopen_snapshot", "reply_presentation_state", "workflow_progress_frontier",
+        val watched = setOf("tail", "follow", "resume_follow_end", "reply_text_draw", "reply_activity_return", "workflow_reopen_snapshot", "reply_presentation_state", "workflow_progress_frontier",
             "workflow_node_animation_start", "reply_presentation_binding")
         val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
             if (row.optString("event") in watched) rows += row
@@ -371,7 +373,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 // In production the measured child may not observe the Activity stop at all.
                 if (!hostOnly) owner.registry.currentState = Lifecycle.State.CREATED
                 returns.stop(published)
-                published = page.copy(turns = listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
+                published = page.copy(turns = if (longTail) listOf(received) else
+                    listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
                 if (!deferBinding) page = published
                 returns.resumed(published)
                 if (!hostOnly) owner.registry.currentState = Lifecycle.State.RESUMED
@@ -389,7 +392,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             untilTool(21)
             val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
             check(folder.isDirectory || folder.mkdirs())
-            val label = if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
+            val label = if (longTail) "same-tail" else if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
             val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
             java.io.File(folder, "$label.png").outputStream().use {
                 check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
@@ -397,7 +400,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             java.io.File(folder, "$label.txt").writeText("feedback=$feedback\n" + rows.joinToString("\n"))
             val snapshots = events("workflow_reopen_snapshot")
             assertEquals("feedback=$feedback states=${events("reply_presentation_state")} snapshots=$snapshots",
-                listOf(if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
+                listOf(if (longTail) 67 else if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
             mainThread {
                 assertSame(control, retention.find(conversation, key))
                 for (n in (if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
@@ -408,8 +411,24 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             assertTrue(events("reply_presentation_binding").isEmpty())
             assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
             val first = events("workflow_progress_frontier").first { it.optBoolean("active") &&
-                it.optBoolean("running") && it.optInt("header_total") == (if (hostOnly) 10 else 11) }
-            assertEquals(first.toString(), if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
+                it.optBoolean("running") && it.optInt("header_total") == (if (longTail) 53 else if (hostOnly) 10 else 11) }
+            assertEquals(first.toString(), if (longTail) 57 else if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
+            if (longTail) {
+                // 59 -> 68 parts, same long live section. Eventual visibility alone
+                // would pass even if alignment stopped at the first of four thoughts.
+                assertEquals(68, entry.getInt("parts"))
+                assertTrue(first.toString(), first.getBoolean("reasoning_ready"))
+                frames(6)
+                val end = events("resume_follow_end").single()
+                val measured = end.getInt("tail_measured_px")
+                assertEquals(end.toString(), measured, end.getInt("tail_content_px"))
+                assertTrue(end.toString(), end.getBoolean("resume_sections_laid_out"))
+                val heights = events("tail").map { it.getInt("body") + it.getInt("reserve") }
+                assertEquals("end=$end heights=$heights", heights.last(), measured)
+                val moves = events("follow").filter { it.getDouble("consumed") > 0.0 }
+                assertTrue("moves=$moves", moves.isNotEmpty() && moves.all { it.getBoolean("alignment") })
+                mainThread { assertFalse(control.hasTerminalDrawReceipt(received)) }
+            }
             if (hostOnly) {
                 assertEquals(24, entry.getInt("parts"))
                 val draw = events("reply_text_draw").first { it.optString("lane") == "body" &&

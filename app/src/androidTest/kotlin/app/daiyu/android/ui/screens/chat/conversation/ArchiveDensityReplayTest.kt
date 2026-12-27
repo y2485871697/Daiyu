@@ -77,6 +77,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
         var refHeight = 0
         var workflows = 0
         var traversal = 0L
+        var placement = 0L
         val rows = CopyOnWriteArrayList<JSONObject>()
         val timing = ScrollTextTiming()
         val previous = RuntimeDiagnostics.enabled
@@ -87,11 +88,11 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             }
         }
         val csv = File(dir, "work.csv")
-        csv.writeText("phase,height,workflows,mounts,table_mounts,bypass,direct,slots,forced,inside,outside,compose_ns,measure_ns\n")
+        csv.writeText("phase,height,workflows,mounts,table_mounts,bypass,direct,slots,forced,inside,outside,compose_ns,measure_ns,placement_ns,headers,header_ns,work_ns\n")
         fun sample(phase: String, target: Int, remount: Boolean = false, action: () -> Unit = {}) {
             val before = timing.draws.completedWork()
             mainThread {
-                rows.clear(); workflows = 0; traversal = 0L
+                rows.clear(); workflows = 0; traversal = 0L; placement = 0L
                 if (remount) visit++
                 position = target
                 action()
@@ -114,7 +115,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             fun sectionCount(name: String) = trace?.getInt("section_$name") ?: -1
             val line = listOf(phase, height, workflows, mounts, tables, sectionCount("bypass"), sectionCount("direct"),
                 sectionCount("slot"), sectionCount("forced"), diff(Kind.CARD_INSIDE), diff(Kind.CARD_OUTSIDE),
-                diff(Kind.INDEXED_TURNS, 1), traversal).joinToString(",")
+                diff(Kind.INDEXED_TURNS, 1), traversal, placement, diff(Kind.CARD_HEADER),
+                diff(Kind.CARD_HEADER, 1), diff(Kind.WORKFLOW_COMPOSE, 1)).joinToString(",")
             csv.appendText(line + "\n")
             Log.i("DenseArchive", line)
             File(dir, "$phase.png").outputStream().use { check(shot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
@@ -152,7 +154,9 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                             traversal += System.nanoTime() - start
                             height = row.height
                             layout(constraints.maxWidth, constraints.maxHeight) {
+                                val beforePlacement = System.nanoTime()
                                 row.place(0, (constraints.maxHeight - row.height) * position / 2)
+                                placement += System.nanoTime() - beforePlacement
                             }
                         }
                     }
@@ -166,6 +170,21 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             sample("reenter-middle", 1, true)
             sample("reverse", 2)
             sample("reenter-start", 0, true)
+            // Measure the full controls and candidate on the same row, each with a fresh
+            // size budget. Alternate order, then exercise a move without measurement.
+            repeat(4) { round ->
+                for (shared in listOf(round % 2 == 1, round % 2 == 0)) {
+                    val name = if (shared) "share" else "base"
+                    sample("$name-$round", 0, true) {
+                        segments = ReplySegments(shareFoldedHeaders = shared) { viewport }
+                    }
+                }
+            }
+            sample("share-cold", 0, true) { segments = ReplySegments(shareFoldedHeaders = true) { viewport } }
+            sample("share-jump", 2)
+            sample("share-reverse", 1)
+            sample("share-return", 0)
+            sample("share-reentry", 2, true)
         } finally {
             mainThread {
                 ChatPageHostProbe.sampleRebuild = null

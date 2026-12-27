@@ -108,6 +108,8 @@ internal class SegmentSizes(private val capacity: Int = 512) {
 internal class ReplySegments(
     // The unfiltered control is used only by the synthetic cold-mount comparison.
     val deferFirstArchivePlacement: Boolean = true,
+    // Measured control in the dense archive replay. No separate cache or additional entries beyond SegmentSizes' budget.
+    val shareFoldedHeaders: Boolean = false,
     val viewport: () -> LayoutCoordinates?,
 ) {
     val sizes = SegmentSizes()

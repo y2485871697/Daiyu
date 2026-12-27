@@ -303,11 +303,19 @@ internal fun WorkProcessCard(work: WorkProcessUi, ownerKey: String, modifier: Mo
         .testTag("work-process-surface")) {
         // Disclosure ownership and its real handoff stay outside the measured header.
         // Switching to expanded forces the same header slot, never a second click target.
-        val header = if (deferredArchive != null && LocalEarlierHistory.current && finished &&
+        // A whole bundle is composed before any of its children are measured. A cold
+        // negative hint taken at composition would miss every preceding sibling.
+        // Opt in only within an independently eligible static section. The session
+        // still checks the exact text pair and constraints at measure, never a hash.
+        val earlier = LocalEarlierHistory.current
+        val shared = dormant && !earlier && LocalArchiveTurnCount.current >= 8 &&
+            LocalReplySegments.current?.shareFoldedHeaders == true && sectionInteraction != null &&
+            !sectionInteraction.value && boundary == null && title.length <= 80
+        val header = if (deferredArchive != null && (earlier || shared) && finished &&
             !expanded && fullyClosed && !contentMounted && progressSummary.length <= 160)
             ReplySegment.WorkflowHeader(title, progressSummary) else null
-        ReplySegmentSlot(header) {
-            if (header != null && trace.active) DisposableEffect(ownerKey) {
+        ReplySegmentSlot(header, sectionDirect = if (shared && header != null) false else null) {
+            if (earlier && header != null && trace.active) DisposableEffect(ownerKey) {
                 trace.sample("earlier_workflow_header_mount", "row" to trace.replayOwnerId(ownerKey))
                 onDispose { }
             }

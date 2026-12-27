@@ -354,6 +354,26 @@ class ToolOperationCardTest : WiredActivityTestCase() {
         }
     }
 
+    private fun historicalJobPage(id: String, hostRoot: Boolean): String {
+        val files = java.nio.file.Files.createTempDirectory(activity.cacheDir.toPath(), "job-history").toFile()
+        try {
+            val jobs = java.io.File(files, "terminal-jobs").apply { mkdirs() }
+            val meta = org.json.JSONObject().put("job_id", id).put("mode", "async").put("owner", "conversation")
+                .put("scope", "previous-run").put("session_id", java.util.UUID.randomUUID().toString())
+                .put("backend", "linux:debian").put("uid", 0).put("guest_uid", 0)
+                .put("root", hostRoot).put("host_root", hostRoot)
+            meta.put("completion", org.json.JSONObject(meta.toString()).put("format", 1).put("ok", true)
+                .put("state", "exited").put("execution", "executed").put("output_complete", true)
+                .put("scope_drain_confirmed", true).put("exit_code", 0))
+            java.io.File(jobs, "$id.json").writeText(meta.toString())
+            java.io.File(jobs, "$id.log").writeText("target-output")
+            val page = checkNotNull(app.daiyu.android.terminal.TerminalJobHistoryReader(files).pageById("conversation", id))
+            assertTrue(page.getBoolean("history_read_only"))
+            assertEquals(0, page.getInt("exit_code"))
+            return page.toString()
+        } finally { files.deleteRecursively() }
+    }
+
     fun testReceiptTargetLabelsRenderInBothProductionPathsWithoutReexecution() {
         var executions = 0
         for (mixed in listOf(false, true)) for ((name, target) in listOf(
@@ -366,11 +386,13 @@ class ToolOperationCardTest : WiredActivityTestCase() {
             "terminal_job_read" to Triple("linux:debian", 0, "Debian • root（PRoot）"))) {
             val (backend, uid, label) = target
             val fixture = source(mixed, "target-$name-$backend-$uid-$label-$mixed")
-            val payload = org.json.JSONObject().put("ok", true).put("backend", backend).put("uid", uid)
-                .put(if (backend == "shizuku") "output" else "stdout", "target-output").put("exit_code", 0)
-                .also { if (backend != "shizuku") it.put("root", uid == 0 && !label.contains("PRoot"))
-                    .put("host_root", uid == 0 && !label.contains("PRoot")) }.toString()
-            val args = if (name == "terminal_job_read") """{"job_id":"recorded-job"}"""
+            val jobId = java.util.UUID.randomUUID().toString()
+            val payload = if (name == "terminal_job_read") historicalJobPage(jobId, !label.contains("PRoot"))
+                else org.json.JSONObject().put("ok", true).put("backend", backend).put("uid", uid)
+                    .put(if (backend == "shizuku") "output" else "stdout", "target-output").put("exit_code", 0)
+                    .also { if (backend != "shizuku") it.put("root", uid == 0 && !label.contains("PRoot"))
+                        .put("host_root", uid == 0 && !label.contains("PRoot")) }.toString()
+            val args = if (name == "terminal_job_read") """{"job_id":"$jobId"}"""
                 else if (backend == "shizuku") """{"script":"printf target-output"}"""
                 else org.json.JSONObject().put("command", "printf target-output")
                     .put("environment", if (backend.startsWith("linux:")) "linux" else "android").toString()
@@ -393,6 +415,19 @@ class ToolOperationCardTest : WiredActivityTestCase() {
             ui.onNodeWithText("Android 宿主权限", substring = true, useUnmergedTree = true).assertDoesNotExist()
             ui.onNodeWithText("技术详情").assertDoesNotExist()
             ui.onNodeWithText("未知工具回退").assertDoesNotExist()
+            if (name == "terminal_job_read" && !mixed) {
+                val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/job-history").apply { mkdirs() }
+                val enabled = androidx.test.platform.graphics.HardwareRendererCompat.isDrawingEnabled()
+                val bitmap = try {
+                    if (!enabled) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(true)
+                    ui.onRoot().captureToImage().asAndroidBitmap()
+                } finally {
+                    if (!enabled) androidx.test.platform.graphics.HardwareRendererCompat.setDrawingEnabled(false)
+                }
+                java.io.File(directory, if (label.contains("PRoot")) "proot.png" else "root.png").outputStream().use {
+                    assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
             assertEquals(0, executions)
         }
     }

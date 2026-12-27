@@ -229,6 +229,11 @@ class TerminalRegistryRetentionTest {
             startProcess = { throw AssertionError("Replay must not launch") }
         }
         try {
+            val historical = reopened.inspectJob(firstId)
+            assertEquals(12345, historical.getInt("uid"))
+            assertFalse(historical.getBoolean("host_root"))
+            assertFalse(historical.getBoolean("live_handle_available"))
+            assertEquals("unknown", historical.getString("execution"))
             val restoredReplay = reopened.execute("terminal_exec", command(session, 0))
             assertTrue(restoredReplay.getBoolean("replayed_execution"))
             assertEquals(firstId, restoredReplay.getString("job_id"))

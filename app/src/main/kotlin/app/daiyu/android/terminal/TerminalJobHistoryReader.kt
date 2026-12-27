@@ -97,7 +97,8 @@ internal class TerminalJobHistoryReader(
         return try {
             val directory = checkNotNull(openDirectory())
             directory.use {
-                val current = checkNotNull(readRecord(directory, original.jobId, owner, mutableMapOf()))
+                val page = JSONObject()
+                val current = checkNotNull(readRecord(directory, original.jobId, owner, mutableMapOf(), page))
                 check(current.copy(exitCode = null, unknownReason = null) == original.copy(exitCode = null, unknownReason = null))
                 check(original.exitCode == null || current.exitCode == original.exitCode)
                 val log = directory.read("${original.jobId}.log", offset, limit, MAX_LOG_BYTES)
@@ -105,7 +106,7 @@ internal class TerminalJobHistoryReader(
                 val bytes = log?.bytes ?: ByteArray(0)
                 val size = log?.size ?: 0L
                 val retained = TerminalRegistry.retainedCommandState(files, current)
-                JSONObject().put("ok", true).put("job_id", original.jobId).put("backend", original.backend)
+                page.put("ok", true).put("job_id", original.jobId).put("backend", original.backend)
                     .put("scope", original.scope).put("mode", original.mode).put("history_read_only", true)
                     .put("state", retained ?: current.state).put("execution", if (current.exitCode != null) "executed" else "unknown")
                     .put("exit_code", current.exitCode ?: JSONObject.NULL)
@@ -226,7 +227,7 @@ internal class TerminalJobHistoryReader(
     }
 
     private fun readRecord(directory: Directory, id: String, owner: String,
-        journals: MutableMap<String, JSONObject?>): Record? {
+        journals: MutableMap<String, JSONObject?>, page: JSONObject? = null): Record? {
         requireUuid(id)
         val data = checkNotNull(directory.read("$id.json", 0, MAX_METADATA_BYTES, MAX_METADATA_BYTES))
         require(data.size in 1..MAX_METADATA_BYTES.toLong() && data.bytes.size.toLong() == data.size)
@@ -247,6 +248,8 @@ internal class TerminalJobHistoryReader(
         val record = Record(id, recordedOwner, scope, session, mode, backend, command,
             scopeDrainRequired = TerminalJobCompletionEvidence.scopeDrainRequired(json, backend),
             unknownReason = app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(json.optString("unknown_reason")))
+        // Project only on a page read; do not retain target data for every job in list().
+        page?.putRecordedIdentity(json)
         val completed = TerminalJobCompletionEvidence.persisted(json.optJSONObject("completion"), record)
         if (completed != null) return record.copy(exitCode = completed)
         if (!journals.containsKey(scope)) {
@@ -271,4 +274,35 @@ internal class TerminalJobHistoryReader(
         const val MAX_LOG_BYTES = 262144
         const val MAX_PAGE_BYTES = 65536
     }
+}
+
+/** Display evidence only. Never infer identity from settings, output, or the process reading the log. */
+internal fun JSONObject.putRecordedIdentity(record: JSONObject) {
+    fun uid(key: String): Int? {
+        val value = record.opt(key)
+        if (value !is Int && value !is Long) return null
+        return (value as Number).toLong().takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+    }
+    val linux = when (record.opt("backend")) {
+        "linux:debian", "linux:alpine" -> true
+        "android" -> false
+        else -> return
+    }
+    val uid = uid("uid")
+    val guest = uid("guest_uid")
+    val root = record.opt("root") as? Boolean
+    val host = record.opt("host_root") as? Boolean
+    // Dropping just one malformed field could make the other look authoritative.
+    if ((!record.isNull("uid") && uid == null) || (!record.isNull("guest_uid") && guest == null) ||
+        (!record.isNull("root") && root == null) || (!record.isNull("host_root") && host == null)) return
+    if (root != null && host != null && root != host) return
+    if (linux) {
+        if (uid != null && guest != null && uid != guest) return
+    } else {
+        if (guest != null || uid == null) return
+        val privileged = host ?: root
+        if (privileged != null && privileged != (uid == 0)) return
+    }
+    if (uid == null && guest == null) return
+    put("uid", uid).put("guest_uid", guest).put("root", root).put("host_root", host)
 }

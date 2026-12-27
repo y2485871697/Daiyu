@@ -503,6 +503,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         if(!meta.isFile) return error("job_not_found")
         val record=readRecord(meta); if(!owns(record)) return error("job_not_owned_by_conversation_or_run")
         return readLog(File(directory,"$id.log"),offset,limit).put("job_id",id).put("backend",record.getString("backend"))
+            .apply { if (record.opt("job_id") == id) putRecordedIdentity(record) }
             .put("state","unknown_after_process_restart").put("exit_code",JSONObject.NULL).put("execution","unknown")
             .put("unknown_reason", app.daiyu.android.domain.TerminalUnknownDiagnostic.validatedReason(record.optString("unknown_reason"))
                 ?: "historical_exit_receipt_missing").put("live_handle_available", false)

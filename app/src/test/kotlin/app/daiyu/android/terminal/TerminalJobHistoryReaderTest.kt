@@ -61,6 +61,45 @@ class TerminalJobHistoryReaderTest {
     private fun snapshot(files: File): Map<String, Pair<Long, List<Byte>>> = files.walkTopDown()
         .filter { it.isFile }.associate { it.relativeTo(files).path to (it.lastModified() to it.readBytes().toList()) }
 
+    @Test fun historyPagesKeepOriginalIdentityWithoutRestoringLiveAuthority() = fixture { files, directory ->
+        for ((backend, uid, hostRoot) in listOf(Triple("linux:debian", 0, true), Triple("linux:debian", 0, false),
+            Triple("linux:alpine", 1000, true), Triple("android", 10444, false), Triple("android", 0, true))) {
+            val id = record(directory) {
+                it.put("backend", backend).put("uid", uid).put("root", hostRoot).put("host_root", hostRoot)
+                    .put("guest_uid", if (backend == "android") JSONObject.NULL else uid)
+                    .put("host_uid", 10444).put("command", "private").put("working_directory", "private")
+            }
+            File(directory, "$id.log").writeText("stdout")
+            val page = reader(files).pageById(owner, id, 1, 2)!!
+            assertEquals("td", page.getString("stdout"))
+            assertEquals(uid, page.getInt("uid"))
+            if (backend != "android") assertEquals(uid, page.getInt("guest_uid"))
+            assertEquals(hostRoot, page.getBoolean("host_root"))
+            assertEquals(hostRoot, page.getBoolean("root"))
+            assertEquals("unknown", page.getString("execution"))
+            assertFalse(page.getBoolean("live_handle_available"))
+            for (key in listOf("host_uid", "command", "working_directory", "pid")) assertFalse(page.has(key))
+            assertNull(reader(files).pageById("other-owner", id))
+        }
+    }
+
+    @Test fun malformedOrContradictoryHistoryNeverInventsAnIdentityOrHidesOutput() = fixture { files, directory ->
+        for (fields in listOf(JSONObject(), JSONObject().put("uid", "0"), JSONObject().put("uid", -1),
+            JSONObject().put("uid", 4294967296L), JSONObject().put("uid", 0).put("guest_uid", "0"),
+            JSONObject().put("uid", 0).put("guest_uid", 1000), JSONObject().put("uid", 0).put("root", "true"),
+            JSONObject().put("uid", 0).put("root", true).put("host_root", false),
+            JSONObject().put("backend", "android").put("uid", 0).put("root", false))) {
+            val id = record(directory) { value ->
+                value.put("backend", "linux:debian")
+                fields.keys().forEach { key -> value.put(key, fields.get(key)) }
+            }
+            File(directory, "$id.log").writeText("uid=0(root)")
+            val page = reader(files).pageById(owner, id)!!
+            assertEquals("uid=0(root)", page.getString("stdout"))
+            assertFalse(page.has("uid")); assertFalse(page.has("guest_uid"))
+        }
+    }
+
     @Test fun rebuildingReaderReadsOriginalRecordButNeverClaimsLiveStateOrWrites() = fixture { files, directory ->
         val id = record(directory)
         File(directory, "$id.log").writeText("original output")

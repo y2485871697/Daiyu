@@ -212,7 +212,12 @@ class StVideoFlowTest {
             rejected { record.begin(binding, connection, option.copy(duration = 7)) }
             rejected { record.follow(StVideoApi(connection.copy(apiKey = "other"), calls = fixture.client),
                 requireNotNull(record.read()), false, pause = {}) }
-            val copy = ChatTurnMapper.map(listOf(terminal.copy(id = MessageId("b")))).single() as ChatTurnUi.Assistant
+            // A different assistant may say the same thing. It does not own the original segments.
+            val lookalike = Message(MessageId("b"), terminal.conversationId, terminal.runId, Message.ASSISTANT_ROLE,
+                listOf(MessageBlock.Text("video-generation", turn.finalText)), RunStatus.COMPLETED)
+            val copy = ChatTurnMapper.map(listOf(lookalike)).single() as ChatTurnUi.Assistant
+            assertEquals(turn.finalText, copy.finalText)
+            assertNotEquals(turn.listKey, copy.listKey)
             assertNull(StVideoTask(dir, copy.listKey).read())
             assertEquals(listOf("POST /v1/videos", "GET /v1/videos/task_v"), fixture.requests)
         } finally { dir.deleteRecursively() }

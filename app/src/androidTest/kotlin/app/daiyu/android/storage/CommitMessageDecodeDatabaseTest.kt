@@ -363,6 +363,96 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(assistant, rows().last())
     }
 
+    // Exercise the actual CAS and all three reads, not just runtimeMessage().
+    // Discard only this lease's message witnesses between samples. Keep the
+    // checkpoint, its proof, SQL triggers, byte budgets and writer intact.
+    fun testColdCompositeCheckpointTransactionCrossover() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        val field = SQLiteRuntimeStore::class.java.declaredFields.single { it.type == CommitMessageDecodeReuse::class.java }
+        field.isAccessible = true
+        val reuse = field.get(runtime) as CommitMessageDecodeReuse
+        val leaf = "界".repeat(16 * 1024) + "\u0000\"</🙂"
+        val body = List(44) { MessageBlock.Text("part-$it", "$it:$leaf") }
+        val protocol = listOf("{\"item\":\"A\"}", "{\"value\":\"" + "p".repeat(320 * 1024) + "\"}")
+        val segment = MessageHistorySegment(assistant.id, "assistant",
+            body + List(54) { MessageBlock.Text("old-$it", "$it:$leaf") }, protocol, createdAt = assistant.createdAt)
+        val owner = assistant.copy(blocks = body, protocolItems = protocol, historySegments = listOf(segment))
+        fun value(n: Long) = checkpoint(n).copy(message = owner)
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val saved = diagnostics.enabled
+        try {
+            diagnostics.enabled = true
+            val counters = checkNotNull(diagnostics.checkpointPressure)
+            fun counts() = org.json.JSONObject().also { counters.appendTo(it) }
+            runtime.commitCheckpoint(checkpoint())
+            runtime.commitCheckpoint(value(2))
+            val size = db.compileStatement("SELECT length(CAST(history_segments AS BLOB)) FROM messages WHERE id='assistant'")
+                .use { it.simpleQueryForLong() }
+            check(size in 4L * SQLiteText.CHUNK_BYTES..CommitMessageDecodeReuse.MAX_WITNESS_BYTES)
+            // A legal extra space before the protocol array defeats byte matching
+            // but not decoding. Neither arm may rewrite an equal logical message.
+            fun spelling(exact: Boolean) {
+                val expression = if (exact) "ltrim(protocol,' ')" else "' '||ltrim(protocol,' ')"
+                db.execSQL("UPDATE messages SET protocol=$expression WHERE id='assistant'")
+                reuse.retire(owner)
+                check(!reuse.hasRow(owner.id.value))
+            }
+            val order = listOf(false, true, true, false, true, false, false, true)
+            for ((i, exact) in order.withIndex()) {
+                val cp = value(3L + i)
+                spelling(exact)
+                val before = counts()
+                val hits = reuse.oversizedProofs
+                val bytes = allocated()
+                val start = System.nanoTime()
+                runtime.commitCheckpoint(cp)
+                val ns = System.nanoTime() - start
+                val delta = allocated() - bytes
+                val proofs = reuse.oversizedProofs - hits
+                val after = counts()
+                fun change(key: String) = after.getLong(key) - before.getLong(key)
+                val expanded = change("cp_history_read_bytes_total")
+                val payload = change("cp_new_payload_b") + change("cp_reuse_payload_b")
+                android.util.Log.i("DyCommitProof", "i=$i exact=$exact proofs=$proofs reread=$expanded " +
+                    "payload=$payload allocated=$delta ns=$ns")
+                assertEquals(1L, change("cp_proven_total"))
+                assertEquals(if (exact) 3 else 0, proofs)
+                if (exact) assertEquals(0L, expanded) else assertTrue(expanded >= size)
+                assertEquals(if (exact) "[" else " ", db.compileStatement(
+                    "SELECT substr(protocol,1,1) FROM messages WHERE id='assistant'").use { it.simpleQueryForString() })
+                assertEquals(cp, runtime.readCommittedCheckpoint(cp))
+            }
+            // A real append changes both large columns. The incoming graph
+            // must miss the first read even with a proven checkpoint payload.
+            spelling(true)
+            val added = MessageBlock.Text("more", "appended")
+            val updated = owner.copy(blocks = body + added,
+                historySegments = listOf(segment.copy(blocks = segment.blocks + added)))
+            val last = value(3L + order.size).copy(message = updated)
+            val expandedBefore = counts().getLong("cp_history_read_bytes_total")
+            val allocatedBefore = allocated()
+            runtime.commitCheckpoint(last)
+            val delta = allocated() - allocatedBefore
+            val reread = counts().getLong("cp_history_read_bytes_total") - expandedBefore
+            android.util.Log.i("DyCommitProof", "append=1 reread=$reread allocated=$delta")
+            assertTrue(reread >= size)
+            assertEquals(last, runtime.readCommittedCheckpoint(last))
+            spelling(true)
+            // No byte proof may survive a checkpoint trigger. Reject the bad tail
+            // after the first successful read, rolling back both physical rows.
+            db.execSQL("CREATE TRIGGER break_cold AFTER UPDATE ON runtime_checkpoints BEGIN " +
+                "UPDATE messages SET history_segments=history_segments||'!' WHERE id=NEW.message_id; END")
+            val hits = reuse.oversizedProofs
+            try { rejected { runtime.commitCheckpoint(last.copy(revision = last.revision + 1)) } }
+            finally { db.execSQL("DROP TRIGGER break_cold") }
+            assertEquals(1, reuse.oversizedProofs - hits)
+            assertEquals(last, runtime.readCommittedCheckpoint(last))
+            assertEquals(updated, rows().last())
+        } finally { diagnostics.enabled = saved }
+    }
+
     fun testOversizedColumnAllocationCrossover() {
         if (android.os.Build.VERSION.SDK_INT < 35) return
         val db = database.writableDatabase

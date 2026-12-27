@@ -378,10 +378,22 @@ object ChatTurnMapper {
             else -> null
         }
         val streaming = if (!stopRequested && (phase == null || phase == ExecutionPhase.STREAMING)) last else -1
+        // After control teardown a full remap can still read the old RUNNING window.
+        // Only index previous stops if we actually encounter such a row. listKey includes
+        // conversation, run, source message and segment; also check the physical owner.
+        val pendingStops = if (live == null && previousTurns !== turns && previousTurns.isNotEmpty()) {
+            lazy(LazyThreadSafetyMode.NONE) {
+                buildMap {
+                    for (row in previousTurns) if (row is ChatTurnUi.Assistant && row.stopRequested &&
+                        row.status == RunStatus.RUNNING) put(row.listKey, row.ownerMessageId)
+                }
+            }
+        } else null
         fun stopping(turn: ChatTurnUi.Assistant): Boolean =
             stopRequested && live != null && turn.ownerMessageId == live.id.value &&
                 turn.listKey == TurnOwner(live.conversationId.value, live.runId.value, turn.id).listKey(turn.segmentIndex) ||
-                turn.stopRequested && turn.status == RunStatus.RUNNING && live == null
+                live == null && turn.status == RunStatus.RUNNING &&
+                    (turn.stopRequested || pendingStops?.value?.get(turn.listKey) == turn.ownerMessageId)
         val controls = TurnChange { index, turn ->
             if (turn is ChatTurnUi.Assistant) {
                 val activity = controlActivity.takeIf { index == last }

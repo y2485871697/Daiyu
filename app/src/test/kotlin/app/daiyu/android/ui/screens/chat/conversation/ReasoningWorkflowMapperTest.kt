@@ -75,6 +75,35 @@ class ReasoningWorkflowMapperTest {
         val stopped = ChatTurnMapper.withStreamingOwner(turns, source, stopRequested = true)
             .filterIsInstance<ChatTurnUi.Assistant>()
         assertTrue(stopped.all { it.reasoningStopped && !it.isStreaming })
+        val refreshed = ChatTurnMapper.withStreamingOwner(turns, null, previousTurns = stopped)
+            .filterIsInstance<ChatTurnUi.Assistant>()
+        assertEquals(2, refreshed.size)
+        assertTrue(refreshed.all { it.reasoningStopped && !it.isStreaming })
+        val tailOnly = ChatTurnMapper.withStreamingOwner(turns, null, previousTurns = stopped.takeLast(1))
+            .filterIsInstance<ChatTurnUi.Assistant>()
+        assertEquals(listOf(false, true), tailOnly.map { it.stopRequested })
+    }
+
+    @Test fun remappedStopFollowsOnlyTheSameRunningOwnerAndSegmentUntilHistoryArrives() {
+        val source = message(listOf(tool("t")), emptyList()).copy(status = RunStatus.RUNNING)
+        val prior = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(source)), source, stopRequested = true)
+        val row = mapped(source)
+        assertFalse(row.stopRequested)
+        val other = listOf(mapped(source.copy(runId = RunId("next"))),
+            mapped(source.copy(conversationId = ConversationId("other"))), row.copy(ownerMessageId = "other"))
+        val remapped = ChatTurnMapper.withStreamingOwner(other + row, null, previousTurns = prior)
+            .filterIsInstance<ChatTurnUi.Assistant>()
+        assertEquals(listOf(false, false, false, true), remapped.map { it.stopRequested })
+        val refreshed = ChatTurnMapper.withStreamingOwner(listOf(row), null, previousTurns = remapped)
+        assertTrue((refreshed.single() as ChatTurnUi.Assistant).reasoningStopped)
+        for (status in listOf(RunStatus.COMPLETED, RunStatus.STOPPED)) {
+            val saved = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(source.copy(status = status))),
+                null, previousTurns = refreshed).single() as ChatTurnUi.Assistant
+            assertFalse(saved.stopRequested)
+            assertEquals(status == RunStatus.STOPPED, saved.reasoningStopped)
+        }
+        val live = ChatTurnMapper.withStreamingOwner(listOf(row), source, previousTurns = prior).single() as ChatTurnUi.Assistant
+        assertTrue(live.isStreaming && !live.stopRequested)
     }
 
     @Test fun stoppingClosesOnlyTheExactLiveOwnersReasoningBeforeTheTerminalSnapshot() {

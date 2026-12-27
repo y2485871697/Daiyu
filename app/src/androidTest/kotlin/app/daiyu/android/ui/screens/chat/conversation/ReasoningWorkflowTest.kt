@@ -999,11 +999,17 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         val surface = ui.onNodeWithTag("work-process-surface", useUnmergedTree = true)
         val trace = java.io.File(dir, "frames.tsv")
         trace.writeText("phase\tclock\trequested\tstatus\tdisclosure\theight\n")
+        var previousHeight = Float.POSITIVE_INFINITY
         fun sample(phase: String, picture: Boolean = false) {
             val state = ui.onNodeWithTag(header).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
             val row = rows.single() as ChatTurnUi.Assistant
             val height = surface.fetchSemanticsNode().boundsInRoot.height
             trace.appendText("$phase\t${ui.mainClock.currentTime}\t${row.stopRequested}\t${row.status}\t$state\t$height\n")
+            if (phase != "live") {
+                assertEquals("Reopened during $phase", "已折叠", state)
+                assertTrue("Grew during $phase: $previousHeight -> $height", height <= previousHeight)
+            }
+            previousHeight = height
             if (picture) java.io.File(dir, "$phase.png").outputStream().use {
                 captureScreenNode(surface, advanceAnimationClock = false).asAndroidBitmap()
                     .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
@@ -1026,7 +1032,10 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             publish(source, null)
             repeat(4) { drawWorkflowFrame(); sample("refresh") }
             publish(source.copy(status = RunStatus.STOPPED), null)
-            awaitWorkflowDetailUnmounted("tool-step:t1")
+            awaitDrawnWorkflowState("Stopped workflow closes without reversing") {
+                sample("terminal")
+                ui.onAllNodesWithTag("tool-step:t1").fetchSemanticsNodes().isEmpty()
+            }
             sample("saved", true)
             assertDisclosure(header, false)
         } finally { ui.mainClock.autoAdvance = true }

@@ -3,12 +3,18 @@ package app.daiyu.android.ui.screens.chat.conversation
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Constraints
 import app.daiyu.android.ChatOnboarding
@@ -41,7 +47,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
             .putBoolean("auto_check_releases", false).commit())
     }
 
-    private fun publication(): IndexedChatHistory {
+    private fun publication(seal: Boolean = false): IndexedChatHistory {
         val turns = List(23) { row ->
             val content = buildList<MessageContentUi> {
                 repeat(3) { section ->
@@ -55,13 +61,174 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     add(MessageContentUi.Text("text-$n", prose + grid))
                 }
             }
-            ChatTurnUi.Assistant("turn-$row", content = content, status = RunStatus.COMPLETED)
+            ChatTurnUi.Assistant("turn-$row", content = content, status = RunStatus.COMPLETED,
+                workflowPrefixSealed = seal)
         }
         val index = ChatHistoryIndex(ConversationId("archive"), listOf(
             ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 0, emptyList(), "bundle")))
         return IndexedChatHistory.prepare(index, 1, {}, load = {
             IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+    }
+
+    // A presentation-only index over the exact same virtual replies and Markdown.
+    // No new storage reads, no splitting a reply, and no change to the chat route.
+    private fun turnItems(source: IndexedChatHistory): IndexedChatHistory {
+        val row = checkNotNull(source.content(0))
+        val original = source.index.rows.single()
+        check(row.timeline.isEmpty() && row.videos.isEmpty() && row.copyText.isEmpty())
+        val keys = row.turns.mapIndexed { i, turn ->
+            original.copy(seq = i.toLong() + 1, key = turn.listKey)
+        }
+        return IndexedChatHistory.prepare(ChatHistoryIndex(source.index.conversation, keys), keys.size, {}, load = {
+            val i = it.seq.toInt() - 1
+            row.copy(turns = row.turns.subList(i, i + 1), bytes = row.bytes / keys.size +
+                (if (i == 0) row.bytes % keys.size else 0L))
+        }, prepareMarkdown = { checkNotNull(source.markdown(0)) }, detail = { _, _ -> error("unexpected detail") })
+    }
+
+    /** Same LazyColumn, same viewport, same data and same per-visit size budget.
+     * Nested composition time is included in lazy measurement, not added to it.
+     * The manual clock fences verify pixels, not real-time gesture smoothness. */
+    fun testArchiveItemGranularity() {
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/dense-granularity")
+        check(dir.mkdirs() || dir.isDirectory)
+        val csv = File(dir, "cost.csv")
+        csv.writeText("sealed,split,phase,visible,turns,workflows,bypass,direct,slots,tables,compose_ns,measure_ns,place_ns,match\n")
+        val timing = ScrollTextTiming()
+        val previous = RuntimeDiagnostics.enabled
+        val records = CopyOnWriteArrayList<JSONObject>()
+        val listener = ChatGeometryTrace.observe { event ->
+            when (event.optString("event")) {
+                "archive_render_mount", "history_table_mount" -> records.add(event)
+            }
+        }
+        var viewport: LayoutCoordinates? = null
+        var measure = 0L
+        var place = 0L
+        var workflows = 0
+        val turns = mutableSetOf<String>()
+        class Visit(val history: IndexedChatHistory, val segments: ReplySegments) {
+            val state = LazyListState()
+            val pages = ArchiveRenderPages()
+        }
+        var current by mutableStateOf<Visit?>(null)
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                RuntimeDiagnostics.enabled = true
+                ScrollTextTiming.beginReplay(timing)
+                ChatPageHostProbe.sampleRebuild = { if (it == "workflow") workflows++ }
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        val visit = current
+                        if (visit != null) key(visit) {
+                            val history = visit.history
+                            val keys = history.index.rows
+                            val actions = remember { ChatScreenActions() }
+                            LazyColumn(state = visit.state, verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize().onPlaced { viewport = it }.layout { child, constraints ->
+                                    val start = System.nanoTime()
+                                    val list = child.measure(constraints)
+                                    measure += System.nanoTime() - start
+                                    layout(list.width, list.height) {
+                                        val before = System.nanoTime()
+                                        list.place(0, 0)
+                                        place += System.nanoTime() - before
+                                    }
+                                }) {
+                                items(keys.size, key = { keys[it].key }, contentType = { "indexed-history" }) { i ->
+                                    IndexedHistoryRow(history, i, actions, null, {}, null, null, null,
+                                        { turns.add(it) }, {}, visit.segments, pages = visit.pages) { }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (seal in listOf(true, false)) {
+                val whole = publication(seal)
+                val split = turnItems(whole)
+                val source = checkNotNull(whole.content(0)).turns
+                check(source.size == 23 && source.indices.all {
+                    checkNotNull(split.content(it)).turns.single() === source[it] && split.markdown(it) === whole.markdown(0)
+                })
+                val refs = mutableMapOf<String, Bitmap>()
+                var middle = 0
+                fun sample(byTurn: Boolean, phase: String, target: String, cold: Boolean = false, remount: Boolean = false) {
+                    val before = timing.draws.completedWork()
+                    mainThread {
+                        measure = 0L; place = 0L; workflows = 0; turns.clear(); records.clear()
+                        if (cold || remount) {
+                            viewport = null
+                            val segments = if (cold) ReplySegments { viewport } else checkNotNull(current).segments
+                            current = Visit(if (byTurn) split else whole, segments)
+                        }
+                        val state = checkNotNull(current).state
+                        when (target) {
+                            "bottom" -> state.requestScrollToItem(if (byTurn) source.lastIndex else 0, Int.MAX_VALUE / 4)
+                            "middle" -> if (byTurn) state.requestScrollToItem(11) else state.requestScrollToItem(0, middle)
+                            "seam" -> if (byTurn) state.requestScrollToItem(11, -120) else state.requestScrollToItem(0, middle - 120)
+                            else -> state.requestScrollToItem(0)
+                        }
+                    }
+                    repeat(if (cold || remount) 22 else 10) {
+                        ui.mainClock.advanceTimeByFrame()
+                        awaitNativeWindowDraw(activity.window.decorView)
+                    }
+                    val shot = ui.onRoot().captureToImage().asAndroidBitmap()
+                    val i = 2 * Kind.INDEXED_TURNS.ordinal + 1
+                    val compose = timing.draws.completedWork()[i] - before[i]
+                    val mounted = records.filter { it.optString("event") == "archive_render_mount" }
+                    fun count(field: String) = mounted.sumOf { it.getInt("section_$field") }
+                    val tables = records.count { it.optString("event") == "history_table_mount" }
+                    val visible = checkNotNull(current).state.layoutInfo.visibleItemsInfo.size
+                    val ref = refs[target]
+                    if (ref == null) { check(!byTurn); refs[target] = shot }
+                    val match = ref == null || ref.sameAs(shot)
+                    val line = listOf(seal, byTurn, phase, visible, turns.size, workflows, count("bypass"),
+                        count("direct"), count("slot"), tables, compose, measure, place, match).joinToString(",")
+                    csv.appendText(line + "\n")
+                    Log.i("DenseGranularity", line)
+                    if (phase in setOf("start", "middle", "seam", "bottom") || !match) {
+                        File(dir, "$seal-$byTurn-$phase.png").outputStream().use { check(shot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    }
+                    assertTrue("pixel mismatch: $line", match)
+                    assertTrue("empty view: $line", visible > 0)
+                    if (cold) {
+                        assertTrue("unexpected lazy work: $line", if (byTurn) turns.size in 1 until source.size && workflows in 1..68
+                            else turns.size == source.size && workflows >= 69)
+                        if (!byTurn) assertEquals("section path: $line", 69, if (seal) count("bypass") else count("direct"))
+                    }
+                    if (phase == "start" && !byTurn) {
+                        fun y(n: Int) = ui.onNodeWithTag("chat-turn:turn-$n", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+                        middle = (y(11) - y(0)).toInt()
+                        check(middle > 120)
+                    }
+                }
+                for (byTurn in listOf(false, true)) {
+                    sample(byTurn, "start", "top", cold = true)
+                    sample(byTurn, "middle", "middle")
+                    sample(byTurn, "seam", "seam")
+                    sample(byTurn, "bottom", "bottom")
+                    sample(byTurn, "reverse", "middle")
+                    sample(byTurn, "remount", "top", remount = true)
+                }
+                repeat(4) { round ->
+                    for (byTurn in listOf(round % 2 == 1, round % 2 == 0)) {
+                        sample(byTurn, "cold-$round", "top", cold = true)
+                    }
+                }
+            }
+        } finally {
+            mainThread {
+                ChatPageHostProbe.sampleRebuild = null
+                ScrollTextTiming.endReplay(timing)
+                RuntimeDiagnostics.enabled = previous
+                listener.close()
+            }
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     fun testDenseRowReentryAndReversal() {

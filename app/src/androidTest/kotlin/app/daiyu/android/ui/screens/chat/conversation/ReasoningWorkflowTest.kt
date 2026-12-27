@@ -1007,6 +1007,9 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
             trace.appendText("$phase\t${ui.mainClock.currentTime}\t${row.stopRequested}\t${row.status}\t$state\t$height\n")
             if (phase != "live") {
                 assertEquals("Reopened during $phase", "已折叠", state)
+                val label = if (row.status == RunStatus.STOPPED) "已停止" else "停止中"
+                ui.onNode(hasAnyAncestor(hasTestTag(header)) and hasText(label, substring = true),
+                    useUnmergedTree = true).assertIsDisplayed()
                 assertTrue("Grew during $phase: $previousHeight -> $height", height <= previousHeight)
             }
             previousHeight = height

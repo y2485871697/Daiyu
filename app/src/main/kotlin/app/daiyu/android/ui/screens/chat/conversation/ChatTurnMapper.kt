@@ -396,9 +396,11 @@ object ChatTurnMapper {
                     (turn.stopRequested || pendingStops?.value?.get(turn.listKey) == turn.ownerMessageId)
         val controls = TurnChange { index, turn ->
             if (turn is ChatTurnUi.Assistant) {
-                val activity = controlActivity.takeIf { index == last }
-                val work = turn.workProcess?.let { if (it.controlActivity == activity) it else it.copy(controlActivity = activity) }
                 val stopped = stopping(turn)
+                // The stale live tail keeps its stopping label too, never the sealed history.
+                val activity = if (live == null && stopped && !turn.workflowPrefixSealed && turn.workProcess?.running == true)
+                    ToolActivityUi.STOPPING else controlActivity.takeIf { index == last }
+                val work = turn.workProcess?.let { if (it.controlActivity == activity) it else it.copy(controlActivity = activity) }
                 val warn = index == warningIndex
                 if (turn.isStreaming == (index == streaming) && work === turn.workProcess && turn.stopRequested == stopped &&
                     turn.cleanupUnconfirmed == warn) turn

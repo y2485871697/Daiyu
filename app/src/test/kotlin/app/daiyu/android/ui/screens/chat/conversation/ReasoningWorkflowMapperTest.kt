@@ -79,6 +79,8 @@ class ReasoningWorkflowMapperTest {
             .filterIsInstance<ChatTurnUi.Assistant>()
         assertEquals(2, refreshed.size)
         assertTrue(refreshed.all { it.reasoningStopped && !it.isStreaming })
+        assertNull(refreshed.first().workProcess?.controlActivity)
+        assertEquals(ToolActivityUi.STOPPING, refreshed.last().workProcess?.controlActivity)
         val tailOnly = ChatTurnMapper.withStreamingOwner(turns, null, previousTurns = stopped.takeLast(1))
             .filterIsInstance<ChatTurnUi.Assistant>()
         assertEquals(listOf(false, true), tailOnly.map { it.stopRequested })
@@ -100,6 +102,7 @@ class ReasoningWorkflowMapperTest {
             val saved = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(source.copy(status = status))),
                 null, previousTurns = refreshed).single() as ChatTurnUi.Assistant
             assertFalse(saved.stopRequested)
+            assertNull(saved.workProcess?.controlActivity)
             assertEquals(status == RunStatus.STOPPED, saved.reasoningStopped)
         }
         val live = ChatTurnMapper.withStreamingOwner(listOf(row), source, previousTurns = prior).single() as ChatTurnUi.Assistant

@@ -182,6 +182,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val displayKey = workflowSectionKey(rowKey, index)
                     val sectionComplete = index < sections.lastIndex || requestComplete
                     val content = section.withResolvedTerminalCards().admitAnswerTail(sectionComplete)
+                        .withLiveProse(visualScope.bodyWasReleased(displayKey))
                     val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
                     val stream = turn.status == RunStatus.RUNNING
                     val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser

@@ -4726,7 +4726,7 @@ private fun AssistantTurnSection(
     }
     val ordered = remember(WorkflowSnapshotKey(sourceWorkflow), requestComplete) {
         sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)
-    }.withRetainedSteps()
+    }.withGrowingProse(turn, revealResetEpoch).withRetainedSteps()
     val streamingPart = streamingBodyPart(turn, ordered, requestComplete)
     // Only a settled, unchanged body can skip the live projection's append state.
     // Card resolution may replace steps; admitted pending text changes the body.

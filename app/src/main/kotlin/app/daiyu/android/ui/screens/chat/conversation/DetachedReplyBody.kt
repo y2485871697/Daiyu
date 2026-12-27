@@ -27,6 +27,7 @@ internal fun DetachedReplyBody(turn: ChatTurnUi.Assistant, workflow: AssistantWo
     requestComplete: Boolean, stillDetached: () -> Boolean, onAdvance: () -> Unit) {
     if (playback.paused || playback.control.stopped || playback.control.finished || turn.stopRequested) return
     val ordered = (workflow ?: rememberAssistantWorkflowContent(turn)).admitAnswerTail(requestComplete)
+        .withLiveProse(visualScope.bodyWasReleased(turn.listKey))
     // Workflow narration and the pending answer are not admitted answer text.
     val reasoning = remember(ordered.steps) { ordered.steps.filterIsInstance<MessageContentUi.Reasoning>().map { it.reported } }
     val bodyReleased = visualScope.bodyWasReleased(turn.listKey) || requestComplete ||

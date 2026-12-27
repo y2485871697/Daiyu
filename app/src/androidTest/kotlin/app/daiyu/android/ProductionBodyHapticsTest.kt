@@ -259,6 +259,49 @@ class ProductionBodyHapticsTest : WiredActivityTestCase() {
         }
     }
 
+    fun testGrowingAnswerAfterReasoningPaintsAndTicksBeforeTransportEnds() {
+        val session = fixture.session("完成", holdSeconds = 120)
+        val probe = PaintProbe("workflow-stream")
+        try {
+            setDraft("分段说明优化策略")
+            val button = node("chat-send")
+            awaitNodeWindowFocus(button)
+            button.performClick()
+            ui.waitUntil(10_000) { session.entered.count == 0L }
+            awaitTextSendResult(activity)
+            val send = checkNotNull(session.sink.get())
+            send(ModelEvent.ReasoningFinal("thought", "检查现有数据"))
+            ui.waitUntil(10_000) { ui.onAllNodesWithTag("work-process-header").fetchSemanticsNodes().isNotEmpty() }
+            val seed = java.util.concurrent.atomic.AtomicBoolean()
+            val watch = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+                if (row.optString("event") == "reply_body_state" && row.optInt("pending_chars") > 0) seed.set(true)
+            }
+            try {
+                send(ModelEvent.TextDelta("body", "## 现在调整策"))
+                ui.waitUntil(10_000) { seed.get() }
+            } finally { watch.close() }
+            val table = "| 优先级 | 接下来集中处理 | 目标 |\n| --- | --- | --- |\n" +
+                "| P0 | 历史列表绘制 | 降低峰值 |\n| P1 | 会话切换 | 缩短等待 |\n"
+            listOf("略\n\n" + "逐步核对新增内容。".repeat(7), table, "后续只根据实测结果调整。".repeat(5)).forEachIndexed { i, burst ->
+                val marker = "核对完成第${i}段"
+                val before = times.size
+                send(ModelEvent.TextDelta("body", burst + "\n\n" + marker + "\n\n"))
+                ui.waitUntil(15_000) { ui.onAllNodesWithText(marker, substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() }
+                ui.waitUntil(5_000) { times.size >= before + 2 }
+                assertEquals(1L, session.release.count)
+                probe.note("painted-$i from=$before")
+            }
+            val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
+                java.io.File(dir, "workflow-stream.png").outputStream().use {
+                    check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { screen.recycle() }
+        } finally { session.release.countDown(); probe.close() }
+    }
+
     fun testActualSendPaintsBodyAndDeliversGenerationTicksToMotorPort() {
         val session = fixture.session("结束", holdSeconds = 120)
         val probe = PaintProbe("burst")

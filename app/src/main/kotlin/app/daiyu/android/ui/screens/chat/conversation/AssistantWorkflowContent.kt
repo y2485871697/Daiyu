@@ -207,6 +207,44 @@ internal fun AssistantWorkflowContent.admitAnswerTail(requestComplete: Boolean):
     if (!requestComplete || pending.isEmpty()) this else copy(body = body + pending, pending = emptyList(),
         sections = sections.map { it.admitAnswerTail(requestComplete) })
 
+// A single unconfirmed snapshot may just be a separator or a restored tail. Only a
+// committed append to the same live prose proves progression. This is not a request
+// receipt: the card must still finish its handoff and the last part stays unsealed.
+private class AppliedProse {
+    var previous: MessageContentUi.Text? = null
+    var growing = false
+}
+
+@Composable
+internal fun AssistantWorkflowContent.withGrowingProse(turn: ChatTurnUi.Assistant, epoch: Long): AssistantWorkflowContent {
+    if (pending.isEmpty() || turn.status != RunStatus.RUNNING || turn.workflowPrefixSealed || turn.reasoningStopped) return this
+    val scope = LocalWorkflowVisualScope.current
+    val first = pending.firstOrNull() as? MessageContentUi.Text ?: return this
+    val applied = remember(scope, turn.ownerMessageId, turn.listKey, turn.actionKey, epoch, first.itemId) { AppliedProse() }
+    val last = pending.last() as? MessageContentUi.Text
+    val previous = applied.previous
+    val eligible = turn.isStreaming && pending.all { it is MessageContentUi.Text } &&
+        steps.none { it is MessageContentUi.Reasoning && it.reported.activeSinceNanos != null ||
+            it is MessageContentUi.Tool && (it.step.state == WorkStepState.PENDING || it.step.state == WorkStepState.AWAITING_EXIT) }
+    val growing = applied.growing || (eligible && previous != null && last != null &&
+        if (previous.itemId == last.itemId) last.text.length > previous.text.length && last.text.startsWith(previous.text)
+        else last.text.isNotBlank() && pending.any { it == previous })
+    androidx.compose.runtime.SideEffect {
+        applied.previous = last?.takeIf { eligible && it.text.isNotBlank() }
+        applied.growing = growing
+    }
+    val display = growing || scope?.bodyWasReleased(turn.listKey) == true
+    return remember(WorkflowSnapshotKey(this), display) { withLiveProse(display) }
+}
+
+// The same released text must remain available to the retained lane off screen.
+// Do not admit following media or recursively change any other section.
+internal fun AssistantWorkflowContent.withLiveProse(released: Boolean): AssistantWorkflowContent {
+    if (!released || pending.firstOrNull() !is MessageContentUi.Text) return this
+    val prose = pending.takeWhile { it is MessageContentUi.Text }
+    return copy(body = body + prose, pending = pending.drop(prose.size))
+}
+
 /** Mixed content is authoritative; an empty legacy list is not evidence of body text. */
 internal fun ChatTurnUi.Assistant.hasBodyTextActions(): Boolean =
     if (content.isNotEmpty()) content.any { it is MessageContentUi.Text && it.text.isNotBlank() }

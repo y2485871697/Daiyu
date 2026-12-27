@@ -294,6 +294,121 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
     }
 
+    fun testStoppedActivityRestoresReceivedWorkflowOnceWithoutCoverOrBackgroundFrames() {
+        val key = "stop-return"
+        val conversation = "stopped-chat"
+        val received = "后台已读完全部记录。"
+        fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("step-$n", "读取记录 $n", "", WorkStepState.OK))
+        fun thought(n: Int) = MessageContentUi.Reasoning(
+            app.daiyu.android.domain.ReportedReasoning("thought-$n", "已核对第 $n 组"))
+        val control = ReplyPresentationControl(key, initiallyLive = true)
+        val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
+        var source by mutableStateOf(ChatTurnUi.Assistant(key, status = RunStatus.RUNNING,
+            content = (1..33).map(::tool) + MessageContentUi.Text("start", "已读取第一批。") + tool(34)))
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val watched = setOf("workflow_reopen_snapshot", "workflow_reopen_section", "workflow_progress_frontier",
+            "reply_presentation_binding", "workflow_node_animation_start", "reply_text_draw", "reply_body_blocked")
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in watched) rows += row
+        }
+        fun events(name: String) = rows.filter { it.optString("event") == name }
+        fun frames(n: Int) = repeat(n) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun until(label: String, condition: () -> Boolean) {
+            repeat(100) { frames(1); if (condition()) return }
+            throw ComposeTimeoutException("$label: ${rows.toList().takeLast(12)}")
+        }
+        fun capture(label: String) {
+            val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/activity-return")
+            check(folder.isDirectory || folder.mkdirs())
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            java.io.File(folder, "$label.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner,
+                            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(.75f)) {
+                            app.daiyu.android.ui.navigation.PageRetainedContent(true, true) { active ->
+                                CompositionLocalProvider(LocalChatPresentationActive provides active) {
+                                    DaiyuChatScreen(ChatScreenState("核对进度", conversationKey = conversation,
+                                        scrollRequest = ChatScrollRequest(1), turns = listOf(source),
+                                        composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)),
+                                        ChatScreenActions(), presentationRetention = retention)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            until("initial live workflow") { ui.onNodeWithTag("tool-step:step-34").isDisplayed() }
+            frames(6)
+            capture("01-before")
+            rows.clear()
+            // Pausing without stopping (e.g. a transient dialog) is not a new baseline.
+            mainThread { owner.registry.currentState = Lifecycle.State.STARTED }
+            frames(2)
+            mainThread { owner.registry.currentState = Lifecycle.State.RESUMED }
+            frames(5)
+            assertTrue(events("workflow_reopen_snapshot").isEmpty())
+            rows.clear()
+            // Publish a dense backlog on resume, with no frame or background tick in between.
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.CREATED
+                source = source.copy(content = source.content + (35..46).map(::tool) + thought(1) +
+                    MessageContentUi.Text("middle", "第二批也已完成。") + (47..59).map(::tool) +
+                    MessageContentUi.Text("received", received) + thought(2) + tool(60))
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            until("latest tool and received prose") {
+                events("reply_text_draw").any { it.optString("lane") == "body" && it.optInt("source_chars") == received.length } &&
+                    ui.onNodeWithTag("tool-step:step-60").isDisplayed()
+            }
+            capture("02-return")
+            val snapshot = events("workflow_reopen_snapshot").single()
+            assertEquals(control.diagnosticId, snapshot.getLong("reply"))
+            assertEquals(4, snapshot.getInt("sections"))
+            assertEquals(62, snapshot.getInt("steps"))
+            assertEquals(60, events("workflow_reopen_section").sumOf { it.getInt("completed_tools") })
+            val first = events("workflow_progress_frontier").first { it.optBoolean("active") && it.optBoolean("running") }
+            assertEquals(2, first.getInt("admitted_entries"))
+            val bodyDraw = events("reply_text_draw").first { it.optString("lane") == "body" &&
+                it.optInt("source_chars") == received.length }
+            assertEquals(received.length, bodyDraw.getInt("visible_chars"))
+            assertTrue(events("reply_presentation_binding").isEmpty())
+            assertTrue(events("workflow_node_animation_start").isEmpty())
+            assertTrue(events("reply_body_blocked").isEmpty())
+            mainThread {
+                assertSame(control, retention.find(conversation, key))
+                assertFalse(control.hasTerminalDrawReceipt(source))
+                source = source.copy(content = source.content + tool(61), isStreaming = true)
+            }
+            until("new tool enters live") { ui.onNodeWithTag("tool-step:step-61").isDisplayed() }
+            frames(40)
+            capture("03-live")
+            assertTrue(events("workflow_progress_frontier").any { it.optBoolean("active") && it.optBoolean("running") &&
+                it.optInt("header_total") == 2 && it.optInt("admitted_entries") == 2 })
+            assertEquals(1, events("workflow_reopen_snapshot").size)
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.CREATED
+                source = source.copy(content = source.content + tool(62))
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            until("second stop independently restores") { ui.onNodeWithTag("tool-step:step-62").isDisplayed() }
+            assertEquals(listOf(62, 64), events("workflow_reopen_snapshot").map { it.getInt("steps") })
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testRetainedRouteReturnSkipsReceivedWorkflowButKeepsNewStepsLive() {
         val key = "retained-route-reply"
         val text = "离开聊天页面时已经收到的正文。"

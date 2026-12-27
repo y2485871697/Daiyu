@@ -2,6 +2,9 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import android.util.Log
 import android.view.View
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.unit.Density
@@ -341,6 +344,34 @@ private class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
     var covered = false
 }
 
+// The selected chat can stay mounted and own input through an Activity stop. No
+// composition (not even one with an inactive page) is guaranteed while stopped.
+// Only latch the edge here. Read the published reply at the owning composition,
+// not the previous frame's message in the observer or each subsequent delta.
+@Composable
+private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, ready: Boolean): Boolean {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var pending by remember(lifecycle, visit, owner) { mutableStateOf(false) }
+    DisposableEffect(lifecycle, visit, owner) {
+        var stopped = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_RESUME -> if (stopped) {
+                    stopped = false
+                    pending = true
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    if (!pending || !ready) return false
+    SideEffect { pending = false }
+    return true
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DaiyuChatScreen(
@@ -440,7 +471,14 @@ internal fun DaiyuChatScreen(
     // sidebar candidates lose authorization without leaving the chat route.
     val ownsInput = app.daiyu.android.ui.navigation.LocalPageInputOwned.current
     val visit = remember(presentation) { ReplyRouteVisit(mountedRunningReply) }
-    val returning = visit.covered && presentationActive && ownsInput && state.historyReady
+    val readyToReturn = presentationActive && ownsInput && state.historyReady
+    // Route coverage has its own handoff. Dropping ownership, changing the live
+    // row or entering an edit also discards any unconsumed lifecycle signal.
+    val activityReturn = if (routeActive && ownsInput && runtimePhase == ComposerPhase.RUNNING &&
+        reply != null && state.submissionPreview == null && state.conversationKey != null)
+        returnedFromStop(visit, reply.ownerMessageId, readyToReturn) else false
+    val routeReturn = visit.covered && readyToReturn
+    val returning = routeReturn || activityReturn
     val returnedWorkflow = if (!returning) null else reply?.takeIf {
         state.submissionPreview == null && state.conversationKey != null &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
@@ -481,14 +519,15 @@ internal fun DaiyuChatScreen(
         // The same control can survive the candidate becoming the owning page. Mount-only
         // flags cannot tell when its already-mounted workflow was allowed to play.
         val reopenSnapshotCaptured = reopenedRunningReply != null
-        DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase) {
+        DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase, activityReturn) {
             if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_presentation_state",
                 "screen" to replayScreenId,
                 "conversation" to ChatGeometryTrace.replayOwnerId(conversationKey),
                 "row" to ChatGeometryTrace.replayOwnerId(previousKey), "reply" to presentation.diagnosticId,
                 "scope" to presentation.workflowScope.diagnosticId, "status" to bindingStatus,
                 "active" to presentationActive, "history_ready" to bindingHistoryReady,
-                "runtime_phase" to runtimePhase.name, "retained_route_return" to returning,
+                "runtime_phase" to runtimePhase.name, "retained_route_return" to routeReturn,
+                "activity_return" to activityReturn,
                 "reopen_snapshot_captured" to reopenSnapshotCaptured)
             onDispose { }
         }

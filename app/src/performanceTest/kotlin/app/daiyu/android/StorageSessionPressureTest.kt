@@ -715,6 +715,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         log("collector_frames=${collector.frameCount}")
                         collectorOK = collectorOK && collector.overflow == 0L && collector.droppedReports == 0L
                         motion?.let { driver ->
+                            collector.reportChatWindows(driver.intervals, ::log)
                             collector.reportNavigation(driver.intervals, ::log)
                             val popups = driver.popupRows
                             for (i in 0 until popups.length()) {

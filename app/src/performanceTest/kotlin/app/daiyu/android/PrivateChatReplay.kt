@@ -153,7 +153,25 @@ internal class PrivateChatReplay(private val digest: String) {
                     }
                     check(fields.isNotEmpty() && fields.all { it.matches(Regex("[a-z0-9_]+")) })
                     val names = fields.joinToString(",") { "`$it`" }
-                    db.execSQL("INSERT OR REPLACE INTO main.$table ($names) SELECT $names FROM incoming.$table")
+                    val copy = "INSERT OR REPLACE INTO main.$table ($names) SELECT $names FROM incoming.$table"
+                    if (table == "messages") {
+                        // Destination triggers can cause SQLite to materialize the entire SELECT.
+                        // Bind one source key at a time. Never return a payload via CursorWindow.
+                        // Keep the same transaction, triggers, count and byte-for-byte check below.
+                        var copied = 0L
+                        db.compileStatement("$copy WHERE seq=?").use { insert ->
+                            db.rawQuery("SELECT seq FROM incoming.messages ORDER BY seq", null).use { keys ->
+                                while (keys.moveToNext()) {
+                                    insert.bindLong(1, keys.getLong(0))
+                                    check(insert.executeUpdateDelete() == 1)
+                                    copied++
+                                    if (copied % 100L == 0L) report("import_rows", copied)
+                                }
+                            }
+                        }
+                        check(copied == scalar("SELECT count(*) FROM incoming.messages"))
+                        report("import_copied", copied)
+                    } else db.execSQL(copy)
                     val count = scalar("SELECT count(*) FROM main.$table")
                     check(count == scalar("SELECT count(*) FROM incoming.$table")); report(table, count)
                 }

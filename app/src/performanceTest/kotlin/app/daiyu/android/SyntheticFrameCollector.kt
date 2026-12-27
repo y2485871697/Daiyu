@@ -62,6 +62,32 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             for (i in 0 until size) if (value(i, metric) in start until end) n++
             return n
         }
+        // Only after drain. Keep one primitive duration per sample in this interval;
+        // materialize just the worst frame so its component costs stay paired.
+        fun chatWindow(vsync: Int, total: Int, start: Long, end: Long, budget: Long,
+            log: (String) -> Unit): Frame? {
+            val samples = LongArray(countBetween(vsync, start, end))
+            var used = 0
+            var worst = -1
+            var longest = -1L
+            var over = 0
+            var slow = 0
+            for (i in 0 until size) {
+                if (value(i, vsync) !in start until end) continue
+                val duration = value(i, total)
+                if (duration < 0L) continue
+                samples[used++] = duration
+                if (duration > budget) over++
+                if (duration > 32_000_000L) slow++
+                if (duration > longest) { longest = duration; worst = i }
+            }
+            log("chat_frames=$used chat_invalid=${samples.size - used} chat_over=$over chat_slow=$slow")
+            if (worst < 0) return null
+            java.util.Arrays.sort(samples, 0, used)
+            log("chat_pninetyfive_us=${samples[(95 * used + 99) / 100 - 1] / 1000L} " +
+                "chat_pninetynine_us=${samples[(99 * used + 99) / 100 - 1] / 1000L} chat_max_us=${longest / 1000L}")
+            return this[worst]
+        }
         fun slice(metric: Int, start: Long, end: Long): List<Frame> = buildList {
             for (i in 0 until this@ActivityFrames.size) if (value(i, metric) in start until end) add(this@ActivityFrames[i])
         }
@@ -346,6 +372,46 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             peak("post", window.filter { it.values[vsync] - from >= 700_000_000L })
             log("nav_mid_slow=${moving.count { it.values[vsync] >= from + 100_000_000L && it.values[total] > 32_000_000L }}")
             if (phase == 1) log("nav_dispatch_us=${(row.getLong("returned_ns") - from) / 1000}")
+        }
+    }
+
+    // Never export private frame pages, labels, owners or absolute times. These are
+    // interval observations (including settling), not touch-to-display latency.
+    fun reportChatWindows(intervals: org.json.JSONArray, log: (String) -> Unit) {
+        check(closed && !thread.isAlive)
+        val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        for (i in 0 until intervals.length()) {
+            val row = intervals.getJSONObject(i)
+            val phase = when (row.getString("kind")) {
+                "drawer_enter" -> 1
+                "switch_draw" -> 2
+                "workflow_live" -> 3
+                "long_older" -> 4
+                "long_newer" -> 5
+                "drawer_exit" -> 6
+                else -> continue
+            }
+            val start = row.getLong("start_ns")
+            val end = row.getLong("end_ns")
+            val budget = (1e9 / row.getDouble("hz")).toLong().coerceAtLeast(1L)
+            log("chat_phase=$phase chat_period_us=${budget / 1000L} chat_window_us=${(end - start) / 1000L}")
+            if (phase == 2) {
+                val drawn = row.getLong("draw_ns")
+                if (drawn in start until end) log("chat_switch_draw_us=${(drawn - start) / 1000L}")
+                else log("chat_switch_missing=1")
+            }
+            if (phase == 4 || phase == 5) {
+                val travel = (kotlin.math.abs(row.getDouble("screens")) * 1000.0).toLong()
+                log("chat_travel=$travel chat_flicks=${row.getInt("fast_count")} chat_dispatched=${row.getInt("fast_dispatch_count")}")
+            }
+            val peak = frames.chatWindow(vsync, total, start, end, budget, log) ?: continue
+            for ((field, id) in metrics) {
+                if (id == FrameMetrics.FIRST_DRAW_FRAME || id == FrameMetrics.INTENDED_VSYNC_TIMESTAMP ||
+                    id == FrameMetrics.VSYNC_TIMESTAMP || id == FrameMetrics.TOTAL_DURATION) continue
+                val ns = peak.values[ids.indexOf(id)]
+                if (ns >= 0) log("chat_peak_${field.removeSuffix("_ns")}_us=${ns / 1000L}")
+            }
         }
     }
 

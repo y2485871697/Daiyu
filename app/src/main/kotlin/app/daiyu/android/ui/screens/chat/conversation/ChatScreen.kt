@@ -346,20 +346,36 @@ private class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
 
 // The selected chat can stay mounted and own input through an Activity stop. No
 // composition (not even one with an inactive page) is guaranteed while stopped.
-// Only latch the edge here. Read the published reply at the owning composition,
-// not the previous frame's message in the observer or each subsequent delta.
+// A measured child can resume on the previous page binding even when the host has
+// published the new rows. Hold only the matching tail, never the host or history.
+private class ReplyReturn(val revision: Long, val snapshot: ChatTurnUi.Assistant?)
+
 @Composable
-private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, ready: Boolean): Boolean {
+private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, row: String, ready: Boolean,
+    revision: Long, readPublished: (() -> ChatScreenState?)?): ReplyReturn? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var pending by remember(lifecycle, visit, owner) { mutableStateOf(false) }
+    val publisher by rememberUpdatedState(readPublished)
+    var pending by remember(lifecycle, visit, owner) { mutableStateOf<ReplyReturn?>(null) }
     DisposableEffect(lifecycle, visit, owner) {
         var stopped = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_STOP -> {
+                    stopped = true
+                    pending = null
+                }
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
-                    pending = true
+                    val read = publisher
+                    // Standalone screens have no separate publisher. Never take their
+                    // previous composition's reply as the return snapshot.
+                    pending = if (read == null) ReplyReturn(0L, null) else read()?.let { page ->
+                        if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING) return@let null
+                        val tail = presentationReply(page.turns) ?: return@let null
+                        if (tail.listKey != row || tail.ownerMessageId != owner || tail.stopRequested ||
+                            tail.reasoningStopped || tail.status != app.daiyu.android.domain.RunStatus.RUNNING) return@let null
+                        ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady })
+                    }
                 }
                 else -> Unit
             }
@@ -367,9 +383,10 @@ private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, ready: Boole
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    if (!pending || !ready) return false
-    SideEffect { pending = false }
-    return true
+    val entry = pending ?: return null
+    if (!ready || revision < entry.revision) return null
+    SideEffect { if (pending === entry) pending = null }
+    return entry
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -402,6 +419,7 @@ internal fun DaiyuChatScreen(
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     mediaParameters: MediaParameterState? = null,
     modelPickerVisible: () -> Boolean = { false },
+    readPublishedPage: (() -> ChatScreenState?)? = null,
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
@@ -474,15 +492,21 @@ internal fun DaiyuChatScreen(
     val readyToReturn = presentationActive && ownsInput && state.historyReady
     // Route coverage has its own handoff. Dropping ownership, changing the live
     // row or entering an edit also discards any unconsumed lifecycle signal.
-    val activityReturn = if (routeActive && ownsInput && runtimePhase == ComposerPhase.RUNNING &&
+    val activityEntry = if (routeActive && ownsInput && runtimePhase == ComposerPhase.RUNNING &&
         reply != null && state.submissionPreview == null && state.conversationKey != null)
-        returnedFromStop(visit, reply.ownerMessageId, readyToReturn) else false
+        returnedFromStop(visit, reply.ownerMessageId, reply.listKey, readyToReturn,
+            state.contentRevision, readPublishedPage) else null
+    val activityReturn = activityEntry != null
     val routeReturn = visit.covered && readyToReturn
     val returning = routeReturn || activityReturn
-    val returnedWorkflow = if (!returning) null else reply?.takeIf {
+    // If a live delta overtook the measured binding, seed only the prefix already
+    // published at resume. The newer rows still render and enter normally.
+    val returnedWorkflow = if (!returning) null else (activityEntry?.snapshot ?: reply)?.takeIf {
         state.submissionPreview == null && state.conversationKey != null &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !it.stopRequested && !it.reasoningStopped && !presentation.pauseRequested &&
+            reply != null && !reply.stopRequested && !reply.reasoningStopped &&
+            reply.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !presentation.stopped && !presentation.finished && it.hasSourceSteps()
     }
     val reopenedRunningReply = returnedWorkflow ?: visit.snapshot
@@ -519,6 +543,7 @@ internal fun DaiyuChatScreen(
         // The same control can survive the candidate becoming the owning page. Mount-only
         // flags cannot tell when its already-mounted workflow was allowed to play.
         val reopenSnapshotCaptured = reopenedRunningReply != null
+        val resumeRevision = activityEntry?.revision
         val boundRevision = state.contentRevision
         val boundParts = reply?.content?.size
         DisposableEffect(presentation, presentationActive, state.historyReady, reply?.status, runtimePhase, activityReturn) {
@@ -529,7 +554,8 @@ internal fun DaiyuChatScreen(
                 "scope" to presentation.workflowScope.diagnosticId, "status" to bindingStatus,
                 "active" to presentationActive, "history_ready" to bindingHistoryReady,
                 "runtime_phase" to runtimePhase.name, "retained_route_return" to routeReturn,
-                "activity_return" to activityReturn, "content_revision" to boundRevision, "parts" to boundParts,
+                "activity_return" to activityReturn, "resume_revision" to resumeRevision,
+                "content_revision" to boundRevision, "parts" to boundParts,
                 "reopen_snapshot_captured" to reopenSnapshotCaptured)
             onDispose { }
         }

@@ -3289,6 +3289,10 @@ class MainActivity : ComponentActivity() {
                                         onHistoryHitDraw = ::reportHistoryHitDraw,
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
                                         presentationRetention = controller.replyPresentationRetention,
+                                        readPublishedPage = {
+                                            chatState.takeIf { pageGeneration == editorGeneration &&
+                                                it.conversationKey == switchDrawOwner && selected?.id?.value == switchDrawOwner }
+                                        },
                                         onViewportCheckpoint = { bookmark ->
                                             val owner = pageState.conversationKey
                                             if (owner != null && routeActive && presented && !sidebarVisible &&

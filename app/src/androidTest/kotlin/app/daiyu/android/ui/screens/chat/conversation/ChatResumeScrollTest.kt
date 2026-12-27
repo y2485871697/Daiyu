@@ -345,7 +345,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                                 ChatPageHost(owner = conversation) { _, ready ->
                                     androidx.compose.foundation.layout.BoxWithConstraints {
                                         DaiyuChatScreen(bound, actions, Modifier.height(maxHeight),
-                                            onPresentationReady = ready, presentationRetention = retention)
+                                            onPresentationReady = ready, presentationRetention = retention,
+                                            readPublishedPage = { published })
                                     }
                                 }
                             }
@@ -366,9 +367,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             if (deferBinding) {
                 // The publisher has already advanced. Only the measured child is two frames behind.
                 frames(2)
+                assertFalse(events("reply_presentation_state").any { it.optBoolean("activity_return") })
                 mainThread { page = published }
             }
             frames(5)
+            val entry = events("reply_presentation_state").single { it.optBoolean("activity_return") }
+            assertEquals(2L, entry.getLong("resume_revision"))
+            assertEquals(2L, entry.getLong("content_revision"))
             untilTool(21)
             val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
             check(folder.isDirectory || folder.mkdirs())
@@ -398,8 +403,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     contentRevision = 3L)
             }
             untilTool(22)
-            frames(12)
-            assertEquals(listOf(tool(22).step.toolCallId), feedback.toList())
+            // A placed row is not a painted header. Its connector runs before the first ink.
+            for (frame in 1..80) {
+                frames(1)
+                if (feedback.isNotEmpty()) break
+            }
+            frames(3)
+            assertEquals("live paint: ${rows.toList().takeLast(6)}", listOf(tool(22).step.toolCallId), feedback.toList())
             assertEquals(1, events("workflow_reopen_snapshot").size)
         } finally {
             ui.mainClock.autoAdvance = true

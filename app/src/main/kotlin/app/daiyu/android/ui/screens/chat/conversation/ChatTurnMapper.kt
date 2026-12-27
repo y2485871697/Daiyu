@@ -383,7 +383,7 @@ object ChatTurnMapper {
         // conversation, run, source message and segment; also check the physical owner.
         val pendingStops = if (live == null && previousTurns !== turns && previousTurns.isNotEmpty()) {
             lazy(LazyThreadSafetyMode.NONE) {
-                buildMap {
+                buildMap<String, String> {
                     for (row in previousTurns) if (row is ChatTurnUi.Assistant && row.stopRequested &&
                         row.status == RunStatus.RUNNING) put(row.listKey, row.ownerMessageId)
                 }

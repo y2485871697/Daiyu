@@ -26,8 +26,19 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 /** Production AssistantTurn rendering, offline component host only. */
 class ReportedReasoningCardTest : WiredActivityTestCase() {
-    override val requiresWindowDraw get() = name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount" ||
+    override val requiresWindowDraw get() = name == "testFinishedReaderFormatsSummaryAndSkipsStandaloneKeepalive" ||
+        name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount" ||
         name == "testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought" || name == "testLiveSummaryTenthsAutoCollapseAndBodyTap"
+
+    private fun capture(name: String) {
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            java.io.File(directory, "$name.png").outputStream().use {
+                check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { screen.recycle() }
+    }
 
     private fun prepareSummaries(vararg sources: String) {
         runBlocking {
@@ -557,6 +568,40 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         }
     }
 
+    fun testFinishedReaderFormatsSummaryAndSkipsStandaloneKeepalive() {
+        val status = "仍在推理中，请稍候…"
+        val title = "Inspecting legacy diagnostics"
+        val raw = "**$title** `**literal**`"
+        prepareSummaries(raw)
+        val empty = ReportedReasoning("wait", status, 485L)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Column {
+                    ReasoningStepRow("standalone", empty)
+                    ReportedReasoningCard("reader-rich", listOf(empty, ReportedReasoning("real", raw, 457L)))
+                    Text("后续工具已完成")
+                }
+            }
+        } }
+        ui.onNodeWithTag("work-reasoning:wait", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithContentDescription("展开模型已报告的思考 / 摘要").performClick()
+        val preview = ui.onNodeWithTag("reported-reasoning-content:reader-rich", useUnmergedTree = true)
+        preview.assertIsDisplayed()
+        ui.onNodeWithText(status, useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("后续工具已完成").assertIsDisplayed()
+        ui.waitForIdle()
+        capture("finished-card")
+        preview.performClick()
+        val body = ui.onNodeWithTag("tool-output-text", useUnmergedTree = true)
+        ui.onNodeWithTag("tool-output-meta", useUnmergedTree = true).assertTextEquals("已思考")
+        body.assertIsDisplayed().assertTextEquals("$title **literal**")
+        val text = body.fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        assertTrue(text.spanStyles.any { it.start == 0 && it.end == title.length &&
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
+        ui.waitForIdle()
+        capture("finished-reader")
+    }
+
     fun testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought() {
         val first = (1..52).joinToString("\n") { "第${it}行，核对这一步的实时输出。" }
         val final = first + "\n已经完成核对。"
@@ -571,15 +616,6 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         ui.waitUntil(5000) { ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         val preview = ui.onNodeWithTag(tag, useUnmergedTree = true)
         assertTrue(preview.getUnclippedBoundsInRoot().height <= 100.dp)
-        fun capture(name: String) {
-            val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
-            val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-            try {
-                java.io.File(directory, "$name.png").outputStream().use {
-                    check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-                }
-            } finally { screen.recycle() }
-        }
         ui.waitForIdle()
         capture("preview")
         preview.performClick()

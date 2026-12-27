@@ -6,13 +6,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.MarkdownBlock
+import app.daiyu.android.MarkdownText
 import kotlinx.coroutines.flow.collectLatest
 
 // Keep the window outside the lazy row and the disclosure exit. There is intentionally
 // no second reveal, no typing feedback and no admission receipt in this reader.
 internal val LocalReasoningReader = staticCompositionLocalOf<ReasoningReader?> { null }
-internal data class ThoughtPage(val text: String, val state: String)
+internal data class ThoughtPart(val text: String, val markdown: Boolean, val blocks: List<MarkdownBlock>? = null)
+internal data class ThoughtPage(val parts: List<ThoughtPart>, val state: String)
 internal class ReasoningReader {
     var page by mutableStateOf<State<ThoughtPage>?>(null)
 }
@@ -22,8 +28,33 @@ internal fun ReasoningReader.Window() {
     val source = page ?: return
     key(source) {
         val snapshot = source.value
-        ToolOutputDialog(ToolDisclosureUi("思考全文", snapshot.text), onDismiss = { page = null },
-            titleOverride = "思考全文", plainText = true, thoughtState = snapshot.state)
+        val accent = conversationColors().accent
+        val handler = LocalUriHandler.current
+        // Already painted prefixes are display coordinates, not Markdown. In particular,
+        // parsing them again would strip literal stars inside code or expose buffered text.
+        val parts = snapshot.parts.map { part ->
+            if (!part.markdown) AnnotatedString(part.text) else {
+                val blocks = part.blocks ?: rememberMarkdownProjection(listOf(part.text))
+                    ?.takeIf { it.sources.singleOrNull() == part.text }?.blocksAt(0)
+                remember(blocks, accent, handler) {
+                    if (blocks == null) AnnotatedString("") else
+                        annotateMarkdownSpans(MarkdownText.renderBlocks(blocks), accent) { url ->
+                            if (MarkdownText.isSafeLink(url)) runCatching { handler.openUri(url) }
+                        }
+                }
+            }
+        }
+        val body = buildAnnotatedString {
+            parts.forEach { part ->
+                if (part.isNotEmpty()) {
+                    if (length > 0) append("\n\n")
+                    append(part)
+                }
+            }
+        }
+        val copyText = snapshot.parts.joinToString("\n\n") { it.text }
+        ToolOutputDialog(ToolDisclosureUi("思考全文", copyText), onDismiss = { page = null },
+            titleOverride = "思考全文", plainText = true, thoughtState = snapshot.state, thoughtBody = body)
     }
 }
 

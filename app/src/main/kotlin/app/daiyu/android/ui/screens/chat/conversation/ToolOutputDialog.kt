@@ -70,7 +70,7 @@ internal fun toolDocumentTitle(title: String): String = when (title) {
 @Composable
 internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
     titleOverride: String? = null, plainText: Boolean = false, onOutsideDismiss: () -> Unit = onDismiss,
-    thoughtState: String? = null) {
+    thoughtState: String? = null, thoughtBody: AnnotatedString? = null) {
     val owner = LocalToolOutputContext.current
     val dark = conversationColors().dark
     val colors = toolOutputColors(dark)
@@ -103,7 +103,7 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
                 Box(Modifier.fillMaxWidth().heightIn(max = viewportHeight * .58f).clip(contentShape)
                     .background(colors.surface).border(1.dp, colors.line, contentShape)
                     .testTag("tool-output-content").verticalScroll(scroll).padding(12.dp)) {
-                    Text(document.text, Modifier.fillMaxWidth().testTag("tool-output-text"),
+                    Text(thoughtBody ?: AnnotatedString(document.text), Modifier.fillMaxWidth().testTag("tool-output-text"),
                         style = MiuixTheme.textStyles.footnote1.copy(fontFamily = if (plainText) FontFamily.Default else FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp),
                         color = colors.text)
                 }

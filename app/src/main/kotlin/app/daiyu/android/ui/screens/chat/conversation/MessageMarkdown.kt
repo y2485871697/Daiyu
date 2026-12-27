@@ -1403,7 +1403,7 @@ internal fun annotateMessageMarkdown(
     onOpenLink: (String) -> Unit,
 ): AnnotatedString = annotateMarkdownSpans(MarkdownText.render(source), linkColor, onOpenLink)
 
-private fun annotateMarkdownSpans(
+internal fun annotateMarkdownSpans(
     rendered: CharSequence,
     linkColor: Color,
     onOpenLink: (String) -> Unit,

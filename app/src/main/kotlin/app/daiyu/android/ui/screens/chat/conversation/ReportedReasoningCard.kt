@@ -213,15 +213,19 @@ internal fun ReportedReasoningCard(
     val page = remember(ownerKey, detailIds, revealResetEpoch) {
         derivedStateOf {
             val state = latestStatus.value
-            val body = latestDetail.value.summaries.joinToString("\n\n") { display ->
+            val body = latestDetail.value.summaries.mapNotNull { display ->
                 val item = display.reported
-                if (state == "已思考" || state == "已停止" || display.displaySettled) item.text
-                else {
+                if (!hasReportedReasoningText(item.text)) return@mapNotNull null
+                if (state == "已思考" || state == "已停止" || display.displaySettled) {
+                    val exact = display.projection?.takeIf { it.sources.singleOrNull() == item.text }
+                    ThoughtPart(item.text, markdown = true, blocks = exact?.blocksAt(0))
+                } else {
                     // The layout limit can already include the entire network buffer.
                     // Use the acknowledged ink offset in its *projected* string, not raw Markdown.
                     val text = display.reveal.displayText(item.itemId)
                     val cursor = display.reveal.existingInk(item.itemId)?.diagnosticDrawCursor ?: 0.0
-                    text.take(MarkdownTextBoundaries(text).floor(cursor.toInt()))
+                    val visible = text.take(MarkdownTextBoundaries(text).floor(cursor.toInt()))
+                    if (visible.isEmpty()) null else ThoughtPart(visible, markdown = false)
                 }
             }
             ThoughtPage(body, state)
@@ -306,9 +310,7 @@ internal fun ReportedReasoningCard(
                             val displayed = projection?.sources?.singleOrNull() ?: summary.text
                             if (drawnDetail.staticExpansion) {
                                 CompositionLocalProvider(LocalStreamingTextClearance provides null) {
-                                    if (filled && displayed != summary.text) {
-                                        Text(summary.text, fontSize = 16.sp, lineHeight = 26.sp, color = colors.text)
-                                    } else ProjectedMessageMarkdown(displayed, projection?.blocksAt(0), Modifier.fillMaxWidth(),
+                                    ProjectedMessageMarkdown(displayed, projection?.blocksAt(0), Modifier.fillMaxWidth(),
                                         generationComplete = displayed == summary.text,
                                         sourceWindow = projection?.windows?.singleOrNull() ?: LocalReasoningSourceWindows.current[summary.itemId])
                                 }
@@ -422,8 +424,19 @@ internal fun WorkflowElapsedTime(duration: Long, modifier: Modifier, embedded: B
             lineHeight = if (embedded) 17.sp else 16.sp))
 }
 
-internal fun hasReportedReasoningText(text: String): Boolean =
-    text.any { !it.isWhitespace() && it != '.' && it != '…' }
+// Some streams persist a keepalive as a timed summary. Only a whole status message
+// is empty: quotations, code and real summaries mentioning the phrase are content.
+internal fun hasReportedReasoningText(text: String): Boolean {
+    if (text.none { !it.isWhitespace() && it != '.' && it != '…' }) return false
+    val start = text.indexOfFirst { !it.isWhitespace() }
+    val status = "仍在推理中，请稍候"
+    if (!text.startsWith(status, start)) return true
+    for (index in start + status.length until text.length) {
+        val ch = text[index]
+        if (!ch.isWhitespace() && ch != '.' && ch != '…') return true
+    }
+    return false
+}
 
 internal fun isReportedReasoningActive(reported: List<ReportedReasoning>): Boolean =
     reported.any { it.activeSinceNanos != null }

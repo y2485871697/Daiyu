@@ -25,6 +25,7 @@ internal class ArchiveFling(
     private val visit: () -> Long?,
     private val gesture: () -> Long,
     private val more: () -> Boolean,
+    private val hasPrefix: () -> Boolean,
     private val replacing: () -> Boolean = { false },
 ) : FlingBehavior, NestedScrollConnection {
     private val spline = SplineBasedFloatDecayAnimationSpec(density)
@@ -74,7 +75,10 @@ internal class ArchiveFling(
         val probe = ChatPageHostProbe.sampleMotion
         var boundary = drag?.takeIf { it.owner == owner && it.finger == finger && initialVelocity < -1f }
         drag = null
-        val watch = owner != null && initialVelocity < -1f && (boundary != null || more())
+        // The last prepend must not switch a fast release back to an unbounded
+        // synchronous measure. Keep ordinary fully loaded scrolling native.
+        val watch = owner != null && initialVelocity < -1f && (boundary != null || more() ||
+            (hasPrefix() && list.layoutInfo.viewportSize.height.let { it > 0 && -initialVelocity > 8f * it }))
         if (!watch && probe == null) return with(native) { scope.performFling(initialVelocity) }
         fun owns() = owner != null && owner == visit() && finger == gesture()
         var debt = 0f
@@ -99,7 +103,7 @@ internal class ArchiveFling(
             }
         }
         // A synchronous ScrollScope cannot suspend midway through a many-screen
-        // measure. Only for a growing archive, sample the same Android spline at
+        // measure. For archived releases, sample the same Android spline at
         // the original frame times. Drain each target before sampling the next;
         // never tell the parent that an unexecuted pixel was consumed.
         val clock = currentCoroutineContext()[MonotonicFrameClock]
@@ -122,18 +126,18 @@ internal class ArchiveFling(
                         probe?.invoke("retired", -remaining, 0f, list)
                         return 0f
                     }
-                    // Split only missed-frame catch-up while there are still
-                    // prepends. A fast measure drains synchronously. A slow one
-                    // lets queued DOWN or publication run between chunks.
+                    // A missed frame can demand dozens of screens even AFTER
+                    // the final page. Give queued DOWN a chance between slow
+                    // measures, not just between page offers. No frame cap.
                     val height = list.layoutInfo.viewportSize.height
-                    val chunk = if (height > 0 && more() && remaining < -3f * height)
-                        -2f * height else remaining
+                    val chunk = if (height > 0 && remaining < -1.5f * height)
+                        -height.toFloat() else remaining
                     val used = measured.scrollBy(chunk)
                     if (kotlin.math.abs(chunk - used) > .5f) {
                         debt = remaining - used
                         return spline.getVelocityFromNanos(elapsed, 0f, speed)
                     }
-                    remaining -= chunk
+                    remaining -= used
                     if (remaining < -.5f && (replacing() || System.nanoTime() - began >= 8_000_000L)) {
                         probe?.invoke("splice", -remaining, 0f, list)
                         dispatchPending()

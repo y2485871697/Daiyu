@@ -33,6 +33,9 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     // Independent cold fixtures. Vary only the first touch packet, never the platform cap,
     // drawer exit, subsequent sprint packets, or the original full-speed arm.
     fun testLegacyCold17() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 17)
+    // A second DOWN can cancel an unfinished catch-up. Also let the identical
+    // first packet run to rest, including on the preloaded control.
+    fun testFastCoast500() = arm(500, false, burst = true, fast = true, noSlice = true, coast = true)
     fun testFastChain500() = arm(500, false, burst = true, fast = true, noSlice = true, chain = true)
     fun testLegacyCold12() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 12)
     fun testLegacyCold30() = arm(500, false, burst = true, fast = true, noSlice = true, lead = 30)
@@ -125,7 +128,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false,
-        switchDuringScan: Boolean = false, noSlice: Boolean = false, rolling: Boolean = false, lead: Int = 60, chain: Boolean = false) {
+        switchDuringScan: Boolean = false, noSlice: Boolean = false, rolling: Boolean = false, lead: Int = 60, chain: Boolean = false, coast: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
@@ -185,7 +188,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     controlMain { MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(activity) }
                     Thread.sleep(500)
                     val label = if (flagOnly) "flag-$lap" else lap.toString()
-                    measure(activity, target, pairs, lap, File(dir, "$label.csv"), burst, fast, old, flagOnly, lead, chain)
+                    measure(activity, target, pairs, lap, File(dir, "$label.csv"), burst, fast, old, flagOnly, lead, chain, coast)
                     check((selected.get(activity) as? Conversation)?.id == target.id)
                 }
                 if (mb == 160) scanControl(fixture.database, target, File(dir, "scan.csv"))
@@ -205,7 +208,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun measure(host: MainActivity, target: Conversation, pairs: Int, lap: Int, file: File, burst: Boolean, fast: Boolean,
-        old: Conversation?, flagOnly: Boolean, lead: Int, chain: Boolean) {
+        old: Conversation?, flagOnly: Boolean, lead: Int, chain: Boolean, coast: Boolean) {
         val events = ConcurrentLinkedQueue<String>()
         val start = System.nanoTime()
         fun mark(item: String) { events.add("${(System.nanoTime() - start) / 1000},$item") }
@@ -222,6 +225,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
         val staleBatches = java.util.concurrent.atomic.AtomicInteger()
         val staleOffers = java.util.concurrent.atomic.AtomicInteger()
         val inOldReader = ThreadLocal<Boolean>()
+        val coastStop = java.util.concurrent.CountDownLatch(1)
         var height = 0
         var peak = 0f
         var consumed = 0f
@@ -285,6 +289,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     // the list-adjacent drag and the single native fling scope.
                     if (phase == "listDrag" || phase == "step" || phase == "resume") consumed += used
                     if (phase == "start") peak = maxOf(peak, used)
+                    if (coast && phase == "stop" && peak > 0f) coastStop.countDown()
                     if (phase == "start" || phase == "edge" || phase == "resume") {
                         val layout = state.layoutInfo
                         val first = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
@@ -355,7 +360,7 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             awaitControl("list visible") { height > 0 }
             if (lap == 2) awaitControl("fully loaded control") { worker.get() && drawnAll && full }
             Thread.sleep(310) // drawer exit; do not wait for index or scroll idle in the measured arms
-            val speeds = if (chain) IntArray(10) { 60 } else intArrayOf(lead, 30, 25, -15, 20, 15, 10, 5, 60, 60)
+            val speeds = if (coast) intArrayOf(60) else if (chain) IntArray(10) { 60 } else intArrayOf(lead, 30, 25, -15, 20, 15, 10, 5, 60, 60)
             for (speed in speeds) {
                 var h = 0
                 controlMain { h = minOf(height, (root.height * .72f).toInt()) }
@@ -392,6 +397,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                     }
                 }
                 Thread.sleep(if (speed == 25 || speed == 5) 480 else 175)
+            }
+            if (coast) {
+                check(coastStop.await(40, java.util.concurrent.TimeUnit.SECONDS)) { "Missing uninterrupted stop" }
+                mark("coasted")
             }
             Thread.sleep(1000)
             awaitControl("full list draw") { worker.get() && drawnAll }

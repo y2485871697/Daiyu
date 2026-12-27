@@ -2690,6 +2690,7 @@ private fun ChatMessageListContent(
             currentScrollSerial.takeIf { archiveMotion != null && pageActive && presentationActive &&
                 scrollResumed && !currentRetainingRows }
         }, gesture = { touchEpoch }, more = { pendingArchive },
+            hasPrefix = { currentHistoryPrefix > 0 },
             replacing = { physicalPage?.replacedOnMain == true ||
                 currentHistoryPrefix > listState.layoutInfo.totalItemsCount - currentTurns.size })
     }

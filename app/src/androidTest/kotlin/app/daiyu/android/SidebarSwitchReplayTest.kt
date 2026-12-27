@@ -51,6 +51,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
     }
     fun testRunningDrawerTravel() = replay(deferred = false, running = true, drawerTravel = true)
     fun testRunningSeedPlacementPairs() = replay(deferred = false, running = true, compareSeed = true)
+    fun testDeferredHandoffPairs() = replay(deferred = true, compareHandoff = true)
     fun testDeferredDrawOrder() = replay(deferred = true, compareOrder = true)
 
     // One B,A pair per arm in each six-tap block. Rotate the starting arm, so
@@ -454,6 +455,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 check(previous == null)
                 ChatPageHostProbe.observer = ChatPageHostProbe.Observer(
                     allowReady = { owner -> target?.takeIf { it.owner == owner }?.mark("ready"); true },
+                    compareIndexedHandoff = deferred && compareHandoff,
                     waitForFrame = { owner -> target?.let { it.owner == owner && it.handoff == Handoff.FRAME } == true },
                     afterTraversal = { target?.row?.optString("arm") == "POST" },
                     inspectExisting = {
@@ -672,6 +674,23 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         }
                         visit.mark("content_verified")
                     }
+                    if (deferred && handoff != null) {
+                        val side = 1 - ordinal % 2
+                        check(listOf("recent", "placed", "ready", "handoff", "list_draw")
+                            .map { row.getLong(it) }.zipWithNext().all { (a, b) -> a <= b })
+                        check(row.getInt("draw_number") == 1 && !row.getBoolean("running"))
+                        if (row.getBoolean("direct")) {
+                            check(handoff == Handoff.CURRENT && row.getLong("index") <= row.getLong("handoff"))
+                            check(row.getBoolean("first_indexed") && row.getInt("prefix") == 48 &&
+                                row.getInt("first_live") == 2 && row.getInt("pending") == 0)
+                        }
+                        // Inspect settled content separately. This is not proof of a presented first frame.
+                        check(state.turns.size == 50 && state.indexedPrefixSize == 0)
+                        val reply = state.turns.last() as ChatTurnUi.Assistant
+                        check(reply.ownerMessageId == "a-fixture-$side-0" && reply.finalText.contains("$side / 0。"))
+                        check((state.turns[48] as ChatTurnUi.User).text == "合成问题 $side / 0")
+                        visit.mark("content_verified")
+                    }
                     if (trial != null) {
                         check(state.indexedHistory != null && state.indexedPrefixSize == 0 && state.turns.size > 2)
                         row.put("installed_turns", state.turns.size)
@@ -681,6 +700,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     target = null
                 }
                 if (!compareOrder) Thread.sleep(300) // outside switch; let asynchronous presents arrive
+                if (deferred && handoff != null && ordinal >= count - 4) {
+                    saveWindow(host, output, "settled-$handoff-${ordinal % 2}")
+                }
             }
             if (compareTraversal) {
                 val rows = (4 until visits.length()).map { visits.getJSONObject(it) }

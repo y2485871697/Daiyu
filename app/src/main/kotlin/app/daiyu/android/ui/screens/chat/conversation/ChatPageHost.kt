@@ -77,8 +77,20 @@ internal object ChatPageHostProbe {
         val inspectExisting: () -> Boolean = { false },
         val afterTraversal: () -> Boolean = { false },
         val onTraversal: ((Boolean) -> Unit)? = null,
+        // Replay only: compare the two handoff paths after the full index has arrived.
+        val compareIndexedHandoff: Boolean = false,
     )
     var observer: Observer? by mutableStateOf(null)
+
+    fun compareIndexedWindow(state: ChatScreenState): Boolean {
+        if (observer?.compareIndexedHandoff != true || !state.historyReady || state.indexedPrefixSize <= 0) return false
+        val history = state.indexedHistory ?: return false
+        val request = state.scrollRequest ?: return false
+        return !history.preview && history.index.conversation.value == state.conversationKey &&
+            request.allowPendingProjection && request.followBottom && request.bottomAlignRecentWindow &&
+            request.messageId == null && !request.snapToTarget && request.viewportOffsetPx == null
+    }
+
     var drawEpoch by mutableIntStateOf(0)
 }
 

@@ -44,14 +44,8 @@ static int plain_run(const unsigned char *p) {
               ((slash - unit) & ~slash)) & high);
 }
 
-JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
-        JNIEnv *env, jobject self, jbyteArray buffer, jint offset, jint n, jint state) {
-    (void) self;
-    if (!buffer || offset < 0 || n <= 0 || n > 65536 ||
-            offset > (*env)->GetArrayLength(env, buffer) - n || state < 0) return -1;
-    jbyte *base = (*env)->GetPrimitiveArrayCritical(env, buffer, NULL);
-    if (!base) return -1;
-    unsigned char *p = (unsigned char *)base + offset;
+// Same automaton for the in-place stream and a read-only mapped source.
+static jlong project_bytes(const unsigned char *p, int n, int state, unsigned char *dst, int capacity) {
     enum { STRING = 1, ESCAPE = 2, PROTOCOL = 4, PLAIN = 8, DISABLED = 16 };
     unsigned flags = (unsigned)state & 31, depth = (unsigned)state >> 8;
     unsigned hex_left = ((unsigned)state >> 5) & 7;
@@ -59,7 +53,8 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
     static const char key[] = "\"protocol\":[";
     while (i < n) {
         if (flags & DISABLED) {
-            memmove(p + out, p + i, (size_t)(n - i));
+            if (n - i > capacity - out) return -1;
+            memmove(dst + out, p + i, (size_t)(n - i));
             out += n - i;
             break;
         }
@@ -70,14 +65,16 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
         unsigned char c = p[i];
         if (!(flags & STRING) && depth == 2 && c == '"' && n - i >= (int)sizeof(key) - 1 &&
                 !memcmp(p + i, key, sizeof(key) - 1)) {
-            memmove(p + out, p + i, sizeof(key) - 1);
+            if ((int)sizeof(key) - 1 > capacity - out) return -1;
+            memmove(dst + out, p + i, sizeof(key) - 1);
             i += sizeof(key) - 1;
             out += sizeof(key) - 1;
             flags = PROTOCOL;
             depth++;
             continue;
         }
-        p[out++] = c;
+        if (out >= capacity) return -1;
+        dst[out++] = c;
         i++;
         if (flags & STRING) {
             flags &= ~PLAIN;
@@ -102,11 +99,40 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
             else if (--depth < 3) flags &= ~PROTOCOL;
         }
     }
-    (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, 0);
     return ((jlong)((depth << 8) | (hex_left << 5) | flags) << 32) | out;
 malformed:
-    (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, JNI_ABORT);
     return -2;
+}
+
+JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_project(
+        JNIEnv *env, jobject self, jbyteArray buffer, jint offset, jint n, jint state) {
+    (void) self;
+    if (!buffer || offset < 0 || n <= 0 || n > 65536 ||
+            offset > (*env)->GetArrayLength(env, buffer) - n || state < 0) return -1;
+    jbyte *base = (*env)->GetPrimitiveArrayCritical(env, buffer, NULL);
+    if (!base) return -1;
+    unsigned char *p = (unsigned char *)base + offset;
+    jlong result = project_bytes(p, n, state, p, n);
+    (*env)->ReleasePrimitiveArrayCritical(env, buffer, base, result < 0 ? JNI_ABORT : 0);
+    return result;
+}
+
+// Read only SQLite's scoped copy. No managed array is pinned while faulting in
+// the source. Overflow abandons this candidate; the original slab path restarts.
+JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_projectCopy(
+        JNIEnv *env, jobject self, jobject source, jint start, jint n, jint state,
+        jbyteArray target, jint used) {
+    (void) self;
+    if (!source || !target || start < 0 || n < 1 || n > 262144 || state < 0 || used < 0 ||
+        used > 8192 || (*env)->GetArrayLength(env, target) != 8192) return -1;
+    jlong length = (*env)->GetDirectBufferCapacity(env, source);
+    const unsigned char *p = (*env)->GetDirectBufferAddress(env, source);
+    if (!p || length < 1048576 || length > 8388608 || start > length - n) return -1;
+    unsigned char out[8192];
+    jlong result = project_bytes(p + start, n, state, out, 8192 - used);
+    if (result >= 0 && (jint)result > 0)
+        (*env)->SetByteArrayRegion(env, target, used, (jint)result, (const jbyte *)out);
+    return result;
 }
 
 #include <android/sharedmem.h>

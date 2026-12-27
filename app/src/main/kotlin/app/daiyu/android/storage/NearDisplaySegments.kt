@@ -6,14 +6,14 @@ import org.json.JSONArray
 /** Worker-local transfer for ONE near batch. No reference from any published index,
  * display receipt or gallery. The consumer must first verify the physical revision
  * inside its own transaction, even for an identical message id. */
-internal class NearDisplaySegments {
+internal class NearDisplaySegments(traceFirst: Boolean = false) {
     // No row identity or content leaves the worker.
     enum class Boundary { EMPTY, AMBIGUOUS, ALIGNED }
     var boundary: Boundary? = null
     private class Entry(val revision: Long, val segments: JSONArray, val slice: HistoryDisplaySlice.Hit? = null)
     private val pending = HashMap<String, Entry>()
     // Replay-only. Split SQL copying from decoding without exposing a row identifier.
-    val timing = onPhase?.let { IndexReadStats(timing = true) }
+    val timing = if (traceFirst || onPhase != null) IndexReadStats(timing = true) else null
     private var owner: SQLiteDatabase? = null
     var useSlices = false
     var sliceHits = 0

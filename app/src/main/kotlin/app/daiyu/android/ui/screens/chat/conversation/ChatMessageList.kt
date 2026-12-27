@@ -2690,7 +2690,8 @@ private fun ChatMessageListContent(
             currentScrollSerial.takeIf { archiveMotion != null && pageActive && presentationActive &&
                 scrollResumed && !currentRetainingRows }
         }, gesture = { touchEpoch }, more = { pendingArchive },
-            replacing = { physicalPage?.replacedOnMain == true })
+            replacing = { physicalPage?.replacedOnMain == true ||
+                currentHistoryPrefix > listState.layoutInfo.totalItemsCount - currentTurns.size })
     }
     val historyGestures = remember(listState) {
         object : NestedScrollConnection {

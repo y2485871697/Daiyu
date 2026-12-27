@@ -13,13 +13,39 @@ internal object HistoryRange {
 
     // The native mapping never escapes this scope. Even a retained decoder
     // can only access the copied slab after the callback returns.
-    fun <T> withCopy(fd: Int, length: Int, read: ((ByteArray, Int, Int) -> Int) -> T): T? {
+    private external fun projectCopy(source: java.nio.ByteBuffer, start: Int, count: Int,
+        state: Int, target: ByteArray, used: Int): Long
+
+    private fun compact(source: java.nio.ByteBuffer, length: Int, active: () -> Unit): ByteArray? {
+        val target = ByteArray(8192)
+        var used = 0
+        var state = 0
+        var start = 0
+        try {
+            while (start < length) {
+                active()
+                val count = minOf(length - start, 256 * 1024)
+                val result = try { projectCopy(source, start, count, state, target, used) }
+                    catch (_: UnsatisfiedLinkError) { return null }
+                if (result == -2L) throw java.io.IOException("Invalid JSON string in history projection")
+                if (result < 0) return null
+                state = (result ushr 32).toInt()
+                used += result.toInt()
+                start += count
+            }
+            active()
+            return target.copyOf(used)
+        } finally { target.fill(0) }
+    }
+
+    fun <T> withCopy(fd: Int, length: Int, active: () -> Unit,
+        read: (ByteArray?, (ByteArray, Int, Int) -> Int) -> T): T? {
         if (!loaded) return null
         val buffer = try { mapCopy(fd, length) } catch (_: UnsatisfiedLinkError) { null } ?: return null
         val owner = Thread.currentThread()
         var open = true
         try {
-            return read { slab, offset, count ->
+            return read(compact(buffer, length, active)) { slab, offset, count ->
                 check(Thread.currentThread() === owner && open)
                 buffer.position(offset)
                 buffer.get(slab, 0, count)

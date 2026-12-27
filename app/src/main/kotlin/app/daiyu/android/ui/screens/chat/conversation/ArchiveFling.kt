@@ -64,6 +64,14 @@ internal class ArchiveFling(
         var debt = 0f
         val measured = object : ScrollScope {
             override fun scrollBy(pixels: Float): Float {
+                // DOWN is delivered before the new drag acquires UserInput priority.
+                // A queued old frame can otherwise traverse several screens during that gap.
+                if (watch && !owns()) {
+                    probe?.invoke("retired", -pixels, 0f, list)
+                    boundary = null
+                    debt = 0f
+                    return 0f
+                }
                 probe?.invoke("request", -pixels, 0f, list)
                 val used = scope.scrollBy(pixels)
                 debt = pixels - used
@@ -139,6 +147,8 @@ internal class ArchiveFling(
             currentCoroutineContext().ensureActive()
             if (velocity >= -1f || boundary == null || !owns()) break
         }
+        // An obsolete release has no residual velocity to pass to the parent spring.
+        if (watch && !owns()) velocity = 0f
         probe?.invoke("stop", -velocity, -debt, list)
         return velocity
     }

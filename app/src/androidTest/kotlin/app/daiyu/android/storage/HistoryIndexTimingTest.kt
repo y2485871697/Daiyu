@@ -149,6 +149,30 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
                 assertEquals("assistant", segment.getString("role"))
                 assertNull(batch.take(db, row))
             } finally { db.endTransaction() }
+            // Split the escape at the direct projection block boundary. The last
+            // non-protocol field and the owner's actual bytes must still be read.
+            val head = """[{"message_id":"v1","protocol":["""".toByteArray()
+            val pad = ByteArray(262143 - head.size) { 97 }
+            val tail = (padding + """"],"blocks":["尾🙂"]}]""").toByteArray()
+            fun rewrite(part: ByteArray) {
+                db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT)", arrayOf(head + pad + part + tail))
+            }
+            rewrite("\\u0041".toByteArray())
+            val seam = NearDisplaySegments(traceFirst = true)
+            val valid = scan(seam)
+            assertEquals(listOf("v1"), valid.segments)
+            db.beginTransaction()
+            try {
+                val body = checkNotNull(seam.take(db, valid)).getJSONObject(0)
+                assertEquals("尾🙂", body.getJSONArray("blocks").getString(0))
+            } finally { db.endTransaction() }
+            rewrite(byteArrayOf(0xc2.toByte(), 97, 0x80.toByte()))
+            val invalid = NearDisplaySegments()
+            val rejected = scan(invalid)
+            assertTrue(rejected.segments.isEmpty())
+            db.beginTransaction()
+            try { assertNull(invalid.take(db, rejected)) } finally { db.endTransaction() }
+            db.execSQL("UPDATE messages SET history_segments=?", arrayOf(original))
             val stale = NearDisplaySegments()
             scan(stale)
             db.execSQL("UPDATE messages SET history_segments=?", arrayOf(original.replace("v1", "v2")))

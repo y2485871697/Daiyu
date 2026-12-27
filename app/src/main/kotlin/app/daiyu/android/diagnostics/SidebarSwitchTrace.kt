@@ -164,7 +164,10 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
             HistoryWork.INDEX_SCAN, HistoryWork.INDEX_READY, HistoryWork.INDEX_ATTACHED,
             HistoryWork.INDEX_REJECTED, HistoryWork.READ_READY, HistoryWork.READ_FAILED,
             HistoryWork.EXPANSION_ATTACHED, HistoryWork.EXPANSION_FAILED ->
-                log("history_work", "stage=${stage.name} attempt=$attempt rows=$rows")
+                log("history_work", "stage=${stage.name} attempt=$attempt rows=$rows" +
+                    if (stage == HistoryWork.NEAR_INDEX_READY && indexStats != null)
+                        indexStats.diagnosticFields().joinToString(" ", prefix = " ") { "${it.first}=${it.second}" }
+                    else "")
             else -> Unit
         }
         if (!ChatGeometryTrace.active) return

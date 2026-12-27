@@ -86,14 +86,21 @@ internal object SQLiteText {
         } ?: return null
         return copy.use { descriptor ->
             active()
-            HistoryRange.withCopy(descriptor.fd, bytes) { load ->
+            HistoryRange.withCopy(descriptor.fd, bytes, ::active) { small, load ->
                 if (stats != null) stats.segmentStarts++
                 NearDisplaySegments.onPhase?.invoke("mapped_bytes", bytes.toLong(), 0L)
                 val field = diagnosticField("messages", "history_segments")
                 RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), bytes.toLong())
-                val slab = ByteArray(64 * 1024)
-                fun pass(project: Boolean, parse: (java.io.Reader) -> T) = readSlabs(bytes, slab, ::active,
-                    { offset, count -> load(slab, offset, count) }, project, parse)
+                fun pass(project: Boolean, parse: (java.io.Reader) -> T): T {
+                    if (project && small != null) {
+                        NearDisplaySegments.onPhase?.invoke("compact_bytes", bytes.toLong(), small.size.toLong())
+                        return try {
+                            readBoundUtf8(small) { input -> parse(input).also { check(input.read() == -1); active() } }
+                        } finally { small.fill(0) }
+                    }
+                    val slab = ByteArray(64 * 1024)
+                    return readSlabs(bytes, slab, ::active, { offset, count -> load(slab, offset, count) }, project, parse)
+                }
                 val result = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
                     revision = field, size = bytes.toLong()) {
                     try { pass(true, read) }

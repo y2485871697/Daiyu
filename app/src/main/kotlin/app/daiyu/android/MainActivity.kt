@@ -6790,7 +6790,7 @@ class MainActivity : ComponentActivity() {
                 val step = if (ready != null && ready.size >= 4 &&
                     (0 until 4).all { ready[it].segmentBytes in 0L..2L }) 24 else 4
                 val limit = ((ready?.size ?: 0) / 32).coerceAtLeast(step)
-                val transfer = app.daiyu.android.storage.NearDisplaySegments()
+                val transfer = app.daiyu.android.storage.NearDisplaySegments(traceFirst = suffix == null && archiveTrace != null)
                 val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase
                 val started = if (sample != null) System.nanoTime() else 0L
                 val cpu = if (sample != null) android.os.Debug.threadCpuTimeNanos() else 0L
@@ -6809,7 +6809,7 @@ class MainActivity : ComponentActivity() {
                         transfer.timing?.diagnosticFields()?.forEach { (phase, value) -> sample(phase, (value as Number).toLong(), 0L) }
                     }
                     HistoryReadStop.checkActive()
-                    archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size)
+                    archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size, if (suffix == null) transfer.timing else null)
                     val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: run {
                         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_DISCONTINUOUS, null)
                         return@let null
@@ -6905,12 +6905,26 @@ class MainActivity : ComponentActivity() {
         }
         val result = try {
             val added = count - (near?.prefixSize(before) ?: 0)
-            val batch = if (previewOnly && transfer != null && added in 2..4)
-                database.coldNearGroup(pass, index.rows.subList(0, added), ::readContent) else null
-            var taken = 0
+            // Growing near reads used to fall off the four-row fast path entirely.
+            // Commit each proven subrange independently; never widen the write lock.
+            var groupStart = 0
+            var groupEnd = 0
+            var group: List<IndexedChatHistory.Content>? = null
+            var nextRow = 0
             IndexedChatHistory.prepare(index, count, checkActive, previous = previous,
             displayReceipts = pass.receipts, load = { row ->
-                if (batch != null && taken < batch.size && index.rows[taken] === row) batch[taken++] else readContent(row)
+                val at = nextRow++
+                if (!previewOnly || transfer == null || at !in 0 until added || index.rows[at] !== row) {
+                    readContent(row)
+                } else {
+                    if (at >= groupEnd) {
+                        groupStart = at
+                        groupEnd = minOf(added, at + 4)
+                        group = if (groupEnd - at < 2) null else
+                            database.coldNearGroup(pass, index.rows.subList(at, groupEnd), ::readContent)
+                    }
+                    group?.get(at - groupStart) ?: readContent(row)
+                }
             },
             prepareMarkdown = {
                 val sample = app.daiyu.android.storage.NearDisplaySegments.onPhase

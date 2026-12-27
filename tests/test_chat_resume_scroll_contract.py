@@ -185,13 +185,19 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('revealResetEpoch++', self.chat)
         self.assertIn('LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed)', self.chat)
         self.assertIn('revealResetEpoch = revealResetEpoch', self.chat)
+        self.assertIn('val receivedBody = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty() '
+                      'SectionRevealClock(clock = {', ' '.join(self.chat.split()))
+        self.assertIn('!reveal.interludeReady(receivedBody) && (interludePrefix != null || '
+                      'sectionComplete && bodyVisible && receivedBody == bodySources && ordered.body.isNotEmpty() && '
+                      'ordered.body.all { it is MessageContentUi.Text && reveal.existingInk(it.itemId) == null })',
+                      ' '.join(self.chat.split()))
         self.assertIn(
             'rememberMarkdownReveal(bodySources, projection, streaming = turn.isStreaming, '
             'terminal = generationComplete, resetEpoch = revealResetEpoch, '
             'onVisibleAdvance = onVisibleAdvance, enabled = ordered.leading.isNotEmpty() || reasoningReady, blockedSources = blockedSources, '
             'live = !turn.workflowPrefixSealed && (turn.status == RunStatus.RUNNING || ordered.pending.isNotEmpty()), paceTerminal = true, '
             'initialBaseline = initialBaseline, presentationLane = "body:${turn.listKey}", awaitPaintAdmission = true, '
-            'streamSnapshot = true, reopenedSources = interludePrefix ?: visualScope?.reopenedBody(turn.listKey).orEmpty())',
+            'streamSnapshot = true, reopenedSources = receivedBody)',
             ' '.join(self.chat.split()),
         )
         self.assertIn(

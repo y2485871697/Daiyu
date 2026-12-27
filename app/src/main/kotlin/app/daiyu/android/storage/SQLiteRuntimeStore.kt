@@ -310,7 +310,9 @@ internal class SQLiteRuntimeStore private constructor(
             pressure?.replayEvent?.get()?.ticket?.checkpointPrefixBytes = copied?.bytes ?: 0
             checkpointJsonWriter.endAppend()
             messageDecodeReuse.historyReceipts.forgetPrefix()
-            lateinit var encoded: ByteArray
+            // Never publish a scratch loan, not even as optional compression input.
+            val oversized = checkpointReuse.exceedsBudget(output.size)
+            var publication: ByteArray? = null
             lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)
             first?.start(Startup.FIRST_SQL)
@@ -376,7 +378,8 @@ internal class SQLiteRuntimeStore private constructor(
                 pressure?.rowChecked(rowStart)
                 val writeStart = pressure?.mark() ?: 0L
                 // Cursor closed; payload equality, preservation and the live row were checked above.
-                encoded = output.finish(checkpointReuse, prior)
+                val encoded = output.finish(checkpointReuse, prior)
+                if (!oversized) publication = encoded
                 // No frame byte enters the CAS before the complete immutable row
                 // has been checked. Terminal UPDATE retires it in this transaction.
                 seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
@@ -389,7 +392,10 @@ internal class SQLiteRuntimeStore private constructor(
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
                     checkpointJsonWriter.withColumnPrefix(columnPrefix, encoded) {
                         database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true,
-                            beforeCheckpoint = persisted)
+                            beforeCheckpoint = persisted, releasedPayload = encoded.takeIf {
+                                oversized && frameWrite == null && columnPrefix == null && copied == null &&
+                                    !output.staged && !output.reusedWitness
+                            })
                     }
                 } else {
                     database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)
@@ -424,8 +430,12 @@ internal class SQLiteRuntimeStore private constructor(
             val publishStart = pressure?.mark() ?: 0L
             if (frameWrite != null) pressure?.linkedWrites?.incrementAndGet()
             if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)
-            val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
-            checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)
+            if (oversized) checkpointReuse.committedOversized(checkpoint, output.size)
+            else {
+                val encoded = checkNotNull(publication)
+                val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
+                checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)
+            }
             if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
@@ -447,8 +457,8 @@ internal class SQLiteRuntimeStore private constructor(
             // Length stability is not a count of dirty pages or physical writes.
             if (verifiedBytes >= 0 && checkpoint.message.status == RunStatus.RUNNING) {
                 RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHECKPOINT_TRANSACTION,
-                    if (verifiedBytes == encoded.size) RuntimeDiagnostics.Code.PAYLOAD_SAME_LENGTH
-                    else RuntimeDiagnostics.Code.PAYLOAD_RESIZED, size = encoded.size.toLong(), count = padding.toLong())
+                    if (verifiedBytes == output.size) RuntimeDiagnostics.Code.PAYLOAD_SAME_LENGTH
+                    else RuntimeDiagnostics.Code.PAYLOAD_RESIZED, size = output.size.toLong(), count = padding.toLong())
             }
             if (checkpoint.phase == ExecutionPhase.TERMINAL) {
                 checkpointJsonWriter.clear()

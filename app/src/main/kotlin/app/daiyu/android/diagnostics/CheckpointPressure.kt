@@ -416,8 +416,8 @@ internal class CheckpointPressure {
     // Completed intervals only. The monitor total includes exceptional exits and
     // wraps the individual stages; a transaction can still roll back later.
     val projectedHits = AtomicLong()
-    // Exact array lengths, not live heap or disk bytes. Only the regular stable
-    // checkpoint/column writer and packed restore scratch participate here.
+    // Exact output lengths, not live heap or disk bytes. Reused columns also
+    // include only their bound ranges in a retired oversized checkpoint.
     // The frame worker keeps the token, never the counter owner or its probes.
     internal val frameBufferEpoch = Any()
     internal val measuredHistorySlabBytes = AtomicLong()

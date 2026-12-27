@@ -197,6 +197,96 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(original, rows().last())
     }
 
+    fun testLargeCheckpointRetiresOnlyAfterReceiptAndRollsBackDamagedColumn() {
+        val db = database.writableDatabase
+        val leaf = "x".repeat(48 * 1024) + "\u0000\"</尾🙂"
+        val blocks = List(174) { MessageBlock.Text("item-$it", leaf) }
+        fun revision(rev: Long, tail: String): RunCheckpoint {
+            val protocol = listOf("{\"round\":$rev}")
+            val segment = MessageHistorySegment(assistant.id, "assistant", blocks + MessageBlock.Text("end", tail),
+                protocol, createdAt = assistant.createdAt)
+            return checkpoint(rev).copy(message = assistant.copy(blocks = blocks, protocolItems = protocol,
+                historySegments = listOf(segment)))
+        }
+        val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val enabled = diagnostics.enabled
+        try {
+            diagnostics.enabled = true
+            val counters = checkNotNull(diagnostics.checkpointPressure)
+            runtime.commitCheckpoint(checkpoint())
+            fun commit(value: RunCheckpoint, body: Boolean) {
+                val fresh = counters.freshColumnBytes.get()
+                val reuse = counters.reusedColumnBytes.get()
+                val payload = counters.freshPayloadBytes.get()
+                runtime.commitCheckpoint(value)
+                val allocated = counters.freshColumnBytes.get() - fresh
+                val borrowed = counters.reusedColumnBytes.get() - reuse
+                val size = counters.freshPayloadBytes.get() - payload
+                val actual = db.compileStatement("SELECT length(CAST(history_segments AS BLOB))" +
+                    (if (body) "+length(CAST(blocks AS BLOB))" else "") + " FROM messages WHERE id='assistant'")
+                    .use { it.simpleQueryForLong() }
+                android.util.Log.i("DyColumnLoan", "revision=${value.revision} payload=$size bound=$actual new=$allocated reuse=$borrowed")
+                check(size > ChatCacheBudget.CHECKPOINT_BYTES && actual in (8L * 1024 * 1024 + 1)..size)
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    assertEquals(0L, allocated)
+                    assertEquals(actual, borrowed)
+                } else {
+                    assertEquals(actual, allocated)
+                    assertEquals(0L, borrowed)
+                }
+                check(value == runtime.readCommittedCheckpoint(value))
+            }
+            val second = revision(2, "尾🙂")
+            commit(second, true)
+            val third = revision(3, "changed")
+            commit(third, false)
+            // The entire last byte of an otherwise valid history is corrupted
+            // after the UPDATE. The retired array must not serve as proof.
+            db.execSQL("CREATE TRIGGER damage_loan AFTER UPDATE OF history_segments ON messages BEGIN " +
+                "UPDATE messages SET history_segments=CAST(substr(CAST(history_segments AS BLOB),1,length(CAST(history_segments AS BLOB))-1) AS TEXT) || '!' WHERE id=NEW.id; END")
+            val failure = runCatching { runtime.commitCheckpoint(revision(4, "bad")) }.exceptionOrNull()
+            check(failure is Exception)
+            db.execSQL("DROP TRIGGER damage_loan")
+            check(third == runtime.readCommittedCheckpoint(third))
+            check(third.message == rows().last())
+        } finally { diagnostics.enabled = enabled }
+    }
+
+    fun testOversizedColumnAllocationCrossover() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        val leaf = "界".repeat(48 * 1024) + "\u0000\"</🙂"
+        val blocks = List(185) { MessageBlock.Text("item-$it", leaf) }
+        val owner = assistant.copy(blocks = blocks.take(53), historySegments = listOf(
+            MessageHistorySegment(assistant.id, "assistant", blocks, createdAt = assistant.createdAt)))
+        val scratch = ByteArray(46 * 1024 * 1024) { 0x7f }
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        // Same initial SQL row and checkpoint-sized buffer in both arms. Count
+        // only the message stage, not the still-required checkpoint allocation.
+        for ((i, loan) in listOf(false, true, true, false).withIndex()) {
+            val counters = app.daiyu.android.diagnostics.CheckpointPressure()
+            val writer = CheckpointJsonWriter(checkpointBuffers = RuntimeCheckpointReuse { counters })
+            db.beginTransaction()
+            try {
+                CommitMessageDecodeReuse().use { reuse ->
+                    val start = allocated()
+                    val before = System.nanoTime()
+                    database.writeRuntimeMessage(db, owner, reuse, writer, allowUnchanged = true,
+                        beforeCheckpoint = assistant, releasedPayload = if (loan) scratch else null)
+                    val elapsed = System.nanoTime() - before
+                    val delta = allocated() - start
+                    val fresh = counters.freshColumnBytes.get()
+                    val borrowed = counters.reusedColumnBytes.get()
+                    android.util.Log.i("DyColumnLoan", "i=$i loan=$loan new=$fresh reuse=$borrowed allocated=$delta ns=$elapsed")
+                    check((if (loan) fresh else borrowed) == 0L && fresh + borrowed > 32L * 1024 * 1024)
+                    check(reuse.oversizedProofs == 1)
+                    check(owner == database.runtimeMessage(db, owner, reuse, owner, writer))
+                }
+            } finally { db.endTransaction(); writer.clear() }
+            check(assistant == rows().last())
+        }
+    }
+
     fun testOversizedRunningRowUsesThreeIndependentProofsAndRejectsTriggerDamage() {
         if (android.os.Build.VERSION.SDK_INT < 35) return // Older SQLite retains the strict chunk decoder.
         val db = database.writableDatabase

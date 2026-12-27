@@ -230,6 +230,40 @@ internal class CheckpointJsonWriter(
         finally { endAppend() }
     }
 
+    // Only after the full checkpoint and its readback statement have closed. No
+    // prefix or SQL witness may point into the retired output. Measure BOTH ranges
+    // before touching it; an ineligible pair follows the normal writer unchanged.
+    internal fun tryColumnRanges(released: ByteArray, body: JSONArray?, history: JSONArray): RunningColumnRanges? {
+        val buffers = checkpointBuffers ?: return null
+        if (!buffers.exceedsBudget(released.size) || append != null || columnPrefix != null ||
+            firstColumn === released || secondColumn === released) return null
+        val limit = RunCheckpointCodec.MAX_BYTES
+        fun padded(bytes: Int) = bytes + paddingFor(bytes, limit, stable = false, runningColumn = true)
+        resetOutput()
+        val historyBytes = measureUtf8(history, limit)
+        val historyEnd = padded(historyBytes)
+        if (historyEnd <= CommitMessageDecodeReuse.MAX_WITNESS_BYTES || historyEnd > released.size) return null
+        val bodyBytes = body?.let { measureUtf8(it, limit) } ?: 0
+        val bodyEnd = padded(bodyBytes)
+        if (bodyEnd > released.size - historyEnd) return null
+        fun write(tree: JSONArray, offset: Int, bytes: Int, total: Int) {
+            var at = offset
+            outputPosition = 0
+            appendUtf8(tree) { chunk, start, count ->
+                check(count <= offset + bytes - at)
+                chunk.copyInto(released, at, start, start + count)
+                at += count
+                outputPosition = at - offset
+            }
+            check(at == offset + bytes)
+            if (bytes < total) released.fill(0x20.toByte(), at, offset + total)
+            if (total >= COLUMN_MIN_BYTES) buffers.observeOutput(total, column = true, reused = true)
+        }
+        if (body != null) write(body, 0, bodyBytes, bodyEnd)
+        write(history, bodyEnd, historyBytes, historyEnd)
+        return RunningColumnRanges(released, bodyEnd, historyEnd)
+    }
+
     // Own the normalized tree through both passes; never cache sizes for mutable JSON.
     private inline fun <T> measuredCheckpoint(root: JSONObject, maxBytes: Int, encode: (JSONObject, Int) -> T): T {
         resetOutput()

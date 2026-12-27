@@ -288,6 +288,26 @@ internal class RuntimeCheckpointReuse(
         entries[stamp.message]?.takeIf { exactPayload && it.stamp == stamp }?.facts
             ?: restored?.takeIf { exactPayload && it.stamp == stamp && packed[stamp.message] === it }?.facts
 
+    internal fun exceedsBudget(size: Int) = size > maxBytes
+
+    // Do not accept the discarded array here. Once the checkpoint SQL receipt has
+    // closed, this particular allocation may already contain message column bytes.
+    internal fun committedOversized(checkpoint: RunCheckpoint, size: Int) {
+        check(exceedsBudget(size))
+        val id = checkpoint.message.id.value
+        packed.remove(id)
+        restored = null
+        entries.remove(id)?.let { retainedBytes -= it.encoded.size }
+        dropWorkingBuffers()
+    }
+
+    private fun dropWorkingBuffers() {
+        discardOthers()
+        if (packed.isEmpty()) releasePacked()
+        scanMisses = 0
+        retired.clear()
+    }
+
     /** Called only after the complete transaction has returned successfully. */
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
         frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null, linked: Boolean = false) {
@@ -298,10 +318,7 @@ internal class RuntimeCheckpointReuse(
         val previous = entries.remove(id)?.encoded
         if (previous != null) retainedBytes -= previous.size
         if (checkpoint.phase == ExecutionPhase.TERMINAL || encoded.size > maxBytes) {
-            discardOthers()
-            if (packed.isEmpty()) releasePacked()
-            scanMisses = 0
-            retired.clear()
+            dropWorkingBuffers()
             return
         }
         if (pack(checkpoint, process, encoded, frame, prefix, previousProof)) {

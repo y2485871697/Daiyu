@@ -1115,7 +1115,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
-        allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null) {
+        allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null, releasedPayload: ByteArray? = null) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val pressure = RuntimeDiagnostics.checkpointPressure
             val secondStart = pressure?.mark() ?: 0L
@@ -1146,19 +1146,30 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val running = message.status == RunStatus.RUNNING
             fun column(array: JSONArray) = if (running) writer.writeRunningColumnUtf8(array, RunCheckpointCodec.MAX_BYTES)
                 else writer.writeJsonUtf8(array, RunCheckpointCodec.MAX_BYTES)
-            if (running && prior.blocks != message.blocks && prior.historySegments != message.historySegments)
-                decodeReuse?.retirePair(message.id.value, writer, prior)
+            val changeBody = prior.blocks != message.blocks
+            val changeHistory = prior.historySegments != message.historySegments
+            if (running && changeBody && changeHistory) decodeReuse?.retirePair(message.id.value, writer, prior)
             val changed = ArrayList<Pair<String, ByteArray>>(3)
             val stopWithSameBody = message.status == RunStatus.STOPPED && message.error == null &&
                 prior.blocks == message.blocks && prior.protocolItems == message.protocolItems
             val candidate = if ((allowUnchanged && running || stopWithSameBody) && decodeReuse != null && db.inTransaction())
                 RuntimeRowRead.Written(writer) else null
-            if (prior.blocks != message.blocks) changed += "blocks" to column(encodeStoredBlocks(message.blocks).also {
-                candidate?.body = it
-            })
-            if (prior.protocolItems != message.protocolItems) changed += "protocol" to writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)
-            if (prior.historySegments != message.historySegments) changed += historyColumn to column(
-                MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts).also { candidate?.history = it })
+            // Only build both trees up front for the oversized path. No range
+            // may be published as a witness: validateRunHistory reads fresh SQL.
+            val canBorrow = android.os.Build.VERSION.SDK_INT >= 35 && running && allowUnchanged &&
+                candidate != null && message.error == null && changeHistory && releasedPayload != null
+            val body = if (canBorrow && changeBody) encodeStoredBlocks(message.blocks) else null
+            fun encodeHistory() = MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts)
+            val history = if (canBorrow) encodeHistory() else null
+            val ranges = if (history != null && releasedPayload != null)
+                writer.tryColumnRanges(releasedPayload, body, history) else null
+            if (ranges == null && changeBody) changed += "blocks" to column(
+                (body ?: encodeStoredBlocks(message.blocks)).also { candidate?.body = it })
+            val protocol = if (prior.protocolItems != message.protocolItems)
+                writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES) else null
+            if (protocol != null) changed += "protocol" to protocol
+            if (ranges == null && changeHistory) changed += historyColumn to column(
+                (history ?: encodeHistory()).also { candidate?.history = it })
             val trimmed = if (running) emptyList() else compactRunningColumns(db, message.id.value, changed)
             val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
                 trimmed.joinToString("") { ",$it=rtrim($it,' ')" }
@@ -1170,7 +1181,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             pressure?.columnsBuilt(columnsStart)
             val updateStart = pressure?.mark() ?: 0L
-            db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
+            if (ranges != null && android.os.Build.VERSION.SDK_INT >= 35) ranges.update(db, message, protocol)
+            else db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'").use { statement ->
                 statement.bindString(1, message.status.name)
                 if (message.error == null) statement.bindNull(2) else statement.bindString(2, message.error)
@@ -1196,8 +1208,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             trace?.let { it.checkScans = writer.utf8StringQuoteCalls - it.checkScans }
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
-                RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() },
-                count = changed.size.toLong())
+                RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() } + (ranges?.size ?: 0),
+                count = changed.size.toLong() + (ranges?.count ?: 0))
         }
     }
 

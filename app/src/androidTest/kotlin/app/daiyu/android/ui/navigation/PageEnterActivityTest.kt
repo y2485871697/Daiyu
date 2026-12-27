@@ -205,7 +205,11 @@ class PageEnterActivityTest : WiredActivityTestCase() {
             dismissIme()
             sample("before", false)
             mainThread { path.registry.freezeCurrent(listOf("child")) }
-            check(sampled.await(8, java.util.concurrent.TimeUnit.SECONDS))
+            // On API 26 the ImageReader can suspend. Its continuation runs on
+            // the Compose test dispatcher. Keep pumping frames, but never open
+            // the gate before the original, real image has actually returned.
+            mainThread { check(copies == 1) { "child capture not submitted exactly once: $copies" } }
+            ui.waitUntil(timeoutMillis = 8000) { sampled.count == 0L }
             mainThread { tint = Color.Green }
             sample("pending", false)
             mainThread {

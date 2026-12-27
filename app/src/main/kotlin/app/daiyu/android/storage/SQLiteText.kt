@@ -186,6 +186,35 @@ internal object SQLiteText {
         return Streamed(value, witness)
     }
 
+    // A window knows the size of the whole row, not each owner column. Check the
+    // exact length on the pinned statement, then consume only a bounded slab.
+    internal fun <T : Any> readWindowColumn(db: SQLiteDatabase, id: String, column: String,
+        read: (java.io.Reader) -> T): T {
+        check(db.inTransaction() && (column == "blocks" || column == "protocol"))
+        fun active() {
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        }
+        active()
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb)
+            return requireNotNull(withReader(db, "messages", column, "id", id, read))
+        return db.createRawStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use { query ->
+            query.bindText(1, id)
+            check(query.step())
+            val size = query.getColumnLength(0)
+            require(size in 1..64 * CHUNK_BYTES)
+            val field = diagnosticField("messages", column)
+            RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
+            fun decode(): T {
+                val slab = ByteArray(minOf(size, 64 * 1024))
+                return readSlabs(size, slab, ::active, { offset, count ->
+                    query.readColumnBlob(0, slab, 0, count, offset)
+                }, read = read)
+            }
+            if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                revision = field, size = size.toLong(), work = ::decode)
+        }
+    }
+
     /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read = read)?.value

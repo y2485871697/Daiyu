@@ -41,6 +41,121 @@ class LargeConversationStorageTest : InstrumentationTestCase() {
         try { block(); fail("Expected a rejected operation") } catch (expected: PersistenceException) { }
     }
 
+    // Synthetic, deterministic payload. Match the observed SQL byte counts, not
+    // any real chat. Build on the native side; no giant fixture string in ART.
+    private fun seedRefreshColumns(db: ConversationDatabase, row: Message) {
+        val sql = db.writableDatabase
+        val bodySize = 12_890_889
+        val historySize = 29_782_360
+        val parts = List(32) { i ->
+            val prefix = if (i == 0) "界".repeat(69_931) + "🙂é" else ""
+            """{"type":"text","item":"i$i","text":"$prefix$i-@-\"\n-end"}"""
+        }.joinToString(",", "[", "]")
+        val fill = bodySize - parts.toByteArray().size + 32
+        val id = row.id.value
+        val head = """[{"message_id":"$id","role":"assistant","blocks":"""
+        val tail = (0 until 20).joinToString(",", ",\"protocol\":[", "]}]") { "\"p$it-@-done\"" }
+        val protocolFill = historySize - head.length - bodySize - tail.length + 20
+        val data = "replace(hex(zeroblob(?)),'0','x')"
+        fun filler(size: Int) = (size + 1) / 2
+        // The small remainder is legal whitespace after the JSON array.
+        sql.execSQL("UPDATE messages SET status='COMPLETED',blocks=replace(CAST(? AS TEXT),'@',substr($data,1,?))||? WHERE id=?",
+            arrayOf(parts.toByteArray(), filler(fill / 32), fill / 32, " ".repeat(fill % 32), id))
+        sql.execSQL("UPDATE messages SET history_segments=?||blocks||replace(?,'@',substr($data,1,?))||? WHERE id=?",
+            arrayOf(head, tail, filler(protocolFill / 20), protocolFill / 20, " ".repeat(protocolFill % 20), id))
+        sql.rawQuery("SELECT length(CAST(blocks AS BLOB)),length(CAST(history_segments AS BLOB)) FROM messages WHERE id=?",
+            arrayOf(id)).use { c ->
+            check(c.moveToFirst()); assertEquals(bodySize, c.getInt(0)); assertEquals(historySize, c.getInt(1))
+        }
+    }
+
+    fun testOversizedRefreshStreamsOwnerUnderHeapPressure() {
+        val db = open(fresh())
+        val row = seed(db)
+        seedRefreshColumns(db, row)
+        val rt = Runtime.getRuntime()
+        val mib = 1024 * 1024
+        fun remaining() = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull())
+        // Same immutable SQL row, previous whole-column path without pressure.
+        fun reference(): Long {
+            val start = allocated()
+            val result = db.messages(row.conversationId, limit = 1).single().second
+            assertEquals(32, result.blocks.size)
+            assertEquals(20, result.historySegments.single().protocolItems.size)
+            return allocated() - start
+        }
+        val original = reference()
+        val pressure = ArrayList<ByteArray>()
+        try {
+            // Keep the live set pinned across multiple uncached refreshes. Do not
+            // change heap settings, force collection or catch an allocation error.
+            while (pressure.size < (rt.maxMemory() / mib - 88).coerceAtMost(1024L)) {
+                pressure.add(ByteArray(mib).also { it[0] = 7 })
+            }
+            repeat(4) { round ->
+                val available = remaining()
+                val start = allocated()
+                val now = System.nanoTime()
+                val message = db.chatMessages(row.conversationId, limit = 1).single().second
+                val elapsed = (System.nanoTime() - now) / 1_000_000
+                val delta = allocated() - start
+                android.util.Log.i("WindowRefresh", "round=$round max=${rt.maxMemory()} pinned=${pressure.size} " +
+                    "free_before=$available free_after=${remaining()} legacy_alloc=$original alloc=$delta ms=$elapsed")
+                assertEquals(row.id, message.id)
+                val segment = message.historySegments.single()
+                assertEquals(32, message.blocks.size)
+                assertEquals(20, segment.protocolItems.size)
+                assertTrue(message.protocolItems.isEmpty())
+                assertTrue(segment.protocolItems.last().endsWith("-done"))
+                assertNotSame(message.blocks, segment.blocks)
+                for ((i, block) in message.blocks.withIndex()) {
+                    val body = block as MessageBlock.Text
+                    assertEquals("i$i", body.itemId)
+                    assertTrue(body.text.endsWith("-\"\n-end"))
+                    assertNotSame(block, segment.blocks[i])
+                    assertSame(body.text, (segment.blocks[i] as MessageBlock.Text).text)
+                }
+                assertTrue((message.blocks.first() as MessageBlock.Text).text.contains("🙂é0-"))
+                assertEquals(segment.blocks, message.blocks)
+            }
+            assertTrue(pressure.isNotEmpty() && pressure.all { it[0].toInt() == 7 })
+        } finally { pressure.clear() }
+    }
+
+    fun testOversizedRefreshKeepsDistinctOwnerTailsAndRejectsBadEof() {
+        val db = open(fresh())
+        val row = seed(db)
+        val sql = db.writableDatabase
+        val text = "头" + "x".repeat(570_000) + "\\\"\n\u0000🙂"
+        val body = MessageBlock.Text("a", text + "A")
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("test"), "inspect", "{}"), "小结果".repeat(200))
+        val segments = listOf(MessageHistorySegment(row.id, row.role, listOf(body), listOf(text + "P")),
+            MessageHistorySegment(row.id, row.role, listOf(tool), listOf(text + "Q")))
+        val blocks = listOf(body.copy(text = text + "B"), tool)
+        val protocol = listOf(text + "P", text + "R")
+        sql.execSQL("UPDATE messages SET blocks=?,protocol=?,history_segments=? WHERE id=?", arrayOf(
+            db.encodeStoredBlocks(blocks).toString() + "  ", org.json.JSONArray(protocol).toString(),
+            MessageHistoryCodec.encode(segments).toString(), row.id.value))
+        fun read() = db.chatMessages(row.conversationId, limit = 1).single().second
+        val loaded = read()
+        assertEquals(blocks, loaded.blocks); assertEquals(protocol, loaded.protocolItems)
+        assertEquals(segments, loaded.historySegments)
+        assertNotSame(loaded.blocks.last(), loaded.historySegments.last().blocks.single())
+        assertSame((loaded.blocks.last() as MessageBlock.Tool).result,
+            (loaded.historySegments.last().blocks.single() as MessageBlock.Tool).result)
+        for (field in listOf("blocks", "protocol")) {
+            for (extra in listOf("X'80'", "'[]'")) {
+                sql.beginTransaction()
+                try {
+                    sql.execSQL("UPDATE messages SET $field=CAST($field || $extra AS TEXT) WHERE id=?", arrayOf(row.id.value))
+                    try { read(); fail("Accepted corrupt $field") } catch (_: Exception) { }
+                } finally { sql.endTransaction() }
+                assertEquals(loaded, read())
+            }
+        }
+    }
+
     fun testLargeTerminalReceiptIsIdempotentButDifferentLateReceiptStillRejects() {
         val context = fresh(); var db = open(context)
         val pending = seed(db)

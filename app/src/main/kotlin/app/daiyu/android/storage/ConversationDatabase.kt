@@ -581,7 +581,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         boundHistory: ByteArray?, boundBlocks: ByteArray? = null, textHint: String? = null,
         decodedPrior: Message? = null, priorWriter: CheckpointJsonWriter? = null,
         writtenText: MessageHistorySegment? = null, runtimePoint: RuntimeRowRead.Point? = null,
-        candidate: RuntimeRowRead.Written? = null, updated: Message? = null): Message {
+        candidate: RuntimeRowRead.Written? = null, updated: Message? = null,
+        window: WindowMessageColumns? = null): Message {
         if (!strictBlocks && boundHistory == null && boundBlocks == null && db.inTransaction()) {
             decodeReuse?.runningRow(db, conversation.value, messageId)?.let { return it }
             if (runtimePoint != null) decodeReuse?.compactPrior(db, conversation.value, messageId, runtimePoint)?.let { return it }
@@ -671,12 +672,29 @@ class ConversationDatabase internal constructor(context: Context, private val af
             (metadata.status == RunStatus.STOPPED.name || metadata.status == RunStatus.COMPLETED.name)
         val receipts = decodeReuse?.historyReceipts ?: if (coldTerminal) ScreenHistoryReceiptReuse(maxEntries = 1) else null
         val history = bound ?: if (streamed && verified == null) SQLiteText.readMeasuredHistory(db, messageId,
-            metadata.historyBytes, decodeReuse?.historyWitnessLimit ?: 0) { MessageHistoryCodec.read(it, receipts) } else null
+            metadata.historyBytes, decodeReuse?.historyWitnessLimit ?: 0) {
+                if (window == null) MessageHistoryCodec.read(it, receipts)
+                else MessageHistoryCodec.read(it, receipts, window.scratch)
+            } else null
         if (coldTerminal && history != null) {
             val segment = history.value.singleOrNull()
             if (segment != null && segment.role == metadata.role && segment.messageId.value == messageId) {
                 readTerminalOwner(db, conversation, metadata, segment, strictBlocks, checkNotNull(receipts))?.let { return it }
             }
+        }
+        // Only a large, already admitted chat window gets this reader. Neither
+        // write verification, recovery nor strict archive reads come through it.
+        if (window != null) {
+            check(db.inTransaction() && !strictBlocks && decodeReuse == null && runtimePoint == null)
+            val segments = history?.value ?: MessageHistoryCodec.decode(JSONArray(requireNotNull(
+                SQLiteText.read(db, "messages", historyColumn, "id", messageId))), receipts)
+            val owner = Message(MessageId(messageId), conversation, RunId(metadata.runId), metadata.role,
+                window.blocks(db, messageId, segments, ::decodeStoredBlock), RunStatus.valueOf(metadata.status),
+                SQLiteText.read(db, "messages", "error", "id", messageId), window.protocol(db, messageId, segments),
+                segments, createdAt = metadata.createdAt)
+            MessageHistoryCodec.validate(owner, receipts)
+            MessageImages.validate(owner)
+            return owner
         }
         if (streamed && decodeReuse != null && bound == null && verified == null)
             RuntimeDiagnostics.checkpointPressure?.historyReread(metadata.historyBytes)
@@ -1782,7 +1800,10 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     val cached = previous[key]?.takeIf { it.revision == revision }
                     val wireBytes = if (bounded) cost(key, revision) else 0L
                     val entry = cached ?: run {
-                        val decoded = storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
+                        val decoded = if (bounded && wireBytes >= SQLiteText.CHUNK_BYTES)
+                            readMessageRow(db, id, key, decodeReuse = null, strictBlocks = false,
+                                compactRead = false, boundHistory = null, window = WindowMessageColumns())
+                        else storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
                         val stored = if (newer) decoded else shareTerminalHistoryLeaves(decoded)
                         val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
                         app.daiyu.android.model.LegacySearchDisplay.prepare(message)

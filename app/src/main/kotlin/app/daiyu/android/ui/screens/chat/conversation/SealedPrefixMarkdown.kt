@@ -18,7 +18,15 @@ import kotlinx.coroutines.withContext
 // Keep a bounded reference across cache eviction, never a reveal or paint receipt.
 internal val LocalSealedBodies = staticCompositionLocalOf<List<MarkdownProjection>> { emptyList() }
 
-internal class SealedBodies {
+// The shared Markdown cache can be empty for the entire visit. Keep a small,
+// page-local working set for those first measurements, not a second global cache.
+private const val SmallBodyBudget = 4_096L
+internal val LocalSealedBodyFactory = staticCompositionLocalOf<() -> SealedBodies> { { SealedBodies() } }
+
+internal class SealedBodies(
+    private val constrained: () -> Boolean = ChatCacheBudget::constrained,
+    private val cache: MarkdownProjectionCache = markdownProjectionCache,
+) {
     // Main thread only. A mounted row already has its normal projection worker;
     // publishing a hint must not recompose it or reset an active fling.
     @Volatile var ready: List<MarkdownProjection> = emptyList()
@@ -26,28 +34,39 @@ internal class SealedBodies {
 
     suspend fun prepare(rows: List<ReplySnapshotKey>) {
         val requests = withContext(Dispatchers.Default) {
-            var remaining = 32_768L
-            buildList<MarkdownProjectionRequest> {
+            var remaining = if (constrained()) SmallBodyBudget else 32_768L
+            buildList<Pair<MarkdownProjectionRequest, Long>> {
                 for (row in rows) {
                     for (section in row.reply.workflowContent().presentationSections().asReversed()) {
                         val inputs = section.admitAnswerTail(true).bodyTypingSources()
                         if (inputs.isEmpty() || inputs.any { it.window?.streaming == true }) continue
-                        val cost = inputs.sumOf { it.text.length.toLong() + (it.window?.source?.length ?: 0) * 4L }
+                        val cost = inputs.sumOf { input ->
+                            input.text.length.toLong() + (input.window?.source?.length ?: 0) * 4L +
+                                (input.window?.coordinates?.rawLength ?: 0) * 4L
+                        }
                         if (cost > remaining) continue
                         remaining -= cost
                         add(MarkdownProjectionRequest(inputs.map { it.text },
-                            inputs.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()))
+                            inputs.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty()) to cost)
                         if (size == 8) return@buildList
                     }
                 }
             }
         }
         val next = ArrayList<MarkdownProjection>(requests.size)
-        for (request in requests) {
-            if (ChatCacheBudget.constrained()) { ready = emptyList(); return }
+        var charged = 0L
+        for ((request, cost) in requests) {
+            if (constrained() && charged + cost > SmallBodyBudget) continue
             val hit = ready.firstOrNull { it.sources == request.sources && it.windows == request.windows }
             try {
-                next.add(hit ?: projectMarkdown(request.sources, windows = request.windows))
+                // Near exhaustion only reuse existing work. Never block the scroll or
+                // change admission for the normal renderer, typing or sending.
+                if (hit == null && constrained()) {
+                    val rt = Runtime.getRuntime()
+                    if (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()) < ChatCacheBudget.SPARE_BYTES * 2) continue
+                }
+                next.add(hit ?: projectMarkdown(request.sources, cache = cache, windows = request.windows))
+                charged += cost
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { /* Optional warm-up: normal row parsing still owns a miss. */ }
         }
@@ -70,7 +89,8 @@ internal fun rememberSealedBodies(publication: TurnSnapshotKey): SealedBodies? {
         }
     }
     if (rows.isEmpty()) return null
-    val holder = remember(rows.first().listKey) { SealedBodies() }
+    val factory = LocalSealedBodyFactory.current
+    val holder = remember(rows.first().listKey, factory) { factory() }
     val current = rememberUpdatedState(rows)
     LaunchedEffect(holder) {
         snapshotFlow { current.value }.conflate().collect { holder.prepare(it) }

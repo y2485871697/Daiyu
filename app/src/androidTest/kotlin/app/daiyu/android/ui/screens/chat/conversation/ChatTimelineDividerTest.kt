@@ -45,7 +45,13 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
     private val anchor = TimelineAnchor("conversation", "run", "message", 0)
     override val requiresWindowDraw: Boolean = true
 
-    fun testScrollBackAcrossCompressionMountsSealedRunningBodyAtFullHeight() {
+    fun testScrollBackAcrossCompressionMountsSealedRunningBodyAtFullHeight() = scrollBack(false)
+
+    fun testScrollBackAcrossCompressionWhenSharedCacheRejectsWrites() = scrollBack(true)
+
+    private fun scrollBack(pressure: Boolean) {
+        val isolated = MarkdownProjectionCache(constrained = { true })
+        val holder = if (pressure) SealedBodies(constrained = { true }, cache = isolated) else SealedBodies()
         val text = "压缩前的定位记录。".repeat(34) + "保留原来的阅读位置。"
         val step = WorkStepUi("scan", "检查记录", "", WorkStepState.OK)
         val prefix = ChatTurnUi.Assistant("sealed", listKey = anchor.listKey, status = RunStatus.RUNNING,
@@ -62,17 +68,22 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         }.use {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Box(Modifier.fillMaxWidth().statusBarsPadding().height(360.dp).background(MiuixTheme.colorScheme.background)) {
-                    ChatMessageList(listOf(prefix, tail), ChatScreenActions(), timeline = listOf(entry),
-                        scrollRequest = ChatScrollRequest(1), turnExtras = { row ->
-                            if (row.id == tail.id) Spacer(Modifier.height(448.dp))
-                        })
+                    CompositionLocalProvider(LocalSealedBodyFactory provides { holder }) {
+                        ChatMessageList(listOf(prefix, tail), ChatScreenActions(), timeline = listOf(entry),
+                            scrollRequest = ChatScrollRequest(1), turnExtras = { row ->
+                                if (row.id == tail.id) Spacer(Modifier.height(448.dp))
+                            })
+                    }
                 }
             } } }
-            ui.waitUntil(5000) { markdownProjectionCache.getBlocks(text, defaultMarkdownParser) != null }
+            ui.waitUntil(5000) { holder.ready.any { it.sources == listOf(text) } }
+            if (pressure) assertEquals(0L, isolated.sourceCharge())
+            else assertNotNull(markdownProjectionCache.getBlocks(text, defaultMarkdownParser))
             val list = ui.onNodeWithTag("chat-messages")
             val divider = ui.onNodeWithTag("timeline:scroll-cut")
             divider.assertIsNotDisplayed()
-            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/compression-scroll")
+            val folder = if (pressure) "compression-scroll-pressure" else "compression-scroll"
+            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/$folder")
             check(dir.isDirectory || dir.mkdirs())
             // LazyColumn can measure its top padding with an offscreen prefix during
             // initial positioning. Keep those events, but verify the new mount caused

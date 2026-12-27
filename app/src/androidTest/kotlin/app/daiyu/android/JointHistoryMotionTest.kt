@@ -28,6 +28,8 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     fun testBurst160() = arm(160, separate = false, burst = true)
     fun testBurst500() = arm(500, separate = false, burst = true)
 
+    fun testFastNoSlice500() = arm(500, separate = false, burst = true, fast = true, noSlice = true)
+    fun testFastRolling500() = arm(500, separate = false, burst = true, fast = true, rolling = true)
     fun testFastBurst160() = arm(160, separate = false, burst = true, fast = true)
     fun testFastBurst500() = arm(500, separate = false, burst = true, fast = true)
 
@@ -116,11 +118,11 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
     }
 
     private fun arm(mb: Int, separate: Boolean, burst: Boolean = false, fast: Boolean = false,
-        switchDuringScan: Boolean = false) {
+        switchDuringScan: Boolean = false, noSlice: Boolean = false, rolling: Boolean = false) {
         val context = instrumentation.targetContext
         val app = context.applicationContext as ChatApplication
         val enabled = HardwareRendererCompat.isDrawingEnabled()
-        val pairs = when (mb) { 160 -> 115; 500 -> 80; else -> 32 }
+        val pairs = when (mb) { 160 -> 115; 500 -> if (rolling) 224 else 80; else -> 32 }
         lateinit var other: Conversation
         RunControlFixture(context, beforeController = { db, prefs ->
             other = db.create("default")
@@ -154,7 +156,13 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
                 awaitControl("origin owner") { (selected.get(activity) as? Conversation)?.id == other.id }
                 if (separate) NearDisplaySegments.replaySeparateDb = fixture.database.writableDatabase
                 val old = if (switchDuringScan) seed(fixture.database, 50, 32, "old-") else null
+                val seedStart = System.nanoTime()
                 val target = seed(fixture.database, mb, pairs)
+                val seedMs = (System.nanoTime() - seedStart) / 1_000_000
+                val sql = fixture.database.writableDatabase
+                if (noSlice) sql.execSQL("DELETE FROM history_display_slice")
+                val sliceCount = sql.compileStatement("SELECT count(*) FROM history_display_slice").use { it.simpleQueryForLong() }
+                android.util.Log.i("JointHistory", "seedMs=$seedMs pairs=$pairs slices=$sliceCount")
                 val dir = File(context.getExternalFilesDir(null), "visual-diagnostics/joint-$mb/" + if (separate) "separate" else "shared")
                 check(dir.mkdirs() || dir.isDirectory)
                 repeat(if (switchDuringScan) 6 else 3) { round ->
@@ -376,6 +384,10 @@ class JointHistoryMotionTest : InstrumentationTestCase() {
             Thread.sleep(1000)
             awaitControl("full list draw") { worker.get() && drawnAll }
             mark("complete,$full,$drawnAll")
+            if (fast && !flagOnly) {
+                val first = events.first { it.substringAfter(',').startsWith("start,") }.split(',')
+                check(first[2].toFloat() >= 26000f) { "First fling below test floor: $first" }
+            }
             if (fast) check(peak >= 26000f) { "High speed not exercised: $peak" }
             check(consumed > 0f) { "No forward travel into archive" }
             if (old != null) {

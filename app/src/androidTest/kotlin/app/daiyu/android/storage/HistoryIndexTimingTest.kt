@@ -9,6 +9,59 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testDisplaySliceRequiresStrictSingleOwnerAndRejectsRewrites() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL,status TEXT,created_at INTEGER)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val padding = "a".repeat(1_050_000)
+            val head = """[{"message_id":"r","role":"assistant","blocks":["字🙂"],"protocol":[""""
+            val tail = """"],"created_at":321}]"""
+            val original = head + padding + """","{\"tool\":1}""" + tail
+            db.execSQL("INSERT INTO messages VALUES(1,'r','conv','run','assistant',?,'COMPLETED',123)", arrayOf(original))
+            HistoryDisplaySlice.install(db)
+            fun hit(): HistoryDisplaySlice.Hit? {
+                db.beginTransaction()
+                return try { HistoryDisplaySlice.read(db, "r") } finally { db.endTransaction() }
+            }
+            fun write(text: String) = db.execSQL("UPDATE messages SET history_segments=?", arrayOf(text))
+            assertNull(hit()) // no scan of old data at open
+            write(original)
+            val ok = checkNotNull(hit())
+            assertEquals(original.toByteArray().size.toLong(), ok.bytes)
+            assertEquals(123L, ok.stamp)
+            assertEquals(MessageDisplayStore.stripProtocols(original.reader()).toString(), ok.tree.toString())
+            val batch = NearDisplaySegments().apply { useSlices = true }
+            val owner = ConversationId("conv")
+            val page = checkNotNull(ChatHistoryIndex.readNear(db, owner, 2L, transfer = batch))
+            assertEquals(1, batch.sliceHits)
+            assertEquals(ChatHistoryIndex.read(db, owner).rows, page.rows)
+            db.execSQL("UPDATE messages SET created_at=45")
+            assertNull(hit())
+            val replacement = ChatHistoryIndex.read(db, owner).rows.single()
+            db.beginTransaction()
+            try { assertNull(batch.take(db, replacement)) } finally { db.endTransaction() }
+            for (bad in listOf("\\q", "\u0000", "\n", "\"],\"other\":[\"", "\"x\"")) {
+                write(head + padding + bad + tail)
+                assertNull(hit())
+            }
+            write(original.replace("\"r\"", "\"other\"")); assertNull(hit())
+            write(original.dropLast(1)); assertNull(hit())
+            write(original.replace("\"blocks\":[\"字🙂\"]", "\"blocks\":[{\"a\":2,\"protocol\":[\"$padding\"]}]")); assertNull(hit())
+            val old = head + padding + "字\"]}]"
+            write(old); assertNull(hit())
+            db.beginTransaction()
+            try {
+                HistoryDisplaySlice.remember(db, "r", old.toByteArray().size.toLong(), 45L,
+                    MessageDisplayStore.stripProtocols(old.reader()))
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            assertNotNull(hit())
+            db.execSQL("DELETE FROM messages"); assertNull(hit())
+        }
+    }
+
     fun testProtocolProjectionOnlySkipsDirectStringsAndKeepsInvalidInputInvalid() {
         val text = "xy字🙂".repeat(75)
         val body = "a".repeat(131_072)

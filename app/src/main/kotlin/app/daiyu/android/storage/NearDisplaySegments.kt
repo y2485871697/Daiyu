@@ -10,11 +10,24 @@ internal class NearDisplaySegments {
     // No row identity or content leaves the worker.
     enum class Boundary { EMPTY, AMBIGUOUS, ALIGNED }
     var boundary: Boundary? = null
-    private class Entry(val revision: Long, val segments: JSONArray)
+    private class Entry(val revision: Long, val segments: JSONArray, val slice: HistoryDisplaySlice.Hit? = null)
     private val pending = HashMap<String, Entry>()
     // Replay-only. Split SQL copying from decoding without exposing a row identifier.
     val timing = onPhase?.let { IndexReadStats(timing = true) }
     private var owner: SQLiteDatabase? = null
+    var useSlices = false
+    var sliceHits = 0
+        private set
+
+    fun slice(db: SQLiteDatabase, id: String, revision: Long): Long? {
+        if (!useSlices || revision <= 0 || pending.size >= 4 || db === replaySeparateDb ||
+            (owner != null && owner !== db)) return null
+        val hit = HistoryDisplaySlice.read(db, id) ?: return null
+        owner = db
+        pending[id] = Entry(revision, hit.tree, hit)
+        sliceHits++
+        return hit.bytes
+    }
 
     // Only try very small display trees in protocol-heavy rows. Gson may have one
     // buffer of lookahead per skip, so cap both skips and charged input. On overflow
@@ -71,6 +84,12 @@ internal class NearDisplaySegments {
             // Only a projection-only failure still needs the independent metadata reader.
             if (scanningIds) emptyList() else null
         }
+    }
+
+    fun verifiedSlice(db: SQLiteDatabase, row: ChatHistoryIndex.Row): HistoryDisplaySlice.Hit? {
+        check(db.inTransaction())
+        if (db !== owner) return null
+        return pending[row.id]?.takeIf { it.revision == row.revision }?.slice
     }
 
     fun take(db: SQLiteDatabase, row: ChatHistoryIndex.Row): JSONArray? {

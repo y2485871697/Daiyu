@@ -80,6 +80,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             CheckpointDisplayEvidence.install(transaction)
             RunningHistoryFrame.install(transaction)
             ChatRowRevision.install(transaction)
+            HistoryDisplaySlice.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
             app.daiyu.android.timeline.ChatTimelineStore.installArchiveIndex(transaction)
@@ -1605,6 +1606,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
 
     internal fun nearChatHistoryIndex(id: ConversationId, before: Long, limit: Int, transfer: NearDisplaySegments? = null) =
         transfer?.timing.measure(IndexReadStats.Phase.TOTAL) {
+            transfer?.useSlices = true
             recentIndexes.near(readableDatabase, id, before, limit, transfer)
         }
 
@@ -1619,7 +1621,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 it.moveToFirst() && it.getLong(0) == row.revision
             }
             val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1,
-                verifiedSegments = transfer?.take(db, row)) else null
+                slice = transfer?.verifiedSlice(db, row), verifiedSegments = transfer?.take(db, row),
+                rememberSliceBytes = row.segmentBytes.takeIf { transfer?.useSlices == true }) else null
             db.setTransactionSuccessful()
             return result
         } finally { db.endTransaction() }

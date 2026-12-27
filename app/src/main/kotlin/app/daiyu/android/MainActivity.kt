@@ -6805,6 +6805,7 @@ class MainActivity : ComponentActivity() {
                 page?.let { slice ->
                     if (sample != null) {
                         sample("index", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
+                        sample("display_slices", transfer.sliceHits.toLong(), 0L)
                         transfer.timing?.diagnosticFields()?.forEach { (phase, value) -> sample(phase, (value as Number).toLong(), 0L) }
                     }
                     HistoryReadStop.checkActive()

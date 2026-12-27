@@ -26,7 +26,8 @@ internal object MessageDisplayStore {
     fun read(db: SQLiteDatabase, conversation: ConversationId, before: Long, limit: Int, rebuildWindow: Boolean = true,
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0, newer: Boolean = false,
         timing: RecentReadTiming? = null, verifiedSegments: JSONArray? = null,
-        persistCache: Boolean = true): MessageDisplayWindow {
+        persistCache: Boolean = true, slice: HistoryDisplaySlice.Hit? = null,
+        rememberSliceBytes: Long? = null): MessageDisplayWindow {
         check(db.inTransaction())
         val comparison = if (newer) ">" else "<"
         val order = if (newer) "ASC" else "DESC"
@@ -34,8 +35,16 @@ internal object MessageDisplayStore {
         // cache hit, asking SQLite for it can walk the overflow chain for all 50
         // candidates. Decide run membership and byte admission on the same snapshot
         // before touching the trailing fields of the selected rows only.
-        val fields = "status,created_at,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id)"
-        val projection = if (latestRunOnly) "'',NULL,0,0,0" else "$fields,${ChatHistoryPayload.displayBytesSql(db)}"
+        val stamp = if (slice == null) "created_at" else slice.stamp?.toString() ?: "NULL"
+        val fields = "status,$stamp,error IS NOT NULL,EXISTS(SELECT 1 FROM message_display WHERE message_id=messages.id)"
+        // The indexed single-row caller already checked the physical revision in this
+        // transaction. Charge its exact byte length, not the smaller display slice.
+        // Old SQLite otherwise materializes the entire TEXT just to count it again.
+        val size = if (slice == null) ChatHistoryPayload.displayBytesSql(db) else {
+            check(limit == 1 && !newer && !latestRunOnly && verifiedSegments === slice.tree)
+            "length(CAST(blocks AS BLOB)) + ${slice.bytes} + coalesce(length(CAST(error AS BLOB)),0) + ${ChatHistoryPayload.ROW_OVERHEAD}"
+        }
+        val projection = if (latestRunOnly) "'',NULL,0,0,0" else "$fields,$size"
         timing?.startMetadata()
         val metadata = db.rawQuery("SELECT seq,id,run_id,role,$projection FROM messages WHERE conversation_id=? AND seq$comparison? ORDER BY seq $order LIMIT ?",
             arrayOf(conversation.value, before.toString(), limit.toString())).use { c ->
@@ -184,6 +193,10 @@ internal object MessageDisplayStore {
                     NearDisplaySegments.onReuse?.invoke()
                 }
                     ?: requireNotNull(SQLiteText.readSegments(db, row.id, row.bytes, null) { stripProtocols(it) })
+                if (rememberSliceBytes != null && verifiedSegments != null && slice == null && persistCache &&
+                    row.status == RunStatus.COMPLETED.name && row.role == Message.ASSISTANT_ROLE) {
+                    HistoryDisplaySlice.remember(db, row.id, rememberSliceBytes, row.time, segments)
+                }
                 val blocks = matchingOwnerBlocks(db, row, segments)
                     ?: JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
                 val projections = JSONArray()

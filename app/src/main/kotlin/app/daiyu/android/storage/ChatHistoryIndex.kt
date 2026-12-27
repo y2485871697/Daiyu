@@ -91,7 +91,9 @@ class ChatHistoryIndex internal constructor(
                 // touch the large payload. Fetch the size only on a revision miss.
                 checkActive()
                 val segmentSize = SQLiteText.historyLengthSql(db)
-                val size = if (old == null) segmentSize else "-1"
+                val sliced = standalone && before != null && transfer?.useSlices == true
+                val inlineSize = old == null && !sliced
+                val size = if (inlineSize) segmentSize else "-1"
                 // A fixed four-row cut can separate a supplementary user from
                 // its segmented answer. Grow only across the cut run, by at most
                 // eight physical rows, without reading any out-of-window bodies.
@@ -137,11 +139,12 @@ class ChatHistoryIndex internal constructor(
                                     if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
                                     add(prior)
                                 } else {
-                                    val bytes = if (old == null) cursor.getLong(5) else db.compileStatement(
+                                    val slice = if (sliced && role == Message.ASSISTANT_ROLE) transfer?.slice(db, rowId, revision) else null
+                                    val bytes = slice ?: if (inlineSize) cursor.getLong(5) else db.compileStatement(
                                         "SELECT $segmentSize FROM messages WHERE seq=?").use {
                                         it.bindLong(1, seq); it.simpleQueryForLong()
                                     }
-                                    val segments = if (bytes <= 2) emptyList() else {
+                                    val segments = if (slice != null) listOf(rowId) else if (bytes <= 2) emptyList() else {
                                         if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
                                         stats.measure(IndexReadStats.Phase.SEGMENTS) {
                                             val shared = if (standalone && before != null) transfer?.scan(db, rowId, revision, bytes) else null

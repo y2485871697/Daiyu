@@ -84,6 +84,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             firstDraw >= pendingAtApply && ready && aligned && !entering
     }
     private val pushes = mutableListOf<PushRead>()
+    private val preparedCommits = mutableListOf<String>()
     private var probe = Probe.ORIGINAL
     private var roundIndex = -1
     private var retained = false
@@ -313,7 +314,23 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     prepared?.let { it.navigationFrozen && it.canDrawPreview && it.readyGeneration == it.generation &&
                         it.readySize == it.size && it.capture?.isCompleted == true } == true
                 }
-                controlMain { mark(tag + "enter$round"); idle = null; page = true }
+                controlMain {
+                    val source = checkNotNull(prepared)
+                    val pixels = checkNotNull(source.image)
+                    val copy = checkNotNull(source.capture)
+                    check(!page && source.key == "chat" && source.navigationFrozen && source.holdingForChild &&
+                        source.readyGeneration == source.generation && source.readySize == source.size &&
+                        source.canDrawPreview && copy.isCompleted && !copy.isCancelled)
+                    // Preflight can redraw the unchanged source while the read is in flight.
+                    // That correctly vetoes a late animation for *that* child change. Commit
+                    // the actual new route now, with the already completed copy. Never reset
+                    // a flag by hand, synthesize a displacement, or submit a second read.
+                    val before = source.childChangeCaptured
+                    checkNotNull(stack).registry.freezeCurrent(listOf("child"))
+                    check(source.capture === copy && source.image === pixels && source.childChangeCaptured == true)
+                    preparedCommits.add("$retain,$round,$before,${source.generation},${System.nanoTime()}")
+                    mark(tag + "enter$round"); idle = null; page = true
+                }
             }
             awaitControl("entry complete") { idle == true && page }
             Thread.sleep(150)
@@ -428,6 +445,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     check(!worker.isAlive)
                     writeOffsets(File(dir, "live-offsets.csv"), offsets)
                     writeOffsets(File(dir, "preview-offsets.csv"), previews)
+                    if (preparedCommits.isNotEmpty()) File(dir, "prepared-entries.csv").writeText(
+                        "retained,round,preflight_held,generation,commit_ns\n" + preparedCommits.joinToString("\n"))
                     if (pushes.isNotEmpty()) File(dir, "entry-gates.csv").writeText(
                         "retained,round,submitted_ns,pending_at_apply_ns,first_draw_ns,returned_ns,ready,aligned,entering,fallback\n" +
                             pushes.joinToString("\n") { p -> with(p) {
@@ -444,6 +463,15 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             }
             check(frames.any { it[0] > 0L && it[1] > 0L })
             check(surfaceReports.size < 12000)
+            if (mode == Probe.PREPARED_ENTRY) {
+                check(preparedCommits.size == 6)
+                for (held in 0L..1L) for (round in 0L..2L) {
+                    val steps = previews.filter { it[5] == held && it[4] == round }.map { Float.fromBits(it[2].toInt()) }
+                    check(steps.distinct().size >= 2 && steps.any { it != kotlin.math.round(it) }) {
+                        "no actual prepared transition: retained=$held round=$round"
+                    }
+                }
+            }
             for (log in listOf(offsets, previews)) {
                 if (log === previews && log.isEmpty() && (rich != null || mode == Probe.ORIGINAL) &&
                     Build.VERSION.SDK_INT < 28) {

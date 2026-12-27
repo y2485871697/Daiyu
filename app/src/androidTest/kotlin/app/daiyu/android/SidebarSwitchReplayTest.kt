@@ -227,6 +227,40 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
         }
     }
 
+    // Calibrate *after* the untouched real gesture run, in the same window with the
+    // same metrics listener and renderer. No list, Compose or touch dispatch. Never
+    // add these frames to the drawer count or subtract them from the measured cost.
+    private fun surfaceControl(host: MainActivity, output: File) {
+        val done = CountDownLatch(1)
+        val sample = JSONObject()
+        controlMain {
+            host.setContentView(object : View(host) {
+                private val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLUE }
+                private var start = 0L
+                private var draws = 0
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    val now = System.nanoTime()
+                    if (draws == 12) start = now
+                    val y = (draws * 5 % height.coerceAtLeast(1)).toFloat()
+                    canvas.drawColor(android.graphics.Color.WHITE)
+                    canvas.drawRect(0f, y, width.toFloat(), y + 48f, paint)
+                    draws++
+                    if (start == 0L || now - start < TimeUnit.SECONDS.toNanos(30)) {
+                        postInvalidateOnAnimation()
+                    } else if (done.count > 0L) {
+                        sample.put("start_ns", start).put("end_ns", now).put("draws", draws - 12)
+                            .put("width", width).put("height", height).put("hardware", canvas.isHardwareAccelerated)
+                        done.countDown()
+                    }
+                }
+            })
+        }
+        check(done.await(50, TimeUnit.SECONDS)) { "surface control did not finish" }
+        check(sample.getBoolean("hardware") && sample.getInt("draws") > 1)
+        File(output, "surface-control.json").writeText(sample.toString())
+        Thread.sleep(400) // drain in-flight reports, excluded from both windows
+    }
+
     // One warmup block then 20 measured blocks. Each has both B,A directions
     // twice; reverse the order of the two policies on every other block.
     private enum class Handoff { FRAME, CURRENT }
@@ -374,6 +408,13 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                         if (current == null) false else {
                             current.mark("eligible")
                             current.row.optString("arm") == "REPEAT"
+                        }
+                    },
+                    onSeedDecision = { blocked, indexed, reused ->
+                        if (compareSeed) target?.let { visit ->
+                            visit.row.put("seed_attempts", visit.row.optInt("seed_attempts") + 1)
+                                .put("seed_block", blocked ?: "none").put("seed_index", indexed)
+                                .put("seed_reused", reused)
                         }
                     },
                     onHandoff = { owner, direct ->
@@ -554,6 +595,11 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     .filter { !it.getBoolean("warmup") && it.getString("arm") == arm }
                 check(rows.size == 50 && rows.count { it.getBoolean("running") } == 25)
                 check(rows.any { it.has("eligible") }) { "no measured landing in $arm" }
+                check(rows.all { it.optInt("seed_attempts") >= 1 })
+                check(rows.none { it.getBoolean("seed_reused") &&
+                    (arm == "REPEAT" || !it.has("eligible") || it.getString("seed_block") != "none") })
+                check(rows.any { it.has("eligible") && it.getBoolean("seed_index") &&
+                    it.getBoolean("seed_reused") == (arm == "MEASURED") }) { "no indexed landing in $arm" }
             }
             if (drawerTravel) {
                 val travelNs = (2 until visits.length()).sumOf { n ->
@@ -563,6 +609,7 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 check(travelNs >= TimeUnit.SECONDS.toNanos(30))
             }
             check(fixture.opens.get() == if (running) 1 else 0)
+            if (drawerTravel) surfaceControl(host, output)
         } catch (e: AssertionError) {
             throw AssertionError("${e.message}; $discovery; initiated=${visits.length()}", e)
         } finally {

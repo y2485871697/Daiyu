@@ -2444,13 +2444,14 @@ private fun ChatMessageListContent(
                     // A full index may already have arrived even for a two-message chat.
                     // With no prefix it contributes neither lazy items nor supplements.
                     // Never treat a preview or a partial recent window as a complete list.
+                    var measuredOverflow = 0
                     val blocked = when {
                         !initialPositionPending || !sidebarLandingOwnsFollow() -> "ownership"
                         !currentHistoryReady || currentHistoryPrefix != 0 || currentIndexedHistory?.preview == true -> "history"
                         changedBounds || currentNestedTail.migrating || currentDragging || listState.isScrollInProgress -> "motion"
                         currentEntrance?.request != null || currentRevisionExit != null || passive != null -> "anchor"
                         scrollRequest == null || scrollRequest.snapToTarget || scrollRequest.bottomAlignRecentWindow -> "window"
-                        currentTailIndex != currentTurns.lastIndex || listState.canScrollForward -> "not_end"
+                        currentTailIndex != currentTurns.lastIndex -> "not_tail"
                         else -> {
                             val measured = listState.layoutInfo
                             val end = measured.visibleItemsInfo.lastOrNull()
@@ -2458,8 +2459,20 @@ private fun ChatMessageListContent(
                                 measured.viewportSize.width <= 0 || measured.viewportSize.height <= 0 -> "viewport"
                                 measured.totalItemsCount != tailIndex + 1 || end == null || end.index != tailIndex ||
                                     end.key != currentTailKey -> "identity"
-                                end.size <= 0 || end.offset >= measured.viewportEndOffset ||
-                                    end.offset.toLong() + end.size + measured.afterContentPadding > measured.viewportEndOffset ||
+                                end.size <= 0 || end.offset >= measured.viewportEndOffset -> "size"
+                                listState.canScrollForward -> {
+                                    // A tall running item initially exposes its start. Use its *measured*
+                                    // remaining extent instead of seeking the same start a second time.
+                                    val excess = end.offset.toLong() + end.size + measured.afterContentPadding -
+                                        measured.viewportEndOffset
+                                    if (!runningTail || excess !in 1L..16_777_216L ||
+                                        currentNestedTail.scroller?.isScrollInProgress == true) "not_end"
+                                    else {
+                                        measuredOverflow = excess.toInt() // exactly representable as Float
+                                        null
+                                    }
+                                }
+                                end.offset.toLong() + end.size + measured.afterContentPadding > measured.viewportEndOffset ||
                                     !sidebarLandingAligned(measured) -> "alignment"
                                 else -> null
                             }
@@ -2467,8 +2480,15 @@ private fun ChatMessageListContent(
                     }
                     val observer = ChatPageHostProbe.observer
                     val reuse = blocked == null && observer?.repeatAlignedSeek?.invoke() != true
-                    observer?.onSeedDecision?.invoke(blocked, currentIndexedHistory != null, reuse)
-                    if (reuse) {
+                    observer?.onSeedDecision?.invoke(blocked, currentIndexedHistory != null, reuse, measuredOverflow)
+                    if (reuse && measuredOverflow > 0) {
+                        // This is only a correction, not ALIGNED. Keep the first-draw mask
+                        // through the next frame, and recheck identity, growth and projection.
+                        probe?.position(LandingPosition.OVERFLOW)
+                        val consumed = listState.scrollBy(measuredOverflow.toFloat())
+                        if (!ownsPlacement()) return@LaunchedEffect
+                        observer?.onSeedScroll?.invoke(consumed)
+                    } else if (reuse) {
                         // This only finishes positioning. The history, projection, late-growth
                         // alignment and authorized page handoff gates below are still mandatory.
                         initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom, aligned = true)

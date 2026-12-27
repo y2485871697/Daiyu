@@ -1093,9 +1093,11 @@ private fun ConversationTextRow(
                 .fillMaxWidth()
                 .heightIn(min = DrawerMetrics.RowMinHeight)
                 .clip(RoundedCornerShape(DrawerMetrics.RowCornerRadius))
-                .background(if (highlighted) colors.selectionContainer else Color.Transparent)
-                .border(1.dp, if (highlighted) colors.selectionBorder else Color.Transparent,
-                    RoundedCornerShape(DrawerMetrics.RowCornerRadius))
+                // Keep the clip and inner inset for both states. Only the highlighted
+                // row has paint; avoid a transparent outline on every scrolling row.
+                .then(if (highlighted) Modifier.background(colors.selectionContainer)
+                    .border(1.dp, colors.selectionBorder, RoundedCornerShape(DrawerMetrics.RowCornerRadius))
+                else Modifier)
                 .testTag("drawer-conversation:${conversation.id}")
                 .onGloballyPositioned { rowCoordinates = it }
                 .pointerInput(conversation.id) {

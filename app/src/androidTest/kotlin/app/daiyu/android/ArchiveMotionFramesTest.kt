@@ -53,6 +53,9 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     private val previews = mutableListOf<LongArray>()
     private enum class Probe { ORIGINAL, PREPARED_ENTRY, LIVE, LIVE_CROSSOVER, ENTRY_CROSSOVER }
     private var rich: RichTailMotion? = null
+    private var sustained = false
+    private var consumedDrag = 0f
+    private val travel = mutableListOf<String>()
     // Both ordinary and rich histories must prove any pre-28 asynchronous push fallback.
     // The pixel crossovers still require a real transform on both surfaces.
     private class PushRead(val retained: Boolean, val round: Int) {
@@ -281,6 +284,26 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             }
             event(MotionEvent.ACTION_UP, to)
         }
+        if (retain && sustained) {
+            // Independent clock window. Only finger-down intervals count; no settle,
+            // navigation, host replacement or warmup frames go into these samples.
+            val delivered = mounted
+            repeat(66) { n ->
+                val older = n % 2 == 0
+                val first = if (older) .18f else .82f
+                controlMain { consumedDrag = 0f }
+                drag("travel$n", false, first, 1f - first, 32, 16L)
+                controlMain {
+                    travel += "$n,${n < 2},$older,$consumedDrag"
+                    check(if (older) consumedDrag > 0f else consumedDrag < 0f) { "travel $n consumed $consumedDrag" }
+                }
+                Thread.sleep(650)
+            }
+            controlMain { check(mounted > delivered && !page && root.hasWindowFocus()) }
+            // Keep the reference navigation workload in its own test, with the same
+            // initial scroll position. This case only measures the archive gesture.
+            return
+        }
         repeat(3) { round ->
             controlMain { roundIndex = round }
             val initial = mounted
@@ -362,6 +385,17 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
     }
     fun testRealClockArchiveAndNavigation() = recordMotion(Probe.ORIGINAL)
     fun testRealClockPreparedEntry() = recordMotion(Probe.PREPARED_ENTRY)
+    fun testRealClockSustainedHistory() {
+        val previous = ChatGeometryTrace.replayScroll
+        try {
+            sustained = true
+            ChatGeometryTrace.replayScroll = { dy, touch -> if (touch) consumedDrag += dy }
+            recordMotion(Probe.ORIGINAL)
+        } finally {
+            ChatGeometryTrace.replayScroll = previous
+            sustained = false
+        }
+    }
     fun testRealClockRetainedPixelProbe() = recordMotion(Probe.LIVE)
     fun testRealClockLiveCrossover() = recordMotion(Probe.LIVE_CROSSOVER)
     fun testRealClockEntryCrossover() = recordMotion(Probe.ENTRY_CROSSOVER)
@@ -428,7 +462,7 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                 // Same input, host, capture source, scale and gesture sequence. Production
                 // keeps its chat root mounted; a replaced root is a separate control.
                 exercise(activity, history, retain = true)
-                exercise(activity, history, retain = false)
+                if (!sustained) exercise(activity, history, retain = false)
             } finally {
                 ChatGeometryTrace.replayRelease = priorRelease
                 try {
@@ -443,6 +477,8 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
                     if (!enabled) HardwareRendererCompat.setDrawingEnabled(false)
                     worker.quitSafely(); worker.join(5000)
                     check(!worker.isAlive)
+                    if (sustained) File(dir, "history-travel.csv").writeText(
+                        "index,warmup,older,consumed_px\n" + travel.joinToString("\n"))
                     writeOffsets(File(dir, "live-offsets.csv"), offsets)
                     writeOffsets(File(dir, "preview-offsets.csv"), previews)
                     if (preparedCommits.isNotEmpty()) File(dir, "prepared-entries.csv").writeText(
@@ -463,6 +499,18 @@ class ArchiveMotionFramesTest : InstrumentationTestCase() {
             }
             check(frames.any { it[0] > 0L && it[1] > 0L })
             check(surfaceReports.size < 12000)
+            if (sustained) {
+                val times = phases.associate { it.substringBefore(',') to it.split(',')[1].toLong() }
+                check(travel.size == 66 && frames.size < 12000)
+                val duration = (2..65).sumOf { n ->
+                    val begin = times.getValue("retained_travel$n")
+                    val end = times.getValue("retained_travel${n}_up")
+                    check(end > begin && frames.any { it[0] in begin until end && it[1] > 0L })
+                    end - begin
+                }
+                check(duration >= 30_000_000_000L)
+                return@use
+            }
             if (mode == Probe.PREPARED_ENTRY) {
                 check(preparedCommits.size == 6)
                 for (held in 0L..1L) for (round in 0L..2L) {

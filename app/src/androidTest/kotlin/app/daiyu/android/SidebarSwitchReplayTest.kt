@@ -410,12 +410,15 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                             current.row.optString("arm") == "REPEAT"
                         }
                     },
-                    onSeedDecision = { blocked, indexed, reused ->
+                    onSeedDecision = { blocked, indexed, reused, overflow ->
                         if (compareSeed) target?.let { visit ->
                             visit.row.put("seed_attempts", visit.row.optInt("seed_attempts") + 1)
                                 .put("seed_block", blocked ?: "none").put("seed_index", indexed)
-                                .put("seed_reused", reused)
+                                .put("seed_reused", reused).put("seed_overflow", overflow)
                         }
+                    },
+                    onSeedScroll = { consumed ->
+                        if (compareSeed) target?.row?.put("seed_consumed", consumed.toDouble())
                     },
                     onHandoff = { owner, direct ->
                         target?.takeIf { it.owner == owner && !it.row.has("handoff") }?.let {
@@ -557,6 +560,9 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                     val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
                     check(state.conversationKey == visit.owner && state.scrollRequest?.allowPendingProjection == true)
                     if (compareSeed) {
+                        if (row.optBoolean("seed_reused") && row.optInt("seed_overflow") > 0) {
+                            check(row.getBoolean("running") && row.getDouble("seed_consumed") > 0.0)
+                        } else check(!row.has("seed_consumed"))
                         check(row.getInt("pending") == 0 && row.getBoolean("streaming") == row.getBoolean("running"))
                         val live = ordinal % 2 == 0
                         val user = state.turns.filterIsInstance<ChatTurnUi.User>().single()
@@ -589,12 +595,37 @@ class SidebarSwitchReplayTest : InstrumentationTestCase() {
                 awaitControl("drawer hidden after measured visits") { hit(host, pair[0].id.value) == null && host.hasWindowFocus() }
                 Thread.sleep(450)
                 saveWindow(host, output, "last-target")
+                // No visit or timing callbacks during this extra uncovered pixel check.
+                controlMain {
+                    check(target == null)
+                    MainActivity::class.java.getDeclaredMethod("openSidebar").apply { isAccessible = true }.invoke(host)
+                }
+                awaitControl("reopen for live target") { hit(host, pair[1].id.value)?.selected == false }
+                Thread.sleep(500)
+                tap(host, pair[1].id.value)
+                awaitControl("live target selected") {
+                    val state = (stateField.get(host) as androidx.compose.runtime.MutableState<*>).value as ChatScreenState
+                    selectionJob.get(host) == null && state.conversationKey == pair[1].id.value &&
+                        state.turns.filterIsInstance<ChatTurnUi.Assistant>().singleOrNull()?.status == RunStatus.RUNNING &&
+                        hit(host, pair[1].id.value)?.selected == true
+                }
+                controlMain { MainActivity::class.java.getDeclaredMethod("dismissSidebar").apply { isAccessible = true }.invoke(host) }
+                awaitControl("live drawer hidden") { hit(host, pair[1].id.value) == null && host.hasWindowFocus() }
+                Thread.sleep(600)
+                saveWindow(host, output, "live-target")
             }
             if (compareSeed) for (arm in listOf("REPEAT", "MEASURED")) {
                 val rows = (0 until visits.length()).map { visits.getJSONObject(it) }
                     .filter { !it.getBoolean("warmup") && it.getString("arm") == arm }
                 check(rows.size == 50 && rows.count { it.getBoolean("running") } == 25)
                 check(rows.any { it.has("eligible") }) { "no measured landing in $arm" }
+                for (live in listOf(false, true)) {
+                    check(rows.count { it.getBoolean("running") == live && it.has("eligible") &&
+                        it.getInt("seed_attempts") == 1 && (it.getInt("seed_overflow") > 0) == live &&
+                        it.getBoolean("seed_reused") == (arm == "MEASURED") } >= 20) {
+                        "too few actual landings in $arm live=$live"
+                    }
+                }
                 check(rows.all { it.optInt("seed_attempts") >= 1 })
                 check(rows.none { it.getBoolean("seed_reused") &&
                     (arm == "REPEAT" || !it.has("eligible") || it.getString("seed_block") != "none") })

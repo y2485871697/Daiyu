@@ -10,6 +10,11 @@ internal class MarkdownOrigins private constructor(
     private val packed get() = data.size < size
 
     companion object {
+        fun linear(start: Int, length: Int): MarkdownOrigins {
+            require(length > 2)
+            return MarkdownOrigins(intArrayOf(0, start), length, true)
+        }
+
         /** The parser gives up write access. Only pack when the result saves at least half. */
         fun take(values: IntArray): MarkdownOrigins {
             var runs = 1

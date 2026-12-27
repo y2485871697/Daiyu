@@ -120,7 +120,15 @@ internal class MarkdownSourceDocument(
 
 /** Optional tracing for the existing parser. String transformations retain exact source origins. */
 internal class MarkdownSourceTrace(private val source: String) {
-    private data class Text(val origins: IntArray, val end: Int, val offset: Int)
+    // With no array, offset is the first source unit. End stays separate:
+    // a CRLF boundary belongs to the LF even for an otherwise linear line.
+    private class Text(val origins: IntArray?, val end: Int, val offset: Int) {
+        fun unit(index: Int): Int = origins?.get(offset + index) ?: (offset + index)
+        fun copyTo(target: IntArray, start: Int, length: Int) {
+            if (origins == null) for (i in 0 until length) target[start + i] = offset + i
+            else origins.copyInto(target, start, offset, offset + length)
+        }
+    }
     private val texts = IdentityHashMap<String, Text>()
     private val nodes = IdentityHashMap<Any, MarkdownOrigins>()
     private val rules = mutableListOf<Int>()
@@ -135,7 +143,7 @@ internal class MarkdownSourceTrace(private val source: String) {
         }
     }
 
-    private fun remember(value: String, origins: IntArray, end: Int, offset: Int = 0): String {
+    private fun remember(value: String, origins: IntArray?, end: Int, offset: Int = 0): String {
         // Equal text can have different coordinates. Only duplicate reused identities
         // (notably the empty substring), never overwrite an earlier mapping.
         val key = if (value.isEmpty() || texts.containsKey(value)) String(value.toCharArray()) else value
@@ -144,20 +152,24 @@ internal class MarkdownSourceTrace(private val source: String) {
     }
 
     fun lines(): List<String> {
-        // Create just the per-line UTF-16 maps, not a boxed document-wide
-        // map plus a second copy for every slice. CRLF belongs to the LF;
-        // both halves of a supplementary character belong to its low unit.
+        // A supplementary character maps both halves to its low unit.
         val result = mutableListOf<String>()
         var start = 0
         while (true) {
             var end = start
-            while (end < source.length && source[end] != '\n' && source[end] != '\r') end++
+            var mayHavePair = false
+            while (end < source.length) {
+                val c = source[end]
+                if (c == '\n' || c == '\r') break
+                if (c.isHighSurrogate()) mayHavePair = true
+                end++
+            }
             val boundary = if (source.getOrNull(end) == '\r' && source.getOrNull(end + 1) == '\n') end + 1 else end
-            val positions = IntArray(end - start) { offset ->
+            val positions = if (!mayHavePair && end - start >= 32) null else IntArray(end - start) { offset ->
                 val at = start + offset
                 if (source[at].isHighSurrogate() && at + 1 < end && source[at + 1].isLowSurrogate()) at + 1 else at
             }
-            result += remember(source.substring(start, end), positions, boundary)
+            result += remember(source.substring(start, end), positions, boundary, if (positions == null) start else 0)
             if (end == source.length) break
             start = boundary + 1
         }
@@ -169,11 +181,14 @@ internal class MarkdownSourceTrace(private val source: String) {
         if (start == 0 && end == text.length) return text
         // Slices borrow the immutable map only while parsing. A nested slice ending
         // at its parent boundary must inherit that boundary, including CRLF.
-        val boundary = if (end == text.length) mapped.end else mapped.origins[mapped.offset + end]
+        val boundary = if (end == text.length) mapped.end else mapped.unit(end)
         val value = text.substring(start, end)
         // Short table cells often need the same dense map for both the leaf and cell.
-        if (value.length < 32) return remember(value,
-            mapped.origins.copyOfRange(mapped.offset + start, mapped.offset + end), boundary)
+        if (value.length < 32) {
+            val first = mapped.offset + start
+            val positions = mapped.origins?.copyOfRange(first, first + value.length) ?: IntArray(value.length) { first + it }
+            return remember(value, positions, boundary)
+        }
         return remember(value, mapped.origins, boundary, mapped.offset + start)
     }
 
@@ -182,30 +197,51 @@ internal class MarkdownSourceTrace(private val source: String) {
         if (lines.size == 1) return lines.single()
         val length = lines.fold(lines.size - 1) { total, line -> Math.addExact(total, line.length) }
         val value = StringBuilder(length)
-        val origins = IntArray(length)
+        val first = checkNotNull(texts[lines.first()]).offset
+        var origins: IntArray? = null
         var lastEnd = 0
         for ((index, line) in lines.withIndex()) {
-            if (index > 0) { origins[value.length] = lastEnd; value.append('\n') }
             val mapped = checkNotNull(texts[line])
-            mapped.origins.copyInto(origins, value.length, mapped.offset, mapped.offset + line.length)
+            val position = value.length
+            // Materialize the prefix only once, at the first gap or dense line.
+            if (origins == null && (mapped.origins != null ||
+                    index > 0 && (lastEnd != first + position || mapped.offset != lastEnd + 1))) {
+                origins = IntArray(length)
+                for (i in 0 until position) origins[i] = first + i
+            }
+            if (index > 0) { origins?.set(position, lastEnd); value.append('\n') }
+            if (origins != null) mapped.copyTo(origins, value.length, line.length)
             value.append(line)
             lastEnd = mapped.end
         }
-        return remember(value.toString(), origins, lastEnd)
+        return remember(value.toString(), origins, lastEnd, if (origins == null) first else 0)
     }
 
     // A retained leaf must not pin its parent's entire coordinate array.
     fun positions(text: String): IntArray {
         val mapped = checkNotNull(texts[text])
-        return if (text.length == mapped.origins.size) mapped.origins
-        else mapped.origins.copyOfRange(mapped.offset, mapped.offset + text.length)
+        return if (text.length == mapped.origins?.size) mapped.origins
+        else IntArray(text.length).also { mapped.copyTo(it, 0, text.length) }
+    }
+    // Delimiter tokens need coordinates but will never use the sliced text.
+    fun delimiterPositions(text: String, start: Int, end: Int): IntArray {
+        val mapped = checkNotNull(texts[text])
+        return IntArray(end - start) { mapped.unit(start + it) }
     }
     fun at(text: String, index: Int): Int {
         val mapped = checkNotNull(texts[text])
-        return if (index in text.indices) mapped.origins[mapped.offset + index] else mapped.end
+        return if (index in text.indices) mapped.unit(index) else mapped.end
     }
     fun record(node: Any, origins: IntArray) { nodes[node] = MarkdownOrigins.take(origins) }
-    fun recordList(nodes: List<MarkdownInline>, text: String) { record(nodes, positions(text)) }
+    fun record(node: Any, text: String) {
+        val mapped = checkNotNull(texts[text])
+        val origins = mapped.origins
+        nodes[node] = when {
+            origins == null -> MarkdownOrigins.linear(mapped.offset, text.length)
+            origins.size == text.length -> MarkdownOrigins.take(origins)
+            else -> MarkdownOrigins.take(origins.copyOfRange(mapped.offset, mapped.offset + text.length))
+        }
+    }
     fun rule(line: String) { rules += at(line, line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)) }
     fun lineBreak(text: String, at: Int) { breaks += this.at(text, at) }
     fun document(blocks: List<MarkdownBlock>) = MarkdownSourceDocument(

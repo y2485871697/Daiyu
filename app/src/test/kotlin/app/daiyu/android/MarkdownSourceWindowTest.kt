@@ -6,6 +6,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownSourceWindowTest {
+    @Test fun delimitersRetainExactUnitsInLongNestedSlices() {
+        for (middle in listOf("ab", "🙂")) {
+            val trace = MarkdownSourceTrace("a".repeat(60) + middle + "**aa**" + "b".repeat(70))
+            val part = trace.slice(trace.lines().single(), 10, 102)
+            assertEquals(listOf(62, 63), trace.delimiterPositions(part, 52, 54).toList())
+            assertEquals(trace.positions(part).slice(50..53), trace.delimiterPositions(part, 50, 54).toList())
+        }
+    }
+
+    @Test fun lineOriginsStayExactWhenJoinsFirstBecomeIrregular() {
+        for (sep in listOf("\n", "\r\n", "\r")) for (body in listOf("Q", "🙂", "", "文".repeat(41))) {
+            val first = "x".repeat(71)
+            val source = first + sep + body + sep + "a".repeat(45) + sep
+            val trace = MarkdownSourceTrace(source)
+            val lines = trace.lines()
+            val joined = trace.join(lines)
+            val expected = source.indices.filterNot { source[it] == '\r' && source.getOrNull(it + 1) == '\n' }
+                .map { if (source[it].isHighSurrogate()) it + 1 else it }
+            assertEquals(expected, trace.positions(joined).toList())
+            assertEquals(source.length, trace.at(joined, joined.length))
+            val part = trace.slice(trace.slice(joined, 4), 5, joined.length - 8)
+            assertEquals(expected.subList(9, joined.length - 4), trace.positions(part).toList())
+            assertEquals(expected[joined.length - 4], trace.at(part, part.length))
+        }
+    }
+
+    @Test fun slicesOfLongContinuousTextKeepSourceGaps() {
+        val source = "ab".repeat(256)
+        val trace = MarkdownSourceTrace(source)
+        val line = trace.lines().single()
+        val first = trace.slice(line, 20, 90)
+        val second = trace.slice(line, 200, 310)
+        assertEquals((20..90).toList() + (200 until 310).toList(), trace.positions(trace.join(listOf(first,second))).toList())
+        assertEquals(310, trace.at(second, second.length))
+        assertEquals((200 until 310).toList(), trace.positions(second).toList())
+    }
+
     @Test fun oneLateRuleReadsOnlyItsGroup() {
         val count = 1024
         var reads = 0

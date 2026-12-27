@@ -912,6 +912,8 @@ internal fun ChatMessageList(
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)? = null,
     headerTopInset: Dp = 0.dp,
     messageBackdrop: ChatMessageBackdrop? = null,
+    awaitingActivityPage: (() -> Boolean)? = null,
+    alignActivityReturn: Boolean = false,
 ) {
     ChatMessageListContent(
         TurnSnapshotKey(turns), actions, modifier, scrollRequest, turnExtras, imageLoader, dedicatedTool,
@@ -919,7 +921,7 @@ internal fun ChatMessageList(
         speechPreparingMessageId, onViewportReady, onPresentationReady, onHistoryHitDraw, historyReady,
         indexedHistory, indexedPrefixSize, retainUnconfirmedRows, onTurnComposed, userMessageEntrance,
         hasTurnExtras, replyPlayback, submissionPreview, revisionExit, regeneration, reopenedRunningReply,
-        localSendFailure, onViewportCheckpoint, headerTopInset, messageBackdrop,
+        localSendFailure, onViewportCheckpoint, headerTopInset, messageBackdrop, awaitingActivityPage, alignActivityReturn,
     )
 }
 
@@ -959,6 +961,8 @@ private fun ChatMessageListContent(
     onViewportCheckpoint: ((ChatViewportAnchor?) -> Unit)?,
     headerTopInset: Dp,
     messageBackdrop: ChatMessageBackdrop?,
+    awaitingActivityPage: (() -> Boolean)?,
+    alignActivityReturn: Boolean,
 ) {
     val reader = remember { ReasoningReader() }
     reader.Window()
@@ -1328,6 +1332,11 @@ private fun ChatMessageListContent(
                 val part = if (reconnects.isEmpty()) null else reconnectTailPart(reopenedSnapshot, reconnects)
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
                 val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
+                // A retained child can miss both lifecycle edges. Arm only the
+                // existing follower, never reclaim a reader or start a second visit.
+                if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
+                    resumeFollowPending = true
+                }
                 control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
                 interlude = ReopenedInterlude.capture(row, snapshot)
                 reopenBaselineApplied = true
@@ -1418,7 +1427,9 @@ private fun ChatMessageListContent(
     // Between tool calls a live workflow can have no open text stream. Its next
     // section may need viewport space before it can publish a full projection.
     // Use the measured background prefix for placement only, never as a draw receipt.
+    val currentActivityWait by rememberUpdatedState(awaitingActivityPage)
     fun resumePlacementReady(tail: ChatTurnUi.Assistant): Boolean {
+        if (currentActivityWait?.invoke() == true) return false
         val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&
             !tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && tail.workProcess?.running != false
         return if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)

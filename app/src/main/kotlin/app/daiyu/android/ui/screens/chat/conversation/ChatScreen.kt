@@ -757,6 +757,8 @@ internal fun DaiyuChatScreen(
                     hasTurnExtras = hasTurnExtras, replyPlayback = playback, submissionPreview = state.submissionPreview,
                     revisionExit = revisionExit, regeneration = revision?.takeIf { it.regeneration },
                     reopenedRunningReply = reopenedRunningReply, localSendFailure = state.localSendFailure,
+                    awaitingActivityPage = activityReturns?.placementGuard(state, reply),
+                    alignActivityReturn = activityReturn && returnedWorkflow != null,
                     onViewportCheckpoint = onViewportCheckpoint, headerTopInset = topInset, messageBackdrop = messageBackdrop)
                 }
                 EmptyChatWelcome(visible = state.showChatWelcome() && displayedTurns.isEmpty(),

@@ -47,6 +47,17 @@ internal class ChatActivityReturns {
         trace("publish", page, same)
     }
 
+    // Read pending inside the scroll observer, not just during recomposition:
+    // ON_RESUME can wake the observer while the measured page is still old.
+    fun placementGuard(page: ChatScreenState, reply: ChatTurnUi.Assistant?): (() -> Boolean)? {
+        val owner = target(page, reply) ?: return null
+        val revision = page.contentRevision
+        return {
+            val ticket = pending
+            ticket != null && ticket.target == owner && ticket.entry.revision > revision
+        }
+    }
+
     @Composable
     fun bind(page: ChatScreenState, reply: ChatTurnUi.Assistant?, ready: Boolean): ReplyReturn? {
         val ticket = pending ?: return null

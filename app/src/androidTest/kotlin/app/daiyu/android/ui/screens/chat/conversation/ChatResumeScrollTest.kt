@@ -417,9 +417,14 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 // 59 -> 68 parts, same long live section. Eventual visibility alone
                 // would pass even if alignment stopped at the first of four thoughts.
                 assertEquals(68, entry.getInt("parts"))
+            }
+            // Even when document overflow would mask the bug with an immediate
+            // scroll, placement must belong to the refreshed page, not the old one.
+            run {
                 assertTrue(first.toString(), first.getBoolean("reasoning_ready"))
                 frames(6)
                 val end = events("resume_follow_end").single()
+                assertTrue("entry=$entry end=$end", end.getLong("seq") > entry.getLong("seq"))
                 val measured = end.getInt("tail_measured_px")
                 assertEquals(end.toString(), measured, end.getInt("tail_content_px"))
                 assertTrue(end.toString(), end.getBoolean("resume_sections_laid_out"))

@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -982,6 +983,55 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         ui.onNodeWithTag("tool-step-header:t1").assert(SemanticsMatcher("leaf remains collapsed") {
             it.config[SemanticsProperties.StateDescription].endsWith("已折叠")
         })
+    }
+
+    fun testStopAcrossFreshRunningRemapBeforeSavedHistory() {
+        val source = message(listOf(tool("t1"), tool("t2")), emptyList()).copy(status = RunStatus.RUNNING)
+        val header = "work-process-header"
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/workflow-stop").apply { mkdirs() }
+        var rows by mutableStateOf(ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(source)), source))
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                AssistantTurn(rows.single() as ChatTurnUi.Assistant, ChatScreenActions())
+            }
+        } }
+        awaitHeader()
+        val surface = ui.onNodeWithTag("work-process-surface", useUnmergedTree = true)
+        val trace = java.io.File(dir, "frames.tsv")
+        trace.writeText("phase\tclock\trequested\tstatus\tdisclosure\theight\n")
+        fun sample(phase: String, picture: Boolean = false) {
+            val state = ui.onNodeWithTag(header).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            val row = rows.single() as ChatTurnUi.Assistant
+            val height = surface.fetchSemanticsNode().boundsInRoot.height
+            trace.appendText("$phase\t${ui.mainClock.currentTime}\t${row.stopRequested}\t${row.status}\t$state\t$height\n")
+            if (picture) java.io.File(dir, "$phase.png").outputStream().use {
+                captureScreenNode(surface, advanceAnimationClock = false).asAndroidBitmap()
+                    .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        fun publish(message: Message, owner: Message?, stop: Boolean = false) = mainThread {
+            // Full publication rebuilds the rows even while the history reader is still outstanding.
+            rows = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(message)), owner,
+                stopRequested = stop, previousTurns = rows)
+        }
+        assertDisclosure(header, true)
+        ui.mainClock.autoAdvance = false
+        try {
+            sample("live", true)
+            publish(source, source, stop = true)
+            repeat(6) { drawWorkflowFrame(); sample("closing", it == 5) }
+            assertDisclosure(header, false)
+            publish(source, null)
+            repeat(12) { drawWorkflowFrame(); sample("waiting", it == 11) }
+            publish(source, null)
+            repeat(4) { drawWorkflowFrame(); sample("refresh") }
+            publish(source.copy(status = RunStatus.STOPPED), null)
+            awaitWorkflowDetailUnmounted("tool-step:t1")
+            sample("saved", true)
+            assertDisclosure(header, false)
+        } finally { ui.mainClock.autoAdvance = true }
+        ui.onNodeWithTag(header).performClick()
+        ui.onNodeWithTag("tool-step:t1").assertIsDisplayed()
     }
 
     fun testStoppingBeforeAnyToolKeepsReasoningInsideTheCollapsedWorkflow() {

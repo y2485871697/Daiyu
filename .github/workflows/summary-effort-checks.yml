@@ -71,10 +71,14 @@ jobs:
           adb start-server
           cat > smoke/effort.sh <<'SCRIPT'
           set -euo pipefail
+          # The shared emulator starts at 1216 dp wide. Exercise the phone layout at ~405 dp.
+          adb shell wm density 480
+          adb shell wm density
           ADB_COMMAND_TIMEOUT=120 adb install delivery/*.apk
           ADB_COMMAND_TIMEOUT=120 adb install delivery/tests/platform-test.apk
           adb logcat -c
           ADB_COMMAND_TIMEOUT=240 adb shell am instrument -w -r -e class "$SMOKE_TEST_CLASSES" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee smoke/results.txt
+          adb logcat -b events -d -s input_focus:I wm_set_resumed_activity:I > smoke/focus.txt || true
           adb logcat -d -s System.out:I | grep 'gateway coded=' | tee smoke/levels.txt || true
           adb pull /sdcard/Android/data/app.daiyu.android/files/visual-diagnostics/summary-effort smoke/screens
           test -s smoke/screens/auto.png && test -s smoke/screens/manual.png
@@ -103,4 +107,5 @@ jobs:
             smoke/source.json
             smoke/results.txt
             smoke/levels.txt
+            smoke/focus.txt
             smoke/screens/

@@ -8495,7 +8495,12 @@ class MainActivity : ComponentActivity() {
                             return@withContext reuse.copy(timeline = timeline)
                         }
                         switchTrace?.stage("recent_read_begin", attempt)
-                        val readSnapshot = read(id) ?: return@withContext null
+                        // A superseded IO read must stop at the next SQL slab, not
+                        // after decoding an entire large owner beside its replacement.
+                        val readSnapshot = HistoryReadStop.during(checkNotNull(coroutineContext[Job])) {
+                            read(id)
+                        } ?: return@withContext null
+                        coroutineContext.ensureActive()
                         if (dispatchNs != 0L) readSnapshot.readTiming?.dispatched(dispatchNs)
                         trace(HC.HISTORY_HIT_RECENT_READY, (readSnapshot.display?.rows?.size ?: readSnapshot.messages.size).toLong())
                         switchTrace?.stage("recent_read", attempt,
@@ -8700,8 +8705,9 @@ class MainActivity : ComponentActivity() {
                         val expanded = try { withContext(Dispatchers.IO) {
                             val context = coroutineContext
                             switchTrace?.historyWork(SidebarSwitchTrace.HistoryWork.EXPANSION_READ, attempt)
-                            val window = paneDisplayWindowReader(snapshot.conversation.id)
-                                .withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
+                            val window = HistoryReadStop.during(checkNotNull(context[Job])) {
+                                paneDisplayWindowReader(snapshot.conversation.id)
+                            }.withTerminalPresentation(controller.activeFor(snapshot.conversation.id))
                             context.ensureActive()
                             // The payload budget can cap both reads at the same tail. Compose keeps
                             // the old value on equality; replacing only its identity-keyed tool cache

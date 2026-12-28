@@ -1941,6 +1941,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 if (key != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.INITIAL_WINDOW
                 else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.DISPLAY_WINDOW
             ) { load() }
+            HistoryReadStop.checkActive()
             if (cached != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)

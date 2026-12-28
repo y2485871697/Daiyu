@@ -101,6 +101,103 @@ class MessageDisplayStoreTest {
         assertEquals(canonical, canonicalDisplaySource(answer.id))
     }
 
+    @Test @Config(sdk = [26, 35])
+    fun largeOwnerMissChecksLateChangesEscapesAndIncompleteSuffixes() {
+        val (user, answer) = seed()
+        val db = database.writableDatabase
+        val prefix = "x".repeat(1_080_000) + "中🙂/\u0000\n\\\""
+        val first = MessageBlock.Text("one", prefix)
+        val last = MessageBlock.Text("two", "Aa")
+        val segments = listOf(
+            MessageHistorySegment(answer.id, answer.role, listOf(first)),
+            MessageHistorySegment(MessageId("interleaved"), Message.USER_ROLE, listOf(MessageBlock.Text("q2", "more"))),
+            MessageHistorySegment(answer.id, answer.role, listOf(last)))
+        database.save(answer.copy(status = RunStatus.STOPPED, blocks = listOf(first, last), historySegments = segments))
+        val original = database.initialChatDisplay(user.conversationId).rows.last().second
+        assertEquals(listOf(first, last), original.coordinateBlocks)
+        assertEquals(segments.map { it.blocks }, original.segments.map { it.coordinateBlocks })
+        fun replace(text: String) = db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(text, answer.id.value))
+        val changed = listOf(first, last.copy(text = "BB"))
+        val wire = database.encodeStoredBlocks(changed).toString()
+        replace(wire)
+        val after = database.initialChatDisplay(user.conversationId).rows.last().second
+        assertEquals(changed, after.coordinateBlocks)
+        assertEquals(listOf(last), after.segments.last().coordinateBlocks)
+        assertEquals(wire, SQLiteText.read(db, "messages", "blocks", "id", answer.id.value))
+        replace(wire.replace("BB", "\\u0042B") + "  ")
+        assertEquals(changed, database.initialChatDisplay(user.conversationId).rows.last().second.coordinateBlocks)
+        replace(wire + "[]")
+        assertTrue(runCatching { database.initialChatDisplay(user.conversationId) }.isFailure)
+        replace(wire.dropLast(1))
+        assertTrue(runCatching { database.initialChatDisplay(user.conversationId) }.isFailure)
+        replace(wire)
+        db.execSQL("UPDATE messages SET blocks=CAST(CAST(blocks AS BLOB)||X'F09F' AS TEXT) WHERE id=?", arrayOf(answer.id.value))
+        assertTrue(runCatching { database.initialChatDisplay(user.conversationId) }.isFailure)
+        replace(wire)
+        assertEquals(changed, database.initialChatDisplay(user.conversationId).rows.last().second.coordinateBlocks)
+    }
+
+    @Test @Config(sdk = [35])
+    fun sameLargeColumnPairedDisplayAllocationAndCancellation() {
+        val (_, answer) = seed()
+        val db = database.writableDatabase
+        // Neither the old nor the new measurement includes preparing the already
+        // present segment tree. Same source, transaction, field order and output.
+        val blocks = List(7) { i -> MessageBlock.Text("p$i", "a".repeat(990_000) + "中🙂$i") }
+        val history = MessageHistoryCodec.encode(blocks.map { MessageHistorySegment(answer.id, answer.role, listOf(it)) })
+        val tree = database.encodeStoredBlocks(blocks)
+        val wire = String(CheckpointJsonWriter().writeJsonUtf8(tree, RunCheckpointCodec.MAX_BYTES), Charsets.UTF_8)
+        val id = answer.id.value
+        db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(wire, id))
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val readBytes = Class.forName("com.sun.management.ThreadMXBean").getMethod("getCurrentThreadAllocatedBytes")
+        fun used() = (readBytes.invoke(bean) as Long).also { check(it >= 0) }
+        db.beginTransaction()
+        try {
+            fun sample(variant: Int): Long {
+                val start = used()
+                val value = when (variant) {
+                    0 -> org.json.JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", id)))
+                    1 -> DisplayOwnerBlocks.read(db, id, history)
+                    else -> DisplayOwnerBlocks.read(db, id, null)
+                }
+                val allocated = used() - start
+                assertEquals(blocks.size, value.length())
+                blocks.forEachIndexed { index, block ->
+                    val entry = value.getJSONObject(index)
+                    assertEquals(block.itemId, entry.getString("item"))
+                    assertEquals(block.text, entry.getString("text"))
+                    if (variant == 1) assertSame(history.getJSONObject(index).getJSONArray("blocks").get(0), entry)
+                }
+                return allocated
+            }
+            for (variant in 0..2) sample(variant)
+            val values = Array(3) { LongArray(3) }
+            for (pass in 0..2) for (j in 0..2) {
+                val variant = (j + pass) % 3
+                values[variant][pass] = sample(variant)
+            }
+            val (old, exact, stream) = values.map { it.sorted()[1] }
+            println("DISPLAY_PAIR chars=${wire.length} full=$old exact=$exact stream=$stream")
+            check(exact in 1L until old)
+            val job = kotlinx.coroutines.Job()
+            val stopped = runCatching {
+                HistoryReadStop.during(job) {
+                    SQLiteText.readWindowColumn(db, id, "blocks") { source ->
+                        check(source.read() >= 0)
+                        job.cancel()
+                        val chars = CharArray(8192)
+                        while (source.read(chars) >= 0) Unit
+                    }
+                }
+            }.exceptionOrNull()
+            assertTrue(stopped is java.util.concurrent.CancellationException)
+            assertFalse(HistoryReadStop.visitCancelled())
+            assertEquals(blocks.size, DisplayOwnerBlocks.read(db, id, history).length())
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     @Test fun compatibleVersionThreeDuplicateCompactsWithoutChangingCanonicalBytes() {
         val (user, answer) = seed()
         database.save(answer.copy(status = RunStatus.STOPPED, historySegments = listOf(

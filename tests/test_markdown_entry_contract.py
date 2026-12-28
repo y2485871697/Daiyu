@@ -30,7 +30,10 @@ class MarkdownEntryContract(unittest.TestCase):
         self.assertNotIn('database.messages(', initial)
         selection = source.split('    private fun selectPaneConversation(id: String)', 1)[1].split('    private fun retainedConversation', 1)[0]
         io = selection.split('withContext(Dispatchers.IO) {', 1)[1].split('                    if (paneSelectionRequest', 1)[0]
-        self.assertIn('val readSnapshot = read(id) ?: return@withContext null', io)
+        self.assertIn('val readSnapshot = HistoryReadStop.during(checkNotNull(coroutineContext[Job])) { read(id) } '
+                      '?: return@withContext null coroutineContext.ensureActive()', ' '.join(io.split()))
+        self.assertIn('val window = HistoryReadStop.during(checkNotNull(context[Job])) { '
+                      'paneDisplayWindowReader(snapshot.conversation.id) }', ' '.join(selection.split()))
         self.assertIn('if ((initial || sidebarSwitch) && target == null && !needsBookmarkIndex && readSnapshot.display != null) null else', ' '.join(io.split()))
         self.assertIn('runInterruptible { readHistoryIndex(readSnapshot.conversation.id, before, timestamps, null) }', io)
         self.assertIn('includeThumbnails = !initial,', io)

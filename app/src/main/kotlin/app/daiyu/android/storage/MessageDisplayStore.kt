@@ -115,7 +115,7 @@ internal object MessageDisplayStore {
             return writer.writeDisplay(value)
         }
         val rows = ids.map { row ->
-            if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+            HistoryReadStop.checkActive()
             fun decodePayload(value: JSONObject): MessageDisplayRow {
                 require(value.keys().asSequence().toSet() == setOf("version", "id", "conversation", "run", "blocks", "history", "projections"))
                 val version = value.getInt("version")
@@ -198,15 +198,18 @@ internal object MessageDisplayStore {
                     row.status == RunStatus.COMPLETED.name && row.role == Message.ASSISTANT_ROLE) {
                     HistoryDisplaySlice.remember(db, row.id, rememberSliceBytes, row.time, segments)
                 }
-                val blocks = matchingOwnerBlocks(db, row, segments)
-                    ?: JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
+                val blocks = if (row.bytes < SQLiteText.CHUNK_BYTES) {
+                    JSONArray(requireNotNull(SQLiteText.read(db, "messages", "blocks", "id", row.id)))
+                } else DisplayOwnerBlocks.read(db, row.id, segments.takeIf {
+                    row.role == Message.ASSISTANT_ROLE && row.status != RunStatus.RUNNING.name
+                })
                 val projections = JSONArray()
                 if (hasCandidate(row.role, blocks)) {
-                    val raw = SQLiteText.read(db, "messages", "protocol", "id", row.id)
-                    val protocol = try { raw?.let(::JSONArray) } catch (_: Exception) { null }
+                    val protocol = SQLiteText.withReader(db, "messages", "protocol", "id", row.id, ::legacyProtocol)
                     if (protocol != null) repairBlocks(row.role, blocks, protocol, projections, -1)
                 }
                 repairHistory(db, row.id, segments, projections)
+                HistoryReadStop.checkActive()
                 val value = envelope(row.id, conversation.value, row.run, blocks, segments, projections)
                 val projection = decodePayload(value)
                 // Avoid a second multi-MiB JSON encoding and cache write for
@@ -237,38 +240,16 @@ internal object MessageDisplayStore {
         }
     }
 
-    // A large tool result can occur in both columns. Compare the entire original
-    // blocks column (including escapes and EOF) to the one same-owner segment.
-    // This tree is only an input to the two independent display decoders. Never
-    // use the protocol-stripped segment to prove provider or action history.
-    private fun matchingOwnerBlocks(db: SQLiteDatabase, row: Metadata, segments: JSONArray): JSONArray? {
-        if (row.bytes < SQLiteText.CHUNK_BYTES || row.role != Message.ASSISTANT_ROLE ||
-            row.status == RunStatus.RUNNING.name || segments.length() != 1) return null
-        val segment = segments.getJSONObject(0)
-        if (segment.opt("role") != row.role || segment.opt("message_id") != row.id) return null
-        val blocks = segment.getJSONArray("blocks")
-        // A long tool receipt is often surrounded by narration. Don't load a
-        // second full String / JSONArray for that column just because the large
-        // value isn't the only block. The threshold only selects candidates;
-        // equality below is for the entire array including all short siblings.
-        if (blocks.length() !in 1..MessageHistoryCodec.MAX_BLOCKS) return null
-        var candidate = false
-        for (i in 0 until blocks.length()) {
-            val block = blocks.optJSONObject(i) ?: return null
-            val field = when (block.opt("type")) { "text" -> "text"; "tool" -> "result"; else -> return null }
-            if (((block.opt(field) as? String)?.length ?: 0) >= 64 * 1024) candidate = true
-        }
-        if (!candidate) return null
-        fun active() {
-            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
-        }
-        val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
-        val exact = SQLiteText.withUtf8Bytes(db, "messages", "blocks", "id", row.id, ::active) {
-            writer.matchesUtf8(blocks, it, ::active)
-        }
-        active()
-        return blocks.takeIf { exact == true }
-    }
+    // Legacy marker repair is optional. Do not retain both a complete wire String
+    // and its parsed items. SQL, cancellation and UTF-8 failures still propagate.
+    private fun legacyProtocol(source: java.io.Reader): JSONArray? = try {
+        val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
+        val items = jsonValue(reader) as? JSONArray
+        items?.takeIf { reader.peek() == JsonToken.END_DOCUMENT }
+    } catch (_: com.google.gson.stream.MalformedJsonException) { null }
+      catch (_: java.io.EOFException) { null }
+      catch (_: org.json.JSONException) { null }
+      catch (_: IllegalArgumentException) { null }
 
     private fun envelope(id: String, conversation: String, run: String, blocks: JSONArray, history: JSONArray,
         projections: JSONArray) = JSONObject().put("version", 4).put("id", id).put("conversation", conversation).put("run", run)
@@ -374,7 +355,7 @@ internal object MessageDisplayStore {
     }
 
     private fun jsonValue(reader: JsonReader, depth: Int = 0): Any {
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        HistoryReadStop.checkActive()
         require(depth <= 16) { "Invalid display JSON depth" }
         return when (reader.peek()) {
             JsonToken.BEGIN_ARRAY -> JSONArray().apply {

@@ -274,7 +274,8 @@ internal object SQLiteText {
         read: (java.io.Reader) -> T): T {
         check(db.inTransaction() && (column == "blocks" || column == "protocol"))
         fun active() {
-            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled())
+                throw java.util.concurrent.CancellationException()
         }
         active()
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb)

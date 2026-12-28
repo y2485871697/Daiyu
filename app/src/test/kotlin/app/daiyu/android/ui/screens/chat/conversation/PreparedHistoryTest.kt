@@ -79,6 +79,48 @@ class PreparedHistoryTest {
         }
     }
 
+    @Test fun failureKeepsItsOwnNoticeAndLastActionKeyOrFallsBackAsOneRow() {
+        fun key(n: Int) = TimelineAnchor("chat", "run", "answer", n).listKey
+        val step = WorkStepUi("read", "read", "failed", WorkStepState.FAILED)
+        val work = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "流程失败")
+        val first = ChatTurnUi.Assistant("answer", status = RunStatus.FAILED, error = "details",
+            workProcess = work, content = listOf(MessageContentUi.Tool(step)), listKey = key(0),
+            sourceListKeys = listOf(key(0), key(1)), sourceSegmentIndices = listOf(0, 1))
+        val last = first.copy(segmentIndex = 2, listKey = key(2), sourceListKeys = emptyList(),
+            sourceSegmentIndices = emptyList(), error = null)
+        val physical = ChatHistoryIndex(ConversationId("chat"), listOf(ChatHistoryIndex.Row(1L, "answer", "run",
+            "assistant", 9, List(3) { "answer" }, first.listKey)))
+        val failedNotice = ChatTimelineEntry.Reconnect("notice", TimelineAnchor("chat", "run", "answer", 2),
+            1, "failed", 2, "network", 1, "model", null)
+        fun view(tail: ChatTurnUi.Assistant, explore: Boolean = false) = IndexedChatHistory.prepare(
+            physical, 1, {}, load = { content("answer").copy(turns = listOf(first, tail), timeline = listOf(failedNotice)) },
+            detail = { _, _ -> error("no read") }).listView(explore)
+        val split = view(last)
+        assertEquals(2, split.listCount(1))
+        val original = checkNotNull(split.content(0))
+        assertSame(first, original.turns.single())
+        assertEquals(key(1), (original.turns.single() as ChatTurnUi.Assistant).actionKey)
+        assertTrue(original.timeline.isEmpty())
+        assertSame(last, split.content(1)?.turns?.single())
+        assertSame(failedNotice, split.content(1)?.timeline?.single())
+        assertEquals(0, split.target(ChatScrollRequest(1, listKey = key(1)), 2))
+        assertFalse(view(last, explore = true).separateTurns)
+        val live = app.daiyu.android.MarkdownSourceWindow("text", 0, 4, streaming = true)
+        val text = MessageContentUi.Text("id", "text", live)
+        for (blocked in listOf(last.copy(finalContent = listOf(text)), last.copy(leadingContent = listOf(text)),
+            last.copy(workProcess = work.copy(segments = listOf(WorkSegmentUi(narrationWindow = live)))),
+            last.copy(content = listOf(MessageContentUi.Tool(step.copy(liveWaitElapsedMillis = 1L)))),
+            last.copy(isStreaming = true), last.copy(cleanupUnconfirmed = true),
+            last.copy(status = RunStatus.COMPLETED), last.copy(status = RunStatus.STOPPED),
+            last.copy(status = RunStatus.RUNNING), last.copy(stopRequested = true), last.copy(ownerMessageId = "other"),
+            last.copy(workProcess = work.copy(running = true)), last.copy(workProcess = work.copy(controlActivity = ToolActivityUi.STOPPING)),
+            last.copy(workProcess = work.copy(segments = listOf(WorkSegmentUi(steps = listOf(step.copy(awaitingDispatch = true)))))),
+            last.copy(content = listOf(MessageContentUi.Tool(step.copy(state = WorkStepState.AWAITING_EXIT)))),
+            last.copy(content = listOf(MessageContentUi.Tool(step.copy(activity = ToolActivityUi.WAITING)))))) {
+            assertFalse(view(blocked).separateTurns)
+        }
+    }
+
     @Test fun smallWorkflowBundlesSplitWithoutChangingPlainPairsOrSingleReplies() {
         fun history(count: Int, cards: Boolean): IndexedChatHistory {
             val turns = List(count) { n ->

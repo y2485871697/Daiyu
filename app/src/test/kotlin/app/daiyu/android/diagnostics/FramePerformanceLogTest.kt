@@ -9,6 +9,30 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class FramePerformanceLogTest {
+    @Test fun nearestGestureOverlapSurvivesRankingWithoutBecomingAnAttributedFrame() {
+        val start = 1_000_000_000L
+        val rows = mutableListOf<BackPerformanceRecorder.Incident>()
+        val recorder = BackPerformanceRecorder({ start }, { 1L }, { rows.add(it) })
+        recorder.start(Any(), BackPerformanceRecorder.Kind.CUSTOM_SWIPE)
+        val stages = LongArray(10) { it.toLong() }
+        fun frame(offset: Long, length: Long) = recorder.frame(start + offset, length, 11_600_000L, 120f, stages)
+        frame(-1_000_000, 17_000_000)
+        stages[1] = 100L
+        frame(-5_000_000, 20_000_000)
+        frame(-500_000, 500_000) // Ends exactly at the claim; no overlap.
+        repeat(5) { frame(it * 8_333_333L, 30_000_000L) }
+        recorder.end(BackPerformanceRecorder.End.PAUSED)
+        val row = rows.single()
+        assertEquals(2, row.overlapSlow)
+        assertEquals(5, row.frames)
+        assertEquals(5, row.slow)
+        assertTrue(row.worst.size == 4 && row.worst.none { it.overlapsStart })
+        val overlap = checkNotNull(row.startOverlap)
+        assertEquals(-1_000_000L, overlap.vsyncOffset)
+        assertEquals(17_000_000L, overlap.duration)
+        assertEquals((0L..8L).toList(), overlap.stages)
+    }
+
     private fun fixture(work: (File, FramePerformanceLog) -> Unit) {
         val directory = Files.createTempDirectory("page-frame-test").toFile()
         try { work(directory, FramePerformanceLog(directory, 2048)) } finally { directory.deleteRecursively() }

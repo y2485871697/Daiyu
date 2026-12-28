@@ -13,7 +13,7 @@ internal class NavigationWork(private val epoch: () -> Long?, private val clock:
         FORGET_AFTER(true), FORGET_BEFORE(true), APPLIED(true), SURFACE(true),
         RETAINED_MEASURE(true), INDEXED_ROW(true), INDEXED_TURNS(true),
         PROVIDER_DIRECTORY(true), PROVIDER_PROJECTION(true), PROVIDER_HERO(true), PROVIDER_SEARCH(true),
-        PROVIDER_FILTER(true), PROVIDER_ROW(true), PROVIDER_MEASURE(true) }
+        PROVIDER_FILTER(true), PROVIDER_ROW(true), PROVIDER_MEASURE(true), INDEXED_DISPATCH(true) }
     private class Span(val id: Long, val epoch: Long, val stage: Stage, val from: Long, val end: Long, val flags: Int)
     private val main = Ring()
     private val details = Ring()

@@ -57,7 +57,7 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         val file = File(dir, "counts.csv")
         val fields = listOf("parts", "reply", "section", "workflow", "card", "gates", "clock", "settlement", "paint", "render",
             "paintGate", "paintInstall", "newBody", "newInput", "newReceipt", "newBinding", "newScope", "newFlags", "sameBody",
-            "indexedTurns", "foldedArchive")
+            "indexedTurns", "foldedArchive", "indexedBody")
         val counters = IntArray(fields.size)
         val clock = ScrollTextTiming()
         file.writeText("phase," + fields.joinToString(",") + ",reconnect_calls,reconnect_ns,workflow_calls,workflow_ns\n")
@@ -170,7 +170,7 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         check(dir.mkdirs() || dir.isDirectory)
         val csv = File(dir, "counts.csv")
         val fields = listOf("reply", "section", "workflow", "card", "render", "clock", "settlement", "paint",
-            "indexedTurns", "foldedArchive")
+            "indexedTurns", "foldedArchive", "indexedBody")
         val counts = IntArray(fields.size)
         val timing = ScrollTextTiming()
         val previous = RuntimeDiagnostics.enabled
@@ -218,11 +218,12 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
             }
             val cold = height
             assertTrue("require all 34 workflows on cold mount", counts[2] >= 34 && cold > 0)
+            assertTrue("require indexed body composition", counts[fields.indexOf("indexedBody")] > 0)
             assertTrue("require indexed turn composition", counts[fields.indexOf("indexedTurns")] > 0)
             assertTrue("exercise the folded detail path", counts[fields.indexOf("foldedArchive")] > 0)
             capture("cold")
             fun assertNoBodyRestart(phase: String) {
-                for (tag in listOf("indexedTurns", "reply", "section", "workflow", "card", "render")) {
+                for (tag in listOf("indexedBody", "indexedTurns", "reply", "section", "workflow", "card", "render")) {
                     assertEquals("unexpected $tag restart: $phase", 0, counts[fields.indexOf(tag)])
                 }
                 assertEquals(cold, height)

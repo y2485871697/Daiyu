@@ -90,16 +90,12 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null,
     landing: SidebarLandingWork.Detail? = null, onTargetPlaced: (Long) -> Unit) {
-    val rowWork = navigationDetail(NavigationStage.INDEXED_ROW)
-    val content = checkNotNull(history.content(index))
-    if (landing != null) {
-        landing.row(content.turns.size)
-        androidx.compose.runtime.DisposableEffect(landing, history, index) {
-            landing.mounted()
-            onDispose { }
-        }
+    val dispatch = navigationDetail(NavigationStage.INDEXED_DISPATCH)
+    // Revoke callbacks and media in the same composition, even when the turn
+    // loop skips. This state must not follow a recycled slot to another row.
+    val bindings = key(history, index) {
+        rememberSectionDispatchers(actions, {}, { false }, toolContent)
     }
-    val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
     val preparedLoader = remember(NavigationInput(imageLoader), NavigationInput(history.media)) {
         val source = imageLoader
         val previews = history.media
@@ -113,13 +109,35 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
                 source.cachedVideo(owner, ref, maxEdge) ?: previews.videos[ref].takeIf { owner == ref.owner }
         }
     }
-    val markdown = history.markdown(index)
-    // Revoke callbacks and media in the same composition, even when the turn
-    // loop skips. This state must not follow a recycled slot to another row.
-    val bindings = key(history, index) {
-        rememberSectionDispatchers(actions, {}, { false }, toolContent)
-    }
     bindings.bindImages(preparedLoader)
+    val extras = rememberUpdatedState(turnExtras)
+    dispatch?.finish()
+    // Rebinding the covered page must update the controls immediately, but
+    // doesn't by itself change the history request or placement. Keep those
+    // in a skippable scope, not behind a second publication or a delayed effect.
+    IndexedHistoryBody(history, index, bindings, request, speechKey, speechPreparingKey,
+        onComposed, extras, replySegments, modifier, pages, landing, onTargetPlaced)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IndexedHistoryBody(history: IndexedChatHistory, index: Int, bindings: ReplySectionBindings,
+    request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?,
+    onComposed: ((String) -> Unit)?, turnExtras: State<@Composable (ReplySnapshotKey) -> Unit>,
+    replySegments: ReplySegments?, modifier: Modifier, pages: ArchiveRenderPages?,
+    landing: SidebarLandingWork.Detail?, onTargetPlaced: (Long) -> Unit) {
+    ChatPageHostProbe.sampleRebuild?.invoke("indexedBody")
+    val rowWork = navigationDetail(NavigationStage.INDEXED_ROW)
+    val content = checkNotNull(history.content(index))
+    if (landing != null) {
+        landing.row(content.turns.size)
+        androidx.compose.runtime.DisposableEffect(landing, history, index) {
+            landing.mounted()
+            onDispose { }
+        }
+    }
+    val details = remember(history, index) { ArchivedToolDetailLoader { key -> history.loadToolDetail(index, key) } }
+    val markdown = history.markdown(index)
     val target = request?.targetIndex(content.turns) ?: -1
     if (request?.snapToTarget == true) LaunchedEffect(request.serial, target) {
         RuntimeDiagnostics.historySearchJump(if (target < 0) HC.HISTORY_HIT_ARCHIVE_SEGMENT_MISSING
@@ -157,7 +175,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     }
     IndexedHistoryTurns(NavigationInput(content), bindings, details, markdown, plan, unplanned, parts, fallback,
         mount, landing, target, requester, speechKey, speechPreparingKey, onComposed,
-        rememberUpdatedState(turnExtras), replySegments, modifier)
+        turnExtras, replySegments, modifier)
     if (pages != null && timing != null) {
         LaunchedEffect(history, pages, index) {
             pages.reportMount(index, plan != null, timing, mount, markdown != null, replySegments != null, parts.size)

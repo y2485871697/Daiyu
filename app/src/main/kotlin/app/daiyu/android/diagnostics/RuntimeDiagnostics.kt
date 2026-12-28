@@ -352,6 +352,11 @@ internal object RuntimeDiagnostics {
                                     }
                                 })
                         } })
+                    incident.startOverlap?.let { frame ->
+                        value.put("nearest_start_overlap_unattributed", JSONObject()
+                            .put("vsync_offset_ns", frame.vsyncOffset).put("total_ns", frame.duration)
+                            .put("budget_ns", frame.budget).put("stages_ns", JSONArray(frame.stages)))
+                    }
                     if (popupOpened != null) value.put("opened_ns", popupOpened)
                         .put("sampling_start", "WINDOW_REGISTERED").put("scroll_at_open", scrollAtOpen?.name)
                     val row = value.toString()

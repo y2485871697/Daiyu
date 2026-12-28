@@ -60,13 +60,14 @@ internal class BackPerformanceRecorder(
         val timeline: List<Mark> = emptyList(), val timelineDropped: Int = 0,
         val captures: List<CaptureTiming> = emptyList(), val capturesDropped: Int = 0,
         val compositions: List<Composition> = emptyList(), val composeObserved: Boolean = false,
-        val composeLimited: Boolean = false)
+        val composeLimited: Boolean = false, val startOverlap: Frame? = null)
     private class Window(val owner: Any, val token: Token, val kind: Kind, val start: Long) {
         @Volatile var deadline = start + HARD_NS
         var commit = false
         var route = false
         var frames = 0; var slow = 0; var max = 0L
         var overlapFrames = 0; var overlapSlow = 0
+        var startOverlap: Frame? = null
         var minBudget = Long.MAX_VALUE; var maxBudget = 0L
         var minHz = Float.MAX_VALUE; var maxHz = 0f
         val phases = Array(Phase.entries.size) { Aggregate() }
@@ -207,6 +208,14 @@ internal class BackPerformanceRecorder(
         if (overlapsStart && duration <= window.start - vsync) return
         if (overlapsStart) {
             window.overlapFrames = (window.overlapFrames + 1).coerceAtMost(MAX_COUNT)
+            // Top-four ranking can evict the entire input frame. Keep the nearest
+            // preceding intended vsync separately, even if callbacks arrive out
+            // of order. An overlap is not an attribution to this gesture.
+            if ((window.kind == Kind.CUSTOM_SWIPE || window.kind == Kind.PREDICTIVE) &&
+                vsync - window.start > (window.startOverlap?.vsyncOffset ?: Long.MIN_VALUE)) {
+                window.startOverlap = Frame(duration, budget, hz.takeIf { it.isFinite() } ?: 0f,
+                    stages.take(9), true, vsync - window.start)
+            }
             if (duration <= budget) return
             window.overlapSlow = (window.overlapSlow + 1).coerceAtMost(MAX_COUNT)
             addWorst(window, vsync, duration, budget, hz, stages, overlapsStart = true, source = source, scroll = scroll)
@@ -256,7 +265,8 @@ internal class BackPerformanceRecorder(
             phases, window.worst.toList(), window.overlapFrames, window.overlapSlow,
             window.timeline.toList(), window.timelineDropped, captures,
             (window.capturesDropped + (window.captures.size + pendingCaptures.size - MAX_CAPTURE_TIMINGS).coerceAtLeast(0))
-                .coerceAtMost(MAX_COUNT), window.compositions.toList(), window.composeObserved, window.composeLimited))
+                .coerceAtMost(MAX_COUNT), window.compositions.toList(), window.composeObserved, window.composeLimited,
+            window.startOverlap))
     }
     companion object {
         const val TAIL_NS = 750_000_000L

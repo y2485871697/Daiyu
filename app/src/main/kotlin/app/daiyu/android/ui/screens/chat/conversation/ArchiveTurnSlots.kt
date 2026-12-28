@@ -83,11 +83,42 @@ internal class ArchiveTurnSlots private constructor(
             return ArchiveTurnSlots(starts, owners, slices)
         }
 
+        // A failed request is still a failure. Only isolate complete display owners;
+        // never infer that an individual tool succeeded, or transfer an active wait.
+        private fun WorkStepUi.stillActive() = awaitingDispatch || awaitingExecutionTarget ||
+            waitStartedAtNanos != null || liveWaitElapsedMillis != null ||
+            state == WorkStepState.PENDING || state == WorkStepState.AWAITING_EXIT || when (activity) {
+                ToolActivityUi.SUCCESS, ToolActivityUi.OUTPUT_READ, ToolActivityUi.FAILED,
+                ToolActivityUi.NOT_EXECUTED, ToolActivityUi.STOPPED, ToolActivityUi.INTERRUPTED,
+                ToolActivityUi.UNKNOWN -> false
+                else -> true
+            }
+
+        private fun MessageContentUi.liveSource() = when (this) {
+            is MessageContentUi.Reasoning -> reported.activeSinceNanos != null || markdownWindow?.streaming == true
+            is MessageContentUi.Text -> markdownWindow?.streaming == true
+            is MessageContentUi.Tool -> step.stillActive()
+            else -> false
+        }
+
+        private fun ChatTurnUi.Assistant.inactiveFailure(): Boolean =
+            reportedReasoning.none { it.activeSinceNanos != null } &&
+                content.none { it.liveSource() } && leadingContent.none { it.liveSource() } &&
+                finalContent.none { it.liveSource() } && reconnectSource?.content?.any { it.liveSource() } != true &&
+                workProcess?.segments?.none { segment ->
+                    segment.reasoning?.activeSinceNanos != null || segment.reasoningWindow?.streaming == true ||
+                        segment.narrationWindow?.streaming == true || segment.steps.any { it.stillActive() }
+                } != false
+
         private fun eligible(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
             content: IndexedChatHistory.Content, checkActive: () -> Unit): Boolean {
             val turns = content.turns
             if (turns.size < 2 || row.segments.size < turns.size || row.key != turns.first().listKey ||
                 content.videos.isNotEmpty() || !candidate(content)) return false
+            // The mapper projects the same physical status onto all assistant
+            // occurrences. A failed reconnect may own the notice instead of error.
+            val failed = turns.any { it is ChatTurnUi.Assistant && it.status == RunStatus.FAILED }
+            if (failed && row.role != app.daiyu.android.domain.Message.ASSISTANT_ROLE) return false
             val ordinals = HashMap<String, Int>()
             var next = 0
             for (turn in turns) {
@@ -97,10 +128,14 @@ internal class ArchiveTurnSlots private constructor(
                 when (turn) {
                     is ChatTurnUi.User -> if (turn.status != RunStatus.COMPLETED || turn.pending || turn.editMedia != null || turn.draftMedia.isNotEmpty() ||
                         turn.content.any { it.isInlineMedia() }) return false
-                    is ChatTurnUi.Assistant -> if (turn.status != RunStatus.COMPLETED || turn.stopRequested ||
-                        turn.isStreaming || turn.cleanupUnconfirmed || turn.error != null ||
-                        turn.workProcess?.running == true || turn.workProcess?.controlActivity != null ||
-                        turn.content.any { it.isInlineMedia() }) return false
+                    is ChatTurnUi.Assistant -> {
+                        if (turn.stopRequested || turn.isStreaming || turn.cleanupUnconfirmed ||
+                            turn.workProcess?.running == true || turn.workProcess?.controlActivity != null ||
+                            turn.content.any { it.isInlineMedia() }) return false
+                        if (failed) {
+                            if (turn.status != RunStatus.FAILED || !turn.inactiveFailure()) return false
+                        } else if (turn.status != RunStatus.COMPLETED || turn.error != null) return false
+                    }
                 }
                 val source = reply?.reconnectSource
                 if (source != null && (content.timeline.isEmpty() || source.owner.listKey != turn.listKey ||

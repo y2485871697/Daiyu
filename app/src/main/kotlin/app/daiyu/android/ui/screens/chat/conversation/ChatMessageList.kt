@@ -5099,7 +5099,11 @@ private fun AssistantTurnSection(
     // to the whole reply, even before the last section reports that it has settled.
     val reserveHistoryActionSlot = actionSlotOwner && showSettledHistory && generationComplete &&
         (actionTurn.status == RunStatus.COMPLETED ||
-            actionTurn.status == RunStatus.INTERRUPTED && !actionTurn.isStreaming) &&
+            actionTurn.status == RunStatus.INTERRUPTED && !actionTurn.isStreaming ||
+            // A newly mounted failed archive also owes a footer. Reserve height
+            // without releasing its buttons or treating failure as completion.
+            actionTurn.status == RunStatus.FAILED && !actionTurn.isStreaming && !actionTurn.cleanupUnconfirmed &&
+                LocalArchiveTurnCount.current > 0) &&
         !actionTurn.stopRequested && !stoppedFooter && actionResponseVisible
     SideEffect {
         if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)

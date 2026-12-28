@@ -80,8 +80,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
 
     // Independent fixtures, not a replay of a user's conversation. Reuse one
     // immutable publication for the unsliced control and the lazy list.
-    private fun workflowPublication(positioned: Boolean): IndexedChatHistory {
-        val count = if (positioned) 12 else 5
+    private fun workflowPublication(positioned: Boolean, failed: Boolean): IndexedChatHistory {
+        val count = if (positioned) 12 else if (failed) 9 else 5
         val examples = checkNotNull(publication(seal = positioned).content(0)).turns
         val original = TimelineAnchor("archive", "run", "answer", 0)
         var offset = 0L
@@ -93,12 +93,18 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     ownerMessageId = "answer")
             } else {
                 val anchor = original.copy(segment = ordinal++)
-                val sample = examples[i] as ChatTurnUi.Assistant
+                val example = examples[i] as ChatTurnUi.Assistant
+                // For the 9-turn case, keep 8 x 3 + 2 tool groups. The final
+                // section alone owns the error. A failed reconnect owns its own notice.
+                val sample = if (!failed) example else example.copy(status = RunStatus.FAILED,
+                    content = if (!positioned && i == count - 1) example.content.dropLast(6) else example.content,
+                    error = if (!positioned && i == count - 1) "synthetic failure" else null)
                 val source = if (!positioned) null else ReconnectSourceUi(anchor, offset, sample.content)
                 if (positioned && (i == 0 || i == count / 2 + 1)) {
                     // The second offset belongs to a later occurrence of the same reply,
                     // not the one named in the anchor. It must not also get a footer.
-                    events.add(ChatTimelineEntry.Reconnect("notice-$i", original, i.toLong(), "succeeded", 1,
+                    events.add(ChatTimelineEntry.Reconnect("notice-$i", original, i.toLong(),
+                        if (failed && i > 0) "failed" else "succeeded", 1,
                         "network", 1, "model", ReconnectPosition(offset + 5)))
                 }
                 offset += sample.content.sumOf { if (it is MessageContentUi.Text) it.text.length.toLong() else 1L }
@@ -225,8 +231,10 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
 
     fun testWorkflowAndReconnectGranularity() = compareGranularity(workflowBundles = true)
 
-    private fun compareGranularity(workflowBundles: Boolean) {
-        val group = if (workflowBundles) "workflow-granularity" else "dense-granularity"
+    fun testFailedWorkflowAndReconnectGranularity() = compareGranularity(workflowBundles = true, failed = true)
+
+    private fun compareGranularity(workflowBundles: Boolean, failed: Boolean = false) {
+        val group = if (failed) "failed-granularity" else if (workflowBundles) "workflow-granularity" else "dense-granularity"
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/$group")
         check(dir.mkdirs() || dir.isDirectory)
         val csv = File(dir, "cost.csv")
@@ -279,10 +287,10 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 }
             }
             for (seal in listOf(true, false)) {
-                val whole = if (workflowBundles) workflowPublication(positioned = seal) else publication(seal, mapped = true)
+                val whole = if (workflowBundles) workflowPublication(positioned = seal, failed = failed) else publication(seal, mapped = true)
                 val split = whole.listView(touchExploration = false)
                 assertSame(whole, whole.listView(touchExploration = true))
-                val total = if (!workflowBundles) 23 else if (seal) 12 else 5
+                val total = if (!workflowBundles) 23 else if (seal) 12 else if (failed) 9 else 5
                 val center = total / 2
                 assertEquals(total, split.listCount(1))
                 val source = checkNotNull(whole.content(0)).turns
@@ -333,10 +341,20 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     }
                     assertTrue("pixel mismatch: $line", match)
                     assertTrue("empty view: $line", visible > 0)
+                    if (failed && !seal && phase == "bottom") {
+                        val last = source.last() as ChatTurnUi.Assistant
+                        val key = workflowSectionKey(last.listKey, last.workflowContent().presentationSections().lastIndex)
+                        ui.onAllNodesWithTag("timeline:request-error:$key", useUnmergedTree = true).assertCountEquals(1)
+                    }
+                    if (failed && seal && phase == "start" && !byTurn) {
+                        ui.onAllNodesWithTag("timeline:notice-${center + 1}", useUnmergedTree = true).assertCountEquals(1)
+                    }
                     if (cold) {
                         if (workflowBundles) {
                             assertTrue("unexpected mounted turns: $line", if (byTurn) turns.size in 1 until total else turns.size == total)
                             assertTrue("empty workflow: $line", workflows > 0)
+                            if (failed && !seal) assertTrue("26-group failure: $line",
+                                if (byTurn) workflows < 26 else workflows >= 26)
                         } else {
                             assertTrue("unexpected lazy work: $line", if (byTurn) turns.size in 1 until source.size && workflows in 1..68
                                 else turns.size == source.size && workflows >= 69)

@@ -474,7 +474,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 val measured = end.getInt("tail_measured_px")
                 assertEquals(end.toString(), measured, end.getInt("tail_content_px"))
                 assertTrue(end.toString(), end.getBoolean("resume_sections_laid_out"))
-                val heights = events("tail").map { it.getInt("body") + it.getInt("reserve") }
+                // The sealed prefix may remeasure after alignment. Check the last height of the
+                // resumed row (including any handoff), not the last measurement of any row.
+                val resumedRow = entry.getLong("row")
+                assertEquals(end.toString(), resumedRow, end.getLong("row"))
+                val heights = events("tail").filter { it.getLong("row") == resumedRow }.map {
+                    it.getInt("body") + it.getInt("reserve") + it.getInt("handoff")
+                }
                 assertEquals("end=$end heights=$heights", heights.last(), measured)
                 val moves = events("follow").filter { it.getDouble("consumed") > 0.0 }
                 assertTrue("moves=$moves", moves.isNotEmpty() && moves.all { it.getBoolean("alignment") })

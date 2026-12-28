@@ -739,6 +739,7 @@ internal fun StreamingTailContainer(
                 }
             }
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) app.daiyu.android.diagnostics.ChatGeometryTrace.record("tail",
+                "row" to ChatGeometryTrace.replayOwnerId(itemKey), "handoff" to handoff,
                 "body" to body.height, "reserve" to reserve, "bounded" to state.bounded, "catchup" to state.followCatchup)
             // Position-dependent clipping is resolved after this item's current origin is placed.
             val height = if (state.bounded) minOf(state.contentHeight, currentViewportHeight) else body.height
@@ -1991,6 +1992,7 @@ private fun ChatMessageListContent(
                 val measured = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("resume_follow_end",
                     "reason" to reason, "epoch" to resumeFollowEpoch, "first_index" to listState.firstVisibleItemIndex,
+                    "row" to ChatGeometryTrace.replayOwnerId(measured?.key as? String),
                     "tail_measured_px" to measured?.size, "tail_content_px" to currentNestedTail.contentHeight,
                     "resume_sections_laid_out" to currentTurns.lastOrNull()?.let { it as? ChatTurnUi.Assistant }?.let(::resumeSectionsLaidOut),
                     "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))

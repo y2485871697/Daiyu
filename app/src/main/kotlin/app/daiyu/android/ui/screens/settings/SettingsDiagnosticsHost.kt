@@ -90,6 +90,7 @@ private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: (
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(store) { if (store != null) withContext(Dispatchers.IO) { store.load() } }
+    val pickerWindow = LocalWindowInfo.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (pickerPending && !pickerRetired && current()) {
             pickerReturned = true
@@ -97,7 +98,17 @@ private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: (
             hidePickerImeOnReturn = uri?.scheme == "content"
             if (hidePickerImeOnReturn) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.DIAGNOSTIC_PICKER_IME,
                 RuntimeDiagnostics.Code.PICKER_IME_SAVE_RETURN, size = diagnosticPickerImeFlags(view))
-            if (uri == null) pickerPending = false
+            if (uri == null) {
+                pickerPending = false
+                // A cancelled picker can return without ever taking focus. Restore in
+                // the result callback in that case, not a recomposition later. If the
+                // window is still away, keep the guarded focus handoff below.
+                if (resumed && admitted() && pickerWindow.isWindowFocused &&
+                    view.isAttachedToWindow && view.hasWindowFocus()) {
+                    pickerReturned = false
+                    pickerSoftInput.restore()
+                }
+            }
         } else {
             pendingUri = null; pickerPending = false; pickerReturned = false
             pickerSoftInput.restore()

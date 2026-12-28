@@ -27,16 +27,19 @@ class WorkflowAnchorTest : WiredActivityTestCase() {
     private fun replay(delta: String) {
         val intro = "我会先检查记录，再核对每一步的结果。"
         val history = List(16) { ChatTurnUi.User("q$it", "请核对第${it + 1}条记录。") }
-        fun reply(work: Boolean): ChatTurnUi.Assistant {
+        fun reply(work: Boolean, dispatched: Boolean = false): ChatTurnUi.Assistant {
             val blocks = buildList<MessageBlock> {
                 add(MessageBlock.Text("intro", if (work) intro + delta else intro))
                 if (work) add(MessageBlock.Tool(ToolInvocation(ToolCallId("read"), "read_text_file", "{}"), null))
             }
             val message = Message(MessageId("a"), ConversationId("c"), RunId("r"), "assistant", blocks, RunStatus.RUNNING)
-            return (ChatTurnMapper.map(listOf(message)).single() as ChatTurnUi.Assistant).copy(isStreaming = !work)
+            return (ChatTurnMapper.map(listOf(message), toolReceipt = { _, _ ->
+                if (dispatched) ToolReceiptUi(WorkStepState.PENDING, ToolActivityUi.RUNNING) else null
+            }).single() as ChatTurnUi.Assistant).copy(isStreaming = !work)
         }
         val initial = reply(false)
         val next = reply(true)
+        val running = reply(true, dispatched = true)
         var screen by mutableStateOf(ChatScreenState("工作流程位置", turns = history + initial,
             composer = ComposerUi(modelLabel = "代鱼", phase = ComposerPhase.RUNNING), scrollRequest = ChatScrollRequest(1)))
         mainThread {
@@ -78,13 +81,22 @@ class WorkflowAnchorTest : WiredActivityTestCase() {
             }
             sample(0)
             ui.runOnUiThread { screen = screen.copy(turns = history + next, contentRevision = 1L) }
-            repeat(60) { i ->
+            repeat(80) { i ->
+                if (i == 10) ui.runOnUiThread { screen = screen.copy(turns = history + running, contentRevision = 2L) }
                 frame()
                 sample(i + 1)
                 if (i == 1) snapshot("handoff")
             }
             snapshot("after")
             File(dir, "frames.csv").writeText(samples.joinToString("\n"))
+            val positions = samples.drop(1).map { it.split(',') }
+            val origin = positions.first()[2].toFloat()
+            assertTrue("The tool must remain hidden before dispatch", positions.take(11).all { it[3] == "0" })
+            assertTrue("Missing workflow height", positions.last()[3].toInt() > 0)
+            assertTrue("The body must stay mounted and never move down: $samples", positions.all {
+                val y = it[2].toFloatOrNull()
+                y != null && y <= origin + 1f && (it[3] != "0" || y >= origin - 1f)
+            })
             card.assertCountEquals(1)
             text.assertCountEquals(1)
             ui.onNodeWithText(intro + delta, useUnmergedTree = true).assertIsDisplayed()

@@ -469,6 +469,23 @@ internal class StreamingTextClearance {
 }
 
 internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementModifier {
+    // A source tool can precede dispatch and the last prose draw. Keep the previous
+    // bottom until measured growth has replaced the disappearing list padding.
+    private var proseBottom = 0
+    private var proseWidth = 0
+    fun handoffReserve(phase: ProseHandoff, width: Int, height: Int, gap: Int): Int {
+        if (phase == ProseHandoff.PROSE) {
+            proseBottom = height + gap
+            proseWidth = width
+            return 0
+        }
+        if (phase == ProseHandoff.WORKFLOW && width == proseWidth && height + gap < proseBottom) {
+            return proseBottom - height - gap
+        }
+        proseBottom = 0
+        return 0
+    }
+
     var remeasurement: Remeasurement? = null
         private set
     override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
@@ -539,6 +556,8 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     }
 }
 
+internal enum class ProseHandoff { NONE, PROSE, WORKFLOW }
+
 @Composable
 internal fun StreamingTailContainer(
     state: StreamingTailViewport,
@@ -560,6 +579,8 @@ internal fun StreamingTailContainer(
     documentFollow: Boolean = false,
     paceDocumentFollow: Boolean = false,
     reserveNextLine: Boolean = true,
+    proseHandoff: ProseHandoff = ProseHandoff.NONE,
+    tailGap: Dp = 0.dp,
     trackViewport: Boolean = true,
     onContentPositioned: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -697,8 +718,9 @@ internal fun StreamingTailContainer(
             // A trailing blank line lets the ordinary follower prepare space before its first glyph.
             val reserve = if (!reserveNextLine) 0 else state.textClearance.reservedHeight(body.height, currentViewportHeight,
                 state.bounded && preserveTextClearance && follows() && protectClearance() && followIntent())
+            val handoff = state.handoffReserve(proseHandoff, body.width, body.height + reserve, tailGap.roundToPx())
             val previousHeight = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { state.contentHeight }
-            state.contentHeight = body.height + reserve
+            state.contentHeight = body.height + reserve + handoff
             // A capped viewport keeps its size, so the outer extent only re-reads H in the next frame and its
             // placement would still show the old end: the new line lands under the edge for one frame. Advance
             // the pinned end here, in the measure that saw the growth; the outer pass recomputes the same value.
@@ -4299,6 +4321,14 @@ private fun ChatMessageListContent(
                         documentFollow = turn.listKey == documentFollowOwner,
                         paceDocumentFollow = turn.listKey == pacedDocumentOwner,
                         reserveNextLine = turn.listKey != reasoningDocumentOwner && turn.listKey != workflowTailOwner,
+                        proseHandoff = when {
+                            !isTailRow || !followBottom || turn.status != RunStatus.RUNNING || turn.stopRequested ||
+                                turn.reasoningStopped || turn.workflowPrefixSealed || tailCompressions.isNotEmpty() -> ProseHandoff.NONE
+                            turn.listKey == bodyDocumentOwner && !tailHasWork -> ProseHandoff.PROSE
+                            turn.listKey == workflowTailOwner && turn.workProcess?.running == true -> ProseHandoff.WORKFLOW
+                            else -> ProseHandoff.NONE
+                        },
+                        tailGap = if (isTailRow) tailClearance else 0.dp,
                         trackViewport = viewportState.bounded || viewportState.migrating ||
                             turn.listKey == currentTailKey || turn.listKey == assistantOwnerKey,
                         listViewportHeight = { viewportHeightPx.intValue },

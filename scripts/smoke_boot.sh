@@ -599,6 +599,14 @@ for path in sorted([] if diagnostic else history_index_sources if history_index_
             names = re.findall(r"^class\s+(\w+Test)(?:\s*:\s*[^\n{]+)?\s*\{", source, re.M)
     if not count:
         continue
+    # As in daily_release.discover, only the exact standalone cloud-pressure probe
+    # is outside smoke discovery. Changes in its guard or inventory fail closed.
+    if (path.as_posix() == 'app/src/androidTest/kotlin/app/daiyu/android/MixedTwentyPressure.kt'
+            and packages == ['app.daiyu.android'] and not names and count == 1
+            and re.findall(r'^class\s+(\w+)', source, re.M) == ['MixedTwentyPressure']
+            and re.findall(r'^\s*fun (test\w+)\(', source, re.M) == ['testTwentyMixed']
+            and 'getString("mixed20") != "cloud-only"' in source):
+        continue
     if len(packages) != 1 or len(names) != 1:
         raise ValueError(f"Ambiguous instrumentation test declaration: {path}")
     name = packages[0] + "." + names[0]

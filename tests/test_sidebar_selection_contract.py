@@ -127,7 +127,18 @@ class SidebarSelectionContractTest(unittest.TestCase):
         refresh = host.split('private fun refreshDrawerTerminalDisplay(', 1)[1].split('private fun loadRefreshedHistory(', 1)[0]
         self.assertIn('row.status == RunStatus.RUNNING', refresh)
         self.assertIn('active.owns(row)', refresh)
-        self.assertIn('controller.database.displayMessages', refresh)
+        self.assertIn('controller.database.paneDisplayMessages(id, before = end + 1, limit = window.rows.size)',
+                      ' '.join(refresh.split()))
+        self.assertNotIn('controller.database.displayMessages(', refresh)
+        self.assertIn('controller.database.paneDisplayMessages(id)', host)
+        database = (SRC / 'storage/ConversationDatabase.kt').read_text()
+        pane = database.split('internal fun paneDisplayMessages(', 1)[1].split('internal fun displayMessagesAfter(', 1)[0]
+        self.assertIn('latestRunOnly = false, minimumTailRows = 0, pane = true', pane)
+        reader = database.split('private fun readDisplayMessages(', 1)[1].split('internal fun galleryMessage(', 1)[0]
+        self.assertIn('pane && !db.inTransaction()', reader)
+        self.assertIn('Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled', reader)
+        self.assertIn('db.beginTransactionReadOnly()', reader)
+        self.assertIn('persistCache = !snapshot', reader)
         self.assertNotIn('loadedWindowReader', refresh)
         self.assertIn('displayWindow !== window', refresh)
         self.assertIn('selected?.id != id', refresh)

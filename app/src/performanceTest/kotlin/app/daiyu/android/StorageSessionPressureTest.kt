@@ -174,11 +174,14 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val plan = MixedVisitPlan.select(args.getString("dbVisitProfile"), lanes, sendPressure, seconds)
+        val handset = args.getString("privateHandsetStage")
+        if (handset != null) require(handset == "once_v1" && args.getString("privateChatDigest") != null)
         args.getString("privateChatDigest")?.let { hash ->
             check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
             check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
             val single = args.getString("privateSweep")
             require(single == null || (single == "once20_v1" && plan == null && args.getString("privateEditOnly") == null))
+            if (handset != null) HandsetHistoryInput.stage(instrumentation, hash)
             runPrivate(PrivateChatReplay(hash), plan, single != null)
             return
         }

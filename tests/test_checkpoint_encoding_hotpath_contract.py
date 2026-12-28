@@ -228,10 +228,11 @@ class CheckpointEncodingHotpathContract(unittest.TestCase):
         self.assertIn('private const val MEASURE_FROM = 4096', reader)
         self.assertIn('if (length >= MEASURE_FROM) decodeSingleBlob(first, checkCancelled)', single)
         self.assertIn('if (bytes.size >= MEASURE_FROM)', reader)
-        self.assertIn('utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true)', reader)
+        self.assertIn('utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true, input = input)', reader)
         self.assertIn('.decode(java.nio.ByteBuffer.wrap(first)).toString()', single)
         self.assertIn('checkCancelled()', single)
         bounded = reader.split('private fun decodeSingleBlob(', 1)[1].split('internal fun decodeChunks', 1)[0]
+        self.assertEqual(1, bounded.count('ByteBuffer.wrap(bytes)'))
         self.assertIn('decoder.decode(input, output, end == bytes.size)', bounded)
         self.assertIn('onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)', bounded)
         self.assertIn('onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)', bounded)

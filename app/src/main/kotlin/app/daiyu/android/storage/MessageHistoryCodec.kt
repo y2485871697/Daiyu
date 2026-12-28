@@ -63,7 +63,7 @@ object MessageHistoryCodec {
     fun decode(array: JSONArray): List<MessageHistorySegment> = decode(array, null)
 
     internal fun decode(array: JSONArray, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
-        return (0 until array.length()).map { decodeSegment(array.getJSONObject(it), reuse) }
+        return List(array.length()) { decodeSegment(array.getJSONObject(it), reuse) }
     }
 
     internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?,
@@ -97,14 +97,14 @@ object MessageHistoryCodec {
         val blocks = value.getJSONArray("blocks")
         val protocol = value.getJSONArray("protocol")
         require(blocks.length() <= MAX_BLOCKS && protocol.length() <= 10_000)
-        val protocolItems = (0 until protocol.length()).map { (protocol.get(it) as? String)
+        val protocolItems = List(protocol.length()) { (protocol.get(it) as? String)
             ?: error("历史协议项须为文本") }
         return MessageHistorySegment(MessageId(id), role, decodeBlocks(blocks), protocolItems,
             createdAt = MessageTimeCodec.read(value),
             reportedReasoning = if (!value.has("reported_reasoning")) emptyList() else {
                 val reported = value.getJSONArray("reported_reasoning")
                 require(reported.length() in 1..1024)
-                (0 until reported.length()).map { index ->
+                List(reported.length()) { index ->
                     ReportedReasoningCodec.decode(reported.getJSONObject(index))
                 }
             }).also { validateSegment(it, reuse) }
@@ -168,7 +168,7 @@ object MessageHistoryCodec {
     }
 
     private fun decodeBlocks(array: JSONArray): List<MessageBlock> =
-        (0 until array.length()).map { decodeBlock(array.getJSONObject(it)) }
+        List(array.length()) { decodeBlock(array.getJSONObject(it)) }
 
     internal fun decodeBlock(block: JSONObject): MessageBlock = when (text(block, "type")) {
         "video" -> MessageVideoBlockCodec.decodeBlock(block)

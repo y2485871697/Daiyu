@@ -5,7 +5,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.graphics.asAndroidBitmap
 import app.daiyu.android.ui.screens.settings.DiagnosticPickerSoftInputState
 import androidx.compose.ui.semantics.SemanticsActions
 import android.app.Activity
@@ -211,14 +210,22 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
     }
 
     private fun captureDiagnostics(folder: String, label: String) {
-        runCatching {
-            val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
-            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/$folder")
-            check(dir.isDirectory || dir.mkdirs())
+        // This wired activity can own more than one Compose root. Capture the
+        // same focused, synthetic test window as ImportPanelHapticsTest, only
+        // AFTER checking the IME policy. Never capture a system picker.
+        val root = activity.window.decorView
+        awaitStableWindowFrame(root) {
+            if (root.isShown && root.hasWindowFocus() && root.width > 0) root.width to root.height else null
+        }
+        val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/$folder")
+        check(dir.isDirectory || dir.mkdirs())
+        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            mainThread { check(root.hasWindowFocus() && root.isShown) }
             java.io.File(dir, "$label.png").outputStream().use {
                 check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
             }
-        }.onFailure { android.util.Log.i("DyPickerPolicy", "capture=0") }
+        } finally { bitmap.recycle() }
     }
 
     private fun softInputMode(): Int = activity.window.attributes.softInputMode

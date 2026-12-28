@@ -176,6 +176,34 @@ class CommitMessageDecodeReuseTest {
         }
     }
 
+    @Test fun emptySingleAndMultiSegmentSnapshotsNeverBorrowTheMutableInput() {
+        for (n in 0..3) {
+            val fields = MutableList(n) { "entry-$it" }
+            val blocks = MutableList<MessageBlock>(n) { MessageBlock.Text("item-$it", "x") }
+            val reports = MutableList(n) { ReportedReasoning("reason-$it", "x") }
+            val rows = MutableList(n) { MessageHistorySegment(MessageId("a"), "assistant", blocks, fields,
+                reportedReasoning = reports) }
+            val value = message().copy(blocks = blocks, protocolItems = fields, historySegments = rows,
+                reportedReasoning = reports)
+            CommitMessageDecodeReuse().use { reuse ->
+                val saved = reuse.read(raw, { value }) {}
+                fields.clear(); blocks.clear(); reports.clear(); rows.clear()
+                fields.add("later"); blocks.add(MessageBlock.Text("later", "changed"))
+                reports.add(ReportedReasoning("later", "changed")); rows.add(message().historySegments.single())
+                assertEquals(n, saved.historySegments.size)
+                assertEquals(List(n) { "entry-$it" }, saved.protocolItems)
+                assertEquals(n, saved.blocks.size); assertEquals(n, saved.reportedReasoning.size)
+                saved.historySegments.forEach {
+                    assertEquals(saved.protocolItems, it.protocolItems); assertEquals(saved.blocks, it.blocks)
+                    assertEquals(saved.reportedReasoning, it.reportedReasoning)
+                    rejected { (it.protocolItems as MutableList<String>).add("mutated") }
+                }
+                rejected { (saved.historySegments as MutableList<MessageHistorySegment>).add(rows.single()) }
+                assertSame(saved, reuse.read(raw, { error("unexpected miss") }) {})
+            }
+        }
+    }
+
     @Test fun historyUtf8LimitsMatchOriginalReplacementAndUnicodeByteSemantics() {
         fun segment(text: String) = MessageHistorySegment(MessageId("a"), "assistant",
             listOf(MessageBlock.Text("t", text)))

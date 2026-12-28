@@ -129,4 +129,48 @@ class MessageHistoryTest {
         val user = row("user", "user", listOf(MessageBlock.Text("user", "one")), RunStatus.COMPLETED, null)
         MessageHistory.expand(listOf(first, second, user))
     }
+
+    @Test fun absentAndAmbiguousPeersAreDifferentAndCreationTimesStayWithTheRightRun() {
+        val question = segment("ask", "user", "Q")
+        val message = row("owner", "assistant", history = listOf(segment("owner", "assistant", "A"), question))
+            .copy(createdAt = 10L)
+        val peer = row("ask", "user", question.blocks, RunStatus.COMPLETED, null).copy(createdAt = 17L)
+        val other = peer.copy(runId = RunId("another"), createdAt = 30L)
+        assertEquals(listOf(10L, null), MessageHistory.expand(listOf(message)).map { it.createdAt })
+        val loaded = listOf(peer, other, message)
+        val expanded = MessageHistory.expandWithSources(loaded)
+        assertEquals(listOf(1, 2, 2), expanded.map { it.sourcePhysicalIndex })
+        assertEquals(listOf(30L, 10L, 17L), expanded.map { it.message.createdAt })
+        val unloaded = MessageHistory.expand(listOf(other, message, other))
+        assertEquals(listOf(30L, 10L, null, 30L), unloaded.map { it.createdAt })
+        fun reject(rows: List<Message>) {
+            assertTrue(runCatching { MessageHistory.validate(rows) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { MessageHistory.expandWithSources(rows) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        reject(listOf(peer, peer, message, peer))
+        reject(listOf(message, message, message))
+        reject(listOf(message, row("second", "assistant", history = listOf(question))))
+        reject(listOf(message, row("ask", "assistant", history = listOf(segment("ask", "assistant", "A")))))
+        reject(listOf(message, peer.copy(protocolItems = listOf("unexpected"))))
+        reject(listOf(message.copy(historySegments = listOf(question.copy(createdAt = 16))), peer))
+    }
+
+    @Test fun repeatedReportAndToolIdsOffsetsAndTotalUnitsAreStillChecked() {
+        val part = segment("owner", "assistant", "A")
+        val reports = List(1024) { ReportedReasoning("r$it", "text", blockOffset = 1) }
+        fun checkPart(value: MessageHistorySegment, valid: Boolean) {
+            val failure = runCatching { MessageHistory.validate(listOf(row("owner", "assistant", history = listOf(value)))) }.exceptionOrNull()
+            if (valid) assertEquals(null, failure) else assertTrue(failure is IllegalArgumentException)
+        }
+        checkPart(part.copy(reportedReasoning = reports), true)
+        checkPart(part.copy(reportedReasoning = reports.dropLast(1) + reports.first()), false)
+        checkPart(part.copy(reportedReasoning = reports + ReportedReasoning("overflow", "x")), false)
+        checkPart(part.copy(reportedReasoning = listOf(reports.first().copy(blockOffset = 2))), false)
+        val half = "中".repeat(1_000_000)
+        fun atLimit(extra: String) = part.copy(reportedReasoning = listOf(ReportedReasoning("a", half),
+            ReportedReasoning("b", half + extra)))
+        checkPart(atLimit(""), true); checkPart(atLimit("x"), false)
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "tool", "{}"), null)
+        checkPart(part.copy(blocks = listOf(tool, part.blocks.single(), tool)), false)
+    }
 }

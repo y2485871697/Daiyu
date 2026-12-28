@@ -24,6 +24,25 @@ class SQLiteTextChunksTest {
         }
     }
 
+    @Test fun mediumColumnsDecodeExactScalarBoundariesAndRejectBadTails() {
+        for (size in listOf(4095, 4096, 4097, 8191, 8192, 8193, 16384, 65535)) {
+            for (tail in listOf("ASCII", "\u0000", "é", "数", "🙂", "中🙂é")) {
+                val text = "a".repeat(size - tail.toByteArray().size) + tail
+                val bytes = text.toByteArray()
+                assertEquals(text, decode(bytes).first)
+                assertEquals(text, SQLiteText.decodeBoundUtf8(bytes))
+            }
+            for (tail in listOf(byteArrayOf(0xc0.toByte(), 0x80.toByte()),
+                byteArrayOf(0xe2.toByte(), 0x82.toByte()), byteArrayOf(0xff.toByte()))) {
+                val bytes = ByteArray(size - tail.size) { 97 } + tail
+                assertTrue(runCatching { decode(bytes) }.exceptionOrNull() is java.nio.charset.CharacterCodingException)
+                assertTrue(runCatching { SQLiteText.decodeBoundUtf8(bytes) }.exceptionOrNull() is java.nio.charset.CharacterCodingException)
+            }
+        }
+        val boundary = "x".repeat(8191) + "🙂中" + "y".repeat(4096)
+        assertEquals(boundary, decode(boundary.toByteArray()).first)
+    }
+
     @Test fun largeValuesNeverReadTheFirstChunkTwiceAndKeepCrossChunkUnicode() {
         val boundaries = listOf(65536, SQLiteText.CHUNK_BYTES)
         for (boundary in boundaries) for (prefix in boundary - 3..boundary + 1) {

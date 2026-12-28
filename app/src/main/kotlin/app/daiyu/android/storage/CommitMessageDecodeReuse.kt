@@ -948,20 +948,32 @@ internal class CommitMessageDecodeReuse(
         closed = true
     }
 
-    private fun <T> frozen(values: List<T>): List<T> = Collections.unmodifiableList(ArrayList(values))
+    private fun <T> frozen(values: List<T>): List<T> = when (values.size) {
+        0 -> emptyList()
+        1 -> Collections.singletonList(values[0])
+        else -> Collections.unmodifiableList(ArrayList(values))
+    }
 
-    // The domain leaves list implementations up to callers. Copy EVERY list level
-    // before retaining/exposing a graph; leaf blocks, references and reasoning are values.
+    // Never borrow a caller-owned collection, even for a single segment. Only
+    // the final list of snapshots is needed; no intermediate map + array copy.
+    private fun frozenSegments(values: List<MessageHistorySegment>): List<MessageHistorySegment> {
+        fun copy(segment: MessageHistorySegment) = segment.copy(
+            blocks = frozen(segment.blocks), protocolItems = frozen(segment.protocolItems),
+            reportedReasoning = frozen(segment.reportedReasoning),
+        )
+        return when (values.size) {
+            0 -> emptyList()
+            1 -> Collections.singletonList(copy(values[0]))
+            else -> Collections.unmodifiableList(values.mapTo(ArrayList<MessageHistorySegment>(values.size), ::copy))
+        }
+    }
+
     private fun snapshot(message: Message): Message = withMatchingLargeLeaves(message) { blocks, protocol ->
         message.copy(
             blocks = frozen(blocks ?: message.blocks),
             protocolItems = frozen(protocol ?: message.protocolItems),
             reportedReasoning = frozen(message.reportedReasoning),
-            historySegments = frozen(message.historySegments.map { segment -> segment.copy(
-                blocks = frozen(segment.blocks),
-                protocolItems = frozen(segment.protocolItems),
-                reportedReasoning = frozen(segment.reportedReasoning),
-            ) }),
+            historySegments = frozenSegments(message.historySegments),
         )
     }
 }

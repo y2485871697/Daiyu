@@ -114,7 +114,6 @@ object MessageHistory {
         history.forEach(MessageImages::validate)
         if (history.none { it.historySegments.isNotEmpty() }) return history.mapIndexed { index, message -> output(message, index) }
         val supplements = validatedSupplements(history)
-        val originalRows = history.associateBy { it.key() }
 
         val expanded = ArrayList<T>(history.size)
         history.forEachIndexed { source, row ->
@@ -128,13 +127,13 @@ object MessageHistory {
                         reportedReasoning = segment.reportedReasoning,
                         historySegments = emptyList(),
                         // A supplement must never inherit its assistant owner's time.
-                        createdAt = segment.createdAt ?: originalRows[
-                            Key(row.conversationId, row.runId, segment.messageId)]?.createdAt,
+                        createdAt = segment.createdAt ?: if (segment.role == Message.ASSISTANT_ROLE)
+                            row.createdAt else supplements[Key(row.conversationId, row.runId, segment.messageId)]?.createdAt,
                         status = if (segment.role == Message.USER_ROLE) RunStatus.COMPLETED else row.status,
                         error = if (segment.role == Message.USER_ROLE) null else row.error
                     ), source))
                 }
-            } else if (row.key() !in supplements) {
+            } else if (supplements.isEmpty() || row.key() !in supplements) {
                 expanded.add(output(row, source))
             }
         }
@@ -173,14 +172,17 @@ object MessageHistory {
         if (owner.historySegments.isEmpty()) return
         identity(owner.id.value); identity(owner.conversationId.value); identity(owner.runId.value)
         require(owner.role == Message.ASSISTANT_ROLE)
-        val users = mutableSetOf<MessageId>()
+        var users: HashSet<MessageId>? = null
         val times = SegmentTimes(owner.createdAt)
         owner.historySegments.forEach { segment ->
             validateSegment(segment)
             times.accept(segment.role, segment.createdAt)
             if (segment.role == Message.ASSISTANT_ROLE) {
                 require(segment.messageId == owner.id)
-            } else require(segment.messageId != owner.id && users.add(segment.messageId))
+            } else {
+                val ids = users ?: HashSet<MessageId>().also { users = it }
+                require(segment.messageId != owner.id && ids.add(segment.messageId))
+            }
         }
     }
 
@@ -189,14 +191,25 @@ object MessageHistory {
         require(segment.role == Message.USER_ROLE || segment.role == Message.ASSISTANT_ROLE)
         MessageImages.validateSegment(segment)
         require(segment.reportedReasoning.isEmpty() || segment.role == Message.ASSISTANT_ROLE)
-        require(segment.reportedReasoning.size <= 1024 && segment.reportedReasoning.map { it.itemId }.distinct().size == segment.reportedReasoning.size)
-        require(segment.reportedReasoning.sumOf { it.text.length.toLong() } <= 2_000_000)
-        require(segment.reportedReasoning.all { it.blockOffset == null || it.blockOffset <= segment.blocks.size })
-        val calls = mutableSetOf<ToolCallId>()
+        val reports = segment.reportedReasoning
+        require(reports.size <= 1024)
+        if (reports.isNotEmpty()) {
+            // Check every item, but avoid map + distinct + two more list walks.
+            val ids = if (reports.size > 1) HashSet<String>(reports.size) else null
+            var units = 0L
+            reports.forEach { report ->
+                require(ids == null || ids.add(report.itemId))
+                units += report.text.length
+                require(units <= 2_000_000)
+                require(report.blockOffset == null || report.blockOffset <= segment.blocks.size)
+            }
+        }
+        var calls: HashSet<ToolCallId>? = null
         segment.blocks.visitStructure(::identity, { id, name ->
             require(segment.role == Message.ASSISTANT_ROLE)
             identity(id.value); identity(name)
-            require(calls.add(id))
+            val seen = calls ?: HashSet<ToolCallId>().also { calls = it }
+            require(seen.add(id))
         }) { block ->
             if (block is MessageBlock.Video) require(segment.role == Message.USER_ROLE)
         }
@@ -204,57 +217,45 @@ object MessageHistory {
 
     private fun identity(value: String) { require(value.isNotBlank() && value.length <= 200) }
 
-    private fun validatedSupplements(history: List<Message>): Map<Key, MessageHistorySegment> {
-        val owners = history.filter { it.historySegments.isNotEmpty() }
-        if (owners.isEmpty()) return emptyMap()
-        owners.forEach(::validateOwner)
-
-        val rowCounts = history.groupingBy { it.key() }.eachCount()
-        val ownerKeys = mutableSetOf<Key>()
-        owners.forEach { owner ->
-            require(owner.role == Message.ASSISTANT_ROLE) {
-                "History owner must be an assistant message"
-            }
-            require(rowCounts[owner.key()] == 1) {
-                "History owner identities must have exactly one row"
-            }
-            require(ownerKeys.add(owner.key())) {
-                "History owner identities must be unique"
-            }
+    // The map contains every embedded user identity, including absent standalone
+    // rows (null). Its values supply only the validated fallback timestamp.
+    private fun validatedSupplements(history: List<Message>): Map<Key, Message?> {
+        if (history.none { it.historySegments.isNotEmpty() }) return emptyMap()
+        // A single owner has no peer rows. validateOwner still checks user IDs,
+        // segment times, block identities, media ownership and every nested row.
+        if (history.size == 1) {
+            validateOwner(history.single())
+            return emptyMap()
         }
-
-        val supplements = linkedMapOf<Key, MessageHistorySegment>()
-        owners.forEach { owner ->
-            owner.historySegments.forEach { segment ->
-                when (segment.role) {
-                    Message.ASSISTANT_ROLE -> require(segment.messageId == owner.id) {
-                        "Assistant history segment identity must match its owner"
-                    }
-                    Message.USER_ROLE -> {
-                        val key = Key(owner.conversationId, owner.runId, segment.messageId)
-                        require(key !in ownerKeys) {
-                            "User history segment identity must not match an owner"
-                        }
-                        require(supplements.put(key, segment) == null) {
-                            "User history segment identities must be unique"
-                        }
-                    }
-                    else -> require(false) { "Unsupported history segment role" }
-                }
-            }
+        // Missing and ambiguous are different. A third occurrence must not undo
+        // the duplicate marker. Unrelated legacy duplicates are still legal.
+        val physical = HashMap<Key, Message?>(history.size)
+        history.forEach { row ->
+            val key = row.key()
+            physical[key] = if (key in physical) null else row
         }
-
-        val rowsByKey = history.groupBy { it.key() }
-        supplements.forEach { (key, segment) ->
-            val rows = rowsByKey[key].orEmpty()
-            require(rows.size <= 1) {
-                "History supplement identity must have at most one standalone row"
-            }
-            if (rows.isNotEmpty()) {
-                val row = rows.single()
-                require(row.role == Message.USER_ROLE && row.historySegments.isEmpty()) {
-                    "History supplement row must be a plain user message"
+        var supplements: HashMap<Key, Message?>? = null
+        for (owner in history) {
+            if (owner.historySegments.isEmpty()) continue
+            validateOwner(owner)
+            require(physical[owner.key()] != null) { "History owner identities must have exactly one row" }
+            for (segment in owner.historySegments) {
+                if (segment.role == Message.ASSISTANT_ROLE) {
+                    require(segment.messageId == owner.id) { "Assistant history segment identity must match its owner" }
+                    continue
                 }
+                require(segment.role == Message.USER_ROLE)
+                val key = Key(owner.conversationId, owner.runId, segment.messageId)
+                val pending = supplements ?: HashMap<Key, Message?>().also { supplements = it }
+                require(key !in pending) { "User history segment identities must be unique" }
+                val row = physical[key]
+                require(row != null || key !in physical) {
+                    "History supplement identity must have at most one standalone row"
+                }
+                pending[key] = row
+                if (row == null) continue
+                require(row.historySegments.isEmpty()) { "User history segment identity must not match an owner" }
+                require(row.role == Message.USER_ROLE) { "History supplement row must be a plain user message" }
                 require(row.status == RunStatus.COMPLETED && row.error == null) {
                     "History supplement row must be completed without an error"
                 }
@@ -266,8 +267,7 @@ object MessageHistory {
                 }
             }
         }
-
-        return supplements
+        return supplements ?: emptyMap()
     }
 
     private data class Key(val conversationId: ConversationId, val runId: RunId, val messageId: MessageId)

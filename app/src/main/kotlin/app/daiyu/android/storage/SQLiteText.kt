@@ -589,15 +589,18 @@ internal object SQLiteText {
         return if (signalAscii && ascii) -1 else savings
     }
 
+    // A medium cursor blob is often almost entirely ASCII. Avoid a second
+    // input-sized UTF-16 scratch; no non-ASCII input bypasses strict decoding.
+    private const val MEASURE_FROM = 4096
+
     private fun decodeSingleBlob(bytes: ByteArray, checkCancelled: () -> Unit): String {
         checkCancelled()
         // This SQL-proven array is private and never recycled. For valid UTF-8 each
         // 2-byte lead saves one UTF-16 unit, 3- and 4-byte leads save two. Only
         // all-ASCII input is unconditionally valid; every other input still goes
         // through the strict decoder, including truncated and overlong sequences.
-        val input = java.nio.ByteBuffer.wrap(bytes)
         var units = bytes.size
-        if (bytes.size >= 64 * 1024) {
+        if (bytes.size >= MEASURE_FROM) {
             val savings = utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true)
             if (savings >= 0) units -= savings
             checkCancelled()
@@ -605,6 +608,7 @@ internal object SQLiteText {
             // Corrupt input can predict too little space. Never accept it as a prefix.
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
         }
+        val input = java.nio.ByteBuffer.wrap(bytes)
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val output = java.nio.CharBuffer.allocate(units)
@@ -635,7 +639,7 @@ internal object SQLiteText {
         if (length <= CHUNK_BYTES) {
             // first is a private SQLite blob, never a loan. Avoid an input-sized
             // UTF-16 scratch for large ASCII and multi-byte JSON columns.
-            val text = if (length >= 64 * 1024) decodeSingleBlob(first, checkCancelled) else
+            val text = if (length >= MEASURE_FROM) decodeSingleBlob(first, checkCancelled) else
                 Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(first)).toString()

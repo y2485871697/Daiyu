@@ -135,6 +135,7 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatRowPrefetchStrategyTest \
             --tests app.daiyu.android.storage.ChatIsolationTest \
             --tests app.daiyu.android.storage.RuntimeCheckpointReuseTest \
+            --tests app.daiyu.android.storage.CommitMessageDecodeReuseTest \
             --tests app.daiyu.android.storage.SQLiteTextChunksTest \
             --tests app.daiyu.android.storage.MatchedReceiptColumnsTest \
             --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.extremeReceiptCacheProvesAllColumnsAndDecodesChangedRows \
@@ -191,7 +192,16 @@ jobs:
           expected.update('ScrollTextTimingTest WorkflowDisclosureMotionTest'.split())
           expected.update('MarkdownSourceWindowTest GenerationAttemptInlineEncodingTest GenerationAttemptCodecTest ShizukuCommandEngineTest'.split())
           from collections import Counter
+          expected.add('CommitMessageDecodeReuseTest')
           required_methods = {
+              'MessageHistoryTest': (
+                  'absentAndAmbiguousPeersAreDifferentAndCreationTimesStayWithTheRightRun',
+                  'repeatedReportAndToolIdsOffsetsAndTotalUnitsAreStillChecked',
+              ),
+              'CommitMessageDecodeReuseTest': (
+                  'emptySingleAndMultiSegmentSnapshotsNeverBorrowTheMutableInput',
+                  'retainedGraphAndReturnedGraphCannotBePollutedThroughAnyListLevel',
+              ),
               'MarkdownSourceWindowTest': (
                   'oneLateRuleReadsOnlyItsGroup',
                   'skippingGroupsPreservesNestedRuleAndHardBreakCursorsAtEveryCut',
@@ -358,7 +368,8 @@ jobs:
                           assert methods[method] == (2 if name.startswith('Android') else 1), methods
                   if name == 'SQLiteTextChunksTest':
                       assert len(methods) >= 7, methods
-                      for method in ('nativeColumnSlabsKeepExactBoundariesAndCannotReturnAPartialDecode',
+                      for method in ('mediumColumnsDecodeExactScalarBoundariesAndRejectBadTails',
+                                     'nativeColumnSlabsKeepExactBoundariesAndCannotReturnAPartialDecode',
                                      'shortAndChunkedInputsRejectMalformedUtf8',
                                      'truncatedFirstAndLaterChunksCannotReturnPartialText',
                                      'cancellationIsCheckedBeforeDecodeDuringStreamingAndBeforeReturn'):

@@ -13,20 +13,20 @@ internal class ReplyReturn(val revision: Long, val snapshot: ChatTurnUi.Assistan
 /** Main-thread only. A retained measured child need not observe either Activity edge.
  * Never hold a page, its history or its callbacks across the stop. */
 internal class ChatActivityReturns {
-    private data class Target(val conversation: String, val row: String, val owner: String, val control: String?) {
+    private data class Target(val conversation: String, val row: String?, val owner: String, val control: String?,
+                              val sealedPrefix: Boolean = false) {
         // Compression seals a display row, not the underlying running message.
         // Only the stop -> publish edge may change rows, never publish -> bind.
         fun continues(previous: Target): Boolean = conversation == previous.conversation && owner == previous.owner &&
-            (row == previous.row || owner.isNotBlank() && control == owner && previous.control == owner)
+            (if (row == previous.row) !previous.sealedPrefix && control == previous.control
+             else owner.isNotBlank() && control == owner && previous.control == owner)
     }
     private class Ticket(val target: Target, val entry: ReplyReturn)
     private var stopped: Target? = null
-    private var lastObserved: Target? = null
     private var pending by mutableStateOf<Ticket?>(null)
 
     fun clear() {
         stopped = null
-        lastObserved = null
         pending = null
     }
 
@@ -37,21 +37,25 @@ internal class ChatActivityReturns {
         return Target(conversation, reply.listKey, reply.ownerMessageId, page.composer.controlOwnerKey)
     }
 
+    // A divider can already be the last visible item *before* stop. Its sealed
+    // prefix is never a presentation target. Use it only as an identity witness
+    // for the next segment, even on a freshly mounted page with no prior binding.
+    private fun origin(page: ChatScreenState, reply: ChatTurnUi.Assistant?): Target? {
+        if (reply != null) return target(page, reply)
+        if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING) return null
+        val conversation = page.conversationKey ?: return null
+        val owner = page.composer.controlOwnerKey?.takeIf { it.isNotBlank() } ?: return null
+        if (page.turns.isEmpty()) return Target(conversation, null, owner, owner)
+        val prefix = page.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return null
+        if (!prefix.workflowPrefixSealed || prefix.status != RunStatus.RUNNING || prefix.stopRequested ||
+            prefix.ownerMessageId != owner) return null
+        return Target(conversation, prefix.listKey, owner, owner, sealedPrefix = true)
+    }
+
     fun stop(page: ChatScreenState) {
-        val last = lastObserved
-        stopped = null
-        pending = null
-        val current = target(page, presentationReply(page.turns))
-        // A history remap can briefly publish no presentation row even though this
-        // conversation's run control is still live. Keep the last rendered owner
-        // only when the current page still proves the same active control.
-        stopped = current ?: last?.takeIf {
-            page.submissionPreview == null && page.composer.phase == ComposerPhase.RUNNING &&
-                it.conversation == page.conversationKey && it.control != null &&
-                it.control == page.composer.controlOwnerKey
-        }
-        lastObserved = stopped
-        trace("stop", page, stopped != null)
+        clear()
+        stopped = origin(page, presentationReply(page.turns))
+        trace("stop", page, stopped != null, sealedOrigin = stopped?.sealedPrefix == true)
     }
 
     // Called after MainActivity has synchronously overlaid the current live rows.
@@ -61,19 +65,14 @@ internal class ChatActivityReturns {
         stopped = null
         val tail = presentationReply(page.turns)
         val current = target(page, tail)?.takeIf { it.continues(saved) }
-        lastObserved = current ?: saved.takeIf {
-            page.submissionPreview == null && page.composer.phase == ComposerPhase.RUNNING &&
-                it.conversation == page.conversationKey && it.control != null && it.control == page.composer.controlOwnerKey
-        }
         if (current != null) pending = Ticket(current, ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady }))
-        trace("publish", page, current != null, current != null && saved.row != current.row)
+        trace("publish", page, current != null, current != null && saved.row != current.row, saved.sealedPrefix)
     }
 
     // Read pending inside the scroll observer, not just during recomposition:
     // ON_RESUME can wake the observer while the measured page is still old.
     fun placementGuard(page: ChatScreenState, reply: ChatTurnUi.Assistant?): (() -> Boolean)? {
-        val owner = target(page, reply) ?: return null
-        lastObserved = owner
+        val owner = origin(page, reply) ?: return null
         val revision = page.contentRevision
         return {
             val ticket = pending
@@ -96,9 +95,10 @@ internal class ChatActivityReturns {
         return ticket.entry.takeIf { same }
     }
 
-    private fun trace(phase: String, page: ChatScreenState, matched: Boolean, changedRow: Boolean = false) {
+    private fun trace(phase: String, page: ChatScreenState, matched: Boolean, changedRow: Boolean = false,
+                      sealedOrigin: Boolean = false) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_activity_return",
-            "phase" to phase, "matched" to matched, "continued_on_new_row" to changedRow, "content_revision" to page.contentRevision,
+            "phase" to phase, "matched" to matched, "sealed_origin" to sealedOrigin, "continued_on_new_row" to changedRow, "content_revision" to page.contentRevision,
             "history_ready" to page.historyReady, "runtime_phase" to page.composer.phase.name)
     }
 }

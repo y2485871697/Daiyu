@@ -308,6 +308,12 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testCompressionDuringStopWaitsForNewSegmentBinding() = checkMeasuredReturn(true, split = true)
 
+    fun testAlreadySealedPrefixBeforeStopRestoresReceivedSegment() =
+        checkMeasuredReturn(false, split = true, sealedAtStop = true)
+
+    fun testAlreadySealedPrefixBeforeStopProtectsDelayedBinding() =
+        checkMeasuredReturn(true, split = true, sealedAtStop = true)
+
     fun testStopDuringEmptyHistoryRemapKeepsLastBoundRunningReply() {
         val reply = ChatTurnUi.Assistant("reply", ownerMessageId = "owner", status = RunStatus.RUNNING)
         val page = ChatScreenState("chat", conversationKey = "chat", turns = listOf(reply), contentRevision = 1L,
@@ -349,11 +355,26 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             assertFalse(accepted(current.copy(composer = page.composer.copy(controlOwnerKey = "new"))))
             assertFalse(accepted(current.copy(turns = listOf(next.copy(workflowPrefixSealed = true)))))
             assertFalse(accepted(current.copy(turns = listOf(next.copy(stopRequested = true)))))
+            val sealedPage = page.copy(turns = listOf(old.copy(workflowPrefixSealed = true)))
+            val guard = checkNotNull(returns.placementGuard(sealedPage, null))
+            fun resumesFromPrefix(candidate: ChatScreenState): Boolean {
+                returns.stop(sealedPage)
+                returns.resumed(candidate)
+                return guard()
+            }
+            assertTrue(resumesFromPrefix(current))
+            assertFalse(resumesFromPrefix(page.copy(contentRevision = 2L)))
+            assertFalse(resumesFromPrefix(current.copy(conversationKey = "other")))
+            assertFalse(resumesFromPrefix(current.copy(composer = page.composer.copy(controlOwnerKey = "other"))))
+            assertFalse(resumesFromPrefix(current.copy(turns = listOf(next.copy(ownerMessageId = "other")))))
+            assertFalse(resumesFromPrefix(current.copy(turns = listOf(next.copy(workflowPrefixSealed = true)))))
+            assertNull(returns.placementGuard(sealedPage.copy(composer = page.composer.copy(controlOwnerKey = null)), null))
+            assertNull(returns.placementGuard(sealedPage.copy(turns = listOf(old.copy(workflowPrefixSealed = true, stopRequested = true))), null))
         }
     }
 
     private fun checkMeasuredReturn(deferBinding: Boolean, hostOnly: Boolean = false, longTail: Boolean = false,
-                                    split: Boolean = false, shortPrefix: Boolean = false) {
+                                    split: Boolean = false, shortPrefix: Boolean = false, sealedAtStop: Boolean = false) {
         val conversation = "retained-stop-chat"
         val anchor = app.daiyu.android.timeline.TimelineAnchor(conversation, "run", "retained-stop-reply", 0)
         val key = if (split) anchor.listKey else anchor.messageId
@@ -369,7 +390,10 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         // with a Markdown table and a 12-entry tail that was never mounted before.
         val table = "后台核对完成。\n\n|分组|结果|\n|---|---|\n|第一批|已完成|\n|第二批|已完成|"
         // Received behind a compression boundary: one tool, prose, then 16 tools and five ended thoughts.
-        val received = if (split) initial.copy(listKey = anchor.copy(segment = 1).listKey, segmentIndex = 1,
+        val received = if (sealedAtStop) initial.copy(listKey = anchor.copy(segment = 1).listKey, segmentIndex = 1,
+            content = (6..12).map(::tool) + thought(13) + tool(13) + MessageContentUi.Text("between", "已核对完第一批。") +
+                tool(14) + (15..21).flatMap { listOf(thought(it), tool(it)) })
+        else if (split) initial.copy(listKey = anchor.copy(segment = 1).listKey, segmentIndex = 1,
             content = listOf(tool(5), MessageContentUi.Text("middle", "压缩后已经核对完这一批。")) +
                 (6..16).map(::tool) + (17..21).flatMap { listOf(thought(it), tool(it)) })
         // Retained short row, followed by a closed prefix and a tall second
@@ -380,9 +404,13 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             MessageContentUi.Text("table", table) + (12..19).map(::tool) +
             thought(20) + tool(20) + thought(21) + tool(21))
         else initial.copy(content = initial.content + (17..20).flatMap { listOf(thought(it), tool(it)) } + tool(21))
-        val previous = if (shortPrefix) List(86) { ChatTurnUi.User("prior-$it", "请核对第 $it 批记录。") } else emptyList()
+        val sealed = initial.copy(workflowPrefixSealed = true, isStreaming = false)
+        val boundary = app.daiyu.android.timeline.ChatTimelineEntry.Compression(
+            "boundary", anchor, 1L, "已压缩上下文", null, 8, 100L, 30L)
+        val previous = if (shortPrefix || sealedAtStop) List(86) { ChatTurnUi.User("prior-$it", "请核对第 $it 批记录。") } else emptyList()
         var page by mutableStateOf(ChatScreenState("确认进度", conversationKey = conversation,
-            scrollRequest = ChatScrollRequest(1), turns = previous + initial, contentRevision = 1L,
+            scrollRequest = ChatScrollRequest(1), turns = previous + (if (sealedAtStop) sealed else initial), contentRevision = 1L,
+            timeline = if (sealedAtStop) listOf(boundary) else emptyList(),
             composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = initial.ownerMessageId)))
         val returns = ChatActivityReturns()
         var published = page
@@ -426,7 +454,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     }
                 }
             }
-            untilTool(if (shortPrefix) 1 else if (hostOnly || split) 3 else 16)
+            if (sealedAtStop) {
+                frames(12)
+                assertTrue(events("reply_presentation_state").any { it.optBoolean("active") &&
+                    it.isNull("row") && it.optString("runtime_phase") == "RUNNING" })
+            } else untilTool(if (shortPrefix) 1 else if (hostOnly || split) 3 else 16)
             frames(6)
             rows.clear()
             feedback.clear()
@@ -434,10 +466,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 // In production the measured child may not observe the Activity stop at all.
                 if (!hostOnly) owner.registry.currentState = Lifecycle.State.CREATED
                 returns.stop(published)
-                published = if (split) page.copy(contentRevision = 2L, turns = listOf(
-                    initial.copy(workflowPrefixSealed = true, isStreaming = false), received),
-                    timeline = listOf(app.daiyu.android.timeline.ChatTimelineEntry.Compression(
-                        "boundary", anchor, 1L, "已压缩上下文", null, 8, 100L, 30L)))
+                published = if (split) page.copy(contentRevision = 2L, turns = previous + sealed + received,
+                    timeline = listOf(boundary))
                 else page.copy(turns = if (shortPrefix) previous + received else if (longTail) listOf(received) else
                     listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
                 if (!deferBinding) page = published
@@ -459,7 +489,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             untilTool(21)
             val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
             check(folder.isDirectory || folder.mkdirs())
-            val label = if (shortPrefix) "short-prefix" else if (split) "compressed" else if (longTail) "same-tail" else if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
+            val label = if (sealedAtStop) "sealed" else if (shortPrefix) "short-prefix" else if (split) "compressed" else if (longTail) "same-tail" else if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
             val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
             java.io.File(folder, "$label.png").outputStream().use {
                 check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
@@ -467,17 +497,19 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             java.io.File(folder, "$label.txt").writeText("feedback=$feedback\n" + rows.joinToString("\n"))
             val snapshots = events("workflow_reopen_snapshot")
             assertEquals("feedback=$feedback states=${events("reply_presentation_state")} snapshots=$snapshots",
-                listOf(if (shortPrefix) 31 else if (split) 22 else if (longTail) 67 else if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
+                listOf(if (sealedAtStop) 24 else if (shortPrefix) 31 else if (split) 22 else if (longTail) 67 else if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
             mainThread {
                 val live = checkNotNull(retention.find(conversation, received.listKey))
                 if (split) {
                     assertNotSame(control, live)
-                    assertEquals(23, entry.getInt("parts"))
+                    assertEquals(if (sealedAtStop) 25 else 23, entry.getInt("parts"))
+                    assertEquals(sealedAtStop, events("reply_activity_return").single { it.optString("phase") == "publish" }
+                        .getBoolean("sealed_origin"))
                     assertEquals(live.diagnosticId, snapshots.single().getLong("reply"))
                     assertTrue(events("reply_activity_return").single { it.optString("phase") == "publish" }
                         .getBoolean("continued_on_new_row"))
                 } else assertSame(control, live)
-                for (n in (if (shortPrefix) 2 else if (split) 5 else if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
+                for (n in (if (sealedAtStop) 6 else if (shortPrefix) 2 else if (split) 5 else if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
                     live.workflowScope.awaitsToolPaint(tool(n).step.renderKey))
                 assertTrue(live.workflowScope.awaitsToolPaint(tool(22).step.renderKey))
                 assertFalse(live.hasTerminalDrawReceipt(received))
@@ -487,8 +519,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             else assertTrue(events("reply_presentation_binding").isEmpty())
             assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
             val first = events("workflow_progress_frontier").first { it.optBoolean("active") &&
-                it.optBoolean("running") && it.optInt("header_total") == (if (shortPrefix) 25 else if (split) 16 else if (longTail) 53 else if (hostOnly) 10 else 11) }
-            assertEquals(first.toString(), if (shortPrefix) 30 else if (split) 21 else if (longTail) 57 else if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
+                it.optBoolean("running") && it.optInt("header_total") == (if (sealedAtStop) 8 else if (shortPrefix) 25 else if (split) 16 else if (longTail) 53 else if (hostOnly) 10 else 11) }
+            assertEquals(first.toString(), if (sealedAtStop) 15 else if (shortPrefix) 30 else if (split) 21 else if (longTail) 57 else if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
             if (longTail) {
                 // 59 -> 68 parts, same long live section. Eventual visibility alone
                 // would pass even if alignment stopped at the first of four thoughts.

@@ -40,9 +40,7 @@ internal class DiagnosticPickerSoftInputState {
         val mode = target.attributes.softInputMode
         // Do not overwrite a newer window policy; keep the current adjustment bits.
         if ((mode and LayoutParams.SOFT_INPUT_MASK_STATE) != LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) return
-        // As in ManagedInput, the exact low bits were checked above. Subtracting
-        // that state cannot borrow from or change the current adjustment flags.
-        val restored = (mode - LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN) or previousState
+        val restored = (mode and LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or previousState
         target.setSoftInputMode(restored)
         // Window.setSoftInputMode(0) resets the explicit mode but may retain the old attributes.
         if (restored == 0) target.attributes = target.attributes.apply {

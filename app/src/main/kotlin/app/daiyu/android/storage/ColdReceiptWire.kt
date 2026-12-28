@@ -8,7 +8,7 @@ import java.lang.ref.WeakReference
 internal class ColdReceiptWire private constructor(
     private val prefix: String, private val result: String?, private val cold: ColdText?, raw: String,
 ) : () -> String {
-    private val units = raw.length
+    internal val units = raw.length
     private var recent = WeakReference(raw)
     @Synchronized override fun invoke(): String = recent.get() ?: rebuild().also { recent = WeakReference(it) }
 
@@ -17,6 +17,19 @@ internal class ColdReceiptWire private constructor(
         append(prefix)
         emit(result ?: checkNotNull(cold).invoke()) { append(it) }
         check(length == units)
+    }
+
+    internal fun matches(raw: String, buffer: ByteArray): Boolean {
+        if (raw.length != units || !raw.startsWith(prefix) || !raw.endsWith("\"}")) return false
+        var at = prefix.length
+        if (cold == null) {
+            emit(checkNotNull(result)) { if (at >= units || raw[at++] != it) return false }
+            return at == units
+        }
+        cold.visitUnits(buffer) { unit ->
+            emitUnit(unit) { if (at >= units - 2 || raw[at++] != it) return false }
+        }
+        return at == units - 2
     }
 
     companion object {
@@ -41,25 +54,26 @@ internal class ColdReceiptWire private constructor(
         }
 
         private inline fun emit(body: String, put: (Char) -> Unit) {
-            for (i in body.indices) {
-                val c = body[i]
-                if (c == '"' || c == '\\' || c == '/') put('\\')
-                if (c >= ' ') put(c) else {
-                    put('\\')
-                    when (c) {
-                        '\b' -> put('b')
-                        '\t' -> put('t')
-                        '\n' -> put('n')
-                        '\u000c' -> put('f')
-                        '\r' -> put('r')
-                        else -> {
-                            put('u'); put('0'); put('0')
-                            put(HEX[c.code ushr 4]); put(HEX[c.code and 15])
-                        }
+            for (i in body.indices) emitUnit(body[i], put)
+            put('"'); put('}')
+        }
+
+        private inline fun emitUnit(c: Char, put: (Char) -> Unit) {
+            if (c == '"' || c == '\\' || c == '/') put('\\')
+            if (c >= ' ') put(c) else {
+                put('\\')
+                when (c) {
+                    '\b' -> put('b')
+                    '\t' -> put('t')
+                    '\n' -> put('n')
+                    '\u000c' -> put('f')
+                    '\r' -> put('r')
+                    else -> {
+                        put('u'); put('0'); put('0')
+                        put(HEX[c.code ushr 4]); put(HEX[c.code and 15])
                     }
                 }
             }
-            put('"'); put('}')
         }
     }
 }

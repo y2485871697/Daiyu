@@ -193,16 +193,13 @@ object MessageHistory {
         require(segment.reportedReasoning.sumOf { it.text.length.toLong() } <= 2_000_000)
         require(segment.reportedReasoning.all { it.blockOffset == null || it.blockOffset <= segment.blocks.size })
         val calls = mutableSetOf<ToolCallId>()
-        segment.blocks.forEach { block -> when (block) {
-            is MessageBlock.Text -> identity(block.itemId)
-            is MessageBlock.Video -> require(segment.role == Message.USER_ROLE)
-            is MessageBlock.Image -> Unit // Metadata and owner checked above.
-            is MessageBlock.Tool -> {
-                require(segment.role == Message.ASSISTANT_ROLE)
-                identity(block.invocation.id.value); identity(block.invocation.name)
-                require(calls.add(block.invocation.id))
-            }
-        } }
+        segment.blocks.visitStructure(::identity, { id, name ->
+            require(segment.role == Message.ASSISTANT_ROLE)
+            identity(id.value); identity(name)
+            require(calls.add(id))
+        }) { block ->
+            if (block is MessageBlock.Video) require(segment.role == Message.USER_ROLE)
+        }
     }
 
     private fun identity(value: String) { require(value.isNotBlank() && value.length <= 200) }

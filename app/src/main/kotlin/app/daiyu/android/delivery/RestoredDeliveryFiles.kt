@@ -126,7 +126,7 @@ internal class RestoredDeliveryFiles(private val context: Context) {
                         activeDeliveryBackup()
                         val ordinal = files.size
                         val fd = Os.open(leaf(directory, ordinal), OsConstants.O_WRONLY or OsConstants.O_CREAT or
-                            OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, FILE_MODE)
+                            OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or closeOnExec, FILE_MODE)
                         files[entry.sha256] = ordinal
                         withFd(fd) {
                             ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(it)).use { output ->
@@ -221,7 +221,7 @@ internal class RestoredDeliveryFiles(private val context: Context) {
         require(record.fileKey == deliveryFileKey(file) && deliverySha256Syntax(record.sha256))
         return withRoot(create = false) { root -> withBatch(root, record.batch) { directory ->
             withFd(Os.open(leaf(directory, record.ordinal), OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
-                OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)) { fd ->
+                OsConstants.O_NONBLOCK or closeOnExec, 0)) { fd ->
                 val before = Os.fstat(fd)
                 fun verify(stat: android.system.StructStat) {
                     check(OsConstants.S_ISREG(stat.st_mode) && stat.st_nlink == 1L && stat.st_size == file.bytes &&
@@ -260,7 +260,7 @@ internal class RestoredDeliveryFiles(private val context: Context) {
 
     private fun <T> withDirectory(path: String, followDescriptor: Boolean = false, privateDirectory: Boolean = false,
         action: (ParcelFileDescriptor) -> T): T {
-        val flags = OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val flags = OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or closeOnExec
         return withFd(Os.open(path, flags or (if (followDescriptor) 0 else OsConstants.O_NOFOLLOW), 0)) { fd ->
             check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
             if (privateDirectory) check((Os.fstat(fd).st_mode and 0x1ff) == DIR_MODE) { "delivery_backup_directory_changed" }
@@ -275,6 +275,9 @@ internal class RestoredDeliveryFiles(private val context: Context) {
         private const val TABLE = "restored_delivery_files_v1"
         private const val ROOT = "restored-deliveries-v1"
         private const val DIR_MODE = 0x1c0 // 0700
+        // O_CLOEXEC is public in OsConstants only from API 27. Set the same
+        // Linux open flag atomically on API 26 as the terminal file readers do.
+        private val closeOnExec = if (android.os.Build.VERSION.SDK_INT >= 27) OsConstants.O_CLOEXEC else 0x80000
         private const val FILE_MODE = 0x100 // 0400
         private val BATCH = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     }

@@ -126,11 +126,17 @@ object MessageHistoryCodec {
             // No UTF-16 code unit can require more than three bytes on average.
             if (value.length > limit / 3) app.daiyu.android.context.Utf8Payload.byteCount(value, limit)
         }
-        segment.blocks.forEach { block -> when (block) {
-            is MessageBlock.Text -> field(block.text)
-            is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
-            is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
-        } }
+        // A field with <= floor(limit/3) UTF-16 units always fits. For a
+        // longer value the original exact UTF-8 check still runs.
+        if ((segment.blocks as? ColdHistoryList<*>)?.shortBlockFields(4 * 1024 * 1024 / 3) != true) {
+            segment.blocks.forEach { block -> when (block) {
+                is MessageBlock.Text -> field(block.text)
+                is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
+                is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
+            } }
+        }
+        // Above one million, never skip boundedHistoryReceipt or the byte check.
+        if ((segment.protocolItems as? ColdHistoryList<*>)?.shortProtocolFields(1_000_000) == true) return
         // Both immutable item sizes already fit even at three bytes per unit;
         // don't materialize an escaped copy just to look up the identical proof.
         if (reuse?.provesSecond(segment) == true) return

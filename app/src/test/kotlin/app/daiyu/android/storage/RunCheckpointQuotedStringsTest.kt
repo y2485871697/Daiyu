@@ -51,6 +51,71 @@ open class RunCheckpointQuotedStringsTest {
         assertEquals(raw, link.rebuild())
     }
 
+    @Test fun structuralChecksDoNotInflateBodiesOrLoseImageAndToolIdentity() {
+        fun unreadable(): String = error("payload requested during structure-only check")
+        val text = HistoryLeafList.PackedText("id", ::unreadable)
+        val tool = HistoryLeafList.PackedTool(MessageBlock.Tool(call), ::unreadable, ::unreadable)
+        val owner = MessageImageOwner("c", "assistant")
+        val image = MessageBlock.Image(MessageImageReference(owner, "12345678-0000-0000-0000-000000000001",
+            "image/png", 4, "a".repeat(64), 1, 1))
+        val imageLeaf: () -> MessageBlock = { image }
+        fun make(vararg slots: () -> MessageBlock): List<MessageBlock> =
+            object : HistoryLeafList<MessageBlock>(slots.toList()) {}
+        val row = checkpoint().message
+        fun withSegment(blocks: List<MessageBlock>) = row.copy(blocks = blocks, historySegments = listOf(
+            MessageHistorySegment(row.id, row.role, blocks)))
+        val good = withSegment(make(text, tool, imageLeaf))
+        MessageHistory.validate(listOf(good))
+        assertEquals(3, MessageHistory.expand(listOf(good)).single().blocks.size)
+        fun rejects(block: () -> Unit) {
+            assertTrue(runCatching(block).exceptionOrNull() is IllegalArgumentException)
+        }
+        rejects { MessageHistory.validateOwner(withSegment(make(tool, text, tool))) }
+        rejects { MessageHistory.validateOwner(withSegment(make(HistoryLeafList.PackedText(" ", ::unreadable)))) }
+        rejects { MessageHistory.validateOwner(withSegment(make(text, imageLeaf, imageLeaf))) }
+        rejects { MessageImages.validate(good.copy(conversationId = ConversationId("different"))) }
+        rejects { MessageHistory.validateSegment(good.historySegments.single().copy(role = Message.USER_ROLE)) }
+        rejects { MessageHistory.validateOwner(withSegment(make(text, { MessageBlock.Video("opaque", "video/mp4",
+            7, "b".repeat(64), 1000, 16, 8) }))) }
+        assertTrue(runCatching { good.blocks.first() }.exceptionOrNull() is IllegalStateException)
+    }
+
+    @Test fun coldSqlComparisonsIncludeLastUnitEscapesNullsAndSegmentMetadata() {
+        val text = ("abc\u0000界🙂\ud800\\/\"\n".repeat(20000)) + "A"
+        val escaped = text.replace("\\", "\\\\").replace("/", "\\/").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\u0000", "\\u0000")
+        val head = "{\"type\":\"function_call_output\",\"call_id\":\"screen-call\",\"output\":\""
+        val raw = head + escaped + "\"}"
+        val longCall = call.copy(arguments = "arg".repeat(20000))
+        val blocks = listOf(MessageBlock.Text("text", "a".repeat(200000)), MessageBlock.Tool(longCall, text))
+        val answers = listOf(raw, "item".repeat(44000))
+        val original = MessageHistorySegment(MessageId("assistant"), "assistant", blocks, answers, createdAt = 7L)
+        val packed = RetainedHistory().add(checkpoint().message.copy(blocks = blocks, protocolItems = answers,
+            historySegments = listOf(original))).historySegments.single()
+        assertEquals(1, (packed.protocolItems as ColdHistoryList<*>).linkedReceipts())
+        val compare = ColdHistoryList.Comparison()
+        assertTrue(compare.segment(packed, original))
+        assertFalse(compare.segment(packed, original.copy(createdAt = 8L)))
+        assertFalse(compare.segment(packed, original.copy(role = Message.USER_ROLE)))
+        assertFalse(compare.segment(packed, original.copy(reportedReasoning = listOf(ReportedReasoning("r", "r")))))
+        assertFalse(compare.block(packed.blocks, 0, MessageBlock.Text("text", "a".repeat(199999) + "b")))
+        for (different in listOf(MessageBlock.Tool(longCall, null), MessageBlock.Tool(longCall, text.dropLast(1) + "B"),
+            MessageBlock.Tool(longCall.copy(arguments = longCall.arguments.dropLast(1) + "x"), text),
+            MessageBlock.Tool(longCall.copy(id = ToolCallId("other")), text))) {
+            assertFalse(compare.block(packed.blocks, 1, different))
+        }
+        for (different in listOf(raw.replace("screen-call", "screen-calm"), raw.replace("\\/", "/"),
+            raw.dropLast(3) + "B\"}", raw + " ")) assertFalse(compare.item(packed.protocolItems, 0, different))
+        assertFalse(compare.item(packed.protocolItems, 1, answers[1].dropLast(1) + "x"))
+        assertTrue(compare.segment(packed, original))
+        assertFalse(ColdHistoryList.unresolved(packed.blocks))
+        val pending = RetainedHistory().add(checkpoint().message.copy(blocks = listOf(MessageBlock.Tool(longCall))))
+        assertTrue(ColdHistoryList.unresolved(pending.blocks))
+        val huge = RetainedHistory().add(checkpoint().message.copy(historySegments = listOf(original.copy(
+            protocolItems = listOf("a".repeat(1_000_001)))))).historySegments.single()
+        assertTrue(runCatching { MessageHistoryCodec.validateSegment(huge) }.isFailure)
+    }
+
     @Test fun coldPositionsKeepInvocationAndVideosWithoutReadingPackedBodies() {
         val large = "abc中文\u0000🙂".repeat(20000)
         val longCall = call.copy(arguments = "prefix$large")

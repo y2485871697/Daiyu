@@ -213,9 +213,10 @@ class VideoAttachmentsUiTest : WiredActivityTestCase() {
         val imageOwner = ImageAttachmentOwner("mixed-conversation", "mixed-draft")
         val images = ImageAttachmentsState(ImageAttachmentDraft(imageOwner, 1),
             listOf(ImageAttachment(imageOwner, "one", "image/png", 128, "digest-one", 32, 24)))
-        val imageKey = images.state.value.ready.single().key.id
+        val imageState = images.state.value
+        val imageKey = imageState.ready.single().key.id
         show(compact = true) { videoChips ->
-            ImageAttachments(images.state.value, ImageAttachmentsActions({}, {}, {}, {}),
+            ImageAttachments(imageState, ImageAttachmentsActions({}, {}, {}, {}),
                 { _, _ -> ImageBitmap(8, 8) }, compact = true, trailingChips = videoChips)
         }
         mainThread {

@@ -29,6 +29,7 @@ internal class ContextMessageColumns(
     // One bounded scratch per traversal, allocated only for a large column.
     // The SQLite cursor is closed before any byte in the slab can be reused.
     internal class Proof {
+        val cold = app.daiyu.android.storage.ColdHistoryList.Comparison()
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         val probe: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(4096) }
         val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }

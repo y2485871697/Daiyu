@@ -621,6 +621,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         val interval = live.endVisit(lane, lane)
                         val phases = window.phasePeaks()
                         sendPeak = maxOf(sendPeak, window.peak.get(), interval.getLong("max_bytes"))
+                        log("send_before_rows=${window.beforeWriteRows.get()} send_after_rows=${window.afterWriteRows.get()}")
                         log("send_step=${window.lastStep()} send_elapsed_us=${window.elapsedUs()} send_verified=${window.verifiedRows.get()}")
                         log("send_callback_us=${window.callbackUs} send_reads=${window.reads.get()}")
                         log("send_rows=${window.rows.get()}")
@@ -633,7 +634,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             sendPeak = maxOf(sendPeak, phasePeak)
                             val label = step.name.lowercase()
                             log("send_$label=$phasePeak send_${label}_at_us=${window.enteredUs(step)}")
-                            log("cold_${label}_units=${window.restoredUnits(step)} wire_${label}_units=${window.rebuiltUnits(step)}")
+                            log("cold_${label}_units=${window.restoredUnits(step)} wire_${label}_units=${window.rebuiltUnits(step)} " +
+                                "compare_${label}_units=${window.comparedUnits(step)}")
                         }
                         log("admit_low=${interval.getLong("min_bytes")}")
                         log("admit_high=${interval.getLong("max_bytes")}")

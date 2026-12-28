@@ -344,7 +344,9 @@ jobs:
                                      'contextChunkProofRequiresExactBytesLengthAndCancellation'):
                           assert methods[method] == 1, methods
                   if name in ('RunCheckpointQuotedStringsTest', 'AndroidRunCheckpointQuotedStringsTest'):
-                      for method in ('coldPositionsKeepInvocationAndVideosWithoutReadingPackedBodies',
+                      for method in ('structuralChecksDoNotInflateBodiesOrLoseImageAndToolIdentity',
+                                     'coldSqlComparisonsIncludeLastUnitEscapesNullsAndSegmentMetadata',
+                                     'coldPositionsKeepInvocationAndVideosWithoutReadingPackedBodies',
                                      'coldWireRequiresEveryCodeUnitAndDoesNotShareAcrossOwners',
                                      'multiToolLinksSurviveFreezeAndStreamedLegacyCutWithExactBytes',
                                      'streamedCheckpointRequiresCompleteJsonAndPreservesReferenceTypesAndBudgets',

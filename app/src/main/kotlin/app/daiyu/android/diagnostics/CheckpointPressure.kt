@@ -57,6 +57,9 @@ internal class CheckpointPressure {
         fun enteredUs(phase: Step) = firstAt.get(phase.ordinal)
         // Window-wide work, not a retained-size estimate or ownership claim.
         // Split protocol rebuilding from restoring the packed source text.
+        private val compared = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        fun compared(units: Int) { compared.addAndGet(step.ordinal, units.toLong()) }
+        fun comparedUnits(phase: Step) = compared.get(phase.ordinal)
         private val restored = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
         private val rebuilt = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
         fun restoration(units: Int, wire: Boolean) {
@@ -115,6 +118,17 @@ internal class CheckpointPressure {
         }
         fun phasePeaks() = JSONObject().apply {
             Step.entries.forEach { phase -> put(phase.name, peaks.get(phase.ordinal)) }
+        }
+        // Keep the existing large-row counter comparable with earlier runs.
+        // Count all matched rows separately on each side of the write.
+        val beforeWriteRows = AtomicInteger()
+        val afterWriteRows = AtomicInteger()
+        fun rowMatched() {
+            when (step) {
+                Step.VERIFY_ROWS -> beforeWriteRows.incrementAndGet()
+                Step.INSERT -> afterWriteRows.incrementAndGet()
+                else -> Unit
+            }
         }
         val verifiedRows = AtomicInteger()
         val reads = AtomicInteger()

@@ -42,27 +42,37 @@ data class MessageImageReference(
 /** Ownership checks must use the persisted row/segment identity, never the active chat. */
 object MessageImages {
     fun validate(message: Message) {
-        if (message.blocks.any { it is MessageBlock.Image }) {
-            validateBlocks(message.blocks, MessageImageOwner(message.conversationId.value, message.id.value))
-        }
+        checkImages(message.blocks) { MessageImageOwner(message.conversationId.value, message.id.value) }
         message.historySegments.forEach { segment ->
-            if (segment.blocks.any { it is MessageBlock.Image }) {
-                validateBlocks(segment.blocks, MessageImageOwner(message.conversationId.value, segment.messageId.value))
-            }
+            checkImages(segment.blocks) { MessageImageOwner(message.conversationId.value, segment.messageId.value) }
         }
     }
 
     /** A standalone segment has a message identity but not yet its enclosing conversation. */
     fun validateSegment(segment: MessageHistorySegment) {
-        val first = segment.blocks.filterIsInstance<MessageBlock.Image>().firstOrNull() ?: return
-        validateBlocks(segment.blocks, MessageImageOwner(first.reference.owner.conversationId, segment.messageId.value))
+        checkImages(segment.blocks) { MessageImageOwner(it.owner.conversationId, segment.messageId.value) }
     }
 
     fun validateBlocks(blocks: List<MessageBlock>, owner: MessageImageOwner) {
-        val references = blocks.filterIsInstance<MessageBlock.Image>().map { it.reference }
-        require(references.size <= MessageImageReference.MAX_IMAGES)
-        require(references.all { it.owner == owner }) { "Image reference belongs to another message" }
-        require(references.map { it.id }.distinct().size == references.size) { "Duplicate message image" }
-        require(references.sumOf { it.bytes.toLong() } <= MessageImageReference.MAX_MESSAGE_BYTES)
+        checkImages(blocks) { owner }
+    }
+
+    private fun checkImages(blocks: List<MessageBlock>, expected: (MessageImageReference) -> MessageImageOwner) {
+        if (blocks.isEmpty()) return
+        var owner: MessageImageOwner? = null
+        var seen: HashSet<String>? = null
+        var total = 0L
+        blocks.visitStructure({}, { _, _ -> }) { block ->
+            if (block is MessageBlock.Image) {
+                val ref = block.reference
+                if (owner == null) owner = expected(ref)
+                require(ref.owner == owner) { "Image reference belongs to another message" }
+                val ids = seen ?: HashSet<String>().also { seen = it }
+                require(ids.size < MessageImageReference.MAX_IMAGES)
+                require(ids.add(ref.id)) { "Duplicate message image" }
+                total += ref.bytes
+                require(total <= MessageImageReference.MAX_MESSAGE_BYTES)
+            }
+        }
     }
 }

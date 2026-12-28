@@ -50,16 +50,12 @@ internal class SharedReceiptProtocol private constructor(
             }
         }
     }
-    internal class ToolList(private val tool: MessageBlock.Tool, private val body: Body) : AbstractList<MessageBlock.Tool>() {
+    internal class ToolList(private val tool: MessageBlock.Tool, private val body: Body) :
+        app.daiyu.android.domain.HistoryLeafList<MessageBlock.Tool>(listOf(
+            app.daiyu.android.domain.HistoryLeafList.PackedTool(tool, null, body::value))) {
         init { require(tool.result == null) }
-        // Do not inflate the body to count or remove it.
         internal fun invocationOnly() = tool
         internal val bodyUnits get() = body.units
-        override val size get() = 1
-        override fun get(index: Int): MessageBlock.Tool {
-            if (index != 0) throw IndexOutOfBoundsException()
-            return tool.copy(result = body.value())
-        }
     }
     internal val outputLength get() = output.length
     internal val escapeIndexBytes get() = output.escapes.size

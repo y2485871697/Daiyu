@@ -11,13 +11,13 @@ internal object TokenTailCompression {
     // represented as UNKNOWN in summary evidence, without changing the archived original.
     fun hasAbandonedToolCall(message: Message): Boolean = message.role == Message.ASSISTANT_ROLE &&
         (message.status == RunStatus.STOPPED || message.status == RunStatus.FAILED || message.status == RunStatus.INTERRUPTED) &&
-        message.blocks.any { it is MessageBlock.Tool && it.result == null }
+        app.daiyu.android.storage.ColdHistoryList.unresolved(message.blocks)
 
     fun isSafeCut(history: List<Message>, cut: Int): Boolean = cut in availableCuts(history)
 
     // The same per-message barrier is used when checking a streamed archive prefix.
     internal fun blocksCut(message: Message): Boolean = !hasAbandonedToolCall(message) &&
-        message.blocks.any { it is MessageBlock.Tool && it.result == null }
+        app.daiyu.android.storage.ColdHistoryList.unresolved(message.blocks)
 
     fun availableCuts(history: List<Message>): List<Int> {
         val cuts = mutableListOf(0)

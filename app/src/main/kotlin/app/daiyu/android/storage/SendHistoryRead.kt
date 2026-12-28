@@ -40,7 +40,7 @@ internal object SendHistoryRead {
      * actual SQL stream. Retain one element, not a column or a second owner.
      * Identity, time, role, status and error have already matched in this transaction. */
     fun matchesAlternate(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
-        strict: Boolean, receipts: ScreenHistoryReceiptReuse): Boolean {
+        strict: Boolean, receipts: ScreenHistoryReceiptReuse, compareCold: ColdHistoryList.Comparison): Boolean {
         check(db.inTransaction())
         checkInterrupted()
         fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =
@@ -60,14 +60,14 @@ internal object SendHistoryRead {
         if (!matches("blocks", row.blocks.size) { index, reader ->
                 val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
                 val block = if (strict) ArchiveCodec.decodeBlock(value, tools) else store.decodeStoredBlock(value)
-                block == row.blocks[index]
+                compareCold.block(row.blocks, index, block)
             }) return false
         if (!matches("protocol", row.protocolItems.size) { index, reader ->
-                reader.peek() == JsonToken.STRING && reader.nextString() == row.protocolItems[index]
+                reader.peek() == JsonToken.STRING && compareCold.item(row.protocolItems, index, reader.nextString())
             }) return false
         if (!matches("history_segments", row.historySegments.size) { index, reader ->
                 val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
-                MessageHistoryCodec.decodeSegment(value, receipts) == row.historySegments[index]
+                compareCold.segment(row.historySegments[index], MessageHistoryCodec.decodeSegment(value, receipts))
             }) return false
         MessageHistoryCodec.validate(row, receipts)
         return true

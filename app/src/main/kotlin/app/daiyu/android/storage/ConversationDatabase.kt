@@ -929,7 +929,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
             row.protocolItems is ColdHistoryList<*> || row.historySegments.any {
                 it.blocks is ColdHistoryList<*> || it.protocolItems is ColdHistoryList<*>
             })) {
-            if (!SendHistoryRead.matchesAlternate(this, db, row, strictBlocks, receipts)) return false
+            if (!SendHistoryRead.matchesAlternate(this, db, row, strictBlocks, receipts, scratch.cold)) return false
             MessageImages.validate(row)
             return true
         }
@@ -940,7 +940,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val source = ContextMessageColumns(db, row.id.value, null, row.historySegments, scratch)
         if (!source.exactSendColumns(body, protocol, history)) {
             return alternateBytes != null && SendHistoryRead.matchesAlternate(this, db, row,
-                strictBlocks, receipts)
+                strictBlocks, receipts, scratch.cold)
         }
         // Canonical UTF-8 is now proven. Decode and validate the proven trees with
         // the same policies as a cold read. Never return the proposed row as data.
@@ -971,9 +971,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
                     val local = scratch ?: ContextMessageColumns.Proof().also { scratch = it }
                     if (!provenSendRow(db, id, row, strictBlocks, local, bytes)) return@use false
                     RuntimeDiagnostics.checkpointPressure?.sendWindow?.verifiedRows?.incrementAndGet()
+                    RuntimeDiagnostics.checkpointPressure?.sendWindow?.rowMatched()
                     continue
                 }
                 if (storedMessage(db, id, row.id.value, decodeReuse, strictBlocks, compactRead = true) != row) return@use false
+                RuntimeDiagnostics.checkpointPressure?.sendWindow?.rowMatched()
             }
             val complete = !cursor.moveToNext()
             if (complete) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONTEXT_READ,

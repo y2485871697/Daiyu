@@ -197,7 +197,13 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
         reopenedLayouts[row] = ReopenedLayout(sections.size)
     }
     // Two visits can have the same section count but different live tails.
-    class ReopenedLayout(val count: Int)
+    class ReopenedLayout(val count: Int) {
+        // A retained row can publish a valid receipt for its old prefix in the
+        // same commit that installs this layout. Only this instance can release it.
+        private val positioned = androidx.compose.runtime.mutableStateOf(false)
+        val placementPending get() = !positioned.value
+        fun confirmPlacement() { positioned.value = true }
+    }
     private val reopenedLayouts = mutableStateMapOf<String, ReopenedLayout>()
     fun reopenedLayout(row: String) = reopenedLayouts[row]
     fun receivedThoughts(key: String) = reopenedThoughts[key].orEmpty()

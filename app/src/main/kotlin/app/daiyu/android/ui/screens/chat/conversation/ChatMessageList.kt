@@ -1447,7 +1447,14 @@ private fun ChatMessageListContent(
     val nestedStates by remember { mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = rowViewports }
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
-    fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true
+    // The collector outlives a return. Read the live suffix and its layout token
+    // at decision time: restoreWorkflowSnapshot installs it in a SideEffect.
+    val currentLiveScope by rememberUpdatedState(liveScope)
+    val currentLivePart by rememberUpdatedState(tailOwner?.let { reconnectPartsByKey[it]?.parts?.lastOrNull()?.turn?.listKey })
+    fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant): Boolean {
+        if (nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) != true) return false
+        return currentLiveScope?.reopenedLayout(currentLivePart ?: turn.listKey)?.placementPending != true
+    }
     // Between tool calls a live workflow can have no open text stream. Its next
     // section may need viewport space before it can publish a full projection.
     // Use the measured background prefix for placement only, never as a draw receipt.
@@ -4662,6 +4669,9 @@ private fun AssistantTurnContent(
     } && (backgroundSections until minOf(reopenedSections, receiptSources.size)).all {
         laidOutSections[it] == receiptSources[it]
     }
+    // Capture the token used by laidOutSections, not the latest token at apply time.
+    // Placement does not grant a draw, tool feedback or completion receipt.
+    if (reopenedLayout != null && allBackgroundSectionsLaidOut) SideEffect { reopenedLayout.confirmPlacement() }
     ReplyReceiptSlot(callbacks, allReady, allDisplayed, allSettled, allDrawn, allBackgroundSectionsLaidOut)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var imageOffset = 0

@@ -302,6 +302,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testResumeAlignsWholeRetainedWorkflowBeforeLiveFollowing() = checkMeasuredReturn(false, longTail = true)
 
+    fun testResumeShortPrefixWaitsForSecondWorkflowLayout() = checkMeasuredReturn(false, shortPrefix = true)
+
     fun testCompressionDuringStopRestoresNewTailBeforeLivePaint() = checkMeasuredReturn(false, split = true)
 
     fun testCompressionDuringStopWaitsForNewSegmentBinding() = checkMeasuredReturn(true, split = true)
@@ -330,7 +332,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
     }
 
     private fun checkMeasuredReturn(deferBinding: Boolean, hostOnly: Boolean = false, longTail: Boolean = false,
-                                    split: Boolean = false) {
+                                    split: Boolean = false, shortPrefix: Boolean = false) {
         val conversation = "retained-stop-chat"
         val anchor = app.daiyu.android.timeline.TimelineAnchor(conversation, "run", "retained-stop-reply", 0)
         val key = if (split) anchor.listKey else anchor.messageId
@@ -340,7 +342,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val control = ReplyPresentationControl(key, initiallyLive = true)
         val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
         val initial = ChatTurnUi.Assistant(anchor.messageId, listKey = key, status = RunStatus.RUNNING, isStreaming = true,
-            content = if (hostOnly || split) (1..3).map(::tool) else (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
+            content = if (shortPrefix) listOf(tool(1)) else if (hostOnly || split) (1..3).map(::tool) else (1..10).map(::tool) + MessageContentUi.Text("before", "前一批已经读取完成。") +
                 (if (longTail) (101..142).map(::tool) else emptyList()) + (11..16).map(::tool))
         // Production trace: a short live card grows into two sections (24 parts),
         // with a Markdown table and a 12-entry tail that was never mounted before.
@@ -349,12 +351,17 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         val received = if (split) initial.copy(listKey = anchor.copy(segment = 1).listKey, segmentIndex = 1,
             content = listOf(tool(5), MessageContentUi.Text("middle", "压缩后已经核对完这一批。")) +
                 (6..16).map(::tool) + (17..21).flatMap { listOf(thought(it), tool(it)) })
+        // Retained short row, followed by a closed prefix and a tall second
+        // section. 26 tools + 5 thoughts + 1 prose block; no later delta to wake placement.
+        else if (shortPrefix) initial.copy(content = initial.content + MessageContentUi.Text("between", "第一批核对完成。") +
+            (2..16).map(::tool) + (101..105).map(::tool) + (17..21).flatMap { listOf(thought(it), tool(it)) })
         else if (hostOnly) initial.copy(content = (1..11).map(::tool) +
             MessageContentUi.Text("table", table) + (12..19).map(::tool) +
             thought(20) + tool(20) + thought(21) + tool(21))
         else initial.copy(content = initial.content + (17..20).flatMap { listOf(thought(it), tool(it)) } + tool(21))
+        val previous = if (shortPrefix) List(86) { ChatTurnUi.User("prior-$it", "请核对第 $it 批记录。") } else emptyList()
         var page by mutableStateOf(ChatScreenState("确认进度", conversationKey = conversation,
-            scrollRequest = ChatScrollRequest(1), turns = listOf(initial), contentRevision = 1L,
+            scrollRequest = ChatScrollRequest(1), turns = previous + initial, contentRevision = 1L,
             composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = initial.ownerMessageId)))
         val returns = ChatActivityReturns()
         var published = page
@@ -398,7 +405,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     }
                 }
             }
-            untilTool(if (hostOnly || split) 3 else 16)
+            untilTool(if (shortPrefix) 1 else if (hostOnly || split) 3 else 16)
             frames(6)
             rows.clear()
             feedback.clear()
@@ -410,10 +417,12 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     initial.copy(workflowPrefixSealed = true, isStreaming = false), received),
                     timeline = listOf(app.daiyu.android.timeline.ChatTimelineEntry.Compression(
                         "boundary", anchor, 1L, "已压缩上下文", null, 8, 100L, 30L)))
-                else page.copy(turns = if (longTail) listOf(received) else
+                else page.copy(turns = if (shortPrefix) previous + received else if (longTail) listOf(received) else
                     listOf(ChatTurnUi.User("history", "请核对记录"), received), contentRevision = 2L)
                 if (!deferBinding) page = published
                 returns.resumed(published)
+                // An unrelated revision overtakes the published return, as in the device trace.
+                if (shortPrefix) page = published.copy(contentRevision = 3L)
                 if (!hostOnly) owner.registry.currentState = Lifecycle.State.RESUMED
             }
             if (deferBinding) {
@@ -425,11 +434,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             frames(5)
             val entry = events("reply_presentation_state").single { it.optBoolean("activity_return") }
             assertEquals(2L, entry.getLong("resume_revision"))
-            assertEquals(2L, entry.getLong("content_revision"))
+            assertEquals(if (shortPrefix) 3L else 2L, entry.getLong("content_revision"))
             untilTool(21)
             val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
             check(folder.isDirectory || folder.mkdirs())
-            val label = if (split) "compressed" else if (longTail) "same-tail" else if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
+            val label = if (shortPrefix) "short-prefix" else if (split) "compressed" else if (longTail) "same-tail" else if (hostOnly) "host-only" else if (deferBinding) "delayed" else "together"
             val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
             java.io.File(folder, "$label.png").outputStream().use {
                 check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
@@ -437,7 +446,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             java.io.File(folder, "$label.txt").writeText("feedback=$feedback\n" + rows.joinToString("\n"))
             val snapshots = events("workflow_reopen_snapshot")
             assertEquals("feedback=$feedback states=${events("reply_presentation_state")} snapshots=$snapshots",
-                listOf(if (split) 22 else if (longTail) 67 else if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
+                listOf(if (shortPrefix) 31 else if (split) 22 else if (longTail) 67 else if (hostOnly) 23 else 25), snapshots.map { it.getInt("steps") })
             mainThread {
                 val live = checkNotNull(retention.find(conversation, received.listKey))
                 if (split) {
@@ -447,7 +456,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                     assertTrue(events("reply_activity_return").single { it.optString("phase") == "publish" }
                         .getBoolean("continued_on_new_row"))
                 } else assertSame(control, live)
-                for (n in (if (split) 5 else if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
+                for (n in (if (shortPrefix) 2 else if (split) 5 else if (hostOnly) 4 else 17)..21) assertFalse("old card $n must not request feedback",
                     live.workflowScope.awaitsToolPaint(tool(n).step.renderKey))
                 assertTrue(live.workflowScope.awaitsToolPaint(tool(22).step.renderKey))
                 assertFalse(live.hasTerminalDrawReceipt(received))
@@ -457,8 +466,8 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             else assertTrue(events("reply_presentation_binding").isEmpty())
             assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
             val first = events("workflow_progress_frontier").first { it.optBoolean("active") &&
-                it.optBoolean("running") && it.optInt("header_total") == (if (split) 16 else if (longTail) 53 else if (hostOnly) 10 else 11) }
-            assertEquals(first.toString(), if (split) 21 else if (longTail) 57 else if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
+                it.optBoolean("running") && it.optInt("header_total") == (if (shortPrefix) 25 else if (split) 16 else if (longTail) 53 else if (hostOnly) 10 else 11) }
+            assertEquals(first.toString(), if (shortPrefix) 30 else if (split) 21 else if (longTail) 57 else if (hostOnly) 12 else 15, first.getInt("admitted_entries"))
             if (longTail) {
                 // 59 -> 68 parts, same long live section. Eventual visibility alone
                 // would pass even if alignment stopped at the first of four thoughts.
@@ -484,7 +493,11 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
                 assertEquals("end=$end heights=$heights", heights.last(), measured)
                 val moves = events("follow").filter { it.getDouble("consumed") > 0.0 }
                 assertTrue("moves=$moves", moves.isNotEmpty() && moves.all { it.getBoolean("alignment") })
-                if (split) assertEquals(2, snapshots.single().getInt("sections"))
+                if (shortPrefix) {
+                    assertEquals(32, entry.getInt("parts"))
+                    assertTrue("expected a multi-screen return: $measured", measured > image.height * 2)
+                }
+                if (split || shortPrefix) assertEquals(2, snapshots.single().getInt("sections"))
             }
             if (hostOnly) {
                 assertEquals(24, entry.getInt("parts"))
@@ -495,7 +508,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             }
             mainThread {
                 page = page.copy(turns = page.turns.dropLast(1) + received.copy(content = received.content + tool(22)),
-                    contentRevision = 3L)
+                    contentRevision = page.contentRevision + 1L)
             }
             untilTool(22)
             // A placed row is not a painted header. Its connector runs before the first ink.

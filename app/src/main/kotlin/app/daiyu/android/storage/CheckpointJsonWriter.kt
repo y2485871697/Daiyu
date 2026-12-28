@@ -664,13 +664,21 @@ internal class CheckpointJsonWriter(
                     return
                 }
             }
+            // No fragment is being built for ordinary small fields or an exact
+            // readback. Avoid the capture lambdas and boxed mutable counters for
+            // every string. The scanner still checks every surrogate in exact mode.
+            if (chunks == null) {
+                scanStringUtf8(source, exact, emit = emit)
+                token("\"")
+                return
+            }
             var bytesTotal = 0
             var lossless = true
             scanStringUtf8(source, exact, onReplacement = { lossless = false }) { bytes, start, length ->
                 emit(bytes, start, length)
                 // Emit first, exactly once. Never catch a failure of the actual output.
                 // Recheck long captures every 16 full slabs while other threads allocate.
-                if (chunks != null && pressure?.paused != true) {
+                if (pressure?.paused != true) {
                     val pool = spare
                     if (bytesTotal > 0 && bytesTotal % (16 * UTF8_CHUNK_CHARS) == 0 &&
                         !allowCopy(cacheBytes - bytesTotal)) {
@@ -692,7 +700,7 @@ internal class CheckpointJsonWriter(
                 }
                 bytesTotal += length
             }
-            if (chunks != null && pressure?.paused != true) {
+            if (pressure?.paused != true) {
                 check(bytesTotal == cacheBytes)
                 utf8Strings[checkNotNull(key)] = Utf8String(chunks, bytesTotal, lossless)
                 retainedUtf8Bytes += bytesTotal
@@ -969,7 +977,10 @@ internal class CheckpointJsonWriter(
         private val FIELD_TOKENS = listOf(
             "id", "conversation", "run", "role", "status", "error", "protocol", "blocks", "created_at",
             "history_segments", "reported_reasoning", "type", "item", "text", "name", "arguments", "result",
-            "message_id", "protocol_items", "item_id", "block_offset", "duration_ms", "call_id", "output"
+            "message_id", "protocol_items", "item_id", "block_offset", "duration_ms", "call_id", "output",
+            "elapsed_ms", "version", "message", "history", "phase", "tools", "outputs", "disposition",
+            "supplements", "round", "request_unconfirmed", "message_reconciled", "owner", "revision",
+            "request", "context", "transport", "usage_requests", "usage", "pending", "payload", "strings"
         ).associateWith { key -> ("\"" + key + "\":").toByteArray(Charsets.US_ASCII) }
         private val QUOTE = "\"".toByteArray()
         private val COLON = ":".toByteArray()

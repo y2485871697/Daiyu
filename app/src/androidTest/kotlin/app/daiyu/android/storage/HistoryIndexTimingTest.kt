@@ -317,6 +317,24 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
                     SQLiteText.readSegments(db, "m", length - 1, null) { it.readText() }
                 }.exceptionOrNull()
                 assertTrue(error is java.nio.charset.CharacterCodingException)
+                // Same scratch, fresh decoder: valid split scalar, truncated tail,
+                // then a different shorter row. Check cleanup even on failure.
+                val scratch = SQLiteText.IndexScratch()
+                fun scan(bytes: ByteArray): String? {
+                    db.execSQL("UPDATE messages SET history_segments=CAST(? AS TEXT)", arrayOf(bytes))
+                    return SQLiteText.readSegments(db, "m", bytes.size.toLong(), null, indexScratch = scratch) { it.readText() }
+                }
+                val split = "z".repeat(65535) + "🙂"
+                val slab = scratch.slab
+                assertEquals(split, scan(split.toByteArray()))
+                assertTrue(slab.all { it == 0.toByte() })
+                val truncated = split.toByteArray().let { it.copyOf(it.size - 1) }
+                assertTrue(runCatching { scan(truncated) }.exceptionOrNull() is java.nio.charset.CharacterCodingException)
+                assertTrue(slab.all { it == 0.toByte() })
+                assertEquals(value, scan(raw))
+                assertEquals("w".repeat(65536), scan(ByteArray(65536) { 119 }))
+                assertSame(slab, scratch.slab)
+                assertTrue(slab.all { it == 0.toByte() })
             } finally { db.endTransaction() }
         }
     }

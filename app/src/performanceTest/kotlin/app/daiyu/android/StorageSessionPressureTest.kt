@@ -519,8 +519,24 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
             main { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or android.view.WindowManager.LayoutParams.FLAG_SECURE) }
             phase = "focus"
-            until("private_focus") { main { !activity.isFinishing &&
-                activity.window.decorView.isAttachedToWindow && activity.hasWindowFocus() } }
+            try {
+                until("private_focus") { main { !activity.isFinishing &&
+                    activity.window.decorView.isAttachedToWindow && activity.hasWindowFocus() } }
+            } finally {
+                // No window titles, labels, screenshots or permission changes. Preserve
+                // the same focus predicate and deadline on success and on timeout.
+                main {
+                    val view = activity.window.decorView
+                    val interactive = activity.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
+                    val locked = activity.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+                    val resumed = activity.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED
+                    val other = Build.VERSION.SDK_INT >= 29 && android.view.inspector.WindowInspector
+                        .getGlobalWindowViews().any { it !== view && it.hasWindowFocus() }
+                    fun bit(flag: Boolean) = if (flag) 1 else 0
+                    log("focus_interactive=${bit(interactive)} focus_locked=${bit(locked)} focus_resumed=${bit(resumed)}")
+                    log("focus_other_root=${bit(other)} focus_attached=${bit(view.isAttachedToWindow)} focus_shown=${bit(view.isShown)}")
+                }
+            }
             log("focus_ready=1")
             if (InstrumentationRegistry.getArguments().getString("privateEditOnly") == "true") {
                 phase = "edit"

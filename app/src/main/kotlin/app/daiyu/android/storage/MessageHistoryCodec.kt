@@ -87,7 +87,11 @@ object MessageHistoryCodec {
     }
 
     internal fun decodeSegment(value: JSONObject, reuse: ScreenHistoryReceiptReuse?): MessageHistorySegment {
-        require(value.keys().asSequence().toSet() - MessageTimeCodec.FIELD - "reported_reasoning" == setOf("message_id", "role", "blocks", "protocol"))
+        // All four required keys are read below, including when optional fields
+        // are present. Count only known optionals; an extra key cannot replace one.
+        val required = value.length() - (if (value.has(MessageTimeCodec.FIELD)) 1 else 0) -
+            (if (value.has("reported_reasoning")) 1 else 0)
+        require(required == 4)
         val id = text(value, "message_id")
         val role = text(value, "role")
         val blocks = value.getJSONArray("blocks")
@@ -170,11 +174,12 @@ object MessageHistoryCodec {
         "video" -> MessageVideoBlockCodec.decodeBlock(block)
         "image" -> MessageImageReferenceCodec.decodeBlock(block)
         "text" -> {
-            require(block.keys().asSequence().toSet() == setOf("type", "item", "text"))
+            require(block.length() == 3 && block.has("item") && block.has("text"))
             MessageBlock.Text(text(block, "item"), text(block, "text"))
         }
         "tool" -> {
-            require(block.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result"))
+            require(block.length() == 5 && block.has("id") && block.has("name") &&
+                    block.has("arguments") && block.has("result"))
             MessageBlock.Tool(ToolInvocation(ToolCallId(text(block, "id")), text(block, "name"), text(block, "arguments")),
                 if (block.isNull("result")) null else text(block, "result"))
         }

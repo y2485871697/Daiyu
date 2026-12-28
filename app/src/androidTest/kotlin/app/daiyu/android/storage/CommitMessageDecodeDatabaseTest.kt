@@ -217,6 +217,25 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             val reused = counters.reusedColumnBytes.get() - before
             assertTrue("both closed bindings must be reused", reused >= 40L * 1024)
             assertEquals(next(3).message, rows().last())
+            db.rawQuery("SELECT substr(blocks,-1),substr(history_segments,-1) FROM messages WHERE id='assistant'", null).use {
+                check(it.moveToFirst())
+                assertEquals(" ", it.getString(0))
+                assertEquals(" ", it.getString(1))
+            }
+            // Exercise the independent compact SQL decoder as well as the
+            // post-trigger path below. No candidate tree can authorize a suffix.
+            for ((column, suffix) in listOf("blocks" to " !", "protocol" to " []",
+                "history_segments" to " /*tail*/", "history_segments" to "\u0000")) {
+                db.beginTransaction()
+                try {
+                    db.execSQL("UPDATE messages SET $column=$column || CAST(? AS TEXT) WHERE id='assistant'",
+                        arrayOf(suffix.toByteArray()))
+                    CommitMessageDecodeReuse().use { reuse ->
+                        rejected { database.runtimeMessage(db, next(3).message, reuse) }
+                        assertEquals(0, reuse.retainedEntries)
+                    }
+                } finally { db.endTransaction() }
+            }
             db.execSQL("CREATE TRIGGER corrupt_padding AFTER UPDATE ON messages WHEN NEW.id='assistant' " +
                 "AND substr(NEW.history_segments,-1)=' ' BEGIN UPDATE messages SET history_segments=" +
                 "substr(NEW.history_segments,1,length(NEW.history_segments)-1)||'!' WHERE id='assistant'; END")

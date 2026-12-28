@@ -60,7 +60,7 @@ class SettingsDiagnosticSummariesContractTest(unittest.TestCase):
         case = source.split("fun testActionSummariesStayFixedAcrossLoggingToggleAndClearCancellation()", 1)[1].split("fun testRealProducer", 1)[0]
         self.assertGreaterEqual(case.count("assertActionSummaries()"), 4)
         self.assertEqual(case.count("assertLoggingSummary()"), 4)
-        self.assertIn('hasText("记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中。分享前请检查敏感内容")', case)
+        self.assertIn('hasText("记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中，分享前请检查敏感内容")', case)
         self.assertEqual(case.count('.assertIsOff()'), 2)
         self.assertIn('.assertIsOn()', case)
         self.assertIn('awaitControl("logging disabled")', case)

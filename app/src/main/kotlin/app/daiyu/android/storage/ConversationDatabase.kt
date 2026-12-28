@@ -712,7 +712,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // owner columns. Actions must use the archive decoder, not display rules.
         if (window != null) {
             check(db.inTransaction() && decodeReuse == null && runtimePoint == null)
-            val segments = history?.value ?: MessageHistoryCodec.decode(JSONArray(requireNotNull(
+            val segments = history?.value ?: MessageHistoryCodec.decode(storedArray(requireNotNull(
                 SQLiteText.read(db, "messages", historyColumn, "id", messageId))), receipts)
             val blocks = if (strictBlocks) {
                 // Same count and cross-block identity rules as ArchiveCodec.decodeBlocks.
@@ -838,6 +838,23 @@ class ConversationDatabase internal constructor(context: Context, private val af
         }
     }
 
+    // JSONArray(String) consumes only the first value on Android. A mismatch
+    // in the last byte of a padded binding must not become a valid cold read.
+    // Consume the suffix explicitly: nextClean() also skips comments and its
+    // end marker cannot distinguish a literal NUL from the end of the input.
+    private fun storedArray(raw: String): JSONArray {
+        val parser = org.json.JSONTokener(raw)
+        val array = parser.nextValue()
+        require(array is JSONArray) { "消息列须为数组" }
+        while (parser.more()) {
+            when (parser.next()) {
+                ' ', '\t', '\r', '\n' -> Unit
+                else -> error("消息列含多余内容")
+            }
+        }
+        return array
+    }
+
     private fun storedBlockArray(columns: StoredMessageColumns, strict: Boolean,
         segments: List<MessageHistorySegment>?, proofWriter: CheckpointJsonWriter?): JSONArray {
         val bytes = columns.blocksWitness
@@ -858,7 +875,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 if (block != null) provenPlainText(raw, block)?.let { return it }
             }
         }
-        return JSONArray(raw)
+        return storedArray(raw)
     }
 
     private fun decodeStoredMessage(columns: StoredMessageColumns, strictBlocks: Boolean,
@@ -866,8 +883,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
         proofWriter: CheckpointJsonWriter? = null, verified: RuntimeRowRead.Written? = null): Message =
         Message(MessageId(columns.messageId), ConversationId(columns.conversationId), RunId(columns.runId), columns.role,
             (verified?.body ?: storedBlockArray(columns, strictBlocks, segments, proofWriter)).let { if (strictBlocks) ArchiveCodec.decodeBlocks(it) else decode(it) },
-            RunStatus.valueOf(columns.status), columns.error, jsonStrings(JSONArray(columns.protocol)),
-            segments ?: MessageHistoryCodec.decode(verified?.history ?: JSONArray(columns.history), receipts), createdAt = columns.createdAt)
+            RunStatus.valueOf(columns.status), columns.error, jsonStrings(storedArray(columns.protocol)),
+            segments ?: MessageHistoryCodec.decode(verified?.history ?: storedArray(columns.history), receipts), createdAt = columns.createdAt)
 
     // This segment came from a complete, strict SQL read, not a proposed write.
     // Compare BOTH physical owner columns to EOF in the same transaction. Only

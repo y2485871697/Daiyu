@@ -570,14 +570,15 @@ object ArchiveCodec {
             "video" -> MessageVideoBlockCodec.decodeBlock(b)
             "image" -> MessageImageReferenceCodec.decodeBlock(b)
             "text" -> {
-                require(b.keys().asSequence().toSet() == setOf("type", "item", "text")) { "文本块字段非法" }
+                require(b.length() == 3 && b.has("item") && b.has("text")) { "文本块字段非法" }
                 val item = stringField(b, "item"); val text = stringField(b, "text")
                 checkIdentity(item, "item"); checkSize(text, "text")
                 MessageBlock.Text(item, text)
             }
             "tool" -> {
                 require(role == null || role == "assistant") { "用户消息不能包含工具调用" }
-                require(b.keys().asSequence().toSet() == setOf("type", "id", "name", "arguments", "result")) { "工具块字段非法" }
+                require(b.length() == 5 && b.has("id") && b.has("name") &&
+                    b.has("arguments") && b.has("result")) { "工具块字段非法" }
                 val id = stringField(b, "id"); val name = stringField(b, "name"); val arguments = stringField(b, "arguments")
                 checkIdentity(id, "tool id"); checkIdentity(name, "tool name"); checkSize(arguments, "arguments")
                 require(toolIds.add(id)) { "归档包含重复工具身份" }

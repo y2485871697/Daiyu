@@ -97,6 +97,7 @@ class ChatHistoryIndex internal constructor(
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
                 checkActive()
+                val scratch = SQLiteText.IndexScratch()
                 val segmentSize = SQLiteText.historyLengthSql(db)
                 val sliced = standalone && before != null && transfer?.useSlices == true
                 val inlineSize = old == null && !sliced
@@ -155,7 +156,7 @@ class ChatHistoryIndex internal constructor(
                                         if (stats != null) { stats.scannedBytes += bytes; stats.scannedSegments++ }
                                         stats.measure(IndexReadStats.Phase.SEGMENTS) {
                                             val shared = if (standalone && before != null) transfer?.scan(db, rowId, revision, bytes) else null
-                                            shared ?: readSegments(db, rowId, bytes, stats)
+                                            shared ?: readSegments(db, rowId, bytes, stats, scratch)
                                         }
                                     }
                                     add(Row(seq, rowId, run, role, revision, segments,
@@ -201,8 +202,9 @@ class ChatHistoryIndex internal constructor(
             }
         }
 
-        internal fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?): List<String> = try {
-            SQLiteText.readSegments(db, id, bytes, stats) { source -> scanIds(source, id) }.orEmpty()
+        internal fun readSegments(db: SQLiteDatabase, id: String, bytes: Long, stats: IndexReadStats?,
+            scratch: SQLiteText.IndexScratch? = null): List<String> = try {
+            SQLiteText.readSegments(db, id, bytes, stats, indexScratch = scratch) { source -> scanIds(source, id) }.orEmpty()
         } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
         catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
         catch (_: Exception) { emptyList() } // Corrupt payload must not hide other indexed owners.

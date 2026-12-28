@@ -112,11 +112,19 @@ internal object SQLiteText {
     }
 
     // Index and display both consume the complete, strictly decoded column.
+    // Allocated lazily once per index pass, not once per message. A reader,
+    // statement and UTF-8 decoder never outlive their column. withSlabReader
+    // wipes the buffer even when a row ends with a partial code point.
+    internal class IndexScratch {
+        val slab by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
+    }
+
     // The bound comes from this transaction (exact column or whole display row).
     // Never carry a statement or body across the index/display revision check.
     fun <T> readSegments(db: SQLiteDatabase, id: String, bound: Long, stats: IndexReadStats?,
         displayProjection: Boolean = false,
         onBudget: ((java.io.Reader) -> T)? = null,
+        indexScratch: IndexScratch? = null,
         read: (java.io.Reader) -> T): T? {
         check(db.inTransaction())
         check(onBudget == null || displayProjection)
@@ -126,7 +134,11 @@ internal object SQLiteText {
             projectedCopy(db, id, bound.toInt(), stats, onBudget, read)?.let { return it.value }
             HistoryReadStop.checkActive()
         }
-        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
+        // For metadata-only scans the previous sub-MiB path materialized
+        // nearly an entire BLOB just to skip it. Keep other callers unchanged.
+        val indexOnly = indexScratch != null && !displayProjection && onBudget == null
+        val minimum = if (indexOnly) 64L * 1024 else CHUNK_BYTES.toLong()
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in minimum..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
                 indexStats = stats, displayProjection = displayProjection, onBudget = onBudget, read = read)?.value
         fun cancelled() {
@@ -145,7 +157,7 @@ internal object SQLiteText {
             val field = diagnosticField("messages", "history_segments")
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = ByteArray(minOf(size, 64 * 1024))
+                val slab = if (indexOnly) checkNotNull(indexScratch).slab else ByteArray(minOf(size, 64 * 1024))
                 fun pass(project: Boolean, parse: (java.io.Reader) -> T) =
                     readSlabs(size, slab, ::cancelled, { offset, count ->
                         stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {

@@ -4,6 +4,7 @@ from pathlib import Path
 
 assets = Path('app/src/main/assets/proxy')
 source = (assets / 'linux_gateway.py').read_text().replace('@DAIYU_LOCK@', (assets / 'requirements.lock').read_text())
+source = source.replace('# @DAIYU_CREDITS@', (assets / 'credits.py').read_text())
 payload = base64.b64encode(gzip.compress(source.encode())).decode()
 bootstrap = f'import base64,gzip;exec(gzip.decompress(base64.b64decode("{payload}")))'
 assert len(bootstrap) < 32000
@@ -32,6 +33,19 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 return data
             state = call('snapshot')
             assert len(state['providers']) == 5 and not state['channels'] and state['days'] == [0]*7
+            cfg, = Path(home).rglob('.wbspy/config.json')
+            gw = json.loads(cfg.read_text())['gateway']
+            assert gw['enabled'] and gw['vision'] and not gw['aggregate'] and not gw['memory_inject'] and not gw['fallback_groups']
+            auto = state['automation']
+            assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == 0
+            assert call('credits_daily','08:45')['automation']['daily_at'] == '08:45'
+            assert call('credits_enabled','true')['automation']['alive']
+            assert call('credits_interval','20')['automation']['interval_minutes'] == 20
+            assert call('credits_restart')['automation']['alive']
+            assert not call('credits_enabled','false')['automation']['alive']
+            for action, value in [('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
+                sock.sendall(json.dumps(dict(action=action,value=value)).encode()+b'\n')
+                assert json.loads(stream.readline())['error']
             assert call('strategy','优先级')['strategy'] == '优先级'
             assert call('threshold','24')['threshold'] == 24
             assert call('floor','6')['floor'] == 6

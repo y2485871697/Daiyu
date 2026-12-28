@@ -18,6 +18,30 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
         }
     }
+    fun testCreditsScheduleEditor() {
+        val commands = mutableListOf<Pair<String, String>>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.SettingsScaffoldPage("积分自动化", {}) {
+                        item {
+                            app.daiyu.android.ui.screens.settings.ProxyCreditsPanel(
+                                app.daiyu.android.proxy.CreditStatus(false, false, false, 0, "interval", 180,
+                                    "09:00", "", "UTC", "", emptyList()), false,
+                            ) { op, value -> commands.add(op to value) }
+                        }
+                    }
+                }
+            }
+        }
+        node("proxy-auto").assertIsOff()
+        capture("credits")
+        node("settings-row:托管节奏").performClick()
+        ui.onNodeWithText("每日定点").performClick()
+        node("credits-value").performTextReplacement("08:45")
+        ui.onNodeWithText("保存").performClick()
+        ui.runOnIdle { assertEquals(listOf("credits_daily" to "08:45"), commands) }
+    }
     fun testNoEnvironmentDoesNotStart() {
         mainThread {
             activity.setContent {

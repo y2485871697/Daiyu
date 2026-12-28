@@ -93,7 +93,8 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-home.png > proxy-home.png
             adb exec-out run-as app.daiyu.android cat files/proxy-missing.png > proxy-missing.png
             adb exec-out run-as app.daiyu.android cat files/proxy-usage.png > proxy-usage.png
-            grep -F 'OK (1 test)' proxy-test.txt
+            adb exec-out run-as app.daiyu.android cat files/proxy-credits.png > proxy-credits.png
+            grep -F 'OK (2 tests)' proxy-test.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

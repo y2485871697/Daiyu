@@ -73,6 +73,9 @@ def prepare():
     os.execv(str(PYTHON), [str(PYTHON), '-I', '-c', sys.argv[3], str(PORT), str(CONTROL), sys.argv[3], 'serve'])
 
 
+# @DAIYU_CREDITS@
+
+
 def serve():
     os.environ['HOME'] = str(HOME)
     os.chdir(HOME)
@@ -86,6 +89,17 @@ def serve():
     from wbspy.usage import LEDGER
     # Only interactive browser authorization. No local or cookie import methods.
     providers = {CHANNELS[k].name: k for k in ('buddy', 'workbuddy', 'qodercn', 'qoder', 'cline')}
+    # Fixed local profile, independent of the Android master switch.
+    cfg = load_config()
+    cfg.setdefault('gateway', {}).update(enabled=True, aggregate=False, vision=True,
+                                         memory_inject=False, fallback_groups=[], debug=False)
+    auto = cfg.setdefault('automation', {})
+    auto.setdefault('enabled', False)
+    auto.setdefault('mode', 'interval')
+    auto.setdefault('interval_minutes', 180)
+    auto.setdefault('daily_at', '09:00')
+    save_config(cfg)
+    credits = Credits()
     pool = AccountPool(load_accounts())
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
@@ -96,6 +110,9 @@ def serve():
     if len(key) != 64 or not key.isascii() or not key.isalnum():
         raise ValueError('key')
     gateway = create_app(pool, api_key=key)
+    if not (gateway.state.gw_enabled and gateway.state.gw_vision and not gateway.state.gw_memory
+            and not gateway.state.gw_aggregate):
+        raise RuntimeError('profile')
     logs = collections.deque(maxlen=80)
     trace = load_config().get('daiyu_trace', False)
     cache = {}
@@ -155,7 +172,7 @@ def serve():
             if accounts:
                 rows.append(dict(name=name, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(providers=list(providers), channels=rows, trace=trace, logs=list(logs.copy()),
+        return dict(automation=credits.snapshot(docs), providers=list(providers), channels=rows, trace=trace, logs=list(logs.copy()),
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -214,6 +231,7 @@ def serve():
         control.settimeout(120)
         control.sendall((proof+'\n').encode())
         stream = control.makefile('rb')
+        credits.restart()
         while worker.is_alive():
             line = stream.readline(4097)
             if not line or len(line) > 4096:
@@ -224,7 +242,9 @@ def serve():
                 break
             try:
                 result = {}
-                if op == 'add':
+                if op.startswith('credits_'):
+                    credits.action(op, value)
+                elif op == 'add':
                     if pending:
                         raise ValueError('busy')
                     auth = sessions.start(providers[value], 'browser', origin='http://127.0.0.1:%d' % PORT)
@@ -280,6 +300,7 @@ def serve():
             except Exception:
                 result = {'error': True}
             control.sendall(json.dumps(result, ensure_ascii=False).encode() + b'\n')
+    credits.stop.set()
     server.should_exit = True
     worker.join(5)
 

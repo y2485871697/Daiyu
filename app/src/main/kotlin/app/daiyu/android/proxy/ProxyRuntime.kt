@@ -50,7 +50,8 @@ internal object ProxyRuntime {
                             else toast(app, "保存失败")
                         }
                         g == null -> toast(app, "请先开启反代")
-                        name in setOf("refresh", "add", "cancel", "trace", "clear", "channel", "key", "strategy", "floor", "threshold") ->
+                        name in setOf("credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
+                            "refresh", "add", "cancel", "trace", "clear", "channel", "key", "strategy", "floor", "threshold") ->
                             exchange(app, g, name, value)
                     }
                 } catch (_: Exception) {
@@ -119,7 +120,7 @@ internal object ProxyRuntime {
                 g.request("cancel")
                 current.update { it.copy(pending = null) }
             }
-            toast(app, "网关操作失败")
+            toast(app, if (action.startsWith("credits_")) "积分操作未完成，请检查账号和托管状态" else "网关操作失败")
             return
         }
         val next = current.value.snapshot(data)

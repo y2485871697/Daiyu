@@ -30,11 +30,13 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
     private fun command(port: Int, control: Int): String {
         fun read(path: String) = app.assets.open("proxy/$path").bufferedReader().use { it.readText() }
         val code = read("linux_gateway.py").replace("@DAIYU_LOCK@", read("requirements.lock"))
+            .replace("# @DAIYU_CREDITS@", read("credits.py"))
+        val zone = java.util.TimeZone.getDefault().id.takeIf { it.matches(Regex("[A-Za-z0-9_+./:-]+")) } ?: "UTC"
         val bytes = ByteArrayOutputStream()
         GZIPOutputStream(bytes).use { it.write(code.toByteArray()) }
         val payload = Base64.getEncoder().encodeToString(bytes.toByteArray())
         val boot = "import base64,gzip;exec(gzip.decompress(base64.b64decode(\"$payload\")))"
-        return "s='$boot'; exec python3 -I -c \"\$s\" $port $control \"\$s\"".also { require(it.length <= 32768) }
+        return "export TZ='$zone'; s='$boot'; exec python3 -I -c \"\$s\" $port $control \"\$s\"".also { require(it.length <= 32768) }
     }
 
     suspend fun start(port: Int, scope: CoroutineScope) {

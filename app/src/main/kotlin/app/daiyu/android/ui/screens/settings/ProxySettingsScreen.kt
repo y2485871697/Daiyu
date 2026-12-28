@@ -40,7 +40,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class Panel(val title: String) {
     HOME("反代"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
-    POLICY("分配策略"), ACCESS("接入设置"), USAGE("用量统计"), LOGS("运行日志"), HEALTH("连接诊断")
+    CREDITS("积分自动化"), POLICY("分配策略"), ACCESS("接入设置"), USAGE("用量统计"), LOGS("运行日志"), HEALTH("连接诊断")
 }
 private enum class Edit(val title: String, val op: String) {
     ADD("添加渠道", "add"), PORT("监听端口", "port"), FLOOR("停用阈值", "floor"), THRESHOLD("降级阈值", "threshold")
@@ -138,6 +138,7 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                             items(rows) { (c, model) -> SettingsCard { SettingsRow(model, { ctx.copyProxyText(model) },
                                 c.name + if (c.enabled) "" else " · 已停用", showChevron = false) } }
                         }
+                        Panel.CREDITS -> item { ProxyCreditsPanel(s.automation, s.busy) { op, value -> act(op, value) } }
                         Panel.POLICY -> item {
                             if (!s.running) SettingsCard { SettingsRow("反代未开启") } else Column {
                                 SettingsCard {
@@ -192,7 +193,7 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
         }.toString()) }
         ChatSelectionSheet(e.title, onDismiss = { edit = null }, showCloseButton = false,
             titleTextAlign = TextAlign.Start, titleFontSize = 20.sp, footer = {
-                if (e != Edit.ADD) Action("保存", true, !s.busy) {
+                if (e != Edit.ADD) ProxyAction("保存", !s.busy) {
                     val range = if (e == Edit.PORT) 1024..65535 else 0..99999999
                     if ((number.toIntOrNull() ?: -1) !in range) notify("请输入 ${range.first}–${range.last} 的整数")
                     else { edit = null; act(e.op, number) }
@@ -245,11 +246,12 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
                     Text("非流式  ${today?.let { (it - s.stream).coerceAtLeast(0) } ?: "—"}", color = muted, fontSize = 13.sp)
                 }
             }
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { Action("复制接口地址", true, action = copy) }
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { ProxyAction("复制接口地址", true, copy) }
         }
         SettingsSectionTitle("服务管理 · 仅本机")
         SettingsCard {
             ProxyLink(Panel.CHANNELS, DaiyuIcons.Gateway, if (s.running) "${s.channels.count { it.enabled }} / ${s.channels.size}" else "—", open)
+            ProxyLink(Panel.CREDITS, DaiyuIcons.Balance, s.automation?.status ?: "—", open)
             ProxyLink(Panel.MODELS, DaiyuIcons.Provider, if (s.running) "${s.models.size} 个" else "—", open)
             ProxyLink(Panel.POLICY, DaiyuIcons.SubAgent, s.strategy, open)
             ProxyLink(Panel.ACCESS, DaiyuIcons.Terminal, "端口 ${s.port}", open)

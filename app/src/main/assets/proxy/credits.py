@@ -1,0 +1,107 @@
+class Credits:
+    """One scheduler per guest. Never expose upstream logs, exceptions or raw payloads."""
+    def __init__(self):
+        from wbspy import automation, store
+        self.api = automation
+        self.store = store
+        self.worker = self.manual = None
+        self.stop = threading.Event()
+        self.next_at = self.notice = ''
+        self.saved = None
+        self.history = []
+
+    def alive(self):
+        return self.worker is not None and self.worker.is_alive()
+
+    def busy(self):
+        return self.api.running() or (self.manual is not None and self.manual.is_alive())
+
+    def report(self, line):
+        import re
+        next_at = re.fullmatch(r'(?:每日定点托管：下一轮 |自动补签：下次检查 |轮询签到：下一轮 )(\d\d-\d\d \d\d:\d\d)', line)
+        if next_at:
+            self.next_at = next_at[1]
+        if line.startswith('轮询异常：'):
+            self.notice = '轮询异常，等待复查'
+
+    def restart(self):
+        self.stop.set()
+        if self.alive():
+            self.worker.join(2)
+        if self.alive():
+            raise RuntimeError('busy')
+        self.next_at = self.notice = ''
+        if self.store.load_config()['automation']['enabled']:
+            self.stop = threading.Event()
+            self.worker = threading.Thread(target=self.api.poll_worker, args=(self.report, self.stop), daemon=True)
+            self.worker.start()
+
+    def run(self, docs):
+        try:
+            self.api.run_all(docs, lambda _: None, source='manual')
+        except self.api.AutomationBusy:
+            self.notice = '已有任务正在运行'
+        except Exception:
+            self.notice = '本轮未完成'
+
+    def action(self, op, value):
+        if self.busy():
+            raise ValueError('busy')
+        if op == 'credits_run':
+            docs = self.api._eligible(self.store.load_accounts())
+            if not docs:
+                raise ValueError('empty')
+            self.notice = ''
+            self.manual = threading.Thread(target=self.run, args=(docs,), daemon=True)
+            self.manual.start()
+            return
+        cfg = self.store.load_config()
+        auto = cfg['automation']
+        if op == 'credits_enabled' and value in ('true', 'false'):
+            auto['enabled'] = value == 'true'
+        elif op == 'credits_interval' and 5 <= int(value) <= 1440:
+            auto.update(mode='interval', interval_minutes=int(value))
+        elif op == 'credits_daily':
+            at = datetime.datetime.strptime(value, '%H:%M').strftime('%H:%M')
+            auto.update(mode='daily', daily_at=at)
+        elif op != 'credits_restart' or not auto['enabled']:
+            raise ValueError('setting')
+        self.store.save_config(cfg)
+        self.restart()
+
+    def recent(self):
+        path = self.api.HISTORY_PATH
+        if not path.exists():
+            return []
+        stamp = path.stat().st_mtime_ns
+        if stamp != self.saved:
+            rows = []
+            for run in json.loads(path.read_text(encoding='utf-8'))[:12]:
+                label = {'scheduled': '自动', 'manual': '手动', 'retry': '自动补签'}.get(run.get('source'), '其他')
+                at = datetime.datetime.fromtimestamp(run['at'] / 1000).strftime('%m-%d %H:%M')
+                for account in run['results'][:32]:
+                    summary = account['summary']
+                    result = []
+                    for key, name in [('checkin', '签到'), ('travel', '猫猫旅行'), ('tasks', '成长任务'),
+                                      ('streak', '连续签到'), ('lottery', '抽奖'), ('makeup', '补签')]:
+                        if key in summary:
+                            text = str(summary[key])
+                            result.append(name + ('失败' if text.startswith('失败') else '：' + text[:48]))
+                    if 'error' in summary:
+                        result.append('执行异常')
+                    rows.append(dict(title=f'{at} · {label} · {str(account["label"])[:60]}',
+                                     detail='\n'.join(result) or '暂无任务结果'))
+            self.history = rows[:48]
+            self.saved = stamp
+        return self.history
+
+    def snapshot(self, docs):
+        auto = self.store.load_config()['automation']
+        try:
+            history = self.recent()
+        except Exception:
+            history = []
+            self.notice = '记录读取失败'
+        return dict(enabled=bool(auto['enabled']), alive=self.alive(), running=self.busy(),
+                    count=len(self.api._eligible(docs)), next=self.next_at, notice=self.notice,
+                    zone=time.strftime('%Z'), history=history, **self.api._poll_cfg())

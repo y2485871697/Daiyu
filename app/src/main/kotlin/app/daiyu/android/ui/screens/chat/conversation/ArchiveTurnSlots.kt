@@ -2,6 +2,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.TimelineAnchor
 
 /** Presentation offsets for *already mapped* turns, built by the publication worker.
@@ -23,17 +24,28 @@ internal class ArchiveTurnSlots private constructor(
     }
 
     companion object {
-        private const val MIN_TURNS = 8
+        // A few turns can already hold many workflow cards. A short, plain
+        // exchange still uses one item; never split a single displayed reply.
+        private fun candidate(row: IndexedChatHistory.Content): Boolean = row.turns.size >= 8 ||
+            row.turns.size > 1 && (row.timeline.isNotEmpty() || row.turns.any { turn ->
+                turn is ChatTurnUi.Assistant && (turn.workProcess != null || turn.content.any { it is MessageContentUi.Tool })
+            })
+
         fun prepare(index: ChatHistoryIndex, first: Int, rows: List<IndexedChatHistory.Content>,
             checkActive: () -> Unit): ArchiveTurnSlots? {
-            if (rows.none { it.turns.size >= MIN_TURNS }) return null
+            if (rows.none(::candidate)) return null
             val starts = IntArray(rows.size + 1)
             val extraKeys = HashSet<String>()
+            val timelines = HashMap<Int, Map<String, List<ChatTimelineEntry>>>()
             for (i in rows.indices) {
                 checkActive()
                 val row = index.rows[first + i]
                 val content = rows[i]
-                val split = eligible(index, row, content, checkActive)
+                var split = eligible(index, row, content, checkActive)
+                if (split && content.timeline.isNotEmpty()) {
+                    val routed = archiveTurnTimeline(content.turns, content.timeline, checkActive)
+                    if (routed == null) split = false else timelines[i] = routed
+                }
                 val size = if (split) content.turns.size else 1
                 if (starts[i] > Int.MAX_VALUE - size) return null
                 starts[i + 1] = starts[i] + size
@@ -61,7 +73,11 @@ internal class ArchiveTurnSlots private constructor(
                     // Same immutable turn and prepared document. Never keep a second body.
                     // Charge the original bytes for lookahead rather than underestimating
                     // the largest turn by dividing the charge evenly.
-                    if (size > 1) slices[from + j] = content.copy(turns = listOf(content.turns[j]))
+                    if (size > 1) {
+                        val turn = content.turns[j]
+                        slices[from + j] = content.copy(turns = listOf(turn),
+                            timeline = timelines[i]?.get(turn.listKey).orEmpty())
+                    }
                 }
             }
             return ArchiveTurnSlots(starts, owners, slices)
@@ -70,8 +86,8 @@ internal class ArchiveTurnSlots private constructor(
         private fun eligible(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
             content: IndexedChatHistory.Content, checkActive: () -> Unit): Boolean {
             val turns = content.turns
-            if (turns.size < MIN_TURNS || row.segments.size < turns.size || row.key != turns.first().listKey ||
-                content.timeline.isNotEmpty() || content.videos.isNotEmpty()) return false
+            if (turns.size < 2 || row.segments.size < turns.size || row.key != turns.first().listKey ||
+                content.videos.isNotEmpty() || !candidate(content)) return false
             val ordinals = HashMap<String, Int>()
             var next = 0
             for (turn in turns) {
@@ -82,10 +98,13 @@ internal class ArchiveTurnSlots private constructor(
                     is ChatTurnUi.User -> if (turn.status != RunStatus.COMPLETED || turn.pending || turn.editMedia != null || turn.draftMedia.isNotEmpty() ||
                         turn.content.any { it.isInlineMedia() }) return false
                     is ChatTurnUi.Assistant -> if (turn.status != RunStatus.COMPLETED || turn.stopRequested ||
-                        turn.isStreaming || turn.cleanupUnconfirmed || turn.error != null || turn.reconnectSource != null ||
+                        turn.isStreaming || turn.cleanupUnconfirmed || turn.error != null ||
                         turn.workProcess?.running == true || turn.workProcess?.controlActivity != null ||
                         turn.content.any { it.isInlineMedia() }) return false
                 }
+                val source = reply?.reconnectSource
+                if (source != null && (content.timeline.isEmpty() || source.owner.listKey != turn.listKey ||
+                        source.start < 0 || source.content.any { it.isInlineMedia() })) return false
                 val keys = reply?.sourceListKeys.orEmpty()
                 val segments = reply?.sourceSegmentIndices.orEmpty()
                 if (keys.size != segments.size || keys.isNotEmpty() && keys.first() != turn.listKey) return false

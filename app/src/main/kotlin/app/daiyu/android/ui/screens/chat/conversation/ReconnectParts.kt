@@ -54,17 +54,58 @@ internal fun reconnectParts(turn: ChatTurnUi.Assistant, events: List<ChatTimelin
 internal fun reconnectTailPart(turn: ChatTurnUi.Assistant, events: List<ChatTimelineEntry.Reconnect>): ReconnectPart? =
     partitionReconnect(turn, events, history = null)
 
+// The same rule is used by full rendering and by the publication worker.
+// The boundary belongs to the previous source; only the first can own zero.
+private fun ReconnectSourceUi.cuts(events: List<ChatTimelineEntry.Reconnect>): List<ChatTimelineEntry.Reconnect> {
+    val end = start + content.sumOf { it.units() }
+    return events.filter {
+        it.anchor.conversationId == owner.conversationId && it.anchor.runId == owner.runId &&
+            it.anchor.messageId == owner.messageId && it.position?.offset?.let { offset ->
+                offset <= end && (offset > start || start == 0L && offset == 0L)
+            } == true
+    }
+}
+
+/** Resolve against ALL turns before slicing. Give a slot only its own events,
+ * in original order. Never split text, build a workflow or retain a second
+ * Markdown projection just to route a notice. Null keeps the original row. */
+internal fun archiveTurnTimeline(turns: List<ChatTurnUi>, timeline: List<ChatTimelineEntry>,
+    checkActive: () -> Unit): Map<String, List<ChatTimelineEntry>>? {
+    val ids = HashSet<String>()
+    for (entry in timeline) {
+        checkActive()
+        if (!ids.add(entry.id)) return null
+        if (entry is ChatTimelineEntry.Reconnect && entry.status != "succeeded" &&
+            entry.status != "failed" && entry.status != "stopped") return null
+    }
+    val owner = HashMap<String, String>()
+    val events = timeline.filterIsInstance<ChatTimelineEntry.Reconnect>()
+    if (events.isNotEmpty()) {
+        // A positioned reconnect can land on a different occurrence from its
+        // anchor. Preserve first-claim semantics, including hidden dividers.
+        reconnectPartsForTurns(turns, events) { turn, available ->
+            checkActive()
+            val cuts = if (available.isEmpty()) emptyList() else turn.reconnectSource?.cuts(available).orEmpty()
+            for (entry in cuts) owner[entry.id] = turn.listKey
+            ReconnectParts(emptyList(), cuts.mapTo(HashSet()) { it.id })
+        }
+    }
+    if (owner.size < timeline.size) {
+        val after = reconnectFallbackEntriesForTurns(turns, timeline, owner.keys)
+        for ((key, entries) in after) for (entry in entries) {
+            checkActive()
+            if (owner.put(entry.id, key) != null) return null
+        }
+    }
+    if (owner.size != timeline.size) return null
+    return timeline.groupBy { owner.getValue(it.id) }
+}
+
 private fun partitionReconnect(turn: ChatTurnUi.Assistant, events: List<ChatTimelineEntry.Reconnect>,
     history: MutableList<ReconnectPart>?): ReconnectPart? {
     if (events.isEmpty()) return null
     val source = turn.reconnectSource ?: return null
-    val end = source.start + source.content.sumOf { it.units() }
-    val cuts = events.filter {
-        it.anchor.conversationId == source.owner.conversationId && it.anchor.runId == source.owner.runId &&
-            it.anchor.messageId == source.owner.messageId && it.position?.offset?.let { offset ->
-                offset <= end && (offset > source.start || source.start == 0L && offset == 0L)
-            } == true
-    }
+    val cuts = source.cuts(events)
     if (cuts.isEmpty()) return null
     // Classify before cutting: freezing a slice cannot turn an answer into process narration.
     val streamRunning = turn.status == RunStatus.RUNNING

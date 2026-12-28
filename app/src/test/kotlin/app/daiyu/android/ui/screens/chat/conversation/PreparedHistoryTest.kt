@@ -9,6 +9,7 @@ import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.TimelineAnchor
+import app.daiyu.android.timeline.ReconnectPosition
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -18,6 +19,84 @@ class PreparedHistoryTest {
     })
     private fun content(id: String) = IndexedChatHistory.Content(listOf(ChatTurnUi.User(id, id)), emptyList(),
         mapOf(id to id), emptyList(), 1024)
+
+    @Test fun positionedArchiveNoticesKeepWholeRowPlacementAndJoinedKeys() {
+        fun anchor(n: Int) = TimelineAnchor("chat", "run", "answer", n)
+        val user = TimelineAnchor("chat", "run", "user", 0)
+        fun reply(n: Int, body: String, start: Long): ChatTurnUi.Assistant {
+            val items = listOf(MessageContentUi.Text("text-$n", body))
+            return ChatTurnUi.Assistant("answer", content = items, listKey = anchor(n).listKey, segmentIndex = n,
+                reconnectSource = ReconnectSourceUi(anchor(n), start, items))
+        }
+        val first = reply(0, "a🙂b", 0).copy(sourceListKeys = listOf(anchor(0).listKey, anchor(1).listKey),
+            sourceSegmentIndices = listOf(0, 1))
+        val last = reply(2, "second", 4)
+        val rows = listOf(first, ChatTurnUi.User("user", "question", listKey = user.listKey, ownerMessageId = "answer"), last)
+        fun cut(id: String, pos: Long) = ChatTimelineEntry.Reconnect(id, anchor(0), 1, "succeeded", 2,
+            "network", 1, "model", ReconnectPosition(pos))
+        val events = listOf(cut("late", 7), cut("zero", 0), cut("seam", 4),
+            ChatTimelineEntry.Compression("alias", anchor(1), 1, "saved", null, 5, null, null),
+            cut("hidden", 7).copy(noticeVisible = false), cut("legacy", 0).copy(position = null),
+            ChatTimelineEntry.ContextLimit("limit", user, 1, 42, 36, 25),
+            cut("outside", 200).copy(anchor = anchor(99)))
+        val physical = ChatHistoryIndex(ConversationId("chat"), listOf(ChatHistoryIndex.Row(1L, "answer", "run",
+            "assistant", 9, listOf("answer", "answer", "user", "answer"), first.listKey)))
+        fun build(timeline: List<ChatTimelineEntry>, turns: List<ChatTurnUi> = rows) = IndexedChatHistory.prepare(
+            physical, 1, {}, load = { content("answer").copy(turns = turns, timeline = timeline) },
+            detail = { _, _ -> error("no read") })
+        val whole = build(events)
+        val view = whole.listView(false)
+        assertSame(whole, whole.listView(true))
+        assertEquals(3, view.listCount(1))
+        val original = checkNotNull(whole.content(0))
+        val reference = ArchiveRenderPlan(original, null)
+        val expected = listOf(listOf("zero", "seam", "alias", "legacy"), listOf("limit"), listOf("late", "hidden", "outside"))
+        for ((i, turn) in rows.withIndex()) {
+            val slice = checkNotNull(view.content(i))
+            val actual = ArchiveRenderPlan(slice, null)
+            assertSame(turn, slice.turns.single())
+            assertSame(original.copyText, slice.copyText)
+            assertEquals(original.bytes, slice.bytes)
+            assertEquals(expected[i], slice.timeline.map { it.id })
+            for (event in slice.timeline) assertSame(events.single { it.id == event.id }, event)
+            val key = turn.listKey
+            assertEquals(reference.parts[key]?.parts.orEmpty(), actual.parts[key]?.parts.orEmpty())
+            assertEquals(reference.fallback[key].orEmpty(), actual.fallback[key].orEmpty())
+        }
+        assertEquals(0, view.target(ChatScrollRequest(1, listKey = anchor(1).listKey), 3))
+        assertEquals(2, view.target(ChatScrollRequest(1, messageId = "answer", segmentIndex = 2), 3))
+        assertSame(last, view.visibleSuffix(2).content(0)?.turns?.single())
+        for (unsafe in listOf(events + events.first(), events + cut("active", 6).copy(status = "running"),
+            events + ChatTimelineEntry.Stopped("unknown", anchor(11), 1),
+            events + cut("foreign", 1).copy(anchor = anchor(0).copy(runId = "another")))) {
+            val fallback = build(unsafe)
+            assertSame(fallback, fallback.listView(false))
+        }
+        for (unsafe in listOf(last.copy(status = RunStatus.RUNNING), last.copy(isStreaming = true),
+            last.copy(cleanupUnconfirmed = true), last.copy(stopRequested = true),
+            last.copy(reconnectSource = last.reconnectSource!!.copy(owner = anchor(0))))) {
+            assertFalse(build(events, rows.dropLast(1) + unsafe).listView(false).separateTurns)
+        }
+    }
+
+    @Test fun smallWorkflowBundlesSplitWithoutChangingPlainPairsOrSingleReplies() {
+        fun history(count: Int, cards: Boolean): IndexedChatHistory {
+            val turns = List(count) { n ->
+                val key = TimelineAnchor("chat", "run", "answer", n).listKey
+                ChatTurnUi.Assistant("answer", listKey = key, segmentIndex = n, finalText = "text-$n",
+                    content = if (cards) listOf(MessageContentUi.Tool(WorkStepUi("t$n", "read", "done", WorkStepState.OK)))
+                        else emptyList())
+            }
+            val physical = ChatHistoryIndex(ConversationId("chat"), listOf(ChatHistoryIndex.Row(1L, "answer", "run",
+                "assistant", 9, turns.map { it.id }, turns.first().listKey)))
+            return IndexedChatHistory.prepare(physical, 1, {}, load = { content("answer").copy(turns = turns) },
+                detail = { _, _ -> error("no read") }).listView(false)
+        }
+        assertFalse(history(1, true).separateTurns)
+        assertFalse(history(5, false).separateTurns)
+        assertEquals(5, history(5, true).listCount(1))
+        assertEquals(8, history(8, false).listCount(1))
+    }
 
     @Test fun renderPagesRejectDifferentOwnersAndDifferentWindows() {
         val reply = ChatTurnUi.Assistant("a", finalText = "Hello **world**")

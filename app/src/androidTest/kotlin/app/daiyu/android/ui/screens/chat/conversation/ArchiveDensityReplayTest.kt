@@ -28,6 +28,8 @@ import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.timeline.TimelineAnchor
+import app.daiyu.android.timeline.ChatTimelineEntry
+import app.daiyu.android.timeline.ReconnectPosition
 import app.daiyu.android.ui.app.AgentAppTheme
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -73,6 +75,40 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 if (mapped) turns.map { it.id } else emptyList(), if (mapped) turns.first().listKey else "bundle")))
         return IndexedChatHistory.prepare(index, 1, {}, load = {
             IndexedChatHistory.Content(turns, emptyList(), emptyMap(), emptyList(), 1000L)
+        }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
+    }
+
+    // Independent fixtures, not a replay of a user's conversation. Reuse one
+    // immutable publication for the unsliced control and the lazy list.
+    private fun workflowPublication(positioned: Boolean): IndexedChatHistory {
+        val count = if (positioned) 12 else 5
+        val examples = checkNotNull(publication(seal = positioned).content(0)).turns
+        val original = TimelineAnchor("archive", "run", "answer", 0)
+        var offset = 0L
+        var ordinal = 0
+        val events = mutableListOf<ChatTimelineEntry>()
+        val turns = List(count) { i ->
+            if (positioned && i == count / 2) {
+                ChatTurnUi.User("supplement", "补充说明", listKey = original.copy(messageId = "supplement").listKey,
+                    ownerMessageId = "answer")
+            } else {
+                val anchor = original.copy(segment = ordinal++)
+                val sample = examples[i] as ChatTurnUi.Assistant
+                val source = if (!positioned) null else ReconnectSourceUi(anchor, offset, sample.content)
+                if (positioned && (i == 0 || i == count / 2 + 1)) {
+                    // The second offset belongs to a later occurrence of the same reply,
+                    // not the one named in the anchor. It must not also get a footer.
+                    events.add(ChatTimelineEntry.Reconnect("notice-$i", original, i.toLong(), "succeeded", 1,
+                        "network", 1, "model", ReconnectPosition(offset + 5)))
+                }
+                offset += sample.content.sumOf { if (it is MessageContentUi.Text) it.text.length.toLong() else 1L }
+                sample.copy(id = "answer", listKey = anchor.listKey, ownerMessageId = "answer",
+                    segmentIndex = anchor.segment, reconnectSource = source)
+            }
+        }
+        val row = ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 1L, turns.map { it.id }, original.listKey)
+        return IndexedChatHistory.prepare(ChatHistoryIndex(ConversationId("archive"), listOf(row)), 1, {}, load = {
+            IndexedChatHistory.Content(turns, events, emptyMap(), emptyList(), 2048L)
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
     }
 
@@ -185,8 +221,13 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
     /** Same LazyColumn, same viewport, same data and same per-visit size budget.
      * Nested composition time is included in lazy measurement, not added to it.
      * The manual clock fences verify pixels, not real-time gesture smoothness. */
-    fun testArchiveItemGranularity() {
-        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/dense-granularity")
+    fun testArchiveItemGranularity() = compareGranularity(workflowBundles = false)
+
+    fun testWorkflowAndReconnectGranularity() = compareGranularity(workflowBundles = true)
+
+    private fun compareGranularity(workflowBundles: Boolean) {
+        val group = if (workflowBundles) "workflow-granularity" else "dense-granularity"
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/$group")
         check(dir.mkdirs() || dir.isDirectory)
         val csv = File(dir, "cost.csv")
         csv.writeText("sealed,split,phase,visible,turns,workflows,bypass,direct,slots,tables,compose_ns,measure_ns,place_ns,match\n")
@@ -238,12 +279,14 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 }
             }
             for (seal in listOf(true, false)) {
-                val whole = publication(seal, mapped = true)
+                val whole = if (workflowBundles) workflowPublication(positioned = seal) else publication(seal, mapped = true)
                 val split = whole.listView(touchExploration = false)
                 assertSame(whole, whole.listView(touchExploration = true))
-                assertEquals(23, split.listCount(1))
+                val total = if (!workflowBundles) 23 else if (seal) 12 else 5
+                val center = total / 2
+                assertEquals(total, split.listCount(1))
                 val source = checkNotNull(whole.content(0)).turns
-                check(source.size == 23 && source.indices.all {
+                check(source.size == total && source.indices.all {
                     checkNotNull(split.content(it)).turns.single() === source[it] && split.markdown(it) === whole.markdown(0)
                 })
                 val refs = mutableMapOf<String, Bitmap>()
@@ -262,8 +305,8 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                         val state = checkNotNull(current).state
                         when (target) {
                             "bottom" -> state.requestScrollToItem(if (byTurn) source.lastIndex else 0, Int.MAX_VALUE / 4)
-                            "middle" -> if (byTurn) state.requestScrollToItem(11) else state.requestScrollToItem(0, middle)
-                            "seam" -> if (byTurn) state.requestScrollToItem(11, -120) else state.requestScrollToItem(0, middle - 120)
+                            "middle" -> if (byTurn) state.requestScrollToItem(center) else state.requestScrollToItem(0, middle)
+                            "seam" -> if (byTurn) state.requestScrollToItem(center, -120) else state.requestScrollToItem(0, middle - 120)
                             else -> state.requestScrollToItem(0)
                         }
                     }
@@ -291,13 +334,23 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     assertTrue("pixel mismatch: $line", match)
                     assertTrue("empty view: $line", visible > 0)
                     if (cold) {
-                        assertTrue("unexpected lazy work: $line", if (byTurn) turns.size in 1 until source.size && workflows in 1..68
-                            else turns.size == source.size && workflows >= 69)
-                        if (!byTurn) assertEquals("section path: $line", 69, if (seal) count("bypass") else count("direct"))
+                        if (workflowBundles) {
+                            assertTrue("unexpected mounted turns: $line", if (byTurn) turns.size in 1 until total else turns.size == total)
+                            assertTrue("empty workflow: $line", workflows > 0)
+                        } else {
+                            assertTrue("unexpected lazy work: $line", if (byTurn) turns.size in 1 until source.size && workflows in 1..68
+                                else turns.size == source.size && workflows >= 69)
+                            if (!byTurn) assertEquals("section path: $line", 69, if (seal) count("bypass") else count("direct"))
+                        }
                     }
                     if (phase == "start" && !byTurn) {
-                        fun y(n: Int) = ui.onNodeWithTag("chat-turn:turn-$n", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
-                        middle = (y(11) - y(0)).toInt()
+                        fun y(n: Int): Float {
+                            val id = source[n].id
+                            val occurrence = source.take(n).count { it.id == id }
+                            return ui.onAllNodesWithTag("chat-turn:$id", useUnmergedTree = true)[occurrence]
+                                .fetchSemanticsNode().positionInRoot.y
+                        }
+                        middle = (y(center) - y(0)).toInt()
                         check(middle > 120)
                     }
                 }

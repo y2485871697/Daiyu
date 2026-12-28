@@ -92,6 +92,8 @@ private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: (
     LaunchedEffect(store) { if (store != null) withContext(Dispatchers.IO) { store.load() } }
     val pickerWindow = LocalWindowInfo.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (DiagnosticPickerSoftInputState.policyProbe != null)
+            pickerSoftInput.sample(2, view, resumed, pickerWindow.isWindowFocused)
         if (pickerPending && !pickerRetired && current()) {
             pickerReturned = true
             pendingUri = uri
@@ -118,6 +120,8 @@ private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: (
     // The visibility/control fallback remains independent of writing the document.
     val windowFocused = pickerReturned && resumed && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(pickerReturned, resumed, windowFocused, view) {
+        if (pickerReturned && DiagnosticPickerSoftInputState.policyProbe != null)
+            pickerSoftInput.sample(3, view, resumed, windowFocused)
         if (pickerReturned && resumed && windowFocused && view.hasWindowFocus()) {
             pickerReturned = false
             pickerSoftInput.restore()

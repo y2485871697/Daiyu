@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.graphics.asAndroidBitmap
+import app.daiyu.android.ui.screens.settings.DiagnosticPickerSoftInputState
 import androidx.compose.ui.semantics.SemanticsActions
 import android.app.Activity
 import android.app.Instrumentation
@@ -173,6 +175,31 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
         backToChat(activity); assertDraft("diagnostics unsent private-canary")
     }
+    private fun startWindowEvidence() = mainThread {
+        check(DiagnosticPickerSoftInputState.policyProbe == null)
+        DiagnosticPickerSoftInputState.policyProbe = { stage, flags, mode ->
+            android.util.Log.i("DyPickerPolicy", "phase=$stage flags=$flags mode=$mode")
+        }
+    }
+
+    private fun finishWindowEvidence(label: String) {
+        mainThread {
+            DiagnosticPickerSoftInputState.policyProbe = null
+            val root = activity.window.decorView
+            val flags = (if (root.hasWindowFocus()) 4 else 0) or (if (root.isAttachedToWindow) 8 else 0)
+            android.util.Log.i("DyPickerPolicy", "phase=6 flags=$flags mode=${softInputMode()}")
+        }
+        // The original assertions run first; capturing must never delay their observation.
+        runCatching {
+            val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
+            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/picker-return")
+            check(dir.isDirectory || dir.mkdirs())
+            java.io.File(dir, "$label.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }.onFailure { android.util.Log.i("DyPickerPolicy", "capture=0") }
+    }
+
     private fun softInputMode(): Int = activity.window.attributes.softInputMode
 
     private fun assertPickerReturnSuppressesIme(previousMode: Int) {
@@ -204,6 +231,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         }
         instrumentation.addMonitor(monitor)
         try {
+            startWindowEvidence()
             row("导出日志").performClick(); awaitNotice("诊断日志已导出")
             ui.runOnIdle { assertEquals(previousMode, softInputMode()) }
             assertActionSummaries()
@@ -218,6 +246,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         } finally {
             instrumentation.removeMonitor(monitor)
             activity.contentResolver.delete(uri, null, null)
+            finishWindowEvidence("save")
         }
     }
     fun testDiagnosticWriteFailureDoesNotFailARealSettingsSaveOrTouchChat() {
@@ -256,10 +285,14 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         }
         instrumentation.addMonitor(monitor)
         try {
+            startWindowEvidence()
             row("导出日志").performClick()
             ui.runOnIdle { assertEquals(previousMode, softInputMode()) }
         }
-        finally { instrumentation.removeMonitor(monitor) }
+        finally {
+            instrumentation.removeMonitor(monitor)
+            finishWindowEvidence("cancel")
+        }
         assertArrayEquals(before, fixture.diagnosticsFile.readBytes())
         row("清除日志").performClick()
         realPauseResume(activity)

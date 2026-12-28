@@ -815,8 +815,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             var cause: Throwable? = failure
             repeat(4) {
                 val item = cause ?: return@repeat
-                val local = item.stackTrace.firstOrNull { frame -> frame.fileName in setOf(
-                    "PrivateEditReplay.kt", "PrivateChatReplay.kt", "StorageSessionPressureTest.kt", "ReleaseSyntheticPerformanceTest.kt") }
+                val sources = listOf("PrivateEditReplay.kt", "PrivateChatReplay.kt", "StorageSessionPressureTest.kt",
+                    "ReleaseSyntheticPerformanceTest.kt", "ComplexMotionReplay.kt", "PopupReplay.kt", "WorkflowPaintProbe.kt",
+                    "MixedVisitPlan.kt", "RuntimeRowCheck.kt", "ProjectedHistoryCheck.kt", "SyntheticFrameCollector.kt")
+                val local = item.stackTrace.firstOrNull { frame -> frame.fileName in sources }
+                log("fault_source=${sources.indexOf(local?.fileName) + 1}")
                 log("fault_line=${local?.lineNumber?.coerceAtLeast(0) ?: 0}")
                 cause = item.cause
             }

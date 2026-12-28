@@ -4,9 +4,9 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.pm.ApplicationInfo
 import android.os.ParcelFileDescriptor
-import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.security.MessageDigest
 
 /** One local fixture for a non-debuggable test pair. No component, path parameter,
@@ -14,6 +14,7 @@ import java.security.MessageDigest
 internal object HandsetHistoryInput {
     private const val MAX = 16L * 1024 * 1024 * 1024
 
+    @Synchronized
     fun stage(driver: Instrumentation, digest: String) {
         val base = driver.targetContext
         check(base.packageName == "app.daiyu.android.synthetic" &&
@@ -48,11 +49,13 @@ internal object HandsetHistoryInput {
             }
             check(bytes > 0 && tmp.length() == bytes)
             check(sha.digest().joinToString("") { "%02x".format(it) } == digest)
-            // link rather than rename: never replace an existing frozen input.
-            Os.link(tmp.path, target.path)
+            // Some physical devices deny link(2) even inside no_backup. Keep the
+            // verified file in that same private directory. No REPLACE_EXISTING or
+            // ATOMIC_MOVE: a target that appeared during the read must fail closed.
+            Files.move(tmp.toPath(), target.toPath())
             android.util.Log.i("DyPrivate", "staged_bytes=$bytes")
         } finally {
-            check(tmp.delete())
+            Files.deleteIfExists(tmp.toPath())
         }
     }
 }

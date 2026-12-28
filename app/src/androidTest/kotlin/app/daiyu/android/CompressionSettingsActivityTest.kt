@@ -14,6 +14,19 @@ import app.daiyu.android.context.ProductionCompressionSettingsStore
 
 class CompressionSettingsActivityTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testLongPressCompressionPriority"
+
+    // A first-run dialog can own focus while semantics clicks still navigate behind it.
+    override fun createFixture(): RunControlFixture = super.createFixture().also { fixture ->
+        if (requiresWindowDraw) {
+            val startup = fixture.controller.startupContext
+            val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            check(startup.getSharedPreferences("release-reminders", 0).edit()
+                .putBoolean("auto_check_releases", false).commit())
+        }
+    }
+
     private var oldV1: String? = null
     private var oldV2: String? = null
     private var oldV3: String? = null
@@ -97,15 +110,11 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
         store.save(settings)
         enter()
         fun open() {
-            // Settings is a page, not a dialog. Wait for the host and the visible row after navigation.
-            awaitHostWindowFocus(activity)
-            val row = reveal("priority-row:0", "上下文压缩").assertIsEnabled()
-            val card = row.fetchSemanticsNode()
-            awaitStableWindowFrame(focusedWindowRoot()) {
-                if (card.layoutInfo.isPlaced && card.layoutInfo.coordinates.isAttached)
-                    card.boundsInRoot.takeIf { it.width > 0 && it.height > 0 } else null
-            }
-            row.assertIsDisplayed().assertIsEnabled().performTouchInput {
+            node("first-mode").assertDoesNotExist()
+            node("first-guide").assertDoesNotExist()
+            val row = reveal("priority-row:0", "上下文压缩")
+            awaitNodeTouchReady(row)
+            row.performTouchInput {
                 longClick(androidx.compose.ui.geometry.Offset(width * .36f, height * .3f))
             }
             awaitUniqueTag("thinking-depth-slider")

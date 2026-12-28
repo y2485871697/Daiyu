@@ -13,6 +13,7 @@ import app.daiyu.android.context.ProductionCompressionSettings
 import app.daiyu.android.context.ProductionCompressionSettingsStore
 
 class CompressionSettingsActivityTest : WiredActivityTestCase() {
+    override val requiresWindowDraw get() = name == "testLongPressCompressionPriority"
     private var oldV1: String? = null
     private var oldV2: String? = null
     private var oldV3: String? = null
@@ -96,10 +97,17 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
         store.save(settings)
         enter()
         fun open() {
-            awaitUniqueTag("priority-row:0")
-            val row = node("priority-row:0")
-            awaitNodeTouchReady(row)
-            row.performTouchInput { longClick() }
+            // Settings is a page, not a dialog. Wait for the host and the visible row after navigation.
+            awaitHostWindowFocus(activity)
+            val row = reveal("priority-row:0", "上下文压缩").assertIsEnabled()
+            val card = row.fetchSemanticsNode()
+            awaitStableWindowFrame(focusedWindowRoot()) {
+                if (card.layoutInfo.isPlaced && card.layoutInfo.coordinates.isAttached)
+                    card.boundsInRoot.takeIf { it.width > 0 && it.height > 0 } else null
+            }
+            row.assertIsDisplayed().assertIsEnabled().performTouchInput {
+                longClick(androidx.compose.ui.geometry.Offset(width * .36f, height * .3f))
+            }
             awaitUniqueTag("thinking-depth-slider")
             awaitDialogTouchReady(node("thinking-depth-slider"))
         }

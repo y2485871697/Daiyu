@@ -3,6 +3,8 @@ package app.daiyu.android.context
 import android.content.Context
 import android.content.SharedPreferences
 import android.test.InstrumentationTestCase
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import org.json.JSONObject
 import java.util.UUID
 
@@ -31,6 +33,25 @@ class ProductionCompressionSettingsTest : InstrumentationTestCase() {
         val json = JSONObject(prefs.getString(ProductionCompressionSettingsStore.KEY, null)!!)
         assertEquals(3, json.getInt("version"))
         assertFalse(json.has("keepTurns")); assertFalse(json.has("keepRecent"))
+    }
+
+    fun testPerModelEffortSurvivesReorderAndOldRowsDefaultToOff() {
+        val store = ProductionCompressionSettingsStore(prefs)
+        val a = SummaryPriority(SummaryModelBinding("a", "same"), "a/same", "A", "same", ProviderProtocol.CHAT_COMPLETIONS)
+        val b = a.copy(binding = SummaryModelBinding("b", "same"), key = "b/same", provider = "B")
+        val old = ProductionCompressionSettings(true, summaryModel = a.binding, priorities = listOf(a, b))
+        store.save(old)
+        val rows = JSONObject(prefs.getString(ProductionCompressionSettingsStore.KEY, null)!!).getJSONArray("priorities")
+        assertFalse(rows.getJSONObject(0).has("reasoning"))
+        assertEquals(old, ProductionCompressionSettingsStore(prefs).snapshot())
+        val selected = listOf(b.copy(reasoning = SummaryReasoningLevel.LOW),
+            a.copy(endpoint = ProviderProtocol.RESPONSES, reasoning = SummaryReasoningLevel.HIGH))
+        store.save(old.copy(summaryModel = b.binding, priorities = selected))
+        val reopened = ProductionCompressionSettingsStore(prefs).snapshot()
+        assertEquals(selected, reopened.coordinatorSettings().priorities)
+        val child = app.daiyu.android.storage.ModelSettings("https://example.invalid", "child", "fixture-key", false,
+            contextWindowOverride = 272000).requestSnapshot()
+        assertEquals(selected, reopened.childSettings(child).priorities)
     }
 
     fun testChildAutomaticDoesNotRewriteThePersistedMainSwitchOrWindow() {

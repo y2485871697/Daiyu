@@ -43,6 +43,25 @@ class SummaryGatewayEffortTest {
     @Test fun selectedLevelAscendsAndEachBackupStartsAtItsOwnPreference() =
         exerciseRoutes(coded = true, exhaust = true, custom = true)
 
+    @Test fun switchOnlyAndFullEffortLaddersSurviveUsageRebinding() {
+        val binding = SummaryModelBinding("relay", "model")
+        fun port() = BoundSummaryUsagePort("owner", {}) {}
+        for (switchOnly in listOf(true, false)) {
+            val endpoint = if (switchOnly) "https://ark.cn-beijing.volces.com/api/v3" else "https://example.invalid/v1"
+            val provider = ProviderSnapshot.capture(ModelSettings(endpoint, binding.modelId, "fixture-key", true,
+                protocol = ProviderProtocol.CHAT_COMPLETIONS))
+            val config = SummaryProviderConfiguration(binding, provider, binding.modelId, 24000, 23104, 256, 128, 512, 60000)
+            val base = ProviderSummaryModelResolver({ config }, port()).resolve(binding)!!
+            val bound = base.startingAt(SummaryReasoningLevel.HIGH)
+            val expected = if (switchOnly) listOf(SummaryReasoningLevel.HIGH) else
+                listOf(SummaryReasoningLevel.HIGH, SummaryReasoningLevel.XHIGH, SummaryReasoningLevel.MAX)
+            assertEquals(expected, bound.reasoningLevels)
+            assertEquals(expected, bound.replacement { checkNotNull(bound.rebind)(port()) }.reasoningLevels)
+            assertEquals(SummaryReasoningLevel.OFF, base.reasoningLevels.first())
+            assertNull(base.copy().startingAt(SummaryReasoningLevel.LOW).rebind)
+        }
+    }
+
     private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false, custom: Boolean = false) {
         val checkpoint = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
         val stream = """data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(checkpoint)}},"finish_reason":null}]}

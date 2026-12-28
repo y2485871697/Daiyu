@@ -24,7 +24,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.expected_sha }}
       SOURCE_RUN_ID: ${{ inputs.source_run_id }}
       SOURCE_VARIANT: compile
-      SMOKE_TEST_CLASSES: app.daiyu.android.context.SummaryGatewayEffortTest,app.daiyu.android.context.HarnessContextSummarizerTest,app.daiyu.android.context.CompressionSettingsStoreTest,app.daiyu.android.CompressionSettingsActivityTest#testLongPressCompressionPriority,app.daiyu.android.ContextManagementPanelTest#testLongPressManualCompressionModel
+      SMOKE_TEST_CLASSES: app.daiyu.android.context.SummaryGatewayEffortTest,app.daiyu.android.context.HarnessContextSummarizerTest,app.daiyu.android.context.CompressionSettingsStoreTest,app.daiyu.android.context.ProductionCompressionSettingsTest#testPerModelEffortSurvivesReorderAndOldRowsDefaultToOff,app.daiyu.android.CompressionSettingsActivityTest#testLongPressCompressionPriority,app.daiyu.android.ContextManagementPanelTest#testLongPressManualCompressionModel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -83,7 +83,7 @@ jobs:
           adb pull /sdcard/Android/data/app.daiyu.android/files/visual-diagnostics/summary-effort smoke/screens
           test -s smoke/screens/auto.png && test -s smoke/screens/manual.png
           grep -q '^INSTRUMENTATION_CODE: -1' smoke/results.txt
-          grep -F 'OK (21 tests)' smoke/results.txt
+          grep -F 'OK (23 tests)' smoke/results.txt
           SCRIPT
       - name: 运行压缩档位、存储与长按弹窗测试（无真实模型）
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d

@@ -743,6 +743,7 @@ class RuntimeCheckpointReuseTest {
             "cp_absent_total", "cp_mismatch_total", "cp_retire_budget_total",
             "cp_retire_added_total", "cp_retire_cleared_total", "cp_retire_other_size_total",
             "cp_retire_hit_total", "cp_bound_blocks_bytes_total", "cp_history_read_bytes_total",
+            "cp_stream_payload_b", "cp_stream_column_b", "cp_stream_slab_b",
             "cp_held_us_total", "cp_encode_us_total", "cp_prior_us_total",
             "cp_row_us_total", "cp_write_us_total", "cp_projected",
             "cp_new_payload_b", "cp_reuse_payload_b", "cp_new_column_b",

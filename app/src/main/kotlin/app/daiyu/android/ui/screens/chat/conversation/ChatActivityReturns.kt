@@ -21,10 +21,12 @@ internal class ChatActivityReturns {
     }
     private class Ticket(val target: Target, val entry: ReplyReturn)
     private var stopped: Target? = null
+    private var lastObserved: Target? = null
     private var pending by mutableStateOf<Ticket?>(null)
 
     fun clear() {
         stopped = null
+        lastObserved = null
         pending = null
     }
 
@@ -36,8 +38,19 @@ internal class ChatActivityReturns {
     }
 
     fun stop(page: ChatScreenState) {
-        clear()
-        stopped = target(page, presentationReply(page.turns))
+        val last = lastObserved
+        stopped = null
+        pending = null
+        val current = target(page, presentationReply(page.turns))
+        // A history remap can briefly publish no presentation row even though this
+        // conversation's run control is still live. Keep the last rendered owner
+        // only when the current page still proves the same active control.
+        stopped = current ?: last?.takeIf {
+            page.submissionPreview == null && page.composer.phase == ComposerPhase.RUNNING &&
+                it.conversation == page.conversationKey && it.control != null &&
+                it.control == page.composer.controlOwnerKey
+        }
+        lastObserved = stopped
         trace("stop", page, stopped != null)
     }
 
@@ -48,6 +61,10 @@ internal class ChatActivityReturns {
         stopped = null
         val tail = presentationReply(page.turns)
         val current = target(page, tail)?.takeIf { it.continues(saved) }
+        lastObserved = current ?: saved.takeIf {
+            page.submissionPreview == null && page.composer.phase == ComposerPhase.RUNNING &&
+                it.conversation == page.conversationKey && it.control != null && it.control == page.composer.controlOwnerKey
+        }
         if (current != null) pending = Ticket(current, ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady }))
         trace("publish", page, current != null, current != null && saved.row != current.row)
     }
@@ -56,6 +73,7 @@ internal class ChatActivityReturns {
     // ON_RESUME can wake the observer while the measured page is still old.
     fun placementGuard(page: ChatScreenState, reply: ChatTurnUi.Assistant?): (() -> Boolean)? {
         val owner = target(page, reply) ?: return null
+        lastObserved = owner
         val revision = page.contentRevision
         return {
             val ticket = pending

@@ -308,6 +308,27 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
 
     fun testCompressionDuringStopWaitsForNewSegmentBinding() = checkMeasuredReturn(true, split = true)
 
+    fun testStopDuringEmptyHistoryRemapKeepsLastBoundRunningReply() {
+        val reply = ChatTurnUi.Assistant("reply", ownerMessageId = "owner", status = RunStatus.RUNNING)
+        val page = ChatScreenState("chat", conversationKey = "chat", turns = listOf(reply), contentRevision = 1L,
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = "owner"))
+        val refreshed = page.copy(contentRevision = 3L, turns = listOf(reply.copy(content =
+            listOf(MessageContentUi.Tool(WorkStepUi("received", "已收到", "", WorkStepState.OK))))))
+        val gap = page.copy(contentRevision = 2L, turns = emptyList())
+        mainThread {
+            val returns = ChatActivityReturns()
+            val waits = checkNotNull(returns.placementGuard(page, reply))
+            returns.stop(gap)
+            returns.resumed(refreshed)
+            assertTrue("same live control must carry the stop across an empty remap", waits())
+            val wrongControl = ChatActivityReturns()
+            val replacementWait = checkNotNull(wrongControl.placementGuard(page, reply))
+            wrongControl.stop(gap)
+            wrongControl.resumed(refreshed.copy(composer = page.composer.copy(controlOwnerKey = "replacement")))
+            assertFalse("a replacement run must not inherit the stale return", replacementWait())
+        }
+    }
+
     fun testCompressionReturnRejectsReplacementOwners() {
         val old = ChatTurnUi.Assistant("before", ownerMessageId = "owner", status = RunStatus.RUNNING)
         val next = old.copy(id = "after", listKey = "after", segmentIndex = 1)

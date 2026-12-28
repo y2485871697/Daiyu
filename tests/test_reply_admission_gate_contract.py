@@ -86,7 +86,13 @@ class ReplyAdmissionGateContractTest(unittest.TestCase):
                 self.assertIn('val current = callbacks.value', slot)
                 published = slot.split('    SideEffect {', 1)[1].split('    }', 1)[0]
                 self.assertIn('current.onResumeSectionsLaidOut(allBackgroundSectionsLaidOut)', published)
-                self.assertNotIn('SideEffect {', aggregated)
+                # Placement may acknowledge only the captured layout after measurement.
+                # Ready/displayed/settled/drawn must still be read in composition.
+                placement = ('if (reopenedLayout != null && allBackgroundSectionsLaidOut) '
+                             'SideEffect { reopenedLayout.confirmPlacement() }')
+                self.assertTrue(aggregated.rstrip().endswith(placement))
+                self.assertIn('val allBackgroundSectionsLaidOut =', aggregated)
+                self.assertNotIn('SideEffect {', aggregated.rstrip().removesuffix(placement))
             else:
                 effect = text.index('    SideEffect {', start)
                 aggregated = text[start:effect]

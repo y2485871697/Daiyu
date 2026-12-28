@@ -1870,20 +1870,28 @@ class ConversationDatabase internal constructor(context: Context, private val af
         latestRunOnly: Boolean = false, minimumTailRows: Int = 0): MessageDisplayWindow =
         readDisplayMessages(id, before, limit, latestRunOnly, minimumTailRows)
 
+    // A second representation for the drawer, never cache maintenance. Keep the
+    // same admission/ordering and validation as displayMessages, but don't lock
+    // out a stream to re-encode and persist an already displayed history page.
+    internal fun paneDisplayMessages(id: ConversationId, before: Long = Long.MAX_VALUE,
+        limit: Int = ChatHistoryPayload.MAX_ROWS): MessageDisplayWindow =
+        readDisplayMessages(id, before, limit, latestRunOnly = false, minimumTailRows = 0, pane = true)
+
     internal fun displayMessagesAfter(id: ConversationId, after: Long, limit: Int): MessageDisplayWindow =
         readDisplayMessages(id, after, limit, latestRunOnly = false, minimumTailRows = 0, newer = true)
 
     private fun readDisplayMessages(id: ConversationId, before: Long, limit: Int,
         latestRunOnly: Boolean, minimumTailRows: Int, newer: Boolean = false,
-        timing: RecentReadTiming? = null): MessageDisplayWindow {
+        timing: RecentReadTiming? = null, pane: Boolean = false): MessageDisplayWindow {
         require(limit in 1..200)
         val db = writableDatabase
         val key = RetainedDisplayWindow.Key(id, before, limit, minimumTailRows)
             .takeIf { latestRunOnly && before == Long.MAX_VALUE && !db.inTransaction() }
-        // The first window is a consumer, not a cache-maintenance pass. Keep metadata,
-        // payload, revision and reply identity on one committed WAL snapshot. Full
-        // history and nested callers retain their existing write/backfill semantics.
-        val snapshot = key != null && Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled
+        // Keep metadata, payload and reply identity on one committed snapshot.
+        // Only the initial tail gets a retained key. Explicit cache builds and
+        // nested transactions stay on the original write/backfill path.
+        val snapshot = (key != null || (pane && !db.inTransaction())) &&
+            Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled
         timing?.apply { openUs = lap(); readOnly = snapshot }
         fun begin() {
             if (snapshot && Build.VERSION.SDK_INT >= 35) db.beginTransactionReadOnly()
@@ -1897,9 +1905,14 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val revision = key?.let { RetainedDisplayWindow.revision(db) }
             val cached = if (key != null && revision != null) initialDisplay.get(key, revision) else null
             timing?.apply { lookupUs = lap(); memoryHit = cached != null }
-            val result = cached ?: MessageDisplayStore.read(db, id, before, limit,
+            val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+            fun load() = MessageDisplayStore.read(db, id, before, limit,
                 latestRunOnly = latestRunOnly, minimumTailRows = minimumTailRows, newer = newer, timing = timing,
                 persistCache = !snapshot)
+            val result = cached ?: if (probe == null) load() else probe.during(
+                if (key != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.INITIAL_WINDOW
+                else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.DISPLAY_WINDOW
+            ) { load() }
             if (cached != null) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CHAT_RESTORE,
                 RuntimeDiagnostics.Code.CHAT_DISPLAY_MEMORY_HIT, size = cached.rows.size.toLong())
             else if (cached == null && key != null && revision != null) initialDisplay.put(key, revision, result)

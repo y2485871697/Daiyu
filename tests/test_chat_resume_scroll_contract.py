@@ -363,7 +363,14 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('mutableStateMapOf<String, ChatTurnUi.Assistant>()', self.chat)
         self.assertIn('val receipt = ReplyRowReceipt()', self.chat)
         self.assertIn('nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true', self.chat)
-        self.assertIn('nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) == true', self.chat)
+        # A row receipt is necessary but no longer sufficient after a foreground resume.
+        placement = self.chat.split('fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant): Boolean {', 1)[1].split('\n    }', 1)[0]
+        self.assertEqual(placement.strip().splitlines(), [
+            'if (nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) != true) return false',
+            '        return currentLiveScope?.reopenedLayout(currentLivePart ?: turn.listKey)?.placementPending != true',
+        ])
+        self.assertIn('val currentLiveScope by rememberUpdatedState(liveScope)', self.chat)
+        self.assertIn('val currentLivePart by rememberUpdatedState(', self.chat)
         self.assertIn('nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true', self.chat)
         self.assertIn('viewportState?.receipt?.ready = turn.takeIf { ready }', self.chat)
         self.assertIn('viewportState?.receipt?.resumeSectionsLaidOut = turn.takeIf { laidOut }', self.chat)

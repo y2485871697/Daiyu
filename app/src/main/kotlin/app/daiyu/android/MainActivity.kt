@@ -1768,7 +1768,7 @@ class MainActivity : ComponentActivity() {
         app.daiyu.android.storage.IndexReadStats?) -> app.daiyu.android.storage.ChatHistoryIndex =
         { id, previous, stats -> controller.database.chatHistoryIndex(id, previous, stats) }
     internal var paneDisplayWindowReader: (ConversationId) -> app.daiyu.android.storage.MessageDisplayWindow =
-        { id -> controller.database.displayMessages(id, limit = ChatHistoryPayload.MAX_ROWS) }
+        { id -> controller.database.paneDisplayMessages(id) }
     internal var panePresentationPreparer: (String, PaneConversationSnapshot, () -> Unit) ->
         app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCache = { id, snapshot, checkActive ->
         app.daiyu.android.ui.screens.chat.conversation.prepareHistoryPresentations(
@@ -7155,7 +7155,7 @@ class MainActivity : ComponentActivity() {
         drawerRunSettlementJob = lifecycleScope.launch {
             try {
                 val prepared = withContext(Dispatchers.IO) {
-                    val refreshed = runInterruptible { controller.database.displayMessages(id, before = end + 1,
+                    val refreshed = runInterruptible { controller.database.paneDisplayMessages(id, before = end + 1,
                         limit = window.rows.size) }
                     val rows = refreshed.rows.filter { it.first >= first }
                     val next = window.copy(rows = rows, deferredRows = window.deferredRows + refreshed.deferredRows)

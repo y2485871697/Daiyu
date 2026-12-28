@@ -15,7 +15,7 @@ internal class CheckpointPressure {
         enum class Work { ARCHIVE, THUMB_WAIT, THUMB_LOAD, ARCHIVE_WAIT, RECENT_READ, GALLERY, CHECKPOINT, GALLERY_REUSE,
             COVER_DISK, COVER_SAVE, IMAGE_AUTH, IMAGE_BYTES, IMAGE_DECODE, VIDEO_OPEN, VIDEO_DECODE,
             FRAME_GENERAL, FRAME_QUESTION, FRAME_SNAPSHOT, FRAME_PARSE, FRAME_DECODE, DISPLAY_WAL, DISPLAY_TX, GALLERY_COLD,
-            INDEX_SCAN, OUTPUT_TIME, GALLERY_EMPTY }
+            INDEX_SCAN, OUTPUT_TIME, GALLERY_EMPTY, INITIAL_WINDOW, DISPLAY_WINDOW }
         fun <T> during(kind: Work, block: () -> T): T {
             work(kind, 1)
             return try { block() } finally { work(kind, -1) }

@@ -47,7 +47,7 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             app.daiyu.android.context.ContextService(context, database))
         fun setTail(text: String, time: Long) {
             db.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,created_at=? WHERE id='assistant'",
-                arrayOf(database.encodeStoredBlocks(listOf(MessageBlock.Text("body", text))).toString(), time))
+                arrayOf<Any>(database.encodeStoredBlocks(listOf(MessageBlock.Text("body", text))).toString(), time))
         }
         fun cached() = db.rawQuery("SELECT created_at FROM conversation_output_times WHERE conversation_id=?",
             arrayOf(user.conversationId.value)).use { if (it.moveToFirst()) it.getLong(0) else null }
@@ -83,6 +83,50 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             assertEquals(400L, checkNotNull(latest.lastMessageAtMillis))
             assertEquals(400L, checkNotNull(cached()))
         } finally { pool.shutdownNow() }
+    }
+
+    fun testPaneWindowKeepsAllBlocksAndDoesNotWaitForCacheWriter() {
+        val db = database.writableDatabase
+        val owner = user.conversationId
+        val body = "中\\\"/\n".repeat(80_000)
+        val blocks = listOf(MessageBlock.Text("first", "start"),
+            MessageBlock.Tool(ToolInvocation(ToolCallId("one"), "example", "{}"), body),
+            MessageBlock.Text("last", "end-a"))
+        val history = MessageHistoryCodec.encode(listOf(MessageHistorySegment(assistant.id,
+            assistant.role, blocks, emptyList(), createdAt = assistant.createdAt)))
+        val original = database.encodeStoredBlocks(blocks).toString()
+        val different = original.replace("end-a", "end-b")
+        check(different != original && different.length == original.length)
+        db.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,history_segments=? WHERE id='assistant'",
+            arrayOf(original, history.toString()))
+        fun read() = database.paneDisplayMessages(owner).rows.last().second
+        val row = read()
+        assertEquals(blocks, row.coordinateBlocks)
+        assertEquals(blocks, row.segments.single().coordinateBlocks)
+        assertSame((row.coordinateBlocks[1] as MessageBlock.Tool).result,
+            (row.segments.single().coordinateBlocks[1] as MessageBlock.Tool).result)
+        fun rewrite() = db.execSQL("UPDATE messages SET blocks=? WHERE id='assistant'", arrayOf(different))
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            check(db.isWriteAheadLoggingEnabled)
+            val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                db.beginTransactionNonExclusive()
+                try {
+                    rewrite()
+                    val concurrent = pool.submit<Boolean> { read().coordinateBlocks == blocks }
+                    assertTrue(concurrent.get(15, java.util.concurrent.TimeUnit.SECONDS))
+                } finally { db.endTransaction() }
+            } finally { pool.shutdownNow() }
+            assertEquals(0L, db.compileStatement("SELECT COUNT(*) FROM message_display WHERE message_id='assistant'")
+                .use { it.simpleQueryForLong() })
+        }
+        // An equal-length change to the final small sibling must defeat the
+        // entire comparison; neither column may silently overwrite the other.
+        rewrite()
+        val changed = read()
+        assertEquals("end-b", (changed.coordinateBlocks.last() as MessageBlock.Text).text)
+        assertEquals("end-a", (changed.segments.single().coordinateBlocks.last() as MessageBlock.Text).text)
+        assertEquals(changed, database.displayMessages(owner).rows.last().second)
     }
 
     fun testPreparedDisplayReadsWithoutWriterThenRechecksRevisionAndCache() {
@@ -173,7 +217,7 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             db.execSQL("DELETE FROM assistant_reply_identities WHERE message_id='assistant'")
             assertNull(PreparedChatDisplayStore.read(db, next, variant))
             db.execSQL("INSERT INTO prepared_chat_display VALUES(?,?,?,?,?)",
-                arrayOf(next.id, owner.value, next.revision, variant, "{"))
+                arrayOf<Any>(next.id, owner.value, next.revision, variant, "{"))
             NearDisplaySegments.onPhase = null
             val damaged = database.preparedChatDisplay(PreparedDisplayPass(fresh, variant, null), next, {}) {
                 assertNull(it.rows.single().second.assistantIdentity)

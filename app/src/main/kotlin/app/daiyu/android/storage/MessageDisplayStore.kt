@@ -247,10 +247,18 @@ internal object MessageDisplayStore {
         val segment = segments.getJSONObject(0)
         if (segment.opt("role") != row.role || segment.opt("message_id") != row.id) return null
         val blocks = segment.getJSONArray("blocks")
-        if (blocks.length() != 1) return null
-        val block = blocks.getJSONObject(0)
-        val field = when (block.opt("type")) { "text" -> "text"; "tool" -> "result"; else -> return null }
-        if (((block.opt(field) as? String)?.length ?: 0) < 64 * 1024) return null
+        // A long tool receipt is often surrounded by narration. Don't load a
+        // second full String / JSONArray for that column just because the large
+        // value isn't the only block. The threshold only selects candidates;
+        // equality below is for the entire array including all short siblings.
+        if (blocks.length() !in 1..MessageHistoryCodec.MAX_BLOCKS) return null
+        var candidate = false
+        for (i in 0 until blocks.length()) {
+            val block = blocks.optJSONObject(i) ?: return null
+            val field = when (block.opt("type")) { "text" -> "text"; "tool" -> "result"; else -> return null }
+            if (((block.opt(field) as? String)?.length ?: 0) >= 64 * 1024) candidate = true
+        }
+        if (!candidate) return null
         fun active() {
             if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }

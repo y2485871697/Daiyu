@@ -129,7 +129,7 @@ private class VisitEvidence : VisitProbe {
     private val scope = ThreadLocal<java.util.ArrayDeque<VisitProbe.Work>>()
     private val readers = arrayOf(VisitProbe.Work.INDEX_SCAN, VisitProbe.Work.RECENT_READ,
         VisitProbe.Work.DISPLAY_WAL, VisitProbe.Work.DISPLAY_TX, VisitProbe.Work.GALLERY_COLD,
-        VisitProbe.Work.OUTPUT_TIME)
+        VisitProbe.Work.OUTPUT_TIME, VisitProbe.Work.INITIAL_WINDOW, VisitProbe.Work.DISPLAY_WINDOW)
     private val segmentReads = LongArray(readers.size + 1)
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (kind in readers) {

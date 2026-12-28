@@ -52,6 +52,8 @@ internal object SQLiteText {
             revision = diagnosticField(table, column), size = initial.first) { decode() }
     }
 
+    private fun newSlab(size: Int, field: Long) = heapSite(HeapSite.NEW_SQL_SLAB, size, field) { ByteArray(size) }
+
     // The framework SQLite version varies by device. Only use column metadata
     // when the built-in byte count handles multibyte text and embedded NULs.
     // A missing function must never turn a real history read into an empty page.
@@ -100,7 +102,7 @@ internal object SQLiteText {
                             readBoundUtf8(small) { input -> parse(input).also { check(input.read() == -1); active() } }
                         } finally { small.fill(0) }
                     }
-                    val slab = ByteArray(64 * 1024)
+                    val slab = newSlab(64 * 1024, field)
                     return readSlabs(bytes, slab, ::active, { offset, count -> load(slab, offset, count) }, project, parse)
                 }
                 val result = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
@@ -118,7 +120,7 @@ internal object SQLiteText {
     // statement and UTF-8 decoder never outlive their column. withSlabReader
     // wipes the buffer even when a row ends with a partial code point.
     internal class IndexScratch {
-        val slab by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
+        val slab by lazy(LazyThreadSafetyMode.NONE) { newSlab(64 * 1024, 3) }
     }
 
     // The bound comes from this transaction (exact column or whole display row).
@@ -159,7 +161,7 @@ internal object SQLiteText {
             val field = diagnosticField("messages", "history_segments")
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = if (indexOnly) checkNotNull(indexScratch).slab else ByteArray(minOf(size, 64 * 1024))
+                val slab = if (indexOnly) checkNotNull(indexScratch).slab else newSlab(minOf(size, 64 * 1024), field)
                 fun pass(project: Boolean, parse: (java.io.Reader) -> T) =
                     readSlabs(size, slab, ::cancelled, { offset, count ->
                         stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
@@ -198,9 +200,12 @@ internal object SQLiteText {
                         query.bindText(1, id)
                         check(query.step() && query.getColumnLength(0).toLong() == bytes.toLong())
                         RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(5, bytes.toLong())
-                        val slab = ByteArray(64 * 1024)
+                        val slab = newSlab(64 * 1024, 5)
                         readSlabs(bytes, slab, ::cancelled, { offset, count ->
-                            query.readColumnBlob(0, slab, 0, count, offset)
+                            query.readColumnBlob(0, slab, 0, count, offset).also { n ->
+                                if (offset == 0 && n == count && n < bytes)
+                                    RuntimeDiagnostics.checkpointPressure?.visitProbe?.firstSlab(5, n, bytes)
+                            }
                         }, read = read)
                     }
                 } else {
@@ -282,7 +287,7 @@ internal object SQLiteText {
             val field = diagnosticField("messages", column)
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = ByteArray(minOf(size, 64 * 1024))
+                val slab = newSlab(minOf(size, 64 * 1024), field)
                 return readSlabs(size, slab, ::active, { offset, count ->
                     query.readColumnBlob(0, slab, 0, count, offset)
                 }, read = read)
@@ -321,7 +326,7 @@ internal object SQLiteText {
             val field = diagnosticField(table, column)
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = ByteArray(minOf(size, 64 * 1024))
+                val slab = newSlab(minOf(size, 64 * 1024), field)
                 // Like the chunk reader, comparisons may reject a prefix early.
                 // Only the caller's strict parser can establish an exact match.
                 return withSlabReader(size, slab, ::active, { offset, count ->
@@ -415,6 +420,7 @@ internal object SQLiteText {
         val value = readSlabs(length, slab, checkCancelled, { offset, count ->
             val n = load(offset, count)
             check(n == count)
+            if (offset == 0 && n < length) RuntimeDiagnostics.checkpointPressure?.visitProbe?.firstSlab(3, n, length)
             packed = fold.append(slab, offset.toLong(), count, offset + count == length)
             n
         }, read = read)
@@ -465,7 +471,7 @@ internal object SQLiteText {
     internal fun decodeColumnSlabs(length: Int, first: ByteArray, checkCancelled: () -> Unit,
         load: (ByteArray, Int, Int) -> Int): String {
         require(length in (CHUNK_BYTES + 1)..(64 * CHUNK_BYTES) && first.size == CHUNK_BYTES)
-        val slab = ByteArray(64 * 1024)
+        val slab = newSlab(64 * 1024, 0)
         val chars = try {
             var units = length - utf16Savings(first, first.size, checkCancelled)
             var offset = first.size
@@ -521,11 +527,7 @@ internal object SQLiteText {
                     val limit = if (maxBytes % mib == 0L) "${maxBytes / mib}MiB" else "$maxBytes 字节"
                     "单个文本字段超过${limit}读取上限"
                 }
-                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(when (table) {
-                    "runtime_history_frames" -> 10
-                    "prepared_chat_display" -> 11
-                    else -> diagnosticField(table, column).toInt()
-                }, length)
+                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(diagnosticField(table, column).toInt(), length)
                 length to if (length == 0L) ByteArray(0) else heapSite(HeapSite.NEW_SQL_FIRST_BLOB,
                     minOf(length.toInt(), CHUNK_BYTES), diagnosticField(table, column)) { it.getBlob(1) }
             }
@@ -554,6 +556,8 @@ internal object SQLiteText {
         "message_video_inputs" -> 7L
         "composer" -> 8L
         "conversations" -> 9L
+        "runtime_history_frames" -> 10L
+        "prepared_chat_display" -> 11L
         else -> 0L
     }
 

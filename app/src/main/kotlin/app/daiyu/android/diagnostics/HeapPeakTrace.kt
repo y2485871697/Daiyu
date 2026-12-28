@@ -14,6 +14,8 @@ internal enum class HeapSite {
     NEW_SQL_FIRST_BLOB, NEW_SQL_NEXT_BLOB, NEW_ROW_BLOB, NEW_DISPLAY_SCRATCH,
     RANGE_COLUMN, WORK_SQL_STRING, WORK_PRIOR_COMPARE, WORK_COLUMN_COMPARE,
     WORK_REBUILD_ROW, WORK_VALIDATE_ROW, WORK_CHECKPOINT_WRITE, WORK_CHAT_ROWS, WORK_SQL_BUILDER, NEW_JSON_OUTPUT,
+    NEW_SQL_SLAB, NEW_RECEIPT_SCRATCH, REUSE_RECEIPT_SCRATCH, NEW_COLD_BYTES, NEW_COLD_CHARS,
+    WORK_COLD_STRING, WORK_COLD_WIRE, WORK_RECEIPT_STRING, WORK_HISTORY_STRING, WORK_HISTORY_CAPACITY,
 }
 
 // Inline: don't capture or keep a caller, array or result. No time/heap reads when off.
@@ -43,6 +45,25 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
     private var sequence = 0L
     private var priorBlocking = -1L
     private var missed = 0L
+    // Epoch totals at sample publication survive rapid ring wrap. Only completed, named
+    // buffers count, never nested work, failed attempts, String estimates or SQL ranges.
+    // These are logical volumes, not retained heap or an ART delta for the same instant.
+    private val volumes = LongArray(6)
+    private fun completed(site: HeapSite, bytes: Long) {
+        if (bytes < 0) return
+        val column = when (site) {
+            HeapSite.NEW_PAYLOAD, HeapSite.NEW_COLUMN, HeapSite.NEW_RESTORE, HeapSite.NEW_PREFIX_FALLBACK,
+            HeapSite.NEW_UNVERIFIED_COPY, HeapSite.NEW_TAIL -> 0
+            HeapSite.NEW_HISTORY_SLAB, HeapSite.NEW_HISTORY_WITNESS, HeapSite.NEW_SQL_WITNESS, HeapSite.NEW_SQL_CHARS,
+            HeapSite.NEW_SQL_FIRST_BLOB, HeapSite.NEW_SQL_NEXT_BLOB, HeapSite.NEW_ROW_BLOB, HeapSite.NEW_SQL_SLAB -> 1
+            HeapSite.NEW_RECEIPT_SCRATCH, HeapSite.NEW_COLD_BYTES, HeapSite.NEW_COLD_CHARS -> 2
+            HeapSite.NEW_DISPLAY_SCRATCH, HeapSite.NEW_JSON_OUTPUT -> 3
+            HeapSite.REUSE_PAYLOAD, HeapSite.REUSE_COLUMN, HeapSite.REUSE_RESTORE,
+            HeapSite.REUSE_VERIFIED_PREFIX, HeapSite.REUSE_RECEIPT_SCRATCH -> 4
+            else -> return
+        }
+        volumes[column] += bytes
+    }
     private val spans = LongArray(128)
     private val threads = LongArray(128)
     private val stages = IntArray(128)
@@ -103,6 +124,8 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
 
     @Synchronized private fun event(kind: Kind, key: Int, id: Long, bytes: Long, field: Long): Long {
         val thread = Thread.currentThread().id
+        if (kind == Kind.SITE_DONE) completed(HeapSite.entries[key], bytes)
+        if (kind == Kind.SITE_FAILED) volumes[5]++
         if (kind == Kind.MISSED_BEGIN) missed++
         if (kind == Kind.SPAN_BEGIN) {
             if (open == spans.size) missed++ else {
@@ -116,7 +139,7 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
         row[0] = seq; row[1] = now; row[2] = heap; row[3] = thread
         row[4] = kind.ordinal.toLong(); row[5] = key.toLong()
         row[6] = if (kind == Kind.SITE_BEGIN) seq else id
-        row[7] = bytes; row[8] = if (field in 1L..9L) field else 0L
+        row[7] = bytes; row[8] = safeSqlField(field)
         row[9] = activeMask(); row[10] = origin(thread); row[11] = missed
         if (events.append()) version++
         consider(now, heap, false)
@@ -139,6 +162,7 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
         row[0] = ++sequence; row[1] = start; row[2] = end; row[3] = heap; row[4] = native
         row[5] = activeMask(); row[6] = missed
         counters.copyInto(row, 7)
+        volumes.copyInto(row, 13)
         val blocked = priorBlocking >= 0 && counters[4] > priorBlocking
         priorBlocking = counters[4]
         if (samples.append()) version++
@@ -197,10 +221,12 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
     class Report(val process: Long, val epoch: Long, val limit: Long, val wall: Long, val clock: Long,
         val windows: Array<Window>) {
         fun json() = JSONObject().apply {
-            put("version", 1); put("process_started_ns", process); put("epoch", epoch); put("heap_max_bytes", limit)
+            put("version", 2); put("process_started_ns", process); put("epoch", epoch); put("heap_max_bytes", limit)
             put("report_ms", wall); put("report_ns", clock)
             put("event_columns", "seq,ns,heap_used,thread,kind,key,pair,logical_bytes,sql_field,active_mask,nearest_origin_span,missed_begins")
-            put("sample_columns", "seq,start_ns,end_ns,heap_used,native_allocated,active_mask,missed_begins," + ART_COUNTERS.joinToString(","))
+            put("sample_columns", "seq,start_ns,end_ns,heap_used,native_allocated,active_mask,missed_begins," + ART_COUNTERS.joinToString(",") +
+                ",site_new_checkpoint_bytes,site_new_sql_bytes,site_new_receipt_bytes,site_new_other_bytes,site_reused_bytes,site_failures")
+            put("site_note", "Epoch totals at sample publication. Named successful buffer sizes only, not retained bytes. Reuse, work and ranges are not allocations. Failures count attempts. Activity and ART deltas are process-wide, not thread attribution.")
             put("kinds", JSONArray(Kind.entries.map { it.name }))
             put("site_keys", JSONArray(HeapSite.entries.map { it.name }))
             put("stage_keys_and_bits", JSONArray(tracked.map { it.name }))
@@ -224,7 +250,7 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
         SITE_BEGIN, SITE_DONE, SITE_FAILED, SLOW_FRAME_SAMPLE }
     companion object {
         const val EVENT_WIDTH = 12
-        const val SAMPLE_WIDTH = 13
+        const val SAMPLE_WIDTH = 19
         private val tracked = arrayOf(Stage.CHECKPOINT_FREEZE, Stage.CHECKPOINT_ENCODE, Stage.CHECKPOINT_TRANSACTION,
             Stage.MESSAGE_WRITE, Stage.SQL_TEXT_LARGE_READ, Stage.SQL_TEXT_PROOF, Stage.MESSAGE_DECODE,
             Stage.ARCHIVE_READ, Stage.ARCHIVE_ENCODE, Stage.CONTEXT_PREPARE, Stage.CONTEXT_READ,

@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import java.io.Reader
 import java.util.concurrent.CancellationException
 
@@ -53,7 +55,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
                 item?.let { if (it.length == text.length && it.contentEquals(text)) return it }
             }
             sendBudget?.checkSpace()
-            val value = text.toString()
+            val value = heapSite(HeapSite.WORK_HISTORY_STRING, text.length * 2) { text.toString() }
             checkpoint?.add(value)
             return value
         }
@@ -201,7 +203,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             if (at > start) {
                 if (scratch.sendBudget == null && scratch.checkpoint == null &&
                     text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
-                    text.ensureCapacity(1536 * 1024)
+                    heapSite(HeapSite.WORK_HISTORY_CAPACITY, 2 * 1536 * 1024) { text.ensureCapacity(1536 * 1024) }
                 }
                 if (at - start > text.capacity() - text.length)
                     scratch.sendBudget?.checkSpace()
@@ -257,8 +259,10 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         val result = when {
             suffix.isEmpty() -> scratch.copyOrShare(text)
             scratch.checkpoint != null && suffix.length <= text.capacity() - text.length -> scratch.copyOrShare(text.append(suffix))
-            suffix.length <= text.capacity() - text.length -> text.append(suffix).toString()
-            else -> buildString(text.length + suffix.length) { append(text); append(suffix) }
+            else -> heapSite(HeapSite.WORK_HISTORY_STRING, (text.length + suffix.length) * 2) {
+                if (suffix.length <= text.capacity() - text.length) text.append(suffix).toString()
+                else buildString(text.length + suffix.length) { append(text); append(suffix) }
+            }
         }
         if (text.length >= 1024 * 1024) scratch.completedLongStrings++
         // The streamed checkpoint may still contain many other fields. Do not keep

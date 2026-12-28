@@ -57,6 +57,49 @@ class RuntimeDiagnosticsTest {
         assertEquals(later.seq, trace.report()!!.windows[1].seq)
     }
 
+    @Test fun numericSiteTotalsOutliveEventsWithoutDoubleCountingLogicalWorkOrReuse() {
+        val trace = HeapPeakTrace(1, 17, 1L shl 42)
+        val counts = LongArray(6)
+        fun site(key: HeapSite, size: Int, field: Long = 0, ok: Boolean = true) {
+            val token = trace.beginSite(key, size, field)
+            trace.endSite(token, key, size, field, ok)
+        }
+        site(HeapSite.NEW_COLUMN, 100_000)
+        site(HeapSite.REUSE_PAYLOAD, 300_000)
+        site(HeapSite.NEW_RECEIPT_SCRATCH, 400_000)
+        site(HeapSite.NEW_JSON_OUTPUT, 500_000)
+        site(HeapSite.NEW_PAYLOAD, 900_000, ok = false)
+        repeat(180) { site(HeapSite.NEW_SQL_SLAB, 65536, 10) }
+        site(HeapSite.WORK_SQL_STRING, 700_000, 11)
+        site(HeapSite.RANGE_COLUMN, 800_000, 1000000)
+        repeat(40) { trace.sample(100, 105, 100, 0, counts) }
+        trace.sample(200, 210, trace.limit, 0, counts)
+        counts[4]++
+        trace.sample(220, 225, 100, 0, counts)
+        repeat(64) { trace.frameSample(); trace.sample(230, 240, 100, 0, counts) }
+        val report = checkNotNull(trace.report())
+        for (window in report.windows) {
+            val rows = window.events.toList().chunked(HeapPeakTrace.EVENT_WIDTH)
+            assertEquals(136, rows.size)
+            assertEquals(listOf(10L, 11L, 11L, 0L, 0L), rows.take(96).takeLast(5).map { it[8] })
+            val samples = window.samples.toList().chunked(HeapPeakTrace.SAMPLE_WIDTH)
+            assertEquals(60, samples.size)
+            assertEquals(listOf(100000L, 180L * 65536, 400000L, 500000L, 300000L, 1L), samples.last().drop(13))
+        }
+        val root = Files.createTempDirectory("both-peak-windows").toFile()
+        try {
+            val files = HeapPeakFiles()
+            assertTrue(files.save(root, trace) { true })
+            assertTrue(root.listFiles()!!.single().length() < 48L * 1024)
+            val disk = HeapPeakFiles().export(root, null).getJSONObject(0)
+            for (name in listOf("high_water", "last_process_blocking_gc_increase")) {
+                val saved = disk.getJSONObject(name).getJSONArray("samples")
+                assertEquals(60, saved.length())
+                assertEquals(180L * 65536, saved.getJSONArray(59).getLong(14))
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun missingOrResetArtCountersDoNotInventBlockingAndDirectoryIsBounded() {
         val root = Files.createTempDirectory("peak-files").toFile()
         val files = HeapPeakFiles()

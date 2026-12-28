@@ -6,6 +6,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Stable numeric categories shared by frame and heap reports. No row keys or revisions.
+internal fun safeSqlField(value: Long): Long = if (value in 1L..11L) value else 0L
+
 // Fixed numeric metadata only. Never retain a Span, thread, source, identifier or payload.
 internal class FrameWorkHistory(private val capacity: Int = 256) {
     internal class Interval(val epoch: Long, val start: Long, val stage: RuntimeDiagnostics.Stage, val size: Long, val field: Int) {
@@ -26,8 +29,7 @@ internal class FrameWorkHistory(private val capacity: Int = 256) {
             else -> return null
         }
         // Only SQL_TEXT_LARGE_READ uses SQLiteText.diagnosticField (a fixed enum, not a revision).
-        val field = if (stage == RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ && revision in 1L..9L)
-            revision.toInt() else 0
+        val field = if (stage == RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ) safeSqlField(revision).toInt() else 0
         val interval = Interval(epoch, time, stage, size, field)
         slots.set((cursor.getAndIncrement() % capacity).toInt(), interval)
         return interval

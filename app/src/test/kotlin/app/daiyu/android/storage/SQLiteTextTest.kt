@@ -21,6 +21,8 @@ class SQLiteTextTest {
         assertEquals(7L, SQLiteText.diagnosticField("message_video_inputs", "payload"))
         assertEquals(8L, SQLiteText.diagnosticField("composer", "draft"))
         assertEquals(9L, SQLiteText.diagnosticField("conversations", "draft"))
+        assertEquals(10L, SQLiteText.diagnosticField("runtime_history_frames", "payload"))
+        assertEquals(11L, SQLiteText.diagnosticField("prepared_chat_display", "payload"))
         assertEquals(0L, SQLiteText.diagnosticField("unknown", "private"))
     }
 

@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.HistoryLeafList.PackedText
 import app.daiyu.android.domain.HistoryLeafList.PackedTool
@@ -249,17 +251,18 @@ internal class ColdText private constructor(internal val units: Int, private val
     private fun restore(): String {
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = false)
         if (ascii) {
-            val bytes = ByteArray(units)
+            val bytes = heapSite(HeapSite.NEW_COLD_BYTES, units) { ByteArray(units) }
             var offset = 0
             for (page in pages) {
                 page.restoreAt(bytes, offset)
                 offset += page.size
             }
             check(offset == units)
-            return String(bytes, Charsets.US_ASCII)
+            return heapSite(HeapSite.WORK_COLD_STRING, units) { String(bytes, Charsets.US_ASCII) }
         }
-        val chars = CharArray(units)
-        val buffer = ByteArray(pages.maxOf { it.size })
+        val chars = heapSite(HeapSite.NEW_COLD_CHARS, units * 2) { CharArray(units) }
+        val size = pages.maxOf { it.size }
+        val buffer = heapSite(HeapSite.NEW_COLD_BYTES, size) { ByteArray(size) }
         var at = 0
         for (page in pages) {
             page.restorePrefix(buffer)
@@ -268,7 +271,7 @@ internal class ColdText private constructor(internal val units: Int, private val
             }
         }
         check(at == units)
-        return String(chars)
+        return heapSite(HeapSite.WORK_COLD_STRING, units * 2) { String(chars) }
     }
 
     companion object {

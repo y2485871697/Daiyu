@@ -5,6 +5,8 @@ import android.database.CursorWrapper
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.ContextService
+import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import org.junit.Assert.*
@@ -97,9 +99,36 @@ class SQLiteRuntimeSnapshotTest {
             }
         } finally { SQLiteDatabase.deleteDatabase(file) }
     }
+    // API 35 raw statements never create a SQLiteCursor. Commit a real competing
+    // write AFTER the first successful slab and BEFORE reading the rest of that row.
+    private fun <T> duringSlab(db: SQLiteDatabase, expectedField: Int, interrupt: () -> Unit, read: () -> T): T {
+        if (android.os.Build.VERSION.SDK_INT < 35) return read()
+        val wasEnabled = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.enabled = true
+        val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
+        val prior = pressure.visitProbe
+        val reader = Thread.currentThread()
+        var triggered = false
+        pressure.visitProbe = object : CheckpointPressure.VisitProbe {
+            override fun prepared(kind: CheckpointPressure.VisitProbe.Kind, value: Any, count: Long) {}
+            override fun field(category: Int, length: Long) {}
+            override fun firstSlab(category: Int, count: Int, total: Int) {
+                if (Thread.currentThread() !== reader || category != expectedField || triggered) return
+                assertTrue(db.inTransaction())
+                assertTrue(count > 0 && count < total)
+                triggered = true
+                interrupt()
+            }
+        }
+        try { return read().also { assertTrue("partial raw read must be observed", triggered) } }
+        finally { pressure.visitProbe = prior; RuntimeDiagnostics.enabled = wasEnabled }
+    }
+
     @Test fun historyReaderKeepsOneSnapshotAndDoesNotClaimTheWalWriterOn35() {
-        var hook: ((String) -> Unit)? = null
-        database(afterQuery = { hook?.invoke(it) }) { db ->
+        var hook: (() -> Unit)? = null
+        database(afterQuery = { sql ->
+            if (android.os.Build.VERSION.SDK_INT < 35 && sql.contains("SELECT length(CAST(history_segments AS BLOB))")) hook?.invoke()
+        }) { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY, id TEXT UNIQUE, conversation_id TEXT, " +
                 "run_id TEXT, role TEXT, status TEXT, created_at INTEGER, blocks TEXT, error TEXT, protocol TEXT, history_segments TEXT)")
             fun row(text: String): Message {
@@ -113,7 +142,7 @@ class SQLiteRuntimeSnapshotTest {
             val done = CountDownLatch(1)
             val error = AtomicReference<Throwable?>()
             var thread: Thread? = null
-            hook = { sql -> if (sql.contains("SELECT length(CAST(history_segments AS BLOB))")) {
+            hook = {
                 hook = null
                 check(db.inTransaction())
                 thread = Thread {
@@ -122,9 +151,9 @@ class SQLiteRuntimeSnapshotTest {
                     finally { done.countDown() }
                 }.apply { start() }
                 if (android.os.Build.VERSION.SDK_INT >= 35) check(done.await(15,TimeUnit.SECONDS))
-            } }
+            }
             fun read() = ContextService.read(db,before.conversationId).single()
-            try { assertEquals(before, read()) }
+            try { assertEquals(before, duringSlab(db, 3, { hook?.invoke() }) { read() }) }
             finally { hook = null; thread?.join(15_000) }
             assertNotNull(thread); assertEquals(0L,done.count); error.get()?.let { throw AssertionError(it) }
             assertFalse(db.inTransaction()); assertEquals(after,read())
@@ -148,9 +177,11 @@ class SQLiteRuntimeSnapshotTest {
             }
         }
     }
-    private fun concurrentRead(interruptAt: String) {
-        var hook: ((String) -> Unit)? = null
-        database(afterQuery = { hook?.invoke(it) }) { db ->
+    private fun concurrentRead(duringPayload: Boolean) {
+        val raw = duringPayload && android.os.Build.VERSION.SDK_INT >= 35
+        val interruptAt = if (duringPayload) "SELECT substr(CAST(payload AS BLOB)" else "SELECT conversation_id,run_id"
+        var hook: (() -> Unit)? = null
+        database(afterQuery = { sql -> if (!raw && sql.contains(interruptAt)) hook?.invoke() }) { db ->
             val before = checkpoint(1, "数🙂".repeat(400000))
             val after = checkpoint(2, "新🙂".repeat(450000))
             assertTrue(RunCheckpointCodec.encode(before).toByteArray(Charsets.UTF_8).size > SQLiteText.CHUNK_BYTES * 2)
@@ -159,7 +190,7 @@ class SQLiteRuntimeSnapshotTest {
             val done = CountDownLatch(1)
             val failure = AtomicReference<Throwable?>()
             var writer: Thread? = null
-            hook = { sql -> if (sql.contains(interruptAt)) {
+            hook = {
                 hook = null
                 writer = Thread {
                     try { write(db, after) } catch (caught: Throwable) { failure.set(caught) }
@@ -169,9 +200,11 @@ class SQLiteRuntimeSnapshotTest {
                 if (!db.inTransaction() || android.os.Build.VERSION.SDK_INT >= 35) {
                     assertTrue("concurrent writer did not commit", done.await(10, TimeUnit.SECONDS))
                 }
-            } }
+            }
+            fun read() = SQLiteRuntimeStore.readCheckpointSnapshot(db, "assistant")
             try {
-                assertEquals(before, SQLiteRuntimeStore.readCheckpointSnapshot(db, "assistant"))
+                val actual = if (raw) duringSlab(db, 5, { hook?.invoke() }) { read() } else read()
+                assertEquals(before, actual)
             } finally {
                 hook = null
                 writer?.join(10_000)
@@ -182,8 +215,8 @@ class SQLiteRuntimeSnapshotTest {
             assertEquals(after, SQLiteRuntimeStore.readCheckpointSnapshot(db, "assistant"))
         }
     }
-    @Test fun metadataAndPayloadCannotComeFromDifferentRevisions() = concurrentRead("SELECT conversation_id,run_id")
-    @Test fun payloadChunksCannotMixConcurrentStreamingRevisions() = concurrentRead("SELECT substr(CAST(payload AS BLOB)")
+    @Test fun metadataAndPayloadCannotComeFromDifferentRevisions() = concurrentRead(duringPayload = false)
+    @Test fun payloadChunksCannotMixConcurrentStreamingRevisions() = concurrentRead(duringPayload = true)
 
     @Test fun aLargeUtf8CheckpointRemainsCompleteAcrossCursorWindows() = database { db ->
         val saved = checkpoint(1, "a".repeat(65535) + "数🙂".repeat(400000))

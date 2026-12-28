@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
@@ -430,7 +432,9 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         internal fun restoreBody(packed: PackedSqlBytes, ascii: Boolean): String = buffer(packed.size, allowLarger = true) { bytes ->
             RuntimeDiagnostics.checkpointPressure?.historyWindow?.restored?.addAndGet(packed.size.toLong())
             packed.restorePrefix(bytes)
-            String(bytes, 0, packed.size, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
+            heapSite(HeapSite.WORK_RECEIPT_STRING, packed.size) {
+                String(bytes, 0, packed.size, if (ascii) Charsets.ISO_8859_1 else Charsets.UTF_8)
+            }
         }
         // Only for the already round-tripped ASCII body and ASCII envelope.
         // Place the body flush against the tail. Each escape consumes one byte
@@ -460,7 +464,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             }
             check(shift == 0 && dest == source)
             for (i in tail.indices) bytes[length - tail.length + i] = tail[i].code.toByte()
-            String(bytes, 0, length, Charsets.ISO_8859_1)
+            heapSite(HeapSite.WORK_RECEIPT_STRING, length) { String(bytes, 0, length, Charsets.ISO_8859_1) }
         }
         private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
             val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
@@ -469,7 +473,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         }
         private fun borrow(size: Int, allowLarger: Boolean, observation: CheckpointPressure.HistoryWindow?): ByteArray {
             observation?.requested?.addAndGet(size.toLong())
-            val raw = synchronized(lock) {
+            val recycled = synchronized(lock) {
                 var i = scratch.indexOfLast { it.size == size }
                 if (i < 0 && allowLarger) {
                     // Only length-bounded consumers may see a larger wiped slab.
@@ -480,7 +484,10 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
                         (i < 0 || scratch[k].size < scratch[i].size)) i = k
                 }
                 if (i < 0) null else scratch.removeAt(i)
-            } ?: ByteArray(size).also { observation?.allocated?.addAndGet(size.toLong()) }
+            }
+            val raw = if (recycled != null) heapSite(HeapSite.REUSE_RECEIPT_SCRATCH, recycled.size) { recycled }
+                else heapSite(HeapSite.NEW_RECEIPT_SCRATCH, size) { ByteArray(size) }
+                    .also { observation?.allocated?.addAndGet(size.toLong()) }
             if (raw.size > size) observation?.larger?.addAndGet(size.toLong())
             return raw
         }

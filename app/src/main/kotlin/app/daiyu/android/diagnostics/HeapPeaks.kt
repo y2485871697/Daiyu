@@ -86,14 +86,16 @@ internal object HeapPeaks {
 // Binary only on disk: two bounded slots, latest and previous epoch, no strings to
 // leak through a malformed file. Render fixed names only on explicit manual export.
 internal class HeapPeakFiles {
-    private val name = "heap-pressure-v1.bin"
+    private val name = "heap-pressure-v2.bin"
     private val previous = "$name.prev"
     private val pending = "$name.tmp"
     private var publishedEpoch = -1L
 
     @Synchronized fun clear(root: File) {
         publishedEpoch = -1L
-        for (path in listOf(name, previous, pending)) File(root, path).let { check(!it.exists() || it.delete()) }
+        for (base in listOf(name, "heap-pressure-v1.bin")) {
+            for (path in listOf(base, "$base.prev", "$base.tmp")) File(root, path).let { check(!it.exists() || it.delete()) }
+        }
     }
 
     fun save(root: File, trace: HeapPeakTrace, valid: () -> Boolean): Boolean {
@@ -104,7 +106,7 @@ internal class HeapPeakFiles {
             try {
                 check(root.isDirectory || root.mkdirs())
                 DataOutputStream(temp.outputStream().buffered()).use { out ->
-                    out.writeInt(1)
+                    out.writeInt(2)
                     out.writeLong(report.process); out.writeLong(report.epoch); out.writeLong(report.limit)
                     out.writeLong(report.wall); out.writeLong(report.clock)
                     for (window in report.windows) {
@@ -129,7 +131,7 @@ internal class HeapPeakFiles {
         if (!file.isFile || file.length() !in 1..48L * 1024) return null
         return try {
             DataInputStream(file.inputStream().buffered()).use { input ->
-                check(input.readInt() == 1)
+                check(input.readInt() == 2)
                 fun rows(width: Int, cap: Int): LongArray {
                     val n = input.readInt()
                     check(n in 0..width * cap && n % width == 0)

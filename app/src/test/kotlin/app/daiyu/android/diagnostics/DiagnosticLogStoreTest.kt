@@ -297,9 +297,10 @@ class DiagnosticLogStoreTest {
         store.setEnabled(true); store.record(DiagnosticEvent.RUN_WAITING_USER)
         val json = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8))
         assertEquals(setOf("format", "version", "enabled", "events", "privacy", "frame_performance",
-            "message_delete_trace", "regeneration_trace", "runtime_trace", "summary_attempts", "reconnect_attempts", "linux_install_attempts", "video_chat_attempts", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
+            "message_delete_trace", "regeneration_trace", "runtime_trace", "heap_pressure", "summary_attempts", "reconnect_attempts", "linux_install_attempts", "video_chat_attempts", "child_task_trace", "native_model_streams", "reply_body_draw_transitions"), json.keys().asSequence().toSet())
         assertEquals("daiyu-diagnostics", json.getString("format")); assertEquals(2, json.getInt("version"))
         assertTrue(json.getJSONArray("runtime_trace").length() <= 256)
+        assertTrue(json.getJSONArray("heap_pressure").length() <= 2)
         assertTrue(json.getJSONArray("reconnect_attempts").length() <= 192)
         assertTrue(json.getJSONArray("linux_install_attempts").length() <= 96)
         assertTrue(json.getJSONArray("video_chat_attempts").length() <= 96)
@@ -307,6 +308,43 @@ class DiagnosticLogStoreTest {
         assertEquals(setOf("time_ms", "event"), row.keys().asSequence().toSet())
         assertEquals(123L, row.getLong("time_ms")); assertEquals("RUN_WAITING_USER", row.getString("event"))
     }
+    @Test fun heapExportIncludesOnlyKnownLabelsAndNumericRowsAndClearsWithTheStore() = fixture { _, store ->
+        RuntimeDiagnostics.install(Files.createTempDirectory("diag-high-water").toFile())
+        store.setEnabled(true)
+        try {
+            store.clear()
+            val trace = checkNotNull(HeapPeaks.current)
+            val token = trace.beginSite(HeapSite.NEW_SQL_SLAB, 65536, 11)
+            trace.endSite(token, HeapSite.NEW_SQL_SLAB, 65536, 11, true)
+            trace.sample(100, 105, trace.limit + 1, -1, LongArray(6))
+            fun heaps() = JSONObject(String(store.exportSnapshot(), Charsets.UTF_8)).getJSONArray("heap_pressure")
+            val exported = heaps()
+            assertEquals(1, exported.length())
+            val record = exported.getJSONObject(0)
+            assertEquals(2, record.getInt("version"))
+            val keys = setOf("version", "process_started_ns", "epoch", "heap_max_bytes", "report_ms", "report_ns",
+                "event_columns", "sample_columns", "site_note", "kinds", "site_keys", "stage_keys_and_bits", "high_water")
+            assertEquals(keys, record.keys().asSequence().toSet() - "last_process_blocking_gc_increase")
+            assertEquals(HeapSite.entries.map { it.name }, (0 until record.getJSONArray("site_keys").length()).map {
+                record.getJSONArray("site_keys").getString(it)
+            })
+            val high = record.getJSONObject("high_water")
+            assertEquals(setOf("seq", "ns", "heap_used", "events", "samples"), high.keys().asSequence().toSet())
+            for ((name, max) in listOf("events" to 136, "samples" to 60)) {
+                val rows = high.getJSONArray(name)
+                assertTrue(rows.length() in 1..max)
+                val width = record.getString(name.dropLast(1) + "_columns").split(',').size
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONArray(i)
+                    assertEquals(width, row.length())
+                    for (j in 0 until width) assertTrue(row.get(j) is Number)
+                }
+            }
+            store.clear()
+            assertEquals(0, heaps().length())
+        } finally { store.setEnabled(false); store.clear() }
+    }
+
     @Test fun clearReplacesAnAbandonedPendingFileWithoutTouchingOtherFiles() = fixture { file, store ->
         store.setEnabled(true); store.record(DiagnosticEvent.RUN_FAILED)
         val pending = File(file.parentFile, "${file.name}.pending").apply { writeText("abandoned diagnostic metadata") }

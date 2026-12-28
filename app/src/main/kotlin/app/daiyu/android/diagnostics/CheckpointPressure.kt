@@ -23,6 +23,9 @@ internal class CheckpointPressure {
         fun work(kind: Work, delta: Int) {}
         fun prepared(kind: Kind, value: Any, count: Long)
         fun field(category: Int, length: Long)
+        // Raw statements bypass CursorFactory. Observe a successful partial read only;
+        // the statement, its bytes, and the selected row never enter this callback.
+        fun firstSlab(category: Int, count: Int, total: Int) {}
     }
     @Volatile internal var visitProbe: VisitProbe? = null
 

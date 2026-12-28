@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import java.lang.ref.WeakReference
 
 /** A leaf, not a parsed receipt. A call ID can only nominate a result from the
@@ -12,11 +14,13 @@ internal class ColdReceiptWire private constructor(
     private var recent = WeakReference(raw)
     @Synchronized override fun invoke(): String = recent.get() ?: rebuild().also { recent = WeakReference(it) }
 
-    internal fun rebuild(): String = buildString(units) {
-        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = true)
-        append(prefix)
-        emit(result ?: checkNotNull(cold).invoke()) { append(it) }
-        check(length == units)
+    internal fun rebuild(): String = heapSite(HeapSite.WORK_COLD_WIRE, units * 2) {
+        buildString(units) {
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = true)
+            append(prefix)
+            emit(result ?: checkNotNull(cold).invoke()) { append(it) }
+            check(length == units)
+        }
     }
 
     internal fun matches(raw: String, buffer: ByteArray): Boolean {

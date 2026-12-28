@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.domain.Message
@@ -32,9 +34,9 @@ internal class ContextMessageColumns(
         val cold = app.daiyu.android.storage.ColdHistoryList.Comparison()
         val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
         val probe: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(4096) }
-        val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(SQLiteText.CHUNK_BYTES) }
-        val comparison: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
-        val stored: ByteArray by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
+        val slab: ByteArray by lazy(LazyThreadSafetyMode.NONE) { heapSite(HeapSite.NEW_SQL_SLAB, SQLiteText.CHUNK_BYTES) { ByteArray(SQLiteText.CHUNK_BYTES) } }
+        val comparison: ByteArray by lazy(LazyThreadSafetyMode.NONE) { heapSite(HeapSite.NEW_SQL_SLAB, 64 * 1024) { ByteArray(64 * 1024) } }
+        val stored: ByteArray by lazy(LazyThreadSafetyMode.NONE) { heapSite(HeapSite.NEW_SQL_SLAB, 64 * 1024) { ByteArray(64 * 1024) } }
     }
 
     // No candidate fields are trusted, including the ID, time and role.

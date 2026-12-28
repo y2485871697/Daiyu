@@ -52,7 +52,10 @@ class WorkflowNarrationContract(unittest.TestCase):
     def test_real_source_identity_and_all_trailing_text_items_are_retained(self):
         mapper = (BASE / 'ChatTurnMapper.kt').read_text()
         self.assertNotIn('WorkSegmentUi(narration = block.text', mapper)
-        self.assertIn('val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)', mapper)
+        self.assertIn('!hasWorkflow -> 0', mapper)
+        self.assertIn('interleavedProse -> firstStep', mapper)
+        self.assertIn('else -> lastStep', mapper)
+        self.assertIn('val finalContent = message.blocks.drop(answerStart)', mapper)
         self.assertIn('.map { displayText(message, it)', mapper)
         self.assertIn('MessageContentUi.Text(block.itemId, block.text, app.daiyu.android.model.LegacySearchDisplay.window(block), owner)', mapper)
         self.assertIn('finalContent = finalContent', mapper)

@@ -600,7 +600,15 @@ object ChatTurnMapper {
         val leadingContent = if (hasWorkflow) message.blocks.take(firstStep).filterIsInstance<MessageBlock.Text>()
             .map { displayText(message, it)
                 .withoutCitationMarkers(message.status == RunStatus.RUNNING) } else emptyList()
-        val finalContent = message.blocks.drop(if (hasWorkflow) firstStep else 0)
+        // In the compact path, text between steps is only a separator. Publishing it as
+        // pending answer text closes a live card at the next tool's display boundary.
+        // A reasoning offset precedes the block at that index, so keep that block.
+        val answerStart = when {
+            !hasWorkflow -> 0
+            interleavedProse -> firstStep
+            else -> lastStep
+        }
+        val finalContent = message.blocks.drop(answerStart)
             .filterIsInstance<MessageBlock.Text>()
             .map { displayText(message, it)
                 .withoutCitationMarkers(message.status == RunStatus.RUNNING) }

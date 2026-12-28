@@ -1099,6 +1099,61 @@ class ReasoningWorkflowTest : WiredActivityTestCase() {
         assertDisclosure(header, expanded = true)
     }
 
+    fun testReturningToLiveWorkflowKeepsSeparatorsOutOfToolBoundary() {
+        fun live(count: Int) = message(buildList<MessageBlock> {
+            repeat(count) { i ->
+                add(MessageBlock.Text("gap-$i", if (i % 2 == 0) " " else "\n"))
+                add(tool("step-$i"))
+            }
+        }, emptyList()).copy(status = RunStatus.RUNNING)
+        val header = "work-process-header"
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/workflow-return").apply { mkdirs() }
+        var mounted by mutableStateOf(true)
+        var source by mutableStateOf(live(2))
+        var boundary by mutableStateOf(false)
+        mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                val holder = rememberSaveableStateHolder()
+                if (mounted) holder.SaveableStateProvider("return") {
+                    val turn = mapped(source).copy(isStreaming = !boundary)
+                    AssistantTurn(turn, ChatScreenActions(replyAdmissionKeys = if (boundary) setOf(turn.listKey) else emptySet()))
+                }
+            }
+        } }
+        fun sample(label: String, open: Boolean) {
+            assertDisclosure(header, expanded = open)
+            val surface = ui.onNodeWithTag("work-process-surface", useUnmergedTree = true)
+            java.io.File(dir, "$label.png").outputStream().use {
+                captureScreenNode(surface).asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        awaitHeader()
+        mainThread { mounted = false }
+        ui.onNodeWithTag(header).assertDoesNotExist()
+        mainThread { source = live(7); mounted = true }
+        awaitHeader()
+        sample("returned", true)
+        mainThread { source = live(8); boundary = true }
+        ui.mainClock.advanceTimeBy(600)
+        sample("eighth", true)
+        val row = mapped(source)
+        assertTrue(row.content.isEmpty())
+        assertEquals(listOf("gap-0"), row.leadingContent.map { it.itemId })
+        assertTrue(row.workflowContent().admitAnswerTail(true).body.isEmpty())
+        ui.onNodeWithTag(header).performClick()
+        mainThread { source = live(9); boundary = false }
+        ui.mainClock.advanceTimeBy(600)
+        sample("manual", false)
+        ui.onNodeWithTag(header).performClick()
+        assertDisclosure(header, expanded = true)
+        mainThread {
+            source = source.copy(blocks = source.blocks + MessageBlock.Text("answer", "answer"))
+            boundary = true
+        }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("answer").fetchSemanticsNodes().isNotEmpty() }
+        sample("answer", false)
+    }
+
     fun testRequestDisplayBoundariesAndNewStepsDoNotToggleWorkflowDisclosure() {
         var source by mutableStateOf(message(listOf(tool("t1")), emptyList()).copy(status = RunStatus.RUNNING))
         var requestComplete by mutableStateOf(false)

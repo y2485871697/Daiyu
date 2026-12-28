@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" == true && "$(adb get-serialno)" =~ ^emulator-[0-9]+$ ]]
+[[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+if [[ "$HISTORY_MOTION" == true ]]; then
+  DB_LANES=5 DB_WORKFLOW=true DB_RICH=true DB_STORAGE_ONLY=false bash scripts/diagnostics/storage_sessions.sh
+else
+  timeout 120 adb install performance-delivery/app-synthetic.apk
+  timeout 120 adb install -t performance-delivery/tests/platform-test.apk
+fi
+report=$(mktemp)
+trap 'rm -f -- "$report"' EXIT
+# Only a fresh emulator and a synthetic in-memory SQLite fixture. No remote model.
+target=app.daiyu.android.HistoryRefreshPressureTest#testSendCopyBoundaries
+timeout 240 adb shell am instrument -w -r -e class "$target" \
+  app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"
+grep -Fq 'OK (1 test)' "$report"
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'raw_mapped=1 strict_tail=1'

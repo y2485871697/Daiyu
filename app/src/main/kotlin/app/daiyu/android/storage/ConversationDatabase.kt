@@ -1211,7 +1211,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
-        allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null, releasedPayload: ByteArray? = null) {
+        allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null, releasedPayload: ByteArray? = null,
+        streamSlab: ByteArray? = null) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val pressure = RuntimeDiagnostics.checkpointPressure
             val secondStart = pressure?.mark() ?: 0L
@@ -1252,6 +1253,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 RuntimeRowRead.Written(writer) else null
             // Only build both trees up front for the oversized path. No range
             // may be published as a witness: validateRunHistory reads fresh SQL.
+            val stream = streamSlab != null && android.os.Build.VERSION.SDK_INT >= 35 && running &&
+                allowUnchanged && candidate != null && message.error == null
             val canBorrow = android.os.Build.VERSION.SDK_INT >= 35 && running && allowUnchanged &&
                 candidate != null && message.error == null && changeHistory && releasedPayload != null
             val body = if (canBorrow && changeBody) encodeStoredBlocks(message.blocks) else null
@@ -1259,13 +1262,28 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val history = if (canBorrow) encodeHistory() else null
             val ranges = if (history != null && releasedPayload != null)
                 writer.tryColumnRanges(releasedPayload, body, history) else null
-            if (ranges == null && changeBody) changed += "blocks" to column(
-                (body ?: encodeStoredBlocks(message.blocks)).also { candidate?.body = it })
-            val protocol = if (prior.protocolItems != message.protocolItems)
-                writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES) else null
-            if (protocol != null) changed += "protocol" to protocol
-            if (ranges == null && changeHistory) changed += historyColumn to column(
-                (history ?: encodeHistory()).also { candidate?.history = it })
+            // The streaming checkpoint has no disposable array for column ranges.
+            // Bind the changed arrays through its one cleared slab, never as witnesses.
+            var protocol: ByteArray? = null
+            val streams: List<Pair<String, LargeSqlJson>>? = if (stream) {
+                check(ranges == null && releasedPayload == null)
+                buildList {
+                    if (changeBody) add("blocks" to writer.streamColumn(encodeStoredBlocks(message.blocks), true))
+                    if (prior.protocolItems != message.protocolItems)
+                        add("protocol" to writer.streamColumn(JSONArray(message.protocolItems), false))
+                    if (changeHistory) add(historyColumn to writer.streamColumn(encodeHistory(), true))
+                }
+            } else null
+            if (streams == null) {
+                if (ranges == null && changeBody) changed += "blocks" to column(
+                    (body ?: encodeStoredBlocks(message.blocks)).also { candidate?.body = it })
+                if (prior.protocolItems != message.protocolItems) {
+                    protocol = writer.writeJsonUtf8(JSONArray(message.protocolItems), RunCheckpointCodec.MAX_BYTES)
+                    changed += "protocol" to protocol
+                }
+                if (ranges == null && changeHistory) changed += historyColumn to column(
+                    (history ?: encodeHistory()).also { candidate?.history = it })
+            }
             val trimmed = if (running) emptyList() else compactRunningColumns(db, message.id.value, changed)
             val columns = changed.joinToString("") { ",${it.first}=CAST(? AS TEXT)" } +
                 trimmed.joinToString("") { ",$it=rtrim($it,' ')" }
@@ -1277,7 +1295,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
             }
             pressure?.columnsBuilt(columnsStart)
             val updateStart = pressure?.mark() ?: 0L
-            if (ranges != null && android.os.Build.VERSION.SDK_INT >= 35) ranges.update(db, message, protocol)
+            val streamedBytes = streams?.sumOf { it.second.size.toLong() } ?: 0L
+            if (android.os.Build.VERSION.SDK_INT >= 35 && !streams.isNullOrEmpty()) {
+                LargeSqlJson.updateColumns(db, message, streams, checkNotNull(streamSlab))
+                pressure?.streamedColumnBytes?.addAndGet(streamedBytes)
+            } else if (ranges != null && android.os.Build.VERSION.SDK_INT >= 35) ranges.update(db, message, protocol)
             else db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'").use { statement ->
                 statement.bindString(1, message.status.name)
@@ -1304,8 +1326,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             trace?.let { it.checkScans = writer.utf8StringQuoteCalls - it.checkScans }
             pressure?.verifiedRun(verifyStart)
             if (RuntimeDiagnostics.enabled) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_WRITE,
-                RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() } + (ranges?.size ?: 0),
-                count = changed.size.toLong() + (ranges?.count ?: 0))
+                RuntimeDiagnostics.Code.MESSAGE_BOUND_COLUMNS, size = changed.sumOf { it.second.size.toLong() } + (ranges?.size ?: 0) + streamedBytes,
+                count = changed.size.toLong() + (ranges?.count ?: 0) + (streams?.size ?: 0))
         }
     }
 

@@ -34,6 +34,12 @@ internal object RunCheckpointCodec {
         return writer.writeCheckpointUtf8(root, limit, running = value.message.status == RunStatus.RUNNING, projection = projection)
     }
 
+    internal fun stageRunning(value: RunCheckpoint, writer: CheckpointJsonWriter,
+        historyReceipts: ScreenHistoryReceiptReuse, projection: ProjectedHistoryPrefix.Plan?): CheckpointPayload {
+        require(value.message.status == RunStatus.RUNNING && value.phase != ExecutionPhase.TERMINAL && value.revision > 1)
+        return writer.stageRunning(buildRoot(value, historyReceipts, projection), MAX_BYTES - RECOVERY_RESERVE, projection)
+    }
+
     internal fun stageAppend(value: RunCheckpoint, writer: CheckpointJsonWriter,
         previous: ByteArray, historyReceipts: ScreenHistoryReceiptReuse): CheckpointPayload {
         require(value.message.status == RunStatus.RUNNING && value.phase != ExecutionPhase.TERMINAL)

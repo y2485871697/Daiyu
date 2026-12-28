@@ -6,9 +6,11 @@ import app.daiyu.android.context.CheckpointPreservation
  * witness until its SQLite cursor has closed and its exact proof has been retired. */
 internal class CheckpointPayload private constructor(
     private var source: ByteArray?, private val tail: ByteArray?, private val end: Int,
+    val stream: LargeCheckpoint? = null,
 ) {
     constructor(full: ByteArray) : this(full, null, full.size)
-    val size = checkNotNull(source).size
+    constructor(stream: LargeCheckpoint) : this(null, null, stream.size, stream)
+    val size = stream?.size ?: checkNotNull(source).size
     internal val staged get() = tail != null
     internal var reusedWitness = false
         private set

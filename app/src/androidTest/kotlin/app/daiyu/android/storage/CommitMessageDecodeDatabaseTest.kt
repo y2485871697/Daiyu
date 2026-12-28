@@ -512,7 +512,7 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
                 val fresh = counters.freshColumnBytes.get()
                 val reuse = counters.reusedColumnBytes.get()
                 val payload = counters.freshPayloadBytes.get()
-                runtime.commitCheckpoint(value)
+                runtime.commitCheckpoint(value, overlapPrefix = true, streamLarge = false)
                 val allocated = counters.freshColumnBytes.get() - fresh
                 val borrowed = counters.reusedColumnBytes.get() - reuse
                 val size = counters.freshPayloadBytes.get() - payload
@@ -538,12 +538,152 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             // after the UPDATE. The retired array must not serve as proof.
             db.execSQL("CREATE TRIGGER damage_loan AFTER UPDATE OF history_segments ON messages BEGIN " +
                 "UPDATE messages SET history_segments=CAST(substr(CAST(history_segments AS BLOB),1,length(CAST(history_segments AS BLOB))-1) AS TEXT) || '!' WHERE id=NEW.id; END")
-            val failure = runCatching { runtime.commitCheckpoint(revision(4, "bad")) }.exceptionOrNull()
+            val failure = runCatching { runtime.commitCheckpoint(revision(4, "bad"), overlapPrefix = true, streamLarge = false) }.exceptionOrNull()
             check(failure is Exception)
             db.execSQL("DROP TRIGGER damage_loan")
             check(third == runtime.readCommittedCheckpoint(third))
             check(third.message == rows().last())
         } finally { diagnostics.enabled = enabled }
+    }
+
+    // Same database, same running row, same SQL checks. Exclude cold transitions
+    // and independent durable reads from both timing and ART allocation samples.
+    fun testWideCheckpointCloudCrossover() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        val diag = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val wasEnabled = diag.enabled
+        val leaf = "x".repeat(48 * 1024) + "\u0000\"</尾🙂"
+        val pooled = "界\"</🙂".repeat(12000)
+        val base = List(400) { MessageBlock.Text("item-$it", leaf) } + MessageBlock.Text("pool", pooled)
+        fun value(n: Long): RunCheckpoint {
+            val blocks = base + MessageBlock.Text("tail", "tail-$n")
+            val items = listOf("{\"round\":$n}")
+            val segment = MessageHistorySegment(assistant.id, "assistant", blocks, items, createdAt = assistant.createdAt)
+            return checkpoint(n).copy(message = assistant.copy(blocks = blocks, protocolItems = items,
+                historySegments = listOf(segment)))
+        }
+        fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        val rt = Runtime.getRuntime()
+        fun heap() = rt.totalMemory() - rt.freeMemory()
+        try {
+            diag.enabled = true
+            val c = checkNotNull(diag.checkpointPressure)
+            fun counters() = org.json.JSONObject().also { c.appendTo(it) }
+            runtime.commitCheckpoint(checkpoint())
+            var rev = 1L
+            fun save(stream: Boolean, sample: Boolean) {
+                val current = value(++rev)
+                val before = counters()
+                val sampling = java.util.concurrent.atomic.AtomicBoolean(true)
+                val peak = java.util.concurrent.atomic.AtomicLong(heap())
+                val native = java.util.concurrent.atomic.AtomicLong(android.os.Debug.getNativeHeapAllocatedSize())
+                val sampler = kotlin.concurrent.thread(name = "checkpoint-heap-sample") {
+                    while (sampling.get()) {
+                        peak.set(maxOf(peak.get(), heap()))
+                        native.set(maxOf(native.get(), android.os.Debug.getNativeHeapAllocatedSize()))
+                        Thread.sleep(10)
+                    }
+                }
+                val gc = stat("gc-count")
+                val blocking = stat("blocking-gc-count")
+                val allocated = stat("bytes-allocated")
+                val start = System.nanoTime()
+                try {
+                    if (stream) runtime.commitCheckpoint(current)
+                    else runtime.commitCheckpoint(current, overlapPrefix = true, streamLarge = false)
+                } finally { sampling.set(false); sampler.join() }
+                val elapsed = System.nanoTime() - start
+                val bytes = stat("bytes-allocated") - allocated
+                val collects = stat("gc-count") - gc
+                val blocked = stat("blocking-gc-count") - blocking
+                val after = counters()
+                fun delta(key: String) = after.getLong(key) - before.getLong(key)
+                val size = db.compileStatement("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints WHERE message_id='assistant'")
+                    .use { it.simpleQueryForLong() }
+                val columns = db.compileStatement("SELECT length(CAST(blocks AS BLOB))+length(CAST(protocol AS BLOB))+" +
+                    "length(CAST(history_segments AS BLOB)) FROM messages WHERE id='assistant'").use { it.simpleQueryForLong() }
+                val fresh = delta("cp_new_payload_b")
+                val streamed = delta("cp_stream_payload_b")
+                val slab = delta("cp_stream_slab_b")
+                val proven = delta("cp_proven_total")
+                android.util.Log.i("DyWide", "rev=$rev stream=$stream sample=$sample size=$size new=$fresh streamB=$streamed slab=$slab " +
+                    "proven=$proven allocated=$bytes gc=$collects blocking=$blocked peak=${peak.get()} cap=${rt.maxMemory()} " +
+                    "native=${native.get()} ns=$elapsed priorUs=${delta("cp_prior_us_total")} readB=${delta("cp_history_read_bytes_total")}")
+                check(size in 38_000_000L..42_000_000L && columns > 38_000_000L)
+                if (stream) {
+                    check(streamed == size && fresh == 0L && slab == LargeSqlJson.SLAB.toLong())
+                    check(delta("cp_stream_column_b") == columns && delta("cp_new_column_b") == 0L)
+                    if (sample) check(proven == 1L)
+                } else check(fresh == size && streamed == 0L && slab == 0L)
+                check(current == runtime.readCommittedCheckpoint(current))
+            }
+            for (stream in listOf(false, true, true, false)) {
+                save(stream, false)
+                repeat(2) { save(stream, true) }
+            }
+            android.util.Log.i("DyWide", "durable=12 measured=8")
+        } finally { diag.enabled = wasEnabled }
+    }
+
+    fun testWideCheckpointExactPriorAndTriggerRollback() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        val leaf = "界".repeat(16 * 1024) + "\u0000\"</🙂"
+        val base = List(182) { MessageBlock.Text("item-$it", leaf) }
+        val req = RequestCheckpoint("main", "attempt", "owner", RequestOperation.NEXT)
+        fun next(n: Long): RunCheckpoint {
+            val blocks = base + MessageBlock.Text("tail", "tail-$n")
+            val segment = MessageHistorySegment(assistant.id, "assistant", blocks, emptyList(), createdAt = assistant.createdAt)
+            return checkpoint(n).copy(message = assistant.copy(blocks = blocks, historySegments = listOf(segment)),
+                usageRequests = listOf(req))
+        }
+        val diag = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val enabled = diag.enabled
+        try {
+            diag.enabled = true
+            val c = checkNotNull(diag.checkpointPressure)
+            fun count(key: String) = org.json.JSONObject().also { c.appendTo(it) }.getLong(key)
+            runtime.commitCheckpoint(checkpoint())
+            val second = next(2)
+            runtime.commitCheckpoint(second)
+            check(c.streamedPayloadBytes.get() > ChatCacheBudget.CHECKPOINT_BYTES)
+            check(second == runtime.readCommittedCheckpoint(second))
+            // Valid JSON with one different (still valid) trailing whitespace byte:
+            // same length and metadata must NOT authorize the cached preservation.
+            db.compileStatement("UPDATE runtime_checkpoints SET payload=substr(payload,1,length(payload)-1)||char(9) " +
+                "WHERE message_id='assistant' AND substr(payload,-1)=' '").use { check(it.executeUpdateDelete() == 1) }
+            val misses = count("cp_mismatch_total")
+            val third = next(3)
+            runtime.commitCheckpoint(third)
+            check(count("cp_mismatch_total") == misses + 1)
+            check(third == runtime.readCommittedCheckpoint(third))
+            val hits = count("cp_proven_total")
+            val missing = runCatching { runtime.commitCheckpoint(next(4).copy(usageRequests = emptyList())) }.exceptionOrNull()
+            check(missing is IllegalStateException && missing.message == "main_request_coverage_dropped")
+            check(count("cp_proven_total") == hits + 1)
+            check(third == runtime.readCommittedCheckpoint(third))
+            val absent = count("cp_absent_total")
+            val fourth = next(4)
+            runtime.commitCheckpoint(fourth)
+            check(count("cp_absent_total") == absent + 1)
+            fun rejectTrigger(table: String, column: String, key: String) {
+                db.execSQL("CREATE TRIGGER damage_stream AFTER UPDATE OF $column ON $table BEGIN " +
+                    "UPDATE $table SET $column=CAST(substr(CAST($column AS BLOB),1,length(CAST($column AS BLOB))-1) AS TEXT)||'!' " +
+                    "WHERE $key=NEW.$key; END")
+                val failure = try { runCatching { runtime.commitCheckpoint(next(5)) }.exceptionOrNull() }
+                    finally { db.execSQL("DROP TRIGGER damage_stream") }
+                check(failure is Exception)
+                check(fourth == runtime.readCommittedCheckpoint(fourth))
+                check(fourth.message == rows().last())
+            }
+            rejectTrigger("runtime_checkpoints", "payload", "message_id")
+            rejectTrigger("messages", "history_segments", "id")
+            val fifth = next(5)
+            runtime.commitCheckpoint(fifth)
+            check(fifth == runtime.readCommittedCheckpoint(fifth))
+            android.util.Log.i("DyWide", "mismatch=1 preservation=1 rollback=2 durable=5")
+        } finally { diag.enabled = enabled }
     }
 
     // Both columns change. The old assistant is different in every transaction,

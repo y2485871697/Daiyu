@@ -26,6 +26,55 @@ class RuntimeCheckpointReuseTest {
         context = RunContextCheckpoint(summaries = listOf(summary), compactions = 1),
     )
 
+    @Test fun wideSpellingIsBoundedExactAndLeaseScoped() {
+        val a = "x".repeat(LargeSqlJson.SLAB - 17) + "</尾🙂\u0000\\\""
+        val b = "界\"🙂".repeat(8000)
+        val raw = JSONObject().put("history", org.json.JSONArray().put(a).put(b).put(a))
+            .put("message", org.json.JSONArray().put("small")).put("revision", 2)
+        val original = CheckpointJsonWriter().writeRunningUtf8(raw, RunCheckpointCodec.MAX_BYTES)
+        val recipe = checkNotNull(LargeCheckpointRecipe.capture(raw, original.size,
+            original.size - CheckpointJsonWriter().measureUtf8(raw, RunCheckpointCodec.MAX_BYTES)))
+        raw.put("revision", 3)
+        val actual = java.io.ByteArrayOutputStream()
+        val slab = ByteArray(LargeSqlJson.SLAB) { 0x7f }
+        val plan = checkNotNull(recipe.resolve())
+        plan.chunks(slab) { at, n -> assertEquals(at, actual.size()); actual.write(slab, 0, n) }
+        assertArrayEquals(original, actual.toByteArray())
+        assertEquals(3, plan.expression().count { it == '?' })
+        assertTrue(recipe.charge in 1..8192)
+        val cp = checkpoint(2)
+        val cache = RuntimeCheckpointReuse(recipe.charge + 20).apply { enablePacking() }
+        cache.admitWide(cp, "proc", recipe)
+        assertEquals(20, cache.availableForRows())
+        assertTrue(cache.expectedPayload("m").isEmpty())
+        assertNull(cache.takeRetired(original.size))
+        cache.discard(cp.message, cp.owner, "different")
+        assertSame(recipe, cache.wideCandidate("m")?.recipe)
+        cache.discard(cp.message, cp.owner, "proc")
+        assertNull(cache.wideCandidate("m"))
+        val tight = RuntimeCheckpointReuse(recipe.charge - 1).apply { enablePacking() }
+        tight.admitWide(cp, "proc", recipe)
+        assertNull(tight.wideCandidate("m"))
+        // A complete slab, a final one-byte slab and padding crossing a slab.
+        for (padding in listOf(0, 1, 200)) {
+            val bytes = LargeSqlJson(LargeSqlJson.SLAB + padding, padding) { emit ->
+                emit(slab, 0, slab.size)
+            }
+            var total = 0
+            val out = ByteArray(slab.size)
+            bytes.chunks(out) { at, n ->
+                assertEquals(total, at)
+                if (at == 0) assertArrayEquals(slab, out) else assertTrue((0 until n).all { out[it].toInt() == 32 })
+                total += n
+            }
+            assertEquals(bytes.size, total)
+        }
+        assertEquals(64, LargeSqlJson(RunCheckpointCodec.MAX_BYTES, 0) {}.expression().count { it == '?' })
+        val tooMany = JSONObject().put("values", org.json.JSONArray().apply { repeat(4097) { put(b) } })
+        assertNull(LargeCheckpointRecipe.capture(tooMany, original.size, 0))
+        assertTrue(a.isNotEmpty() && b.isNotEmpty())
+    }
+
     @Test fun discardRevokesOnlyExactOwnerAndRechecksOtherPackedOrPlainRows() {
         val one = checkpoint()
         val two = one.copy(message = one.message.copy(id = MessageId("peer"), conversationId = ConversationId("two")))

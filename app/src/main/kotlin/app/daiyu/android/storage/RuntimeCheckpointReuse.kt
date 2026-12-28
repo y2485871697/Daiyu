@@ -146,6 +146,27 @@ internal class RuntimeCheckpointReuse(
     private class Entry(val stamp: RuntimeCheckpointStamp, val encoded: ByteArray, val facts: CheckpointPreservation,
         val linked: Boolean)
     private val entries = LinkedHashMap<String, Entry>()
+    // At most one oversized receipt. Only the spelling recipe is charged,
+    // never a payload-sized array. A weak row can only propose a fresh SQL
+    // comparison; it is not the result of reading the current message.
+    internal class Wide(val stamp: RuntimeCheckpointStamp, val recipe: LargeCheckpointRecipe,
+        val facts: CheckpointPreservation, row: Message) {
+        val hint = java.lang.ref.WeakReference(row)
+    }
+    private var wide: Wide? = null
+    internal fun wideCandidate(id: String): Wide? = wide?.takeIf { it.stamp.message == id }
+    private fun dropWide() {
+        retainedBytes -= wide?.recipe?.charge ?: 0
+        wide = null
+    }
+    internal fun admitWide(checkpoint: RunCheckpoint, process: String, recipe: LargeCheckpointRecipe) {
+        check(checkpoint.phase != ExecutionPhase.TERMINAL && checkpoint.message.status == app.daiyu.android.domain.RunStatus.RUNNING)
+        dropWide()
+        if (recipe.charge > maxBytes - retainedBytes - reserved - optionalBytes) return
+        check(retired.isEmpty() && checkpoint.message.id.value !in entries && checkpoint.message.id.value !in packed)
+        wide = Wide(RuntimeCheckpointStamp.of(checkpoint, process), recipe, CheckpointPreservation.capture(checkpoint), checkpoint.message)
+        retainedBytes += recipe.charge
+    }
     private var retainedBytes = 0
     // Count only full-cache misses with identical large buckets. No extra stamps or data.
     private var scanMisses = 0
@@ -295,6 +316,7 @@ internal class RuntimeCheckpointReuse(
     internal fun committedOversized(checkpoint: RunCheckpoint, size: Int) {
         check(exceedsBudget(size))
         val id = checkpoint.message.id.value
+        if (wideCandidate(id) != null) dropWide()
         packed.remove(id)
         restored = null
         entries.remove(id)?.let { retainedBytes -= it.encoded.size }
@@ -312,6 +334,7 @@ internal class RuntimeCheckpointReuse(
     fun committed(checkpoint: RunCheckpoint, process: String, encoded: ByteArray,
         frame: PackedSqlBytes? = null, prefix: ProjectedHistoryPrefix? = null, linked: Boolean = false) {
         val id = checkpoint.message.id.value
+        if (wideCandidate(id) != null || retainedBytes + reserved > maxBytes - encoded.size) dropWide()
         val previousProof = packed.remove(id)?.takeIf { it === restored }
         restored = null
         if (otherOutput === encoded || otherRestore === encoded) discardOthers()
@@ -376,6 +399,7 @@ internal class RuntimeCheckpointReuse(
             retainedBytes -= it.encoded.size
         }
         if (packed[id]?.stamp?.belongsTo(message, owner, process) == true) packed.remove(id)
+        if (wide?.stamp?.belongsTo(message, owner, process) == true) dropWide()
         discardOthers()
         scratch = null; spare = null; restored = null; encoder = null
         scanMisses = 0
@@ -383,6 +407,7 @@ internal class RuntimeCheckpointReuse(
     }
 
     fun clear() {
+        dropWide()
         releasePacked()
         scanMisses = 0
         retired.clear()

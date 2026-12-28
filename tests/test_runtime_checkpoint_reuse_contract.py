@@ -17,8 +17,8 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn('plan = prepareCommit(checkpoint, allowFrame = false)', STORE)
         self.assertIn('commit(plan, plan.value.supplements.single { it.id == supplement.id }, pressure)', STORE)
         protected = STORE.split('}) { CheckpointInterrupt.protect {', 1)[1].split('} }', 1)[0]
-        self.assertIn('if (probe == null) commit(plan, null, pressure, checked)', protected)
-        self.assertIn('probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked) }', protected)
+        self.assertIn('if (probe == null) commit(plan, null, pressure, checked, streamLarge)', protected)
+        self.assertIn('probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked, streamLarge) }', protected)
         self.assertEqual(2, diag.count('CheckpointPressure() else null'))
         self.assertIn('code == Code.STALL || (stage == Stage.CHECKPOINT_TRANSACTION && code == Code.END)', diag)
         self.assertLess(STORE.index('val preserved = prior.second'), STORE.index('pressure?.prior('))
@@ -215,6 +215,28 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn('TAIL_BYTES = 64 * 1024', payload)
         codec = (APP / 'storage/RunCheckpointCodec.kt').read_text()
         self.assertIn('writer.stageAppend(buildRoot(value, historyReceipts), MAX_BYTES - RECOVERY_RESERVE, previous)', codec)
+
+    def test_wide_receipt_is_not_a_hash_or_a_working_buffer(self):
+        commit = STORE.split('private fun commit(plan:', 1)[1].split('private fun discardRun(', 1)[0]
+        steps = ['transactions.run { db ->', 'val found = cursor.use', 'wide.stamp == found.first',
+                 'expected.matches(db, m.id.value, stream.slab)', 'found.first to wide.facts',
+                 'preparations.preserve(preserved, checkpoint)', 'database.runtimeMessage(db, m, decodeReuse,',
+                 'stream.update(db, checkpoint, processOwner, checkNotNull(prior).first)',
+                 'CheckpointDisplayEvidence.write(db, checkpoint, null, plan.evidence)',
+                 'streamSlab = stream?.slab', 'publishRunArchive(db, checkpoint)',
+                 'pressure?.transactionFinished(finishStart)', 'checkpointReuse.admitWide(']
+        self.assertEqual(sorted(commit.index(t) for t in steps), [commit.index(t) for t in steps])
+        src = (APP / 'storage/LargeSqlJson.kt').read_text()
+        for token in ['check(full.matches(db, m.id.value, slab))', 'query.getColumnLength(0) != size',
+                      'query.readColumnBlob(0, actual, 0, n, offset + at) == n',
+                      'java.util.Arrays.equals(slab, at, at + n, actual, 0, n)',
+                      'leaf.get() ?: return null', 'private val leaves: Array<WeakReference<String>>',
+                      'db.lastChangedRowCount.toLong() == 1L', 'prior.belongsTo(m, checkpoint.owner, process)']:
+            self.assertIn(token, src)
+        self.assertNotIn('hashCode(', src)
+        cache = (APP / 'storage/RuntimeCheckpointReuse.kt').read_text()
+        self.assertIn('if (recipe.charge > maxBytes - retainedBytes - reserved - optionalBytes) return', cache)
+        self.assertIn('if (wide?.stamp?.belongsTo(message, owner, process) == true) dropWide()', cache)
 
     def test_all_original_preservation_rejections_remain(self):
         facts = (APP / "context/CheckpointPreservation.kt").read_text()

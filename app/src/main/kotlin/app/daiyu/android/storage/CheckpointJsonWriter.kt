@@ -80,7 +80,7 @@ internal class CheckpointJsonWriter(
     internal fun columnPrefix(): ColumnPrefix? = completedPrefix
     private var columnPrefix: ColumnPrefix? = null
 
-    internal fun withColumnPrefix(prefix: ColumnPrefix?, encoded: ByteArray, write: () -> Unit) {
+    internal fun withColumnPrefix(prefix: ColumnPrefix?, encoded: ByteArray?, write: () -> Unit) {
         check(append == null && columnPrefix == null)
         columnPrefix = prefix?.takeIf { it.output === encoded }
         try { write() } finally { columnPrefix = null }
@@ -300,6 +300,33 @@ internal class CheckpointJsonWriter(
                 writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
             }
         } finally { projected = null }
+    }
+
+    // A projected hit can contain deliberate null placeholders referring to an
+    // earlier payload. Only stream self-contained trees, never prefix loans.
+    internal fun stageRunning(root: JSONObject, maxBytes: Int, projection: ProjectedHistoryPrefix.Plan?): CheckpointPayload {
+        check(projected == null)
+        projected = projection
+        try {
+            return measuredCheckpoint(root, maxBytes) { packed, size ->
+                val padding = paddingFor(size, maxBytes, stable = size >= STABLE_MIN_BYTES, runningColumn = false)
+                if (append == null && projection?.reused != true && checkpointBuffers?.exceedsBudget(size + padding) == true) {
+                    paddingBytes = padding
+                    utf8PayloadBytes = size + padding
+                    CheckpointPayload(LargeCheckpoint(packed, size + padding, padding))
+                } else CheckpointPayload(writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false))
+            }
+        } finally { projected = null }
+    }
+
+    internal fun streamColumn(root: JSONArray, padded: Boolean): LargeSqlJson {
+        check(append == null && columnPrefix == null && projected == null)
+        val limit = RunCheckpointCodec.MAX_BYTES
+        val size = measureUtf8(root, limit)
+        val padding = paddingFor(size, limit, stable = false, runningColumn = padded)
+        return LargeSqlJson(size + padding, padding) { sink ->
+            CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false).emitArchivePart(root, sink)
+        }
     }
 
     internal fun stageAppend(root: JSONObject, maxBytes: Int, previous: ByteArray): CheckpointPayload =
@@ -596,6 +623,19 @@ internal class CheckpointJsonWriter(
         return size
     }
 
+    // Private cache-free writers only. Record the position *between* the two
+    // quotes. Re-emission uses exactly the same escaping and surrogate policy.
+    private var largeLeaf: ((String) -> Unit)? = null
+    internal fun emitLarge(root: JSONObject, divert: ((String) -> Unit)? = null, sink: JsonSink) {
+        check(maxEntries == 0 && !retainUtf8Fragments && checkpointBuffers == null && largeLeaf == null)
+        largeLeaf = divert
+        try { appendUtf8(root, stable = true, emit = sink) } finally { largeLeaf = null }
+    }
+    internal fun emitStringBody(text: String, sink: JsonSink) {
+        check(append == null && columnPrefix == null)
+        scanStringUtf8(text, emit = sink)
+    }
+
     private fun appendUtf8(value: Any?, exact: Boolean = false, stable: Boolean = false,
         range: ColumnRange? = null, emit: (ByteArray, Int, Int) -> Unit) {
         fun token(text: String) {
@@ -617,6 +657,12 @@ internal class CheckpointJsonWriter(
         }
         fun string(source: String) {
             token("\"")
+            val divert = largeLeaf
+            if (divert != null && source.length >= LargeCheckpointRecipe.LEAF) {
+                divert(source)
+                token("\"")
+                return
+            }
             val key = if (maxEntries > 0 && source.length >= minCacheChars && pressure?.paused != true) FragmentKey(source) else null
             val cached = key?.let { utf8Strings[it] }
             if (cached != null) {

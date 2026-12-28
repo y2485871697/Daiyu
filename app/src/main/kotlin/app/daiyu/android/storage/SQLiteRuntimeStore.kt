@@ -190,9 +190,10 @@ internal class SQLiteRuntimeStore private constructor(
     }
     override fun commitCheckpoint(checkpoint: RunCheckpoint) = commitCheckpoint(checkpoint, overlapPrefix = true)
 
-    // The paired cloud control disables speculation only. Both cases retain
+    // Paired cloud controls isolate speculation and oversized binding. Both retain
     // the same full check, monitor, transaction, CAS and publication path.
-    internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean) = ordered(checkpoint) {
+    internal fun commitCheckpoint(checkpoint: RunCheckpoint, overlapPrefix: Boolean,
+        streamLarge: Boolean = true) = ordered(checkpoint) {
         val pressure = RuntimeDiagnostics.checkpointPressure
         if (checkpoint.revision == 1L) pressure?.sendWindow?.start(Startup.FIRST_WAIT)
         lateinit var plan: PreparedCommit
@@ -221,8 +222,8 @@ internal class SQLiteRuntimeStore private constructor(
                 }
             }) { CheckpointInterrupt.protect {
                 val probe = pressure?.visitProbe
-                if (probe == null) commit(plan, null, pressure, checked)
-                else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked) }
+                if (probe == null) commit(plan, null, pressure, checked, streamLarge)
+                else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked, streamLarge) }
             } }
         } finally { if (admitted) turns.leave() }
     }
@@ -265,7 +266,7 @@ internal class SQLiteRuntimeStore private constructor(
     }
 
     private fun commit(plan: PreparedCommit, supplement: Message?, pressure: CheckpointPressure?,
-        checked: CheckpointJsonWriter.PrefixCheck? = null) {
+        checked: CheckpointJsonWriter.PrefixCheck? = null, streamLarge: Boolean = false) {
         available(); check(recovered)
         val checkpoint = plan.value
         val first = if (checkpoint.revision == 1L) pressure?.sendWindow else null
@@ -302,6 +303,11 @@ internal class SQLiteRuntimeStore private constructor(
                     previous, messageDecodeReuse.historyReceipts)
                 else {
                     projection = checkpointReuse.projectedHistory(checkpoint, processOwner)
+                    if (streamLarge && android.os.Build.VERSION.SDK_INT >= 35 && supplement == null &&
+                        checkpoint.revision > 1 && checkpoint.message.status == RunStatus.RUNNING &&
+                        checkpoint.phase != ExecutionPhase.TERMINAL)
+                        return@measure RunCheckpointCodec.stageRunning(checkpoint, checkpointJsonWriter,
+                            messageDecodeReuse.historyReceipts, projection)
                     CheckpointPayload(RunCheckpointCodec.encodeUtf8(checkpoint, checkpointJsonWriter,
                         historyReceipts = messageDecodeReuse.historyReceipts, projection = projection))
                 }
@@ -313,6 +319,11 @@ internal class SQLiteRuntimeStore private constructor(
             messageDecodeReuse.historyReceipts.forgetPrefix()
             // Never publish a scratch loan, not even as optional compression input.
             val oversized = checkpointReuse.exceedsBudget(output.size)
+            val stream = output.stream
+            if (stream != null) {
+                check(oversized && frameWrite == null && seal == null && columnPrefix == null && copied == null)
+                pressure?.streamedSlabBytes?.addAndGet(stream.slab.size.toLong())
+            }
             var publication: ByteArray? = null
             lateinit var committedPool: SQLiteDatabase
             pressure?.encoded(encodeStart)
@@ -339,12 +350,18 @@ internal class SQLiteRuntimeStore private constructor(
                 val m = checkpoint.message
                 pressure?.beforeRows(enterStart)
                 val priorStart = pressure?.mark() ?: 0L
-                val prior = db.rawQueryWithFactory({ _, driver, table, query ->
+                val wide = if (stream != null) checkpointReuse.wideCandidate(m.id.value) else null
+                // Do not fetch a multi-megabyte BLOB just to compare it to EMPTY.
+                // Close this metadata cursor before opening the full byte comparison.
+                val cursor = if (wide != null) db.rawQuery(
+                    "SELECT owner,revision,phase,process_owner,conversation_id,run_id,0 FROM runtime_checkpoints WHERE message_id=?",
+                    arrayOf(m.id.value)) else db.rawQueryWithFactory({ _, driver, table, query ->
                     query.bindBlob(1, checkpointReuse.expectedPayload(m.id.value))
                     query.bindString(2, m.id.value)
                     SQLiteCursor(driver, table, query)
                 }, "SELECT owner,revision,phase,process_owner,conversation_id,run_id,CAST(payload AS BLOB)=CAST(? AS BLOB) FROM runtime_checkpoints WHERE message_id=?",
-                    null, "runtime_checkpoints").use { c -> if (!c.moveToFirst()) null else {
+                    null, "runtime_checkpoints")
+                val found = cursor.use { c -> if (!c.moveToFirst()) null else {
                     require(c.getType(1) == android.database.Cursor.FIELD_TYPE_INTEGER)
                     check(c.getString(0) == checkpoint.owner && c.getLong(1) == checkpoint.revision - 1 &&
                         c.getString(2) != ExecutionPhase.TERMINAL.name && c.getString(3) == processOwner &&
@@ -354,14 +371,25 @@ internal class SQLiteRuntimeStore private constructor(
                     stamp to checkpointReuse.preservation(stamp, c.getInt(6) == 1)
                 } }
                 var decodedPrior: Message? = null
+                var checkedWide = 0
+                val prior = if (android.os.Build.VERSION.SDK_INT >= 35 && wide != null && found != null &&
+                    wide.stamp == found.first && stream != null) {
+                    val expected = wide.recipe.resolve()
+                    if (expected != null) checkedWide = expected.size
+                    if (expected != null && expected.matches(db, m.id.value, stream.slab)) {
+                        // This hint is never returned; runtimeMessage must still prove the current row.
+                        decodedPrior = wide.hint.get()
+                        found.first to wide.facts
+                    } else found
+                } else found
                 if (prior == null) {
                     check(checkpoint.revision == 1L) { "首个检查点版本必须为1" }
                     preparations.transfer(db, checkpoint)
                 } else {
                     val preserved = prior.second
-                    pressure?.prior(preserved != null, checkpointReuse.expectedPayload(m.id.value).isNotEmpty())
+                    pressure?.prior(preserved != null, checkedWide > 0 || checkpointReuse.expectedPayload(m.id.value).isNotEmpty())
                     if (preserved != null && RuntimeDiagnostics.enabled && output.size >= 2 * 1024 * 1024) {
-                        verifiedBytes = checkpointReuse.expectedPayload(m.id.value).size
+                        verifiedBytes = if (checkedWide > 0) checkedWide else checkpointReuse.expectedPayload(m.id.value).size
                     }
                     if (preserved != null) preparations.preserve(preserved, checkpoint)
                     else {
@@ -383,21 +411,30 @@ internal class SQLiteRuntimeStore private constructor(
                 pressure?.rowChecked(rowStart)
                 val writeStart = pressure?.mark() ?: 0L
                 // Cursor closed; payload equality, preservation and the live row were checked above.
-                val encoded = output.finish(checkpointReuse, prior)
-                if (!oversized) publication = encoded
-                // No frame byte enters the CAS before the complete immutable row
-                // has been checked. Terminal UPDATE retires it in this transaction.
-                seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
-                if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
-                writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
+                val binding = if (stream == null) {
+                    val encoded = output.finish(checkpointReuse, prior)
+                    if (!oversized) publication = encoded
+                    // No frame byte enters the CAS before the complete immutable row
+                    // has been checked. Terminal UPDATE retires it in this transaction.
+                    seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
+                    if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
+                    writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
+                    encoded
+                } else {
+                    check(android.os.Build.VERSION.SDK_INT >= 35 && supplement == null)
+                    stream.update(db, checkpoint, processOwner, checkNotNull(prior).first)
+                    pressure?.streamedPayloadBytes?.addAndGet(stream.size.toLong())
+                    CheckpointDisplayEvidence.write(db, checkpoint, null, plan.evidence)
+                    null
+                }
                 frameWrite?.verify(db)
                 pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their
                 // full message UPDATE and trigger semantics. A revision is always committed.
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
-                    checkpointJsonWriter.withColumnPrefix(columnPrefix, encoded) {
+                    checkpointJsonWriter.withColumnPrefix(columnPrefix, binding) {
                         database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true,
-                            beforeCheckpoint = persisted, releasedPayload = encoded.takeIf {
+                            beforeCheckpoint = persisted, streamSlab = stream?.slab, releasedPayload = binding?.takeIf {
                                 oversized && frameWrite == null && columnPrefix == null && copied == null &&
                                     !output.staged && !output.reusedWitness
                             })
@@ -435,8 +472,10 @@ internal class SQLiteRuntimeStore private constructor(
             val publishStart = pressure?.mark() ?: 0L
             if (frameWrite != null) pressure?.linkedWrites?.incrementAndGet()
             if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)
-            if (oversized) checkpointReuse.committedOversized(checkpoint, output.size)
-            else {
+            if (oversized) {
+                checkpointReuse.committedOversized(checkpoint, output.size)
+                stream?.receipt?.let { checkpointReuse.admitWide(checkpoint, processOwner, it) }
+            } else {
                 val encoded = checkNotNull(publication)
                 val frame = messageDecodeReuse.packPayload(checkpoint.message.id.value, encoded, copied)
                 checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)

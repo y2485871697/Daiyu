@@ -126,6 +126,14 @@ internal class CheckpointPressure {
         // Keep the existing large-row counter comparable with earlier runs.
         // Count all matched rows separately on each side of the write.
         val beforeWriteRows = AtomicInteger()
+        // Counts of scoped SQLite copies, not live heap, bytes compared or hits.
+        val rawAttempts = AtomicInteger()
+        val rawCopies = AtomicInteger()
+        val rawBytes = AtomicLong()
+        val rawOpenNs = AtomicLong()
+        val rawConsumeNs = AtomicLong()
+        val alternateRows = AtomicInteger()
+        val alternateNs = AtomicLong()
         val afterWriteRows = AtomicInteger()
         fun rowMatched() {
             when (step) {

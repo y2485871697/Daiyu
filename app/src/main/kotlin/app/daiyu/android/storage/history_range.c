@@ -139,11 +139,13 @@ JNIEXPORT jlong JNICALL Java_app_daiyu_android_storage_HistoryRange_projectCopy(
 #include <sys/mman.h>
 
 // Only a read-only SQLite BLOB copy, held open by the immediate Kotlin caller.
+// Raw reads use one descriptor for one column; the projection cap stays 8 MiB.
+#define MAX_SQL_COPY (32 * 1024 * 1024)
 // Reject unknown/mismatched sizes, never map an app database or arbitrary path.
 JNIEXPORT jobject JNICALL Java_app_daiyu_android_storage_HistoryRange_mapCopy(
         JNIEnv *env, jobject self, jint fd, jint length) {
     (void) self;
-    if (fd < 0 || length < 1048576 || length > 8388608 ||
+    if (fd < 0 || length < 1048576 || length > MAX_SQL_COPY ||
         ASharedMemory_getSize(fd) != (size_t)length) return NULL;
     void *p = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) return NULL;
@@ -157,5 +159,5 @@ JNIEXPORT void JNICALL Java_app_daiyu_android_storage_HistoryRange_unmapCopy(
     (void) self;
     void *p = (*env)->GetDirectBufferAddress(env, buffer);
     jlong n = (*env)->GetDirectBufferCapacity(env, buffer);
-    if (p && n >= 1048576 && n <= 8388608) munmap(p, (size_t)n);
+    if (p && n >= 1048576 && n <= MAX_SQL_COPY) munmap(p, (size_t)n);
 }

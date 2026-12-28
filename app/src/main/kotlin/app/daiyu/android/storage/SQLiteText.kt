@@ -220,6 +220,44 @@ internal object SQLiteText {
         } finally { RuntimeDiagnostics.slow(RuntimeDiagnostics.Stage.SQL_TEXT_READ, started, 4) }
     }
 
+    // Strict readers and byte proofs only. The optional size is from this field in
+    // this transaction. It selects a path, never a match. Native code also checks
+    // the exact descriptor size before mapping. Never catch consumer failures:
+    // null means no consumer ran, so the existing cursor path may safely take over.
+    internal fun <T : Any> rawMessageCopy(db: SQLiteDatabase, id: String, column: String,
+        measured: Long?, active: () -> Unit,
+        consume: (Int, (ByteArray, Int, Int) -> Int) -> T): T? {
+        if (android.os.Build.VERSION.SDK_INT >= 35 || db === replayLegacyDb) return null
+        check(db.inTransaction() && (column == "blocks" || column == "protocol" || column == "history_segments"))
+        active()
+        val bytes = measured ?: db.compileStatement(
+            "SELECT coalesce(length(CAST($column AS BLOB)),0) FROM messages WHERE id=?").use {
+            it.bindString(1, id)
+            it.simpleQueryForLong()
+        }
+        active()
+        if (bytes !in CHUNK_BYTES.toLong()..HistoryRange.RAW_LIMIT.toLong()) return null
+        val window = RuntimeDiagnostics.checkpointPressure?.sendWindow
+        window?.rawAttempts?.incrementAndGet()
+        val start = if (window != null) System.nanoTime() else 0L
+        val copy = try {
+            db.compileStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use {
+                it.bindString(1, id)
+                it.simpleQueryForBlobFileDescriptor()
+            }
+        } catch (_: java.io.IOException) { null } ?: return null
+        return copy.use { descriptor ->
+            HistoryRange.withRawCopy(descriptor.fd, bytes.toInt(), active) { load ->
+                val opened = if (window != null) System.nanoTime() else 0L
+                window?.rawOpenNs?.addAndGet(opened - start)
+                window?.rawCopies?.incrementAndGet()
+                window?.rawBytes?.addAndGet(bytes)
+                try { consume(bytes.toInt(), load).also { active() } }
+                finally { window?.rawConsumeNs?.addAndGet(System.nanoTime() - opened) }
+            }
+        }
+    }
+
     // Only the ordinary message decoder has already measured this precise field in
     // its transaction. The index, cancellable readers and receipt folding keep their
     // own contracts. Never substitute a parsed tree for the persisted byte witness.
@@ -227,11 +265,19 @@ internal object SQLiteText {
         read: (java.io.Reader) -> T): Streamed<T> {
         check(db.inTransaction())
         require(bytes in CHUNK_BYTES.toLong()..64L * CHUNK_BYTES)
-        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) {
-            return requireNotNull(readStream(db, "messages", "history_segments", "id", id, witnessLimit, read = read))
-        }
         fun cancelled() {
-            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled())
+                throw java.util.concurrent.CancellationException()
+        }
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb) {
+            rawMessageCopy(db, id, "history_segments", bytes, ::cancelled) { size, load ->
+                val field = diagnosticField("messages", "history_segments")
+                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), bytes)
+                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = field, size = bytes) {
+                    streamHistorySlabs(size, witnessLimit, ::cancelled, load, read)
+                }
+            }?.let { return it }
+            return requireNotNull(readStream(db, "messages", "history_segments", "id", id, witnessLimit, read = read))
         }
         cancelled()
         return db.createRawStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use { query ->
@@ -307,8 +353,7 @@ internal object SQLiteText {
         // Plain decodes and both pre/post-insert comparisons have no byte witness.
         // Pin one SQL row per column; repeated substr(CAST(...)) otherwise reloads
         // the entire large field for every MiB. Never share a cursor across writes.
-        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || cancellationSignal != null ||
-            table != "messages" || key != "id" ||
+        if (db === replayLegacyDb || cancellationSignal != null || table != "messages" || key != "id" ||
             (column != "blocks" && column != "protocol" && column != "history_segments")) {
             return readStream(db, table, column, key, id, 0, cancellationSignal, read = read)?.value
         }
@@ -318,6 +363,20 @@ internal object SQLiteText {
                 throw java.util.concurrent.CancellationException()
         }
         active()
+        if (android.os.Build.VERSION.SDK_INT < 35) {
+            rawMessageCopy(db, id, column, null, ::active) { size, load ->
+                val field = diagnosticField(table, column)
+                RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
+                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = field, size = size.toLong()) {
+                    val slab = newSlab(64 * 1024, field)
+                    // A nullable decode result is distinct from an unavailable mapping.
+                    Streamed(withSlabReader(size, slab, ::active, { offset, count ->
+                        load(slab, offset, count)
+                    }, false, read), null)
+                }
+            }?.let { return it.value }
+            return readStream(db, table, column, key, id, 0, cancellationSignal, read = read)?.value
+        }
         return db.createRawStatement("SELECT CAST($column AS BLOB), $column IS NULL FROM messages WHERE id=?").use { q ->
             q.bindText(1, id)
             check(q.step())

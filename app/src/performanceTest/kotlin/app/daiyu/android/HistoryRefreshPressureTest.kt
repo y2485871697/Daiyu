@@ -9,6 +9,7 @@ import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.storage.ChatRowRevision
 import app.daiyu.android.storage.IndexReadStats
 import app.daiyu.android.storage.RetainedDisplayWindow
+import app.daiyu.android.storage.SQLiteText
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
 import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
 import app.daiyu.android.ui.screens.chat.conversation.MessageContentUi
@@ -80,6 +81,49 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
         check(next.markdown(171)!!.projection(listOf("更新后的正文"), emptyList()) != null)
         check(next.markdown(171)!!.projection(listOf(text), emptyList()) == null)
         android.util.Log.i("DaiyuHistoryCheck", "display_loads=$loaded built=$built same=200 changed=1")
+    }
+
+    fun testSendCopyBoundaries() {
+        val target = instrumentation.targetContext
+        check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
+        check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        verifyLargeSendRead(target)
+        if (android.os.Build.VERSION.SDK_INT >= 35) return
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,blocks BLOB)")
+            db.beginTransaction()
+            try {
+                val prefix = 8 * SQLiteText.CHUNK_BYTES
+                db.execSQL("INSERT INTO messages VALUES('x',CAST(zeroblob($prefix)||x'205C2200E7958C20' AS BLOB))")
+                val size = prefix + 8L
+                var escaped: ((ByteArray, Int, Int) -> Int)? = null
+                val mapped = SQLiteText.rawMessageCopy(db, "x", "blocks", null, {}) { n, load ->
+                    check(n.toLong() == size)
+                    val end = ByteArray(9)
+                    check(load(end, prefix - 1, end.size) == end.size)
+                    check(end.contentEquals(byteArrayOf(0, 32, 92, 34, 0, -25, -107, -116, 32)))
+                    escaped = load
+                    true
+                }
+                if (mapped == true) {
+                    check(runCatching { checkNotNull(escaped)(ByteArray(1), 0, 1) }.exceptionOrNull() is IllegalStateException)
+                    check(SQLiteText.rawMessageCopy(db, "x", "blocks", size - 1, {}) { _, _ -> true } == null)
+                }
+                check(SQLiteText.rawMessageCopy(db, "x", "blocks", 32L * SQLiteText.CHUNK_BYTES + 1, {}) { _, _ -> true } == null)
+                var calls = 0
+                val absent: Int? = SQLiteText.withReader(db, "messages", "blocks", "id", "x") { calls++; null }
+                check(absent == null && calls == 1)
+                db.execSQL("UPDATE messages SET blocks=CAST(zeroblob($prefix)||x'FF' AS BLOB)")
+                val error = runCatching {
+                    SQLiteText.withReader(db, "messages", "blocks", "id", "x") { source ->
+                        val buf = CharArray(4096)
+                        while (source.read(buf) != -1) Unit
+                    }
+                }.exceptionOrNull()
+                check(error is java.io.IOException)
+                android.util.Log.i("DaiyuHistoryCheck", "raw_mapped=${if (mapped == true) 1 else 0} strict_tail=1")
+            } finally { db.endTransaction() }
+        }
     }
 
     fun testTwoLongHistories() {

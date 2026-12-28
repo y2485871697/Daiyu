@@ -644,6 +644,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         log("send_step=${window.lastStep()} send_elapsed_us=${window.elapsedUs()} send_verified=${window.verifiedRows.get()}")
                         log("send_callback_us=${window.callbackUs} send_reads=${window.reads.get()}")
                         log("send_rows=${window.rows.get()}")
+                        log("raw_attempts=${window.rawAttempts.get()} raw_copies=${window.rawCopies.get()} raw_bytes=${window.rawBytes.get()}")
+                        log("raw_open_us=${window.rawOpenNs.get() / 1000} raw_consume_us=${window.rawConsumeNs.get() / 1000}")
+                        log("alternate_rows=${window.alternateRows.get()} alternate_us=${window.alternateNs.get() / 1000}")
                         log("send_decode_peak=${window.peak.get()}")
                         log("send_window_peak=${maxOf(window.peak.get(), interval.getLong("max_bytes"))}")
                         // observe() records phase samples independently of sample().

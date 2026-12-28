@@ -41,6 +41,15 @@ internal object SendHistoryRead {
      * Identity, time, role, status and error have already matched in this transaction. */
     fun matchesAlternate(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
         strict: Boolean, receipts: ScreenHistoryReceiptReuse, compareCold: ColdHistoryList.Comparison): Boolean {
+        val window = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow
+        val start = if (window != null) System.nanoTime() else 0L
+        window?.alternateRows?.incrementAndGet()
+        return try { compareElements(store, db, row, strict, receipts, compareCold) }
+        finally { window?.alternateNs?.addAndGet(System.nanoTime() - start) }
+    }
+
+    private fun compareElements(store: ConversationDatabase, db: SQLiteDatabase, row: Message,
+        strict: Boolean, receipts: ScreenHistoryReceiptReuse, compareCold: ColdHistoryList.Comparison): Boolean {
         check(db.inTransaction())
         checkInterrupted()
         fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =

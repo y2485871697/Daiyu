@@ -83,23 +83,30 @@ internal class ContextMessageColumns(
             val bytes = query.getColumnLength(0).toLong()
             if (bytes !in 1L..(64L * SQLiteText.CHUNK_BYTES)) return@use false
             if (capture != null && bytes > 4L * SQLiteText.CHUNK_BYTES) return@use null
-            val expected = local.comparison
-            val actual = local.stored
-            val folding = receiptFold()
-            var packed: app.daiyu.android.storage.PackedSqlBytes? = null
-            val same = local.writer.matchesChunks(array, expected, ::cancelled) { offset, count, last ->
-                cancelled()
-                if (offset + count > bytes || last != (offset + count == bytes)) return@matchesChunks false
-                check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
-                val equal = if (count == expected.size) actual.contentEquals(expected)
-                    else (0 until count).all { i -> actual[i] == expected[i] }
-                if (equal && folding != null) packed = folding.append(actual, offset, count, last)
-                equal
+            comparePinned(column, array, local, bytes) { slab, offset, count ->
+                query.readColumnBlob(0, slab, 0, count, offset)
             }
-            cancelled()
-            if (same) packed?.let { checkNotNull(capture).completed(column, it) }
-            same
         }
+    }
+
+    private fun comparePinned(column: String, array: JSONArray, local: Proof, bytes: Long,
+        load: (ByteArray, Int, Int) -> Int): Boolean {
+        val expected = local.comparison
+        val actual = local.stored
+        val folding = receiptFold()
+        var packed: app.daiyu.android.storage.PackedSqlBytes? = null
+        val same = local.writer.matchesChunks(array, expected, ::cancelled) { offset, count, last ->
+            cancelled()
+            if (offset + count > bytes || last != (offset + count == bytes)) return@matchesChunks false
+            check(load(actual, offset.toInt(), count) == count)
+            val equal = if (count == expected.size) actual.contentEquals(expected)
+                else (0 until count).all { i -> actual[i] == expected[i] }
+            if (equal && folding != null) packed = folding.append(actual, offset, count, last)
+            equal
+        }
+        cancelled()
+        if (same) packed?.let { checkNotNull(capture).completed(column, it) }
+        return same
     }
 
     private fun receiptFold() = capture?.let {
@@ -123,6 +130,10 @@ internal class ContextMessageColumns(
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
                 if (android.os.Build.VERSION.SDK_INT >= 35 && signal == null) {
                     direct(column, array, local)?.let { return@measure it }
+                } else if (signal == null && capture == null) {
+                    SQLiteText.rawMessageCopy(db, id, column, null, ::cancelled) { size, load ->
+                        comparePinned(column, array, local, size.toLong(), load)
+                    }?.let { return@measure it }
                 }
                 val folding = receiptFold()
                 fun compare(slab: ByteArray) = local.writer.matchesChunks(array, slab, ::cancelled) { offset, count, last ->

@@ -8,6 +8,7 @@ internal object HistoryRange {
     }
     private external fun identical(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int): Int
 
+    const val RAW_LIMIT = 32 * 1024 * 1024
     private external fun mapCopy(fd: Int, length: Int): java.nio.ByteBuffer?
     private external fun unmapCopy(buffer: java.nio.ByteBuffer)
 
@@ -39,13 +40,26 @@ internal object HistoryRange {
     }
 
     fun <T> withCopy(fd: Int, length: Int, active: () -> Unit,
+        read: (ByteArray?, (ByteArray, Int, Int) -> Int) -> T): T? =
+        mapped(fd, length, active, project = true, read = read)
+
+    // Not a display projection: protocol, escapes, padding and every suffix byte
+    // must reach the strict reader or the exact comparison unchanged.
+    fun <T> withRawCopy(fd: Int, length: Int, active: () -> Unit,
+        read: ((ByteArray, Int, Int) -> Int) -> T): T? =
+        mapped(fd, length, active, project = false) { _, load -> read(load) }
+
+    private fun <T> mapped(fd: Int, length: Int, active: () -> Unit, project: Boolean,
         read: (ByteArray?, (ByteArray, Int, Int) -> Int) -> T): T? {
-        if (!loaded) return null
+        val limit = if (project) 8 * 1024 * 1024 else RAW_LIMIT
+        if (length !in 1024 * 1024..limit || !loaded) return null
+        active()
         val buffer = try { mapCopy(fd, length) } catch (_: UnsatisfiedLinkError) { null } ?: return null
         val owner = Thread.currentThread()
         var open = true
         try {
-            return read(compact(buffer, length, active)) { slab, offset, count ->
+            active()
+            return read(if (project) compact(buffer, length, active) else null) { slab, offset, count ->
                 check(Thread.currentThread() === owner && open)
                 buffer.position(offset)
                 buffer.get(slab, 0, count)

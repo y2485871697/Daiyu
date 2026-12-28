@@ -9,6 +9,49 @@ import app.daiyu.android.domain.ConversationId
 /** Synthetic-only fixture: no app database, user content, sleeps or performance thresholds. */
 @Suppress("DEPRECATION")
 class HistoryIndexTimingTest : InstrumentationTestCase() {
+    fun testIndexAndNearReadCommittedSnapshotWhileWriterIsHeld() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val file = java.io.File.createTempFile("index-wal", ".db", instrumentation.targetContext.cacheDir)
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                check(db.enableWriteAheadLogging())
+                db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                    "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL,status TEXT,created_at INTEGER)")
+                RetainedDisplayWindow.install(db)
+                ChatRowRevision.install(db)
+                val owner = ConversationId("conv")
+                val large = "a".repeat(SQLiteText.CHUNK_BYTES + 50)
+                fun history(name: String) = """[{"message_id":"$name","role":"assistant","blocks":[],"protocol":["$large"]}]"""
+                db.execSQL("INSERT INTO messages VALUES(1,'r','conv','run','assistant',?,'COMPLETED',123)", arrayOf(history("old")))
+                val cache = RecentHistoryIndexes()
+                db.beginTransactionNonExclusive()
+                val old = try {
+                    db.execSQL("UPDATE messages SET history_segments=? WHERE id='r'", arrayOf(history("new")))
+                    val future = pool.submit<ChatHistoryIndex> {
+                        val near = checkNotNull(cache.near(db, owner, 2L, 4, NearDisplaySegments()))
+                        val full = cache.read(db, owner, null, null)
+                        assertEquals(listOf("old"), full.rows.single().segments)
+                        assertEquals(full.rows, near.rows)
+                        full
+                    }
+                    val result = future.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                    val nested = cache.read(db, owner, result, null)
+                    assertEquals(listOf("new"), nested.rows.single().segments)
+                    assertFalse(nested.belongsTo(db))
+                    db.setTransactionSuccessful()
+                    result
+                } finally { db.endTransaction() }
+                val fresh = cache.read(db, owner, old, null).rows.single()
+                assertTrue(fresh.revision > old.rows.single().revision)
+                assertEquals(listOf("new"), fresh.segments)
+            }
+        } finally {
+            pool.shutdownNow()
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
     fun testSliceWriteCostWithMatchedUpdates() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY NOT NULL,role TEXT,status TEXT,history_segments TEXT,created_at INTEGER)")

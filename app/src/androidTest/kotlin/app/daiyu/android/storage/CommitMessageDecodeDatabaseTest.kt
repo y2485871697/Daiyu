@@ -197,6 +197,47 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(original, rows().last())
     }
 
+    fun testSmallRunningColumnsReuseRetiredBytesAndStillRejectDamage() {
+        val db = database.writableDatabase
+        val diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnostics
+        val enabled = diagnostics.enabled
+        fun next(n: Long): RunCheckpoint {
+            val text = "w".repeat(20 * 1024) + "尾🙂" + "x".repeat(n.toInt())
+            val blocks = listOf(MessageBlock.Text("body", text))
+            val segment = MessageHistorySegment(assistant.id, "assistant", blocks, emptyList(), createdAt = assistant.createdAt)
+            return checkpoint(n).copy(message = assistant.copy(blocks = blocks, historySegments = listOf(segment)))
+        }
+        try {
+            diagnostics.enabled = true
+            val counters = checkNotNull(diagnostics.checkpointPressure)
+            runtime.commitCheckpoint(checkpoint())
+            runtime.commitCheckpoint(next(2))
+            val before = counters.reusedColumnBytes.get()
+            runtime.commitCheckpoint(next(3))
+            val reused = counters.reusedColumnBytes.get() - before
+            assertTrue("both closed bindings must be reused", reused >= 40L * 1024)
+            assertEquals(next(3).message, rows().last())
+            db.execSQL("CREATE TRIGGER corrupt_padding AFTER UPDATE ON messages WHEN NEW.id='assistant' " +
+                "AND substr(NEW.history_segments,-1)=' ' BEGIN UPDATE messages SET history_segments=" +
+                "substr(NEW.history_segments,1,length(NEW.history_segments)-1)||'!' WHERE id='assistant'; END")
+            try { rejected { runtime.commitCheckpoint(next(4)) } }
+            finally { db.execSQL("DROP TRIGGER corrupt_padding") }
+            assertEquals(next(3), runtime.readCommittedCheckpoint(next(3)))
+            assertEquals(next(3).message, rows().last())
+            runtime.commitCheckpoint(next(4))
+            val stopped = next(4).message.copy(status = RunStatus.STOPPED)
+            db.beginTransaction()
+            try {
+                database.writeRuntimeMessage(db, stopped)
+                db.rawQuery("SELECT blocks,history_segments FROM messages WHERE id='assistant'", null).use {
+                    check(it.moveToFirst())
+                    assertTrue(it.getString(0).endsWith("]"))
+                    assertTrue(it.getString(1).endsWith("]"))
+                }
+            } finally { db.endTransaction() }
+        } finally { diagnostics.enabled = enabled }
+    }
+
     fun testLargeCheckpointRetiresOnlyAfterReceiptAndRollsBackDamagedColumn() {
         val db = database.writableDatabase
         val leaf = "x".repeat(48 * 1024) + "\u0000\"</尾🙂"

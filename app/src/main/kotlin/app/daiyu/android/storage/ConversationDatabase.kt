@@ -1292,7 +1292,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         if (retained.isEmpty()) return emptyList()
         val checks = retained.joinToString(",") { name ->
             val bytes = "length(CAST($name AS BLOB))"
-            "CASE WHEN $bytes >= ${CheckpointJsonWriter.COLUMN_MIN_BYTES} AND $bytes % ${CheckpointJsonWriter.COLUMN_BUCKET}=0 " +
+            // Rows at exactly 64 KiB are aligned to both buckets. Keep the
+            // large-column test unchanged for databases from older releases.
+            "CASE WHEN $bytes >= ${CheckpointJsonWriter.SMALL_COLUMN_MIN_BYTES} AND " +
+                "$bytes % (CASE WHEN $bytes >= ${CheckpointJsonWriter.COLUMN_MIN_BYTES} " +
+                "THEN ${CheckpointJsonWriter.COLUMN_BUCKET} ELSE ${CheckpointJsonWriter.SMALL_COLUMN_BUCKET} END)=0 " +
                 "THEN substr(CAST($name AS BLOB),-1)=x'20' ELSE 0 END"
         }
         return db.rawQuery("SELECT $checks FROM messages WHERE id=?", arrayOf(id)).use { row ->

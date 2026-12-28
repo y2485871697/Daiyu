@@ -744,6 +744,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             val popups = driver.popupRows
                             for (i in 0 until popups.length()) {
                                 val popup = popups.getJSONObject(i)
+                                // Preserve the per-window motion verdict even if another
+                                // independent gate fails before verify() can report it.
+                                log("popup_open_draws=${popup.getInt("open_motion_draws")} popup_exit_draws=${popup.getInt("exit_motion_draws")}")
                                 log("popup_overflow=${popup.getLong("collector_overflow_count")}")
                                 log("popup_drop=${popup.getLong("framework_dropped_reports")}")
                             }

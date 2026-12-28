@@ -85,7 +85,14 @@ class ChatHistoryIndex internal constructor(
             val old = previous?.takeIf { standalone && it.conversation == id && it.source?.get() === db }?.rows
             var at = 0
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
-            stats.measure(IndexReadStats.Phase.BEGIN) { db.beginTransactionNonExclusive() }
+            // Even the near transfer is read-only here: slice backfill and prepared
+            // records belong to the later, revision-checked display transaction.
+            // Do not reserve the WAL writer for the duration of a segment scan.
+            stats.measure(IndexReadStats.Phase.BEGIN) {
+                if (standalone && android.os.Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled)
+                    db.beginTransactionReadOnly()
+                else db.beginTransactionNonExclusive()
+            }
             try {
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.

@@ -28,6 +28,18 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 
 class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
+    // A semantics click can reach the settings list under a focusable startup
+    // dialog. The document monitor never takes that dialog's focus away.
+    override val requiresWindowDraw = true
+    override fun createFixture(): RunControlFixture = super.createFixture().also { fixture ->
+        val startup = fixture.controller.startupContext
+        val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+        check(!visitor.needsMode(false))
+        visitor.guideShown()
+        check(startup.getSharedPreferences("release-reminders", 0).edit()
+            .putBoolean("auto_check_releases", false).commit())
+    }
+
     fun testDiagnosticsHostDoesNotPublishOrStartUntilForwardIsIdle() {
         val entering = mutableStateOf(true)
         lateinit var output: MutableState<SettingsDiagnosticsUi>
@@ -55,6 +67,9 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
     }
 
     private fun openDiagnostics() {
+        node("first-mode").assertDoesNotExist()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
         openSettings()
         node("settings-search").assertDoesNotExist()
         awaitControl("diagnostic load") { fixture.diagnostics.state.value.loaded }
@@ -176,6 +191,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         backToChat(activity); assertDraft("diagnostics unsent private-canary")
     }
     private fun startWindowEvidence() = mainThread {
+        check(activity.window.decorView.hasWindowFocus()) { "export_window_not_focused" }
         check(DiagnosticPickerSoftInputState.policyProbe == null)
         DiagnosticPickerSoftInputState.policyProbe = { stage, flags, mode ->
             android.util.Log.i("DyPickerPolicy", "phase=$stage flags=$flags mode=$mode")

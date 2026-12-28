@@ -346,7 +346,12 @@ internal class CheckpointJsonWriter(
             stable && size >= 2 * 1024 * 1024 -> 64 * 1024
             stable && size < 1024 * 1024 -> 16 * 1024
             stable -> BUCKET
+            // Small growing replies previously changed array length on every
+            // delta, so neither just-retired binding could be reused. Keep the
+            // existing 4 KiB alignment for large columns. Below it allow <1/32
+            // slack, never change the protocol, terminal bytes or size limit.
             runningColumn && size >= COLUMN_MIN_BYTES -> COLUMN_BUCKET
+            runningColumn && size >= SMALL_COLUMN_MIN_BYTES -> SMALL_COLUMN_BUCKET
             else -> 1
         }
         return minOf(maxBytes - size, (bucket - size % bucket) % bucket)
@@ -957,6 +962,8 @@ internal class CheckpointJsonWriter(
     companion object {
         private const val STABLE_MIN_BYTES = 512 * 1024
         private const val BUCKET = 8192
+        internal const val SMALL_COLUMN_MIN_BYTES = 16 * 1024
+        internal const val SMALL_COLUMN_BUCKET = 512
         internal const val COLUMN_MIN_BYTES = 64 * 1024
         internal const val COLUMN_BUCKET = 4096
         private val FIELD_TOKENS = listOf(

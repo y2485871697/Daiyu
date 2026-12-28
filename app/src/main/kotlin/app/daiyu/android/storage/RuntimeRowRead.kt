@@ -62,8 +62,13 @@ internal object RuntimeRowRead {
                     // Protocol is never padded. A running array may end with just
                     // enough ASCII spaces for its last column bucket, even when
                     // the JSON itself ends exactly on a comparison boundary.
-                    if (column == "protocol" || remaining >= CheckpointJsonWriter.COLUMN_BUCKET ||
-                        size % CheckpointJsonWriter.COLUMN_BUCKET != 0) return@matchesChunks false
+                    val jsonBytes = size - remaining
+                    val bucket = when {
+                        jsonBytes >= CheckpointJsonWriter.COLUMN_MIN_BYTES -> CheckpointJsonWriter.COLUMN_BUCKET
+                        jsonBytes >= CheckpointJsonWriter.SMALL_COLUMN_MIN_BYTES -> CheckpointJsonWriter.SMALL_COLUMN_BUCKET
+                        else -> return@matchesChunks false
+                    }
+                    if (column == "protocol" || remaining >= bucket || size % bucket != 0) return@matchesChunks false
                     val padding = remaining.toInt()
                     check(query.readColumnBlob(0, actual, 0, padding, size - padding) == padding)
                     (0 until padding).all { actual[it] == 32.toByte() }

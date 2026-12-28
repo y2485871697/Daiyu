@@ -17,6 +17,7 @@ import app.daiyu.android.context.ContextManagementOperation
 import app.daiyu.android.context.SummaryModelBinding
 import app.daiyu.android.context.ContextManagementSelection
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import app.daiyu.android.storage.ProviderCatalogRunTarget
 import app.daiyu.android.ui.screens.settings.SettingsModelPicker
 import app.daiyu.android.ui.screens.settings.SettingsModelSource
@@ -42,14 +43,14 @@ internal class ContextManagementPresentation {
 
 /** The sheet remembers only its own confirmed choices. A stored ticket is not execution consent. */
 internal data class CompressionDialogSeed(val draft: CompressionDialogDraft, val binding: SummaryModelBinding?) {
-    fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol)
+    fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol, draft.reasoning)
 
     companion object {
         fun from(saved: ManualCompressionSettings): CompressionDialogSeed {
             val binding = saved.binding
             val target = binding?.let(CatalogSummaryBindings::decode)
             return CompressionDialogSeed(CompressionDialogDraft(saved.customModel, saved.modelLabel,
-                target?.let { "${it.editor.slotId}/${it.localIdentity}" }, saved.protocol), binding)
+                target?.let { "${it.editor.slotId}/${it.localIdentity}" }, saved.protocol, saved.reasoning), binding)
         }
     }
 }
@@ -99,7 +100,8 @@ internal fun ContextManagementRoute(
             onSelect = select@ { choice ->
                 if (!isCurrent() || adapter == null) return@select
                 adapter.dismissCompression()
-                presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key),
+                presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key,
+                    reasoning = if (choice.key == draft.modelKey) draft.reasoning else SummaryReasoningLevel.OFF),
                     CatalogSummaryBindings.encode(ProviderCatalogRunTarget(choice.provider,
                         choice.selection.providerIdentity, choice.selection.expectedRevision,
                         choice.selection.record.settings.localIdentity, choice.selection.record.id, choice.protocol)))
@@ -124,7 +126,8 @@ internal fun ContextManagementRoute(
                     return@confirm
                 }
                 if (state?.requiresRefresh == true || adapter.state.value.compressionAccepted) return@confirm
-                val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol)
+                val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,
+                    if (draft.customModel) draft.reasoning else SummaryReasoningLevel.OFF)
                 if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))
                 else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，请稍后再压缩"
             }, enabled = canEdit,

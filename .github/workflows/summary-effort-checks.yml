@@ -24,7 +24,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.expected_sha }}
       SOURCE_RUN_ID: ${{ inputs.source_run_id }}
       SOURCE_VARIANT: compile
-      SMOKE_TEST_CLASSES: app.daiyu.android.context.SummaryGatewayEffortTest,app.daiyu.android.context.HarnessContextSummarizerTest
+      SMOKE_TEST_CLASSES: app.daiyu.android.context.SummaryGatewayEffortTest,app.daiyu.android.context.HarnessContextSummarizerTest,app.daiyu.android.context.CompressionSettingsStoreTest,app.daiyu.android.CompressionSettingsActivityTest#testLongPressCompressionPriority,app.daiyu.android.ContextManagementPanelTest#testLongPressManualCompressionModel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           git merge-base --is-ancestor HEAD "$GITHUB_SHA"
           python3 scripts/verify_boundaries.py
-          PYTHONPATH=tests python3 -B -m unittest -v test_summary_reasoning_contract test_summary_compression_chain_contract
+          PYTHONPATH=tests python3 -B -m unittest -v test_summary_reasoning_contract test_summary_compression_chain_contract test_summary_protocol_preference_contract test_compression_presentation_resume_contract test_selection_stays_open_contract test_auxiliary_model_defaults_contract test_model_selection_switch_state_contract test_compression_protocol_help_contract test_context_dialog_initialization_contract
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: 代鱼增量Release包
@@ -76,10 +76,12 @@ jobs:
           adb logcat -c
           ADB_COMMAND_TIMEOUT=240 adb shell am instrument -w -r -e class "$SMOKE_TEST_CLASSES" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee smoke/results.txt
           adb logcat -d -s System.out:I | grep 'gateway coded=' | tee smoke/levels.txt || true
+          adb pull /sdcard/Android/data/app.daiyu.android/files/visual-diagnostics/summary-effort smoke/screens
+          test -s smoke/screens/auto.png && test -s smoke/screens/manual.png
           grep -q '^INSTRUMENTATION_CODE: -1' smoke/results.txt
-          grep -F 'OK (12 tests)' smoke/results.txt
+          grep -F 'OK (21 tests)' smoke/results.txt
           SCRIPT
-      - name: 仅运行两组压缩请求测试（无真实模型）
+      - name: 运行压缩档位、存储与长按弹窗测试（无真实模型）
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: '37.2'
@@ -101,3 +103,4 @@ jobs:
             smoke/source.json
             smoke/results.txt
             smoke/levels.txt
+            smoke/screens/

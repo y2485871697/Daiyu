@@ -103,7 +103,7 @@ data class BoundSummaryModel(
     init {
         require(inputLimitBytes in 1..DaiyuCompaction.MAX_INPUT_BYTES)
         require(contextWindowTokens > 0 && inputBudgetTokens in 1..contextWindowTokens)
-        require(reasoningLevels.isNotEmpty() && reasoningLevels.first() == app.daiyu.android.model.SummaryReasoningLevel.OFF)
+        require(reasoningLevels.isNotEmpty())
         require(reasoningLevels.zipWithNext().all { (a, b) -> a.ordinal < b.ordinal })
     }
 }

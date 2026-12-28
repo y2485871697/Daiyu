@@ -145,7 +145,7 @@ class ContextPreparationCoordinator(
             return resolveSummaryQueue(current.priorities, usage, cancellation::check) { item, port ->
                 val model = requireNotNull(models.resolve(item.binding, port, item.endpoint)) { "压缩模型不可用" }
                 require(model.binding == item.binding) { "摘要模型配置已变化" }
-                model
+                model.startingAt(item.reasoning)
             }
         }
         val bound = when {

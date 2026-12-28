@@ -1,6 +1,9 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import app.daiyu.android.model.SummaryReasoningLevel
 import androidx.compose.ui.test.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -400,4 +403,41 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
         assertEquals(0, routeCloses)
     }
 
+
+    fun testLongPressManualCompressionModel() {
+        val actions = Actions(holdRefresh = true)
+        val presentation = ContextManagementPresentation()
+        val protocol = ProviderProtocol.RESPONSES
+        val selected = binding("manual", protocol)
+        val saved = ManualCompressionSettings(true, selected, "火山订阅 / deepseek-v4.1-flash", protocol)
+        show(actions, presentation, seed = CompressionDialogSeed.from(saved))
+        fun open() {
+            val row = node("compression-dialog-model")
+            awaitDialogTouchReady(row)
+            row.performTouchInput { longClick() }
+            awaitUniqueTag("thinking-depth-slider")
+            awaitDialogTouchReady(node("thinking-depth-slider"))
+        }
+        open()
+        node("subagent-thinking-value").assertTextEquals("关闭")
+        node("thinking-depth-slider").performTouchInput { click(center) }
+        awaitVisualIdle()
+        assertNull(actions.selection)
+        assertFalse(presentation.choosingModel)
+        val changed = CompressionDialogSeed(checkNotNull(presentation.draft), presentation.binding)
+        assertEquals(saved.copy(reasoning = SummaryReasoningLevel.MEDIUM), changed.settings())
+        open()
+        node("subagent-thinking-value").assertTextEquals("中")
+        val viewport = ui.onNode(hasTestTag("preview-dialog-viewport") and hasAnyDescendant(hasTestTag("thinking-depth-slider")))
+        val bitmap = captureScreenNode(viewport).asAndroidBitmap()
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/summary-effort").apply { mkdirs() }
+        java.io.File(dir, "manual.png").outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        node("thinking-depth-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(2f)) }
+        awaitNodeWindowFocus(node("context-compress"))
+        node("context-compress").performClick()
+        awaitVisualIdle()
+        assertEquals(ContextManagementSelection(selected, protocol, SummaryReasoningLevel.LOW), actions.selection)
+        assertEquals(1, actions.events.count { it == "submit" })
+        assertEquals(0, fixture.opens.get())
+    }
 }

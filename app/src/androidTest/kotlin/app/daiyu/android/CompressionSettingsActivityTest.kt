@@ -1,7 +1,13 @@
 package app.daiyu.android
 
 import android.content.Context
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import app.daiyu.android.model.SummaryReasoningLevel
 import androidx.compose.ui.test.*
+import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.context.SummaryPriority
+import app.daiyu.android.context.SummaryModelBinding
 import app.daiyu.android.context.CompressionSettingsEditor
 import app.daiyu.android.context.ProductionCompressionSettings
 import app.daiyu.android.context.ProductionCompressionSettingsStore
@@ -10,9 +16,11 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
     private var oldV1: String? = null
     private var oldV2: String? = null
     private var oldV3: String? = null
+    private var oldProtocol: String? = null
     private val preferences get() = instrumentation.targetContext.getSharedPreferences("context-compression", Context.MODE_PRIVATE)
 
     override fun setUp() {
+        oldProtocol = preferences.getString("summary-request-protocol", null)
         oldV1 = preferences.getString("compression-settings-v1", null)
         oldV2 = preferences.getString("compression-settings-v2", null)
         oldV3 = preferences.getString("compression-settings-v3", null)
@@ -23,6 +31,7 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
     override fun tearDown() {
         try { super.tearDown() } finally {
             val edit = preferences.edit().remove("compression-settings-v1").remove("compression-settings-v2").remove("compression-settings-v3")
+            edit.putString("summary-request-protocol", oldProtocol)
             oldV1?.let { edit.putString("compression-settings-v1", it) }
             oldV2?.let { edit.putString("compression-settings-v2", it) }
             oldV3?.let { edit.putString("compression-settings-v3", it) }
@@ -73,6 +82,39 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
         activity = recreateActivity(activity)
         assertNull(old.prepareLoad())
         node("chat-draft").assertExists()
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testLongPressCompressionPriority() {
+        val store = ProductionCompressionSettingsStore(instrumentation.targetContext)
+        val rows = listOf("火山订阅", "备用").mapIndexed { index, label ->
+            SummaryPriority(SummaryModelBinding("p$index", "model"), "p$index/model", label, "deepseek-v4.1-flash",
+                if (index == 0) ProviderProtocol.RESPONSES else ProviderProtocol.CHAT_COMPLETIONS)
+        }
+        val settings = ProductionCompressionSettings(true, summaryModel = rows.first().binding,
+            summaryProtocol = ProviderProtocol.RESPONSES, priorities = rows)
+        store.save(settings)
+        enter()
+        fun open() {
+            awaitUniqueTag("priority-row:0")
+            val row = node("priority-row:0")
+            awaitNodeTouchReady(row)
+            row.performTouchInput { longClick() }
+            awaitUniqueTag("thinking-depth-slider")
+            awaitDialogTouchReady(node("thinking-depth-slider"))
+        }
+        open()
+        node("subagent-thinking-value").assertTextEquals("关闭")
+        node("thinking-depth-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(4f)) }
+        val expected = settings.copy(priorities = listOf(rows[0].copy(reasoning = SummaryReasoningLevel.HIGH), rows[1]))
+        ui.waitUntil(5000) { store.snapshot() == expected &&
+            ui.onAllNodes(hasTestTag("priority-row:0") and isEnabled()).fetchSemanticsNodes().size == 1 }
+        open()
+        node("subagent-thinking-value").assertTextEquals("高")
+        val viewport = ui.onNode(hasTestTag("preview-dialog-viewport") and hasAnyDescendant(hasTestTag("thinking-depth-slider")))
+        val bitmap = captureScreenNode(viewport).asAndroidBitmap()
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/summary-effort").apply { mkdirs() }
+        java.io.File(dir, "auto.png").outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
         assertEquals(0, fixture.opens.get())
     }
 }

@@ -10,7 +10,9 @@ import app.daiyu.android.context.ProductionCompressionSettings
 import app.daiyu.android.context.SummaryModelBinding
 import app.daiyu.android.context.SummaryPriority
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import app.daiyu.android.storage.ProviderCatalogRunTarget
+import app.daiyu.android.ui.components.CompressionThinkingPicker
 import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -42,7 +44,8 @@ private fun PriorityEntry.summary(existing: Map<String, SummaryPriority>): Summa
     val selected = ticket.selection
     val binding = CatalogSummaryBindings.encode(ProviderCatalogRunTarget(ticket.provider, selected.providerIdentity,
         selected.expectedRevision, selected.record.settings.localIdentity, selected.record.id, ticket.protocol))
-    return SummaryPriority(binding, key, provider, name, endpoint)
+    return SummaryPriority(binding, key, provider, name, endpoint,
+        reasoning = existing[key]?.reasoning ?: SummaryReasoningLevel.OFF)
 }
 
 @Composable
@@ -126,6 +129,7 @@ internal fun CompressionSettingsScreen(
     BackHandler(onBack = leave)
     val value = confirmed ?: ProductionCompressionSettings()
     val entries = remember(value) { value.priorities.map { PriorityEntry(it.key, it.provider, it.name, it.endpoint) } }
+    var thinkingKey by remember(editor, value) { mutableStateOf<String?>(null) }
     fun current() = page.active && currentOwner() && !busy && confirmed === value
     fun save(settings: ProductionCompressionSettings) {
         if (current()) editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings))?.let { submit(it, save = true) }
@@ -134,6 +138,7 @@ internal fun CompressionSettingsScreen(
         customLabel = "自定义压缩模型", custom = value.summaryModel != null, entries = entries, source = source,
         enabled = confirmed != null && !busy, saving = busy && saving, notice = notice,
         modifier = modifier, protocols = summaryProtocols, onBack = leave,
+        onModelLongClick = { entry -> if (current()) thinkingKey = entry.key },
         onAutomatic = { save(value.copy(automatic = it)) },
         onCustom = { use -> save(value.copy(summaryModel = value.priorities.firstOrNull()?.binding?.takeIf { use })) },
         onApply = { requested ->
@@ -151,6 +156,17 @@ internal fun CompressionSettingsScreen(
                 }?.let { submit(it, save = true) }
             }
         })
+    val target = value.priorities.firstOrNull { it.key == thinkingKey }
+    if (target != null && !busy && value.summaryModel != null) {
+        CompressionThinkingPicker(target.reasoning, onDismiss = { thinkingKey = null }) { level ->
+            if (thinkingKey == target.key && current()) {
+                thinkingKey = null
+                save(value.copy(priorities = value.priorities.map {
+                    if (it.key == target.key) it.copy(reasoning = level) else it
+                }))
+            }
+        }
+    }
 }
 
 private class CompressionPage { var active = true }

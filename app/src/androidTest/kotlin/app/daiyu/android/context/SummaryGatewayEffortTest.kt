@@ -40,7 +40,10 @@ class SummaryGatewayEffortTest {
     @Test fun chineseMessageOnlyAscendsOneLevelAtATimeOnBothSummaryPaths() = exerciseRoutes(coded = false)
     @Test fun gatewayExhaustionStopsManualAndRestartsAutomaticAtOff() = exerciseRoutes(coded = true, exhaust = true)
 
-    private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false) {
+    @Test fun selectedLevelAscendsAndEachBackupStartsAtItsOwnPreference() =
+        exerciseRoutes(coded = true, exhaust = true, custom = true)
+
+    private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false, custom: Boolean = false) {
         val checkpoint = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
         val stream = """data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(checkpoint)}},"finish_reason":null}]}
 
@@ -56,7 +59,7 @@ data: [DONE]
         val input = CompressionInput(listOf(Message(MessageId("m"), ConversationId("owner"), RunId("r"),
             Message.USER_ROLE, listOf(MessageBlock.Text("id", "frozen evidence")), RunStatus.COMPLETED)), "revision")
         for (replay in listOf(false, true)) {
-            val levels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+            val levels = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max").drop(if (custom) 4 else 0)
             val wires = when {
                 exhaust -> levels.map(::rejected) + if (replay) listOf(Wire(stream, 200)) else emptyList()
                 coded -> listOf(rejected("none"), rejected("minimal"), Wire(stream, 200))
@@ -71,7 +74,11 @@ data: [DONE]
             fun model(route: String, usage: BoundSummaryUsagePort): BoundSummaryModel {
                 routes += route
                 return ProviderSummaryModelResolver({ config }, { wires[index++] },
-                    SummaryDeadlineScheduler { _, _ -> AutoCloseable {} }, usage).resolve(binding)!!
+                    SummaryDeadlineScheduler { _, _ -> AutoCloseable {} }, usage).resolve(binding)!!.startingAt(when {
+                        !custom -> SummaryReasoningLevel.OFF
+                        route == "backup" -> SummaryReasoningLevel.LOW
+                        else -> SummaryReasoningLevel.HIGH
+                    })
             }
             val first = if (replay) resolveSummaryQueue(listOf("first", "backup"), port(), cancellation::check) { route, usage ->
                 model(route, checkNotNull(usage))
@@ -87,7 +94,7 @@ data: [DONE]
             } else assertEquals(checkpoint, summary.summarize(input))
             val expected = when {
                 !exhaust -> levels.take(3)
-                replay -> levels + "none"
+                replay -> levels + if (custom) "low" else "none"
                 else -> levels
             }
             assertEquals(if (replay && exhaust) listOf("first", "backup") else listOf(if (replay) "first" else "manual"), routes)

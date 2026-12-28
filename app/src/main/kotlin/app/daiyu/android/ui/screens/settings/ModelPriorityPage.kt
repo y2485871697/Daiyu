@@ -25,6 +25,7 @@ import app.daiyu.android.ui.components.OptionSelectionItem
 import app.daiyu.android.ui.components.OptionSelectionSheet
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.combinedClickable
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.icons.ModelBrandIcon
 import app.daiyu.android.ui.icons.modelNameOpticalAlignment
@@ -56,6 +57,7 @@ internal fun ModelPriorityPage(
     onBack: () -> Unit, onAutomatic: (Boolean) -> Unit, onCustom: (Boolean) -> Unit,
     onApply: (List<PriorityEntry>) -> Unit, modifier: Modifier = Modifier,
     protocols: Set<ProviderProtocol> = SettingsModelProtocols, saving: Boolean = false,
+    onModelLongClick: ((PriorityEntry) -> Unit)? = null,
 ) {
     val list = rememberLazyListState()
     val drag = remember(entries) { PriorityGesture() }
@@ -106,6 +108,9 @@ internal fun ModelPriorityPage(
                         rows.forEachIndexed { index, entry -> key(entry.key) {
                             PriorityRow(entry, index, rows.size, editing != null, canAct, drag.row(index),
                                 change = { picker = index }, protocol = { apiIndex = index },
+                                longClick = onModelLongClick?.takeIf { editing == null }?.let { open ->
+                                    { if (canAct && !drag.active && picker == null && apiIndex == null) open(entry) }
+                                },
                                 edit = { if (!drag.active) editing = entries },
                                 remove = { editing = rows.filterIndexed { i, _ -> i != index } },
                                 move = { editing = rows.priorityMove(index, index + it) })
@@ -175,10 +180,12 @@ private fun ActionLabel(text: String, enabled: Boolean, action: () -> Unit) {
 
 @Composable
 private fun PriorityRow(entry: PriorityEntry, index: Int, count: Int, editing: Boolean, enabled: Boolean, modifier: Modifier,
-    change: () -> Unit, protocol: () -> Unit, edit: () -> Unit, remove: () -> Unit, move: (Int) -> Unit) {
+    change: () -> Unit, protocol: () -> Unit, longClick: (() -> Unit)?, edit: () -> Unit, remove: () -> Unit, move: (Int) -> Unit) {
     val colors = usagePalette()
     val shape = RoundedCornerShape(7.dp)
-    Box(modifier.fillMaxWidth().background(settingsCardColor()).testTag("priority-row:$index")) {
+    val cardAction = if (longClick == null) Modifier else Modifier.combinedClickable(enabled = enabled,
+        onClickLabel = "更换模型", onClick = change, onLongClickLabel = "调整思考深度", onLongClick = longClick)
+    Box(modifier.fillMaxWidth().background(settingsCardColor()).testTag("priority-row:$index").then(cardAction)) {
         if (index > 0) InsetDivider(if (editing) 48 else 54)
         Row(Modifier.fillMaxWidth().heightIn(min = 81.dp).padding(end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             if (editing) {
@@ -194,7 +201,7 @@ private fun PriorityRow(entry: PriorityEntry, index: Int, count: Int, editing: B
             } else {
                 ModelBrandIcon(entry.name, Modifier.padding(start = 15.dp, end = 13.dp).size(26.dp), tint = colors.accent, providerName = entry.provider)
             }
-            Column(Modifier.weight(1f).then(if (!editing) Modifier.clickable(enabled = enabled, onClickLabel = "更换模型", onClick = change) else Modifier)
+            Column(Modifier.weight(1f).then(if (!editing && longClick == null) Modifier.clickable(enabled = enabled, onClickLabel = "更换模型", onClick = change) else Modifier)
                 .padding(vertical = 12.dp).modelNameOpticalAlignment()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(entry.name, Modifier.weight(1f, fill = false), fontSize = 16.sp, lineHeight = 23.sp, color = colors.text,
@@ -207,7 +214,8 @@ private fun PriorityRow(entry: PriorityEntry, index: Int, count: Int, editing: B
                         overflow = TextOverflow.Ellipsis, color = colors.toolbar)
                     entry.endpoint?.let { api ->
                         Row(Modifier.padding(start = 7.dp).clip(shape).background(colors.bubble)
-                            .testTag("priority-protocol:$index").clickable(enabled = enabled && !editing, role = Role.Button, onClick = protocol)
+                            .testTag("priority-protocol:$index").combinedClickable(enabled = enabled && !editing, role = Role.Button,
+                                onClick = protocol, onLongClick = longClick, onLongClickLabel = longClick?.let { "调整思考深度" })
                             .padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(api.label(), fontSize = 12.sp, lineHeight = 17.sp, color = colors.toolbar, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (!editing) Icon(DaiyuIcons.ChevronDown, null, Modifier.padding(start = 3.dp).size(13.dp), tint = colors.toolbar)

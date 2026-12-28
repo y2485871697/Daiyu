@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.test.InstrumentationTestCase
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import app.daiyu.android.storage.ProviderCatalogRunTarget
 import app.daiyu.android.storage.ProviderEditorSlot
 import java.util.UUID
@@ -25,11 +26,14 @@ class CompressionSettingsStoreTest : InstrumentationTestCase() {
         val protocol = ProviderProtocol.RESPONSES
         val m = ManualCompressionSettings(true, binding("manual", protocol), "manual", protocol)
         manual.save(m)
+        assertEquals(SummaryReasoningLevel.OFF, manual.snapshot().reasoning)
+        val custom = m.copy(reasoning = SummaryReasoningLevel.MEDIUM)
+        manual.save(custom)
         assertEquals(a, automatic.snapshot())
         val updatedAuto = a.copy(automatic = false, summaryProtocol = protocol,
             summaryModel = binding("auto-b", protocol))
         automatic.save(updatedAuto)
-        assertEquals(m, ManualCompressionSettingsStore(context).snapshot())
+        assertEquals(custom, ManualCompressionSettingsStore(context).snapshot())
         manual.save(m.copy(customModel = false, protocol = ProviderProtocol.CHAT_COMPLETIONS))
         assertEquals(updatedAuto, ProductionCompressionSettingsStore(context).snapshot())
     }

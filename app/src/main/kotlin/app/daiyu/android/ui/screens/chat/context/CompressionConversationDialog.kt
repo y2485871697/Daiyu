@@ -2,7 +2,8 @@ package app.daiyu.android.ui.screens.chat.context
 
 import app.daiyu.android.ui.app.DaiyuPalette
 import androidx.compose.foundation.background
-import app.daiyu.android.ui.haptics.clickable
+import app.daiyu.android.ui.haptics.combinedClickable
+import app.daiyu.android.ui.components.CompressionThinkingPicker
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import app.daiyu.android.context.ContextManagementOperation
 import app.daiyu.android.ui.components.UsageBody as Text
 import app.daiyu.android.ui.components.UsageGlassDialog
@@ -47,6 +49,7 @@ internal data class CompressionDialogDraft(
     val modelLabel: String?,
     val modelKey: String?,
     val protocol: ProviderProtocol,
+    val reasoning: SummaryReasoningLevel = SummaryReasoningLevel.OFF,
 )
 
 @Composable
@@ -64,6 +67,8 @@ internal fun CompressionConversationDialog(
 ) {
     val colors = assistantPreviewPalette()
     var showHelp by remember { mutableStateOf(false) }
+    val canAdjust = enabled && !requiresRefresh && operation == null && draft?.customModel == true && draft.modelKey != null
+    var showThinking by remember(draft?.modelKey, canAdjust) { mutableStateOf(false) }
     UsageGlassDialog(title = "压缩会话", onDismiss = onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 430.dp)
             .testTag(if (draft != null) "context-management" else "context-management-unavailable"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -80,8 +85,9 @@ internal fun CompressionConversationDialog(
                 if (draft.customModel) item("model") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("compression-dialog-model")
                         .clip(RoundedCornerShape(12.dp)).background(colors.fieldBackground)
-                        .clickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClick = onChooseModel).padding(horizontal = 14.dp, vertical = 12.dp),
+                        .combinedClickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            onLongClickLabel = if (canAdjust) "调整思考深度" else null,
+                            onLongClick = if (canAdjust) ({ showThinking = true }) else null, onClick = onChooseModel).padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(draft.modelLabel ?: "选择模型", Modifier.weight(1f), fontSize = 14.sp,
                             maxLines = 2)
@@ -128,6 +134,12 @@ internal fun CompressionConversationDialog(
             AssistantPreviewButton("取消", onDismiss, Modifier.weight(1f).testTag("context-close"))
             if (draft != null) AssistantPreviewButton("确定", onConfirm, Modifier.weight(1f).testTag("context-compress"),
                 primary = true, enabled = enabled && !requiresRefresh && operation == null)
+        }
+        if (showThinking && canAdjust && draft != null) {
+            CompressionThinkingPicker(draft.reasoning, onDismiss = { showThinking = false }) { level ->
+                showThinking = false
+                onChange(draft.copy(reasoning = level))
+            }
         }
     }
 }

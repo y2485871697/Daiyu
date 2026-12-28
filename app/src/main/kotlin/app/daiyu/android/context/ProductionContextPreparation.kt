@@ -64,7 +64,7 @@ internal object ProductionContextPreparation {
             if (current.summaryModel == null) return candidate(null, null, usage)
             if (current.priorities.isEmpty()) return candidate(current.summaryModel, current.summaryProtocol, usage)
             return resolveSummaryQueue(current.priorities, usage, ::requireWorker) { item, port ->
-                candidate(item.binding, item.endpoint, checkNotNull(port))
+                candidate(item.binding, item.endpoint, checkNotNull(port)).startingAt(item.reasoning)
             }
         }
         val archiveService by lazy { ContextService(app) }

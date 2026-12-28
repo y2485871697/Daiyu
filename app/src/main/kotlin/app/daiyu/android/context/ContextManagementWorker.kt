@@ -6,6 +6,7 @@ import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.context.ContextRevision
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.model.SummaryReasoningLevel
 import app.daiyu.android.storage.ProviderRepository
 
 /** Exact host selection identity, not a title, parent branch, or the last visible message. */
@@ -17,9 +18,11 @@ internal data class ContextManagementOwner(val conversationId: ConversationId, v
 internal data class ContextManagementSelection(
     val binding: SummaryModelBinding?,
     val protocol: ProviderProtocol,
+    val reasoning: SummaryReasoningLevel = SummaryReasoningLevel.OFF,
 )
 
-internal data class ManualSummaryCandidate(val descriptor: SummaryProfileDescriptor, val endpoint: ProviderProtocol?)
+internal data class ManualSummaryCandidate(val descriptor: SummaryProfileDescriptor, val endpoint: ProviderProtocol?,
+    val reasoning: SummaryReasoningLevel)
 
 internal data class ContextManagementSnapshot(
     val conversationId: ConversationId,
@@ -31,6 +34,7 @@ internal data class ContextManagementSnapshot(
     val savedConfiguration: CompressionSettings? = configuration,
     val selectedProtocol: ProviderProtocol? = null,
     val summaryEndpoint: ProviderProtocol? = selectedProtocol,
+    val summaryReasoning: SummaryReasoningLevel = SummaryReasoningLevel.OFF,
 ) {
     val canCompress: Boolean get() = originals.isNotEmpty() && configuration?.let {
         it.contextWindowTokens != null && it.summaryModel != null &&
@@ -122,13 +126,14 @@ internal class ContextManagementWorker(
 
     private fun describeSelection(lease: ContextManagementLease, selection: ContextManagementSelection): ManualSummaryCandidate {
         checkLease(lease)
-        return ManualSummaryCandidate(profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null })
+        return ManualSummaryCandidate(profiles.describeSelection(selection), selection.protocol.takeIf { selection.binding != null },
+            selection.reasoning)
     }
 
     private fun ContextManagementSnapshot.candidate(): ManualSummaryCandidate {
         val target = requireNotNull(summaryTarget)
         require(target.binding == configuration?.summaryModel) { "摘要目标不匹配；请刷新后重新确认" }
-        return ManualSummaryCandidate(target, summaryEndpoint)
+        return ManualSummaryCandidate(target, summaryEndpoint, summaryReasoning)
     }
 
     private fun freezeCandidate(lease: ContextManagementLease, saved: CompressionSettings,
@@ -143,7 +148,7 @@ internal class ContextManagementWorker(
         }
         require(model.binding == candidate.descriptor.binding) { "摘要目标不匹配；请刷新后重新确认" }
         checkCurrent()
-        return model
+        return model.startingAt(candidate.reasoning)
     }
 
     override fun snapshotForCompression(lease: ContextManagementLease): ContextManagementSnapshot {
@@ -174,7 +179,7 @@ internal class ContextManagementWorker(
         val target = candidate.descriptor
         val selected = expected.copy(configuration = saved.copy(summaryModel = target.binding),
             summaryTarget = target, savedConfiguration = saved, selectedProtocol = selection.protocol,
-            summaryEndpoint = candidate.endpoint)
+            summaryEndpoint = candidate.endpoint, summaryReasoning = candidate.reasoning)
         require(selected.canCompress) { "需要完整历史、明确窗口和可用摘要模型" }
         checkLease(lease)
         require(settings() == saved) { "压缩设置已改变；请刷新后重新选择" }

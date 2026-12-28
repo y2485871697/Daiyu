@@ -27,7 +27,7 @@ class RuntimeCheckpointReuseTest {
     )
 
     @Test fun wideSpellingIsBoundedExactAndLeaseScoped() {
-        val a = "x".repeat(LargeSqlJson.SLAB - 17) + "</尾🙂\u0000\\\""
+        val a = "x".repeat(1024 * 1024 - 17) + "</尾🙂\u0000\\\""
         val b = "界\"🙂".repeat(8000)
         val raw = JSONObject().put("history", org.json.JSONArray().put(a).put(b).put(a))
             .put("message", org.json.JSONArray().put("small")).put("revision", 2)
@@ -40,7 +40,11 @@ class RuntimeCheckpointReuseTest {
         val plan = checkNotNull(recipe.resolve())
         plan.chunks(slab) { at, n -> assertEquals(at, actual.size()); actual.write(slab, 0, n) }
         assertArrayEquals(original, actual.toByteArray())
-        assertEquals(3, plan.expression().count { it == '?' })
+        val released = ByteArray(original.size + 1) { 0x7f }
+        plan.writeInto(released)
+        assertArrayEquals(original, released.copyOf(original.size))
+        assertEquals(127, released.last().toInt())
+        assertTrue(runCatching { plan.writeInto(ByteArray(original.size - 1)) }.isFailure)
         assertTrue(recipe.charge in 1..8192)
         val cp = checkpoint(2)
         val cache = RuntimeCheckpointReuse(recipe.charge + 20).apply { enablePacking() }
@@ -69,10 +73,51 @@ class RuntimeCheckpointReuseTest {
             }
             assertEquals(bytes.size, total)
         }
-        assertEquals(64, LargeSqlJson(RunCheckpointCodec.MAX_BYTES, 0) {}.expression().count { it == '?' })
+        val small = LargeSqlJson(5, 2) { it(byteArrayOf(1, 2, 3), 0, 3) }
+        small.writeInto(released)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 32, 32), released.copyOf(5))
+        assertEquals(original[5], released[5])
         val tooMany = JSONObject().put("values", org.json.JSONArray().apply { repeat(4097) { put(b) } })
         assertNull(LargeCheckpointRecipe.capture(tooMany, original.size, 0))
         assertTrue(a.isNotEmpty() && b.isNotEmpty())
+    }
+
+    @Test fun wideCandidateLosesRowWithoutLosingOldTailOrEmptyStrings() {
+        val a = "x".repeat(5000) + "</尾🙂\u0000\\\""
+        val b = "界\"🙂".repeat(80000)
+        val cp = checkpoint(2)
+        val blocks = listOf(MessageBlock.Text("a", a), MessageBlock.Text("b", b), MessageBlock.Text("tail", "old"))
+        val items = listOf("", "[]", "", a, "")
+        val part = MessageHistorySegment(cp.message.id, "assistant", blocks, items, createdAt = 123L)
+        val row = cp.message.copy(blocks = blocks, protocolItems = items, historySegments = listOf(part), createdAt = 123L)
+        for (pool in listOf(false, true)) {
+            val raw = JSONObject().put("history", org.json.JSONArray().put("").put("\\\"").put(""))
+                .put("message", app.daiyu.android.context.ArchiveCodec.checkpointArray(listOf(row)))
+                .put("revision", 2)
+            val writer = CheckpointJsonWriter()
+            val scan = CheckpointStringPool.Scan()
+            writer.measureUtf8(raw, RunCheckpointCodec.MAX_BYTES, scan)
+            val tree = if (pool) scan.pack(raw) else raw
+            assertEquals(pool, tree.has("checkpoint_storage"))
+            val original = writer.writeRunningUtf8(tree, RunCheckpointCodec.MAX_BYTES)
+            val recipe = checkNotNull(LargeCheckpointRecipe.capture(tree, original.size, writer.paddingBytes))
+            val cache = RuntimeCheckpointReuse()
+            cache.admitWide(cp.copy(message = row), "proc", recipe)
+            val wide = checkNotNull(cache.wideCandidate("m"))
+            wide.hint.clear()
+            val resolved = checkNotNull(wide.recipe.resolve())
+            val rebuilt = checkNotNull(wide.hint.get() ?: resolved.rowHint())
+            assertNotSame(row, rebuilt)
+            assertEquals(row, rebuilt)
+            assertSame(a, (rebuilt.blocks.first() as MessageBlock.Text).text)
+            assertSame(b, (rebuilt.historySegments.single().blocks[1] as MessageBlock.Text).text)
+            val output = ByteArray(original.size)
+            resolved.writeInto(output)
+            assertArrayEquals(original, output)
+            val pending = LargeCheckpoint(output.size, recipe) { output }
+            assertSame(output, pending.finish())
+            assertTrue(runCatching { pending.finish() }.isFailure)
+        }
     }
 
     @Test fun discardRevokesOnlyExactOwnerAndRechecksOtherPackedOrPlainRows() {
@@ -743,7 +788,7 @@ class RuntimeCheckpointReuseTest {
             "cp_absent_total", "cp_mismatch_total", "cp_retire_budget_total",
             "cp_retire_added_total", "cp_retire_cleared_total", "cp_retire_other_size_total",
             "cp_retire_hit_total", "cp_bound_blocks_bytes_total", "cp_history_read_bytes_total",
-            "cp_stream_payload_b", "cp_stream_column_b", "cp_stream_slab_b",
+            "cp_wide_prior_b", "cp_wide_rebuilt_total",
             "cp_held_us_total", "cp_encode_us_total", "cp_prior_us_total",
             "cp_row_us_total", "cp_write_us_total", "cp_projected",
             "cp_new_payload_b", "cp_reuse_payload_b", "cp_new_column_b",

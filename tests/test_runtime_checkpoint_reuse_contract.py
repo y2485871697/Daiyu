@@ -219,20 +219,31 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
     def test_wide_receipt_is_not_a_hash_or_a_working_buffer(self):
         commit = STORE.split('private fun commit(plan:', 1)[1].split('private fun discardRun(', 1)[0]
         steps = ['transactions.run { db ->', 'val found = cursor.use', 'wide.stamp == found.first',
-                 'expected.matches(db, m.id.value, stream.slab)', 'found.first to wide.facts',
+                 'expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))',
+                 'wide.hint.get() ?: expected.rowHint()', 'found.first to wide.facts',
                  'preparations.preserve(preserved, checkpoint)', 'database.runtimeMessage(db, m, decodeReuse,',
-                 'stream.update(db, checkpoint, processOwner, checkNotNull(prior).first)',
-                 'CheckpointDisplayEvidence.write(db, checkpoint, null, plan.evidence)',
-                 'streamSlab = stream?.slab', 'publishRunArchive(db, checkpoint)',
+                 'val encoded = output.finish(checkpointReuse, prior)',
+                 'writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)',
+                 'directColumns = stream != null, releasedPayload = encoded.takeIf', 'publishRunArchive(db, checkpoint)',
                  'pressure?.transactionFinished(finishStart)', 'checkpointReuse.admitWide(']
         self.assertEqual(sorted(commit.index(t) for t in steps), [commit.index(t) for t in steps])
         src = (APP / 'storage/LargeSqlJson.kt').read_text()
-        for token in ['check(full.matches(db, m.id.value, slab))', 'query.getColumnLength(0) != size',
-                      'query.readColumnBlob(0, actual, 0, n, offset + at) == n',
-                      'java.util.Arrays.equals(slab, at, at + n, actual, 0, n)',
+        for token in ['query.getColumnLength(0) != size',
+                      'query.readColumnBlob(0, actual, 0, count, offset) == count',
+                      'java.util.Arrays.equals(slab, 0, count, actual, 0, count)',
                       'leaf.get() ?: return null', 'private val leaves: Array<WeakReference<String>>',
-                      'db.lastChangedRowCount.toLong() == 1L', 'prior.belongsTo(m, checkpoint.owner, process)']:
+                      'reader.strictness = Strictness.STRICT', 'next == pinned.size',
+                      'CheckpointStringPool.unpack(parsed, RunCheckpointCodec.MAX_BYTES)',
+                      'db.lastChangedRowCount.toLong() == 1L', 'value.size <= released.size',
+                      'stmt.bindBlob(next++, released, 0, value.size)', 'value.writeInto(released)']:
             self.assertIn(token, src)
+        write = STORE.split('private fun writeCheckpoint(', 1)[1].split('@Synchronized override fun close()', 1)[0]
+        steps = ['statement.bindBlob(8, encoded)', 'check(statement.executeUpdateDelete() == 1)',
+                 'SELECT CAST(payload AS BLOB)=? FROM runtime_checkpoints WHERE message_id=?',
+                 'it.bindBlob(1, encoded)', 'it.simpleQueryForLong() == 1L', 'CheckpointDisplayEvidence.write(']
+        self.assertEqual(sorted(write.index(t) for t in steps), [write.index(t) for t in steps])
+        self.assertNotIn('fun expression()', src)
+        self.assertNotIn('||', src.split('val sql = "UPDATE messages', 1)[1].split('private val size:', 1)[0])
         self.assertNotIn('hashCode(', src)
         cache = (APP / 'storage/RuntimeCheckpointReuse.kt').read_text()
         self.assertIn('if (recipe.charge > maxBytes - retainedBytes - reserved - optionalBytes) return', cache)

@@ -455,11 +455,10 @@ internal class CheckpointPressure {
     internal val frameBufferEpoch = Any()
     internal val measuredHistorySlabBytes = AtomicLong()
     internal val measuredHistoryWitnessBytes = AtomicLong()
-    // Logical bytes bound through one transaction-local slab. Not fresh
-    // full arrays and not retired buffers; never mix the three counters.
-    val streamedPayloadBytes = AtomicLong()
-    val streamedColumnBytes = AtomicLong()
-    val streamedSlabBytes = AtomicLong()
+    // Exact prior matches and row candidates rebuilt after weak-row loss.
+    // Neither counts a SQL row proof or output allocation.
+    val widePriorBytes = AtomicLong()
+    val wideRebuiltRows = AtomicLong()
     val freshPayloadBytes = AtomicLong()
     val reusedPayloadBytes = AtomicLong()
     val freshColumnBytes = AtomicLong()
@@ -544,8 +543,7 @@ internal class CheckpointPressure {
             .put("cp_prior_us_total", priorUs.get()).put("cp_row_us_total", rowUs.get())
             .put("cp_write_us_total", writeUs.get())
             .put("cp_projected", projectedHits.get())
-            .put("cp_stream_payload_b", streamedPayloadBytes.get()).put("cp_stream_column_b", streamedColumnBytes.get())
-            .put("cp_stream_slab_b", streamedSlabBytes.get())
+            .put("cp_wide_prior_b", widePriorBytes.get()).put("cp_wide_rebuilt_total", wideRebuiltRows.get())
             .put("cp_new_payload_b", freshPayloadBytes.get()).put("cp_reuse_payload_b", reusedPayloadBytes.get())
             .put("cp_new_column_b", freshColumnBytes.get()).put("cp_reuse_column_b", reusedColumnBytes.get())
             .put("cp_new_scratch_b", freshScratchBytes.get()).put("cp_reuse_scratch_b", reusedScratchBytes.get())

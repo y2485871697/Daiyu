@@ -604,18 +604,21 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
                 val columns = db.compileStatement("SELECT length(CAST(blocks AS BLOB))+length(CAST(protocol AS BLOB))+" +
                     "length(CAST(history_segments AS BLOB)) FROM messages WHERE id='assistant'").use { it.simpleQueryForLong() }
                 val fresh = delta("cp_new_payload_b")
-                val streamed = delta("cp_stream_payload_b")
-                val slab = delta("cp_stream_slab_b")
+                val oldBytes = delta("cp_wide_prior_b")
+                val rebuilt = delta("cp_wide_rebuilt_total")
                 val proven = delta("cp_proven_total")
-                android.util.Log.i("DyWide", "rev=$rev stream=$stream sample=$sample size=$size new=$fresh streamB=$streamed slab=$slab " +
+                val reread = delta("cp_history_read_bytes_total")
+                val borrowed = delta("cp_reuse_column_b")
+                val newColumn = delta("cp_new_column_b")
+                android.util.Log.i("DyWide", "rev=$rev stream=$stream sample=$sample size=$size new=$fresh priorB=$oldBytes rebuilt=$rebuilt " +
                     "proven=$proven allocated=$bytes gc=$collects blocking=$blocked peak=${peak.get()} cap=${rt.maxMemory()} " +
-                    "native=${native.get()} ns=$elapsed priorUs=${delta("cp_prior_us_total")} readB=${delta("cp_history_read_bytes_total")}")
-                check(size in 38_000_000L..42_000_000L && columns > 38_000_000L)
+                    "native=${native.get()} ns=$elapsed priorUs=${delta("cp_prior_us_total")} readB=$reread " +
+                    "reuseCol=$borrowed newCol=$newColumn rowUs=${delta("cp_row_us_total")} writeUs=${delta("cp_write_us_total")}")
+                check(size in 38_000_000L..42_000_000L && columns > 38_000_000L && fresh == size)
                 if (stream) {
-                    check(streamed == size && fresh == 0L && slab == LargeSqlJson.SLAB.toLong())
-                    check(delta("cp_stream_column_b") == columns && delta("cp_new_column_b") == 0L)
-                    if (sample) check(proven == 1L)
-                } else check(fresh == size && streamed == 0L && slab == 0L)
+                    check(borrowed == columns && newColumn == 0L)
+                    if (sample) check(proven == 1L && oldBytes == size && reread == 0L)
+                } else check(oldBytes == 0L && rebuilt == 0L)
                 check(current == runtime.readCommittedCheckpoint(current))
             }
             for (stream in listOf(false, true, true, false)) {
@@ -623,6 +626,26 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
                 repeat(2) { save(stream, true) }
             }
             android.util.Log.i("DyWide", "durable=12 measured=8")
+            // After ALL crossover samples. Isolate SQL expression shape: same
+            // fixed synthetic bytes, no application writes or statement reuse.
+            val length = db.compileStatement("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints WHERE message_id='assistant'")
+                .use { it.simpleQueryForLong().toInt() }
+            val input = ByteArray(length).apply { fill(97) }
+            db.beginTransactionReadOnly()
+            try {
+                for (width in listOf(length, 1024 * 1024)) {
+                    val parts = (length + width - 1) / width
+                    fun join(n: Int): String = if (n == 1) "?" else "(${join(n / 2)}||${join(n - n / 2)})"
+                    db.createRawStatement("SELECT CAST(CAST(${join(parts)} AS TEXT) AS BLOB)").use { query ->
+                        val start = android.os.Debug.getNativeHeapAllocatedSize()
+                        repeat(parts) { i -> query.bindBlob(i + 1, input, i * width, minOf(width, length - i * width)) }
+                        val bound = android.os.Debug.getNativeHeapAllocatedSize() - start
+                        check(query.step() && query.getColumnLength(0) == length)
+                        val stepped = android.os.Debug.getNativeHeapAllocatedSize() - start
+                        android.util.Log.i("DyWide", "sqlParts=$parts length=$length boundNative=$bound stepNative=$stepped")
+                    }
+                }
+            } finally { db.endTransaction() }
         } finally { diag.enabled = wasEnabled }
     }
 
@@ -647,7 +670,7 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
             runtime.commitCheckpoint(checkpoint())
             val second = next(2)
             runtime.commitCheckpoint(second)
-            check(c.streamedPayloadBytes.get() > ChatCacheBudget.CHECKPOINT_BYTES)
+            check(c.freshPayloadBytes.get() > ChatCacheBudget.CHECKPOINT_BYTES)
             check(second == runtime.readCommittedCheckpoint(second))
             // Valid JSON with one different (still valid) trailing whitespace byte:
             // same length and metadata must NOT authorize the cached preservation.
@@ -677,12 +700,22 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
                 check(fourth == runtime.readCommittedCheckpoint(fourth))
                 check(fourth.message == rows().last())
             }
+            // The first user of the freshly admitted recipe must still
+            // recheck the *old* message after a checkpoint trigger.
+            val proof = count("cp_proven_total")
+            db.execSQL("CREATE TRIGGER damage_prior AFTER UPDATE ON runtime_checkpoints BEGIN " +
+                "UPDATE messages SET history_segments='!' WHERE id=NEW.message_id; END")
+            val corruptPrior = try { runCatching { runtime.commitCheckpoint(next(5)) }.exceptionOrNull() }
+                finally { db.execSQL("DROP TRIGGER damage_prior") }
+            check(corruptPrior is Exception && count("cp_proven_total") == proof + 1)
+            check(fourth == runtime.readCommittedCheckpoint(fourth))
+            check(fourth.message == rows().last())
             rejectTrigger("runtime_checkpoints", "payload", "message_id")
             rejectTrigger("messages", "history_segments", "id")
             val fifth = next(5)
             runtime.commitCheckpoint(fifth)
             check(fifth == runtime.readCommittedCheckpoint(fifth))
-            android.util.Log.i("DyWide", "mismatch=1 preservation=1 rollback=2 durable=5")
+            android.util.Log.i("DyWide", "mismatch=1 preservation=1 rollback=3 durable=5")
         } finally { diag.enabled = enabled }
     }
 

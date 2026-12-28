@@ -16,6 +16,7 @@ internal class CheckpointPayload private constructor(
         private set
 
     fun finish(cache: RuntimeCheckpointReuse, prior: Pair<RuntimeCheckpointStamp, CheckpointPreservation?>?): ByteArray {
+        stream?.let { return it.finish() }
         val bytes = checkNotNull(source)
         source = null
         val suffix = tail ?: return bytes

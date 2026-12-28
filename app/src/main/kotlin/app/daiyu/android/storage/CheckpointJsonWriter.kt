@@ -313,7 +313,11 @@ internal class CheckpointJsonWriter(
                 if (append == null && projection?.reused != true && checkpointBuffers?.exceedsBudget(size + padding) == true) {
                     paddingBytes = padding
                     utf8PayloadBytes = size + padding
-                    CheckpointPayload(LargeCheckpoint(packed, size + padding, padding))
+                    val recipe = LargeCheckpointRecipe.capture(packed, size + padding, padding)
+                    CheckpointPayload(LargeCheckpoint(size + padding, recipe) {
+                        check(append == null && columnPrefix == null && projected == null)
+                        writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false)
+                    })
                 } else CheckpointPayload(writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false))
             }
         } finally { projected = null }
@@ -325,7 +329,8 @@ internal class CheckpointJsonWriter(
         val size = measureUtf8(root, limit)
         val padding = paddingFor(size, limit, stable = false, runningColumn = padded)
         return LargeSqlJson(size + padding, padding) { sink ->
-            CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false).emitArchivePart(root, sink)
+            check(append == null && columnPrefix == null && projected == null)
+            appendUtf8(root, emit = sink)
         }
     }
 
@@ -658,7 +663,8 @@ internal class CheckpointJsonWriter(
         fun string(source: String) {
             token("\"")
             val divert = largeLeaf
-            if (divert != null && source.length >= LargeCheckpointRecipe.LEAF) {
+            // Real empty tokens share the ordinal space of diverted leaves.
+            if (divert != null && (source.isEmpty() || source.length >= LargeCheckpointRecipe.LEAF)) {
                 divert(source)
                 token("\"")
                 return

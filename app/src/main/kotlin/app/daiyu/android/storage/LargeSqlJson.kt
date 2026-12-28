@@ -1,26 +1,27 @@
 package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteRawStatement
+import app.daiyu.android.context.ArchiveCodec
+import app.daiyu.android.context.readJsonValue
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.RunStatus
-import app.daiyu.android.domain.runtime.RunCheckpoint
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import org.json.JSONObject
 
 internal typealias JsonSink = (ByteArray, Int, Int) -> Unit
 
-/** Transaction-local UTF-8 producer. Bind one slab at a time, never an intermediate
- * row. A balanced concatenation bounds copy depth to six at the 64 MiB limit.
- * SQLite joins raw bytes (even split UTF-8) before the final TEXT conversion. */
-internal class LargeSqlJson(val size: Int, private val padding: Int, private val emit: (JsonSink) -> Unit) {
+/** Transaction-local UTF-8 producer. Stream the prior comparison, not a SQL
+ * concatenation tree: the latter holds bound blobs AND native intermediates. */
+internal class LargeSqlJson(val size: Int, private val padding: Int,
+    private val restore: (() -> Message?)? = null, private val emit: (JsonSink) -> Unit) {
     init { require(size in 1..RunCheckpointCodec.MAX_BYTES && padding in 0 until size) }
-    private val parts = (size + SLAB - 1) / SLAB
-    fun expression(): String {
-        fun join(n: Int): String = if (n == 1) "?" else "(${join(n / 2)}||${join(n - n / 2)})"
-        return "CAST(${join(parts)} AS TEXT)"
-    }
+
+    // Only a candidate for the separate, fresh three-column SQL comparison.
+    fun rowHint(): Message? = restore?.invoke()
 
     internal fun chunks(slab: ByteArray, consume: (Int, Int) -> Unit) {
         require(slab.size == SLAB)
@@ -54,12 +55,19 @@ internal class LargeSqlJson(val size: Int, private val padding: Int, private val
         check(offset == size)
     }
 
-    @android.annotation.TargetApi(35)
-    fun bind(statement: SQLiteRawStatement, index: Int, slab: ByteArray): Int {
-        var next = index
-        chunks(slab) { _, count -> statement.bindBlob(next++, slab, 0, count) }
-        check(next == index + parts)
-        return next
+    // A single, already retired checkpoint binding. Each SQL parameter owns
+    // its bound copy before the next column overwrites the same range.
+    internal fun writeInto(released: ByteArray) {
+        require(size <= released.size)
+        var at = 0
+        emit { bytes, start, count ->
+            check(count in 0..(size - padding - at))
+            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            bytes.copyInto(released, at, start, start + count)
+            at += count
+        }
+        check(at == size - padding)
+        released.fill(32, at, size)
     }
 
     private class Different : RuntimeException()
@@ -69,19 +77,14 @@ internal class LargeSqlJson(val size: Int, private val padding: Int, private val
     @android.annotation.TargetApi(35)
     fun matches(db: SQLiteDatabase, id: String, slab: ByteArray): Boolean {
         check(db.inTransaction())
-        val actual = ByteArray(64 * 1024)
+        val actual = ByteArray(SLAB)
         return try {
             db.createRawStatement("SELECT CAST(payload AS BLOB) FROM runtime_checkpoints WHERE message_id=?").use { query ->
                 query.bindText(1, id)
                 if (!query.step() || query.getColumnLength(0) != size) return@use false
                 chunks(slab) { offset, count ->
-                    var at = 0
-                    while (at < count) {
-                        val n = minOf(actual.size, count - at)
-                        check(query.readColumnBlob(0, actual, 0, n, offset + at) == n)
-                        if (!java.util.Arrays.equals(slab, at, at + n, actual, 0, n)) throw Different()
-                        at += n
-                    }
+                    check(query.readColumnBlob(0, actual, 0, count, offset) == count)
+                    if (!java.util.Arrays.equals(slab, 0, count, actual, 0, count)) throw Different()
                 }
                 true
             }
@@ -90,14 +93,16 @@ internal class LargeSqlJson(val size: Int, private val padding: Int, private val
     }
 
     companion object {
-        const val SLAB = 1024 * 1024
+        const val SLAB = 64 * 1024
 
         @android.annotation.TargetApi(35)
-        fun updateColumns(db: SQLiteDatabase, m: Message, columns: List<Pair<String, LargeSqlJson>>, slab: ByteArray) {
+        fun updateColumns(db: SQLiteDatabase, m: Message, columns: List<Pair<String, LargeSqlJson>>, released: ByteArray) {
             check(db.inTransaction() && m.status == RunStatus.RUNNING && m.error == null && columns.isNotEmpty())
+            check(released.size > ChatCacheBudget.CHECKPOINT_BYTES)
             val sets = columns.joinToString("") { (name, value) ->
                 require(name == "blocks" || name == "protocol" || name == "history_segments")
-                ",$name=${value.expression()}"
+                require(value.size <= released.size)
+                ",$name=CAST(? AS TEXT)"
             }
             val sql = "UPDATE messages SET status=?,error=?$sets " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'"
@@ -106,13 +111,16 @@ internal class LargeSqlJson(val size: Int, private val padding: Int, private val
                     stmt.bindText(1, m.status.name)
                     stmt.bindNull(2)
                     var next = 3
-                    for ((_, value) in columns) next = value.bind(stmt, next, slab)
+                    for ((_, value) in columns) {
+                        value.writeInto(released)
+                        stmt.bindBlob(next++, released, 0, value.size)
+                    }
                     stmt.bindText(next++, m.id.value)
                     stmt.bindText(next++, m.conversationId.value)
                     stmt.bindText(next, m.runId.value)
                     check(!stmt.step() && db.lastChangedRowCount.toLong() == 1L) { "运行消息已结束，拒绝迟到检查点" }
                 }
-            } finally { slab.fill(0) }
+            } finally { released.fill(0) }
         }
     }
 }
@@ -121,13 +129,13 @@ internal class LargeSqlJson(val size: Int, private val padding: Int, private val
  * buffer or strong reference to a large leaf can escape into this receipt. */
 internal class LargeCheckpointRecipe private constructor(
     private val size: Int, private val padding: Int, private val literals: ByteArray,
-    private val offsets: IntArray, private val leaves: Array<WeakReference<String>>,
+    private val offsets: IntArray, private val ordinals: IntArray, private val leaves: Array<WeakReference<String>>,
 ) {
-    val charge get() = 256 + literals.size + 96 * offsets.size
+    val charge get() = 256 + literals.size + COST * offsets.size
     fun resolve(): LargeSqlJson? {
         val pinned = ArrayList<String>(leaves.size)
         for (leaf in leaves) pinned.add(leaf.get() ?: return null)
-        return LargeSqlJson(size, padding) { sink ->
+        return LargeSqlJson(size, padding, restore = { restoreRow(pinned) }) { sink ->
             val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
             var from = 0
             for (i in offsets.indices) {
@@ -139,67 +147,68 @@ internal class LargeCheckpointRecipe private constructor(
         }
     }
 
+    // GC may have cleared the old Message while its immutable leaves are
+    // still live in the next revision. Restore only from this matched recipe,
+    // never from the next tail. Count real empty strings (including names)
+    // and diverted ones together: no sentinel or user string can select a leaf.
+    private fun restoreRow(pinned: List<String>): Message? {
+        if (literals.size > 256 * 1024) return null // bound transient parser work as well as retention
+        var ordinal = 0
+        var next = 0
+        val parsed = JsonReader(literals.inputStream().reader(Charsets.UTF_8)).use { reader ->
+            reader.strictness = Strictness.STRICT
+            val value = readJsonValue(reader, 0, Int.MAX_VALUE, restore = { text ->
+                if (text.isNotEmpty()) text else {
+                    val position = ordinal++
+                    if (next < ordinals.size && ordinals[next] == position) pinned[next++] else text
+                }
+            }, preserveInt = true)
+            check(reader.peek() == JsonToken.END_DOCUMENT && next == pinned.size)
+            value as JSONObject
+        }
+        val root = CheckpointStringPool.unpack(parsed, RunCheckpointCodec.MAX_BYTES)
+        return ArchiveCodec.decodeCheckpointArray(root.getJSONArray("message")).single()
+    }
+
     private class TooWide : RuntimeException()
     companion object {
         private const val LIMIT = 2 * 1024 * 1024
+        private const val COST = 112
         const val LEAF = 4096
         fun capture(root: JSONObject, size: Int, padding: Int): LargeCheckpointRecipe? {
             val literal = ByteArrayOutputStream(8192)
             val positions = ArrayList<Int>()
+            val ordinals = ArrayList<Int>()
+            var ordinal = 0
             val strings = ArrayList<WeakReference<String>>()
             val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
             return try {
                 writer.emitLarge(root, divert = { text ->
-                    if (strings.size == 4096 || literal.size() > LIMIT - 256 - 96 * (strings.size + 1)) throw TooWide()
-                    positions.add(literal.size())
-                    strings.add(WeakReference(text))
+                    if (text.isNotEmpty()) {
+                        if (strings.size == 4096 || literal.size() > LIMIT - 256 - COST * (strings.size + 1)) throw TooWide()
+                        positions.add(literal.size())
+                        ordinals.add(ordinal)
+                        strings.add(WeakReference(text))
+                    }
+                    ordinal++
                 }) { bytes, start, length ->
-                    if (length > LIMIT - 256 - 96 * strings.size - literal.size()) throw TooWide()
+                    if (length > LIMIT - 256 - COST * strings.size - literal.size()) throw TooWide()
                     literal.write(bytes, start, length)
                 }
-                LargeCheckpointRecipe(size, padding, literal.toByteArray(), positions.toIntArray(), strings.toTypedArray())
-            } catch (_: TooWide) { null } // still stream the full tree; no cache admission
+                LargeCheckpointRecipe(size, padding, literal.toByteArray(), positions.toIntArray(),
+                    ordinals.toIntArray(), strings.toTypedArray())
+            } catch (_: TooWide) { null } // still bind the full tree; no cache admission
         }
     }
 }
 
-/** One noninitial RUNNING UPDATE only. The original, fully measured normalized
- * tree remains private to this operation and supplies the independent readback. */
-internal class LargeCheckpoint(root: JSONObject, val size: Int, padding: Int) {
-    val slab = ByteArray(LargeSqlJson.SLAB)
-    private val full = LargeSqlJson(size, padding) { sink ->
-        CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false).emitLarge(root, sink = sink)
-    }
-    private val recipe = LargeCheckpointRecipe.capture(root, size, padding)
-    private val spelling = recipe?.resolve()
-    val receipt get() = recipe?.takeIf { spelling != null }
-
-    @android.annotation.TargetApi(35)
-    fun update(db: SQLiteDatabase, checkpoint: RunCheckpoint, process: String, prior: RuntimeCheckpointStamp) {
-        val m = checkpoint.message
-        check(db.inTransaction() && m.status == RunStatus.RUNNING && prior.belongsTo(m, checkpoint.owner, process) &&
-            prior.revision == checkpoint.revision - 1)
-        val value = spelling ?: full
-        val sql = "UPDATE runtime_checkpoints SET message_id=?,conversation_id=?,run_id=?,owner=?,revision=?,phase=?," +
-            "process_owner=?,payload=${value.expression()} WHERE message_id=? AND owner=? AND revision=? " +
-            "AND phase!='TERMINAL' AND process_owner=?"
-        try {
-            db.createRawStatement(sql).use { stmt ->
-                stmt.bindText(1, m.id.value)
-                stmt.bindText(2, m.conversationId.value)
-                stmt.bindText(3, m.runId.value)
-                stmt.bindText(4, checkpoint.owner)
-                stmt.bindLong(5, checkpoint.revision)
-                stmt.bindText(6, checkpoint.phase.name)
-                stmt.bindText(7, process)
-                var i = value.bind(stmt, 8, slab)
-                stmt.bindText(i++, prior.message)
-                stmt.bindText(i++, prior.owner)
-                stmt.bindLong(i++, prior.revision)
-                stmt.bindText(i, prior.process)
-                check(!stmt.step() && db.lastChangedRowCount.toLong() == 1L)
-            }
-            check(full.matches(db, m.id.value, slab)) { "检查点写入回执不一致" }
-        } finally { slab.fill(0) }
+/** Delay the single direct output until after prior SQL proof / cold decode.
+ * Drop the producer at first use. Neither it nor the binding enters the cache. */
+internal class LargeCheckpoint(val size: Int, val receipt: LargeCheckpointRecipe?, encode: () -> ByteArray) {
+    private var pending: (() -> ByteArray)? = encode
+    fun finish(): ByteArray {
+        val producer = checkNotNull(pending)
+        pending = null
+        return producer().also { check(it.size == size) }
     }
 }

@@ -1212,7 +1212,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun writeRuntimeMessage(db: SQLiteDatabase, message: Message,
         decodeReuse: CommitMessageDecodeReuse? = null, writer: CheckpointJsonWriter = CheckpointJsonWriter(),
         allowUnchanged: Boolean = false, beforeCheckpoint: Message? = null, releasedPayload: ByteArray? = null,
-        streamSlab: ByteArray? = null) {
+        directColumns: Boolean = false) {
         RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.MESSAGE_WRITE) {
             val pressure = RuntimeDiagnostics.checkpointPressure
             val secondStart = pressure?.mark() ?: 0L
@@ -1253,26 +1253,28 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 RuntimeRowRead.Written(writer) else null
             // Only build both trees up front for the oversized path. No range
             // may be published as a witness: validateRunHistory reads fresh SQL.
-            val stream = streamSlab != null && android.os.Build.VERSION.SDK_INT >= 35 && running &&
+            val stream = directColumns && releasedPayload != null && android.os.Build.VERSION.SDK_INT >= 35 && running &&
                 allowUnchanged && candidate != null && message.error == null
-            val canBorrow = android.os.Build.VERSION.SDK_INT >= 35 && running && allowUnchanged &&
+            val canBorrow = !stream && android.os.Build.VERSION.SDK_INT >= 35 && running && allowUnchanged &&
                 candidate != null && message.error == null && changeHistory && releasedPayload != null
             val body = if (canBorrow && changeBody) encodeStoredBlocks(message.blocks) else null
             fun encodeHistory() = MessageHistoryCodec.encode(message.historySegments, decodeReuse?.historyReceipts)
             val history = if (canBorrow) encodeHistory() else null
             val ranges = if (history != null && releasedPayload != null)
                 writer.tryColumnRanges(releasedPayload, body, history) else null
-            // The streaming checkpoint has no disposable array for column ranges.
-            // Bind the changed arrays through its one cleared slab, never as witnesses.
+            // The packed checkpoint may be smaller than the SUM of the raw
+            // columns. Measure all of them before touching the retired array;
+            // each binding must fit independently. Never lend it as evidence.
             var protocol: ByteArray? = null
             val streams: List<Pair<String, LargeSqlJson>>? = if (stream) {
-                check(ranges == null && releasedPayload == null)
-                buildList {
+                check(ranges == null)
+                val capacity = checkNotNull(releasedPayload).size
+                buildList<Pair<String, LargeSqlJson>> {
                     if (changeBody) add("blocks" to writer.streamColumn(encodeStoredBlocks(message.blocks), true))
                     if (prior.protocolItems != message.protocolItems)
                         add("protocol" to writer.streamColumn(JSONArray(message.protocolItems), false))
                     if (changeHistory) add(historyColumn to writer.streamColumn(encodeHistory(), true))
-                }
+                }.takeIf { columns -> columns.all { it.second.size <= capacity } }
             } else null
             if (streams == null) {
                 if (ranges == null && changeBody) changed += "blocks" to column(
@@ -1297,8 +1299,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             val updateStart = pressure?.mark() ?: 0L
             val streamedBytes = streams?.sumOf { it.second.size.toLong() } ?: 0L
             if (android.os.Build.VERSION.SDK_INT >= 35 && !streams.isNullOrEmpty()) {
-                LargeSqlJson.updateColumns(db, message, streams, checkNotNull(streamSlab))
-                pressure?.streamedColumnBytes?.addAndGet(streamedBytes)
+                LargeSqlJson.updateColumns(db, message, streams, checkNotNull(releasedPayload))
+                pressure?.reusedColumnBytes?.addAndGet(streamedBytes)
             } else if (ranges != null && android.os.Build.VERSION.SDK_INT >= 35) ranges.update(db, message, protocol)
             else db.compileStatement("UPDATE messages SET status=?,error=?$columns " +
                 "WHERE id=? AND conversation_id=? AND run_id=? AND role='assistant' AND status='RUNNING'").use { statement ->

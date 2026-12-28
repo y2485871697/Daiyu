@@ -322,7 +322,6 @@ internal class SQLiteRuntimeStore private constructor(
             val stream = output.stream
             if (stream != null) {
                 check(oversized && frameWrite == null && seal == null && columnPrefix == null && copied == null)
-                pressure?.streamedSlabBytes?.addAndGet(stream.slab.size.toLong())
             }
             var publication: ByteArray? = null
             lateinit var committedPool: SQLiteDatabase
@@ -376,10 +375,20 @@ internal class SQLiteRuntimeStore private constructor(
                     wide.stamp == found.first && stream != null) {
                     val expected = wide.recipe.resolve()
                     if (expected != null) checkedWide = expected.size
-                    if (expected != null && expected.matches(db, m.id.value, stream.slab)) {
+                    if (expected != null && expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))) {
                         // This hint is never returned; runtimeMessage must still prove the current row.
-                        decodedPrior = wide.hint.get()
-                        found.first to wide.facts
+                        decodedPrior = wide.hint.get() ?: expected.rowHint()?.also {
+                            pressure?.wideRebuiltRows?.incrementAndGet()
+                        }
+                        // If even the bounded reconstruction is too large, prefer the
+                        // normal prior decoder to a second independent history parse.
+                        if (decodedPrior == null) {
+                            checkedWide = 0
+                            found
+                        } else {
+                            pressure?.widePriorBytes?.addAndGet(expected.size.toLong())
+                            found.first to wide.facts
+                        }
                     } else found
                 } else found
                 if (prior == null) {
@@ -411,30 +420,21 @@ internal class SQLiteRuntimeStore private constructor(
                 pressure?.rowChecked(rowStart)
                 val writeStart = pressure?.mark() ?: 0L
                 // Cursor closed; payload equality, preservation and the live row were checked above.
-                val binding = if (stream == null) {
-                    val encoded = output.finish(checkpointReuse, prior)
-                    if (!oversized) publication = encoded
-                    // No frame byte enters the CAS before the complete immutable row
-                    // has been checked. Terminal UPDATE retires it in this transaction.
-                    seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
-                    if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
-                    writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
-                    encoded
-                } else {
-                    check(android.os.Build.VERSION.SDK_INT >= 35 && supplement == null)
-                    stream.update(db, checkpoint, processOwner, checkNotNull(prior).first)
-                    pressure?.streamedPayloadBytes?.addAndGet(stream.size.toLong())
-                    CheckpointDisplayEvidence.write(db, checkpoint, null, plan.evidence)
-                    null
-                }
+                val encoded = output.finish(checkpointReuse, prior)
+                if (!oversized) publication = encoded
+                // No frame byte enters the CAS before the complete immutable row
+                // has been checked. Terminal UPDATE retires it in this transaction.
+                seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
+                if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
+                writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
                 frameWrite?.verify(db)
                 pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their
                 // full message UPDATE and trigger semantics. A revision is always committed.
                 if (prior != null && supplement == null && m.status == RunStatus.RUNNING) {
-                    checkpointJsonWriter.withColumnPrefix(columnPrefix, binding) {
+                    checkpointJsonWriter.withColumnPrefix(columnPrefix, encoded) {
                         database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter, allowUnchanged = true,
-                            beforeCheckpoint = persisted, streamSlab = stream?.slab, releasedPayload = binding?.takeIf {
+                            beforeCheckpoint = persisted, directColumns = stream != null, releasedPayload = encoded.takeIf {
                                 oversized && frameWrite == null && columnPrefix == null && copied == null &&
                                     !output.staged && !output.reusedWitness
                             })

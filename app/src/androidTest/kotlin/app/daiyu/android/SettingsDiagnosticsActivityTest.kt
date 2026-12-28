@@ -131,7 +131,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         openDiagnostics()
         fun assertLoggingSummary() {
             val title = "记录诊断日志"
-            ui.onNode(hasText("记录页面帧率与故障；开启后查询失败会本机保存最近 2 次回答正文和来源链接，并包含在诊断导出中，分享前请检查敏感内容") and hasAnyAncestor(hasTestTag("settings-row:$title")),
+            ui.onNode(hasText("记录页面帧率、帧耗时与故障") and hasAnyAncestor(hasTestTag("settings-row:$title")),
                 useUnmergedTree = true).assertIsDisplayed()
         }
         row("记录诊断日志").assertIsOff()
@@ -141,6 +141,7 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
         row("记录诊断日志").assertIsOn()
         assertLoggingSummary()
         assertActionSummaries()
+        captureDiagnostics("settings", "logging-enabled")
         row("记录诊断日志").performClick()
         awaitControl("logging disabled") { !fixture.diagnostics.state.value.enabled }
         row("记录诊断日志").assertIsOff()
@@ -206,9 +207,13 @@ class SettingsDiagnosticsActivityTest : WiredActivityTestCase() {
             android.util.Log.i("DyPickerPolicy", "phase=6 flags=$flags mode=${softInputMode()}")
         }
         // The original assertions run first; capturing must never delay their observation.
+        captureDiagnostics("picker-return", label)
+    }
+
+    private fun captureDiagnostics(folder: String, label: String) {
         runCatching {
             val bitmap = ui.onRoot().captureToImage().asAndroidBitmap()
-            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/picker-return")
+            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/$folder")
             check(dir.isDirectory || dir.mkdirs())
             java.io.File(dir, "$label.png").outputStream().use {
                 check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))

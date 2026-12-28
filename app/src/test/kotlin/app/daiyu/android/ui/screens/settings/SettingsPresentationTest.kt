@@ -39,7 +39,9 @@ class SettingsPresentationTest {
     @Test
     fun retainedSettingsKeepInventoryAndSixVisibleGroups() {
         val entries = SettingsCatalog.entries
-        assertEquals(37, entries.size)
+        assertEquals(38, entries.size)
+        assertEquals(SettingsLocalPage.PROXY, SettingsCatalog.entry("proxy").localPage)
+        assertTrue(SettingsCatalog.visibleGroups().single { it.id == "extensions" }.entries.any { it.id == "proxy" })
         assertEquals(SettingsLocalPage.STORAGE, SettingsCatalog.entry("storage").localPage)
         assertTrue(entries.none { it.id in setOf("permission_check", "accessibility_keep", "default_reasoning") })
         assertTrue(entries.map { it.id }.containsAll(setOf("platform_tools", "accessibility", "voice", "donate")))
@@ -81,7 +83,7 @@ class SettingsPresentationTest {
         for (engineeringUi in listOf(false, true)) {
             val groups = SettingsCatalog.visibleGroups(engineeringUi = engineeringUi)
             val entries = groups.flatMap { it.entries }
-            assertEquals(22, entries.size)
+            assertEquals(23, entries.size)
             assertTrue(entries.none { it.id in hiddenIds })
             assertTrue(groups.none { it.id == "permissions" })
             assertEquals(listOf("appearance", "assistants", "voice", "haptics"),

@@ -10,7 +10,7 @@ internal val RetainedSettingsEntryAction =
 
 internal enum class SettingControl { PAGE, TOGGLE, CHOICE, ACTION }
 /** Pages hosted by the retained settings home, not an Activity-level FeatureRoute. */
-internal enum class SettingsLocalPage { APP_INFO, TASK_SURFACE, ENHANCEMENTS, SHIZUKU_ACCESS, OVERLAY, STORAGE }
+internal enum class SettingsLocalPage { APP_INFO, TASK_SURFACE, ENHANCEMENTS, SHIZUKU_ACCESS, OVERLAY, STORAGE, PROXY }
 internal data class SettingsEntry(
     val id: String, val title: String, val icon: ImageVector,
     val control: SettingControl = SettingControl.PAGE, val route: FeatureRoute? = null,
@@ -49,10 +49,11 @@ internal object SettingsCatalog {
             SettingsEntry("title_model", "标题模型", DaiyuIcons.Title, SettingControl.PAGE, FeatureRoute.TITLE_MODEL_SETTINGS, summary = "会话标题使用的模型"),
             SettingsEntry("reconnect", "错误重连", DaiyuIcons.Reconnect, SettingControl.PAGE, FeatureRoute.RECONNECT_SETTINGS, summary = "请求重试与错误重连"),
         )),
-        SettingsGroup("extensions", "扩展能力", "桌面伙伴、Skills 与 MCP", listOf(
+        SettingsGroup("extensions", "扩展能力", "桌面伙伴、Skills、MCP 与反代", listOf(
             SettingsEntry("pet", "鲸鱼女仆", DaiyuIcons.Pet, SettingControl.PAGE, FeatureRoute.PET_SETTINGS, summary = "桌面伙伴与互动"),
             SettingsEntry("skills", "Skills", DaiyuIcons.Skills, SettingControl.PAGE, FeatureRoute.SKILLS, summary = "技能管理与工具扩展"),
             SettingsEntry("mcp", "MCP 服务器", DaiyuIcons.Gateway, SettingControl.PAGE, FeatureRoute.MCP_SETTINGS, summary = "外部工具与服务连接"),
+            SettingsEntry("proxy", "反代", DaiyuIcons.Gateway, localPage = SettingsLocalPage.PROXY, summary = "本机网关、渠道与模型管理"),
         )),
         SettingsGroup("tools", "工具与环境", "工作区、Linux 与任务执行偏好", listOf(
             SettingsEntry("platform_tools", "平台只读工具与私密出站", DaiyuIcons.Shield, SettingControl.PAGE),

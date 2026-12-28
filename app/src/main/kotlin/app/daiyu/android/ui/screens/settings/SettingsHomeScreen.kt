@@ -249,6 +249,8 @@ internal fun DaiyuSettingsScreen(
             BackHandler(onBack = localBack)
             if (openedPage == SettingsLocalPage.TASK_SURFACE) {
                 TaskSurfaceSettingsPanel(onBack = localBack, modifier = modifier, releaseDialogs = releaseDialogs)
+            } else if (openedPage == SettingsLocalPage.PROXY) {
+                ProxySettingsScreen(localBack, modifier)
             } else if (openedPage == SettingsLocalPage.STORAGE) {
                 StorageSettingsScreen(onBack = localBack, modifier = modifier)
             } else if (openedPage == SettingsLocalPage.APP_INFO) {

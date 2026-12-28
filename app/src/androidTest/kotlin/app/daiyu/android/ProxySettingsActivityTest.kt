@@ -1,0 +1,43 @@
+package app.daiyu.android
+
+import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.proxy.ProxyRuntime
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
+import java.io.File
+
+class ProxySettingsActivityTest : WiredActivityTestCase() {
+    private fun capture(name: String) {
+        ui.waitForIdle()
+        val image = ui.onRoot().captureToImage().asAndroidBitmap()
+        File(activity.filesDir, "proxy-$name.png").outputStream().use {
+            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+    fun testNoEnvironmentDoesNotStart() {
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    DaiyuSettingsScreen(onBack = {}, onRoute = { error("not local") })
+                }
+            }
+        }
+        reveal("settings-row:反代", "设置").performClick()
+        node("proxy-power").assertIsOff()
+        capture("home")
+        node("proxy-power").performClick()
+        ui.waitUntil(20000) { !ProxyRuntime.state.value.busy && ProxyRuntime.state.value.status == "需要 Linux 环境" }
+        node("proxy-power").assertIsOff()
+        assertFalse(ProxyRuntime.state.value.running)
+        assertTrue(ProxyRuntime.state.value.channels.isEmpty())
+        capture("missing")
+        reveal("settings-row:用量统计", "反代").performClick()
+        ui.onNodeWithText("暂无用量数据").assertIsDisplayed()
+        ui.onNodeWithText("请求次数").assertDoesNotExist()
+        capture("usage")
+    }
+}

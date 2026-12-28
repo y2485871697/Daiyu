@@ -1,0 +1,292 @@
+"""Daiyu Linux guest. No web admin, snapshot import, desktop or shared home."""
+import collections
+import datetime
+import hashlib
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+
+REV = 'b16132bbf00ebd0dd6276eca510289a86d56be93'
+DIGEST = 'addd163b97cd2c9028205cf69b2f4ffb39d8c45f54f489017db383612b15e75b'
+ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
+LOCK = '''@DAIYU_LOCK@'''
+BASE = Path.home() / '.daiyu-proxy'
+HOME = BASE / 'profile'
+ENV = BASE / ('runtime-' + REV[:12] + '-' + hashlib.sha256(LOCK.encode()).hexdigest()[:12] + '-%d.%d' % sys.version_info[:2])
+PYTHON = ENV / 'bin/python'
+LOOP = '127.0.0.1'
+POLICIES = {'顺序轮换': 'round-robin', '优先级': 'priority', '均衡分配': 'balanced'}
+PORT, CONTROL = map(int, sys.argv[1:3])
+
+
+def stage(name):
+    print('DY:' + name, flush=True)
+
+
+def prepare():
+    if sys.version_info < (3, 9):
+        raise RuntimeError('python')
+    BASE.mkdir(mode=0o700, exist_ok=True)
+    HOME.mkdir(mode=0o700, exist_ok=True)
+    os.chdir(BASE)
+    marker = ENV / 'ready'
+    if not marker.is_file() or marker.read_text() != DIGEST:
+        stage('venv')
+        subprocess.run([sys.executable, '-I', '-m', 'venv', str(ENV)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        stage('download')
+        with urllib.request.urlopen(ARCHIVE, timeout=40) as response:
+            raw = response.read(16 * 1024 * 1024)
+        if hashlib.sha256(raw).hexdigest() != DIGEST:
+            stage('integrity')
+            raise ValueError('release')
+        stage('dependencies')
+        (ENV / 'requirements.lock').write_text(LOCK)
+        subprocess.run([str(PYTHON), '-I', '-m', 'pip', '--isolated', 'install',
+                        '--disable-pip-version-check', '--only-binary=:all:',
+                        '--require-hashes', '-r', str(ENV / 'requirements.lock')], timeout=240, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        prefix = 'workbuddy-switch-python-' + REV + '/'
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for key in archive.namelist():
+                if not key.startswith(prefix) or key.endswith('/'):
+                    continue
+                path = key[len(prefix):]
+                if path in ('LICENSE', 'NOTICE.md') or path.startswith('wbspy/'):
+                    if '..' in Path(path).parts or Path(path).is_absolute():
+                        raise ValueError('path')
+                    target = ENV / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.read(key))
+        (ENV / 'ready').write_text(DIGEST)
+    stage('loading')
+    os.execv(str(PYTHON), [str(PYTHON), '-I', '-c', sys.argv[3], str(PORT), str(CONTROL), sys.argv[3], 'serve'])
+
+
+def serve():
+    os.environ['HOME'] = str(HOME)
+    os.chdir(HOME)
+    sys.path.insert(0, str(ENV))
+    import uvicorn
+    from wbspy.channels import CHANNELS
+    from wbspy.gateway import create_app
+    from wbspy.login_session import LoginSessionManager
+    from wbspy.pool import AccountPool
+    from wbspy.store import load_accounts, load_config, save_config
+    from wbspy.usage import LEDGER
+    # Only interactive browser authorization. No local or cookie import methods.
+    providers = {CHANNELS[k].name: k for k in ('buddy', 'workbuddy', 'qodercn', 'qoder', 'cline')}
+    pool = AccountPool(load_accounts())
+    sessions = LoginSessionManager()
+    keyfile = HOME / 'gateway.key'
+    if not keyfile.exists():
+        with keyfile.open('x') as out:
+            out.write(secrets.token_hex(32))
+    key = keyfile.read_text().strip()
+    if len(key) != 64 or not key.isascii() or not key.isalnum():
+        raise ValueError('key')
+    gateway = create_app(pool, api_key=key)
+    logs = collections.deque(maxlen=80)
+    trace = load_config().get('daiyu_trace', False)
+    cache = {}
+    pending = None
+    counts_file = HOME / 'streams.json'
+    metrics = json.loads(counts_file.read_text()) if counts_file.exists() else {}
+
+    def record_stream():
+        today = str(datetime.date.today())
+        metrics[today] = metrics.get(today, 0) + 1
+        while len(metrics) > 7:
+            del metrics[min(metrics)]
+        temp = counts_file.with_suffix('.tmp')
+        try:
+            temp.write_text(json.dumps(metrics))
+            temp.replace(counts_file)
+        except OSError:
+            pass
+    catalog_busy = threading.Lock()
+
+    def update_catalog():
+        if not catalog_busy.acquire(blocking=False):
+            return
+        try:
+            rows = pool.models_by_account()
+            data = {}
+            for item in rows:
+                group = data.setdefault(item['channel_id'], set())
+                group.update(m['id'] for m in item['models'] if isinstance(m.get('id'), str))
+            cache['models'] = data
+        except Exception:
+            pass
+        finally:
+            catalog_busy.release()
+
+    def refresh():
+        threading.Thread(target=update_catalog, daemon=True).start()
+
+    def snapshot():
+        config = load_config().get('gateway') or {}
+        policy = config.get('distribution') or 'round-robin'
+        balances = pool._credits_cache()
+        rows = []
+        today = datetime.date.today()
+        stats = LEDGER.summary()
+        day = stats.get(str(today), {})
+        docs = load_accounts()
+        for name, cid in providers.items():
+            accounts = []
+            for doc in docs:
+                if doc.channel_id != cid:
+                    continue
+                rec = balances.get(doc.uid) or {}
+                credit = rec.get('total') if isinstance(rec, dict) else None
+                accounts.append(dict(name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
+                                     credits=str(credit) if isinstance(credit, (float, int)) else '—'))
+            if accounts:
+                rows.append(dict(name=name, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
+                                 models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
+        return dict(providers=list(providers), channels=rows, trace=trace, logs=list(logs.copy()),
+                    strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
+                    days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
+                    floor=pool._credits_floor(), threshold=pool._priority_threshold(),
+                    stream=metrics.get(str(today), 0), tokens=day.get('prompt_tokens', 0)+day.get('completion_tokens', 0))
+
+    async def limited(scope, receive, send):
+        if scope['type'] != 'http':
+            return await gateway(scope, receive, send)
+        path = scope['path']
+        route = (scope['method'], path)
+        status = 404
+        if route in (('GET', '/v1/models'), ('POST', '/v1/chat/completions')):
+            auth = dict(scope['headers']).get(b'authorization', b'')
+            status = 0 if hmac.compare_digest(auth, b'Bearer ' + key.encode()) else 401
+        if status:
+            await send({'type': 'http.response.start', 'status': status, 'headers': []})
+            await send({'type': 'http.response.body', 'body': b''})
+            return
+        started = time.monotonic()
+        # Only bounded metadata is kept. Never store request or response content.
+        async def counted(event):
+            if event['type'] == 'http.response.start' and route[0] == 'POST':
+                mime = dict(event.get('headers', ())).get(b'content-type', b'')
+                if mime.startswith(b'text/event-stream'):
+                    record_stream()
+                if trace:
+                    logs.appendleft('%s · HTTP %d · %d ms' % (time.strftime('%H:%M:%S'), event['status'],
+                                                            (time.monotonic()-started)*1000))
+            await send(event)
+        await gateway(scope, receive, counted)
+
+    stage('bind')
+    server = uvicorn.Server(uvicorn.Config(limited, log_level='critical', access_log=False,
+                                          proxy_headers=False, ws='none', timeout_graceful_shutdown=3))
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((LOOP, PORT))
+    listener.listen(64)
+    worker = threading.Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
+    worker.start()
+    for _ in range(200):
+        if server.started:
+            break
+        if not worker.is_alive():
+            raise RuntimeError('startup')
+        time.sleep(.05)
+    if not server.started:
+        raise TimeoutError('startup')
+    pool.start_credits_sampler()
+    pool.start_auto_refresh()
+    refresh()
+    # The parent learns the random proof via the process pipe, never the command line.
+    proof = secrets.token_hex(32)
+    stage('ready:' + proof)
+    with socket.create_connection((LOOP, CONTROL), timeout=10) as control:
+        control.settimeout(120)
+        control.sendall((proof+'\n').encode())
+        stream = control.makefile('rb')
+        while worker.is_alive():
+            line = stream.readline(4097)
+            if not line or len(line) > 4096:
+                break
+            msg = json.loads(line)
+            op, value = msg['action'], msg.get('value', '')
+            if op == 'stop':
+                break
+            try:
+                result = {}
+                if op == 'add':
+                    if pending:
+                        raise ValueError('busy')
+                    auth = sessions.start(providers[value], 'browser', origin='http://127.0.0.1:%d' % PORT)
+                    if auth.get('kind') == 'manual' or not auth.get('auth_url', '').startswith('https://'):
+                        raise ValueError('authorization')
+                    result['url'] = auth['auth_url']
+                    pending = auth['ticket']
+                elif op == 'cancel' and pending:
+                    sessions.drop(pending)
+                    pending = None
+                elif op == 'poll' and pending:
+                    status = sessions.poll(pending)['status']
+                    if status in ('success', 'failed', 'expired'):
+                        sessions.drop(pending)
+                        pending = None
+                        if status == 'success':
+                            pool.refresh_documents(load_accounts())
+                            pool.invalidate_model_cache()
+                            gateway.state.model_cached_at = 0.0
+                            refresh()
+                    result['authorization'] = status
+                elif op == 'floor':
+                    pool.set_credits_floor(int(value))
+                elif op == 'threshold' and pool._distribution() == 'priority':
+                    pool.set_priority_threshold(int(value))
+                elif op in ('strategy', 'channel', 'trace'):
+                    cfg = load_config()
+                    gw = cfg.setdefault('gateway', {})
+                    if op == 'strategy':
+                        gw['distribution'] = POLICIES[value]
+                    elif op == 'trace':
+                        cfg['daiyu_trace'] = not trace
+                    else:
+                        disabled = pool.disabled_channels() ^ {providers[value]}
+                        gw['disabled_channels'] = sorted(disabled)
+                    save_config(cfg)
+                    trace = cfg.get('daiyu_trace', False)
+                    pool.invalidate_model_cache()
+                    gateway.state.model_cached_at = 0.0
+                elif op == 'clear':
+                    logs.clear()
+                elif op == 'refresh':
+                    pool.invalidate_model_cache()
+                    refresh()
+                elif op == 'key':
+                    result['key'] = key
+                elif op == 'ping':
+                    control.sendall(b'{"ok":true}\n')
+                    continue
+                elif op != 'snapshot':
+                    raise ValueError('action')
+                result.update(snapshot())
+            except Exception:
+                result = {'error': True}
+            control.sendall(json.dumps(result, ensure_ascii=False).encode() + b'\n')
+    server.should_exit = True
+    worker.join(5)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    if len(sys.argv) == 4:
+        prepare()
+    else:
+        serve()

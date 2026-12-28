@@ -48,6 +48,23 @@ internal class CheckpointPressure {
         enum class Step { START, READ, FREEZE, REVISION, EFFECTIVE, MEDIA, REFERENCES, IMAGES,
             TOOLS, ADMIT, VERIFY_REVISION, VERIFY_ROWS, INSERT, COMMITTED, INSTALL }
         @Volatile private var step = Step.START
+        // First entrance relative to this admission. A timeout is a censored
+        // measurement, not an accepted/rejected result. No wall clock or owner.
+        private val began = System.nanoTime()
+        private val firstAt = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        fun elapsedUs() = (System.nanoTime() - began).coerceAtLeast(0L) / 1000L
+        fun lastStep() = step.ordinal
+        fun enteredUs(phase: Step) = firstAt.get(phase.ordinal)
+        // Window-wide work, not a retained-size estimate or ownership claim.
+        // Split protocol rebuilding from restoring the packed source text.
+        private val restored = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        private val rebuilt = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        fun restoration(units: Int, wire: Boolean) {
+            (if (wire) rebuilt else restored).addAndGet(step.ordinal, units.toLong())
+        }
+        fun restoredUnits(phase: Step) = restored.get(phase.ordinal)
+        fun rebuiltUnits(phase: Step) = rebuilt.get(phase.ordinal)
+        @Volatile var callbackUs = 0L
         // Independent, nested samples. INSTALL remains inclusive. Only the worker
         // starting this send can advance the first-slice detail; no ID is logged.
         enum class Startup { QUEUED, SLICE, FIRST_WAIT, FIRST_ENCODE, FIRST_SQL, FIRST_TAIL, FIRST_DONE, MODEL, NEXT }
@@ -78,6 +95,7 @@ internal class CheckpointPressure {
         // Never retain a thread, request, or history reference for attribution.
         fun enter(next: Step) {
             observe()
+            firstAt.compareAndSet(next.ordinal, 0L, elapsedUs().coerceAtLeast(1L))
             step = next
             observe()
         }

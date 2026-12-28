@@ -117,19 +117,27 @@ class ReplayCoverageTest(unittest.TestCase):
     def test_private_snapshot_needs_all_owners_and_heap_through_drain(self):
         source = (ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android/StorageSessionPressureTest.kt').read_text()
         body = source.split('private fun runPrivate(', 1)[1]
-        for token in ('val sweeps = if (plan == null) 20 else 1',
+        for token in ('val sweeps = if (plan == null && !singleSweep) 20 else 1',
+                      'if (singleSweep) check(order == (0 until 20).toList())',
+                      'if (plan == null) MixedVisitPlan.verifyFull(probe.rows, driver.popupRows, peaks)',
                       'expected.size == 20 && ctl.activeRunOwners() == expected',
                       'sendPeak = maxOf(sendPeak, phasePeak)', 'sendPeak = maxOf(sendPeak, admitted)',
-                      'visits.size == 20 && visits.all { it == 20 }'):
+                      'visits.size == 20 && visits.all { it == sweeps }'):
             self.assertIn(token, body)
         phases = ('live.start()', 'for (sweep in 0 until sweeps)', 'until("stop_drain")',
                   'live.end(evidence, "live")', 'maxOf(evidence.getLong("live_peak"), sendPeak, visitPeak)',
                   'check(wholePeak in 1L..(350L * 1024 * 1024))', 'log("verified_visits=',
-                  'if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")')
+                  'if (plan == null && !singleSweep) log("private_pass=1") else log("diagnostic_pass=1")')
         indexes = [body.index(token) for token in phases]
         self.assertEqual(sorted(indexes), indexes)
         self.assertEqual(1, body.count('live.start()'))
         self.assertEqual(1, body.count('live.end('))
+        self.assertIn('single == "once20_v1" && plan == null && args.getString("privateEditOnly") == null', source)
+        self.assertIn('require(args.getString("privateSweep") == null)', source)
+        self.assertIn('val signalled = done.await(45, TimeUnit.SECONDS)', source)
+        self.assertIn('check(signalled && accepted)', source)
+        self.assertIn('until("private_focus")', body)
+        self.assertIn('send_verified=${window.verifiedRows.get()}', body)
 
     def test_collection_samples_must_belong_to_a_real_window(self):
         row = next(s for s in self.stages if s['stage'] == 'visit_heap')

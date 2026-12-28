@@ -13,6 +13,7 @@ internal class ColdReceiptWire private constructor(
     @Synchronized override fun invoke(): String = recent.get() ?: rebuild().also { recent = WeakReference(it) }
 
     internal fun rebuild(): String = buildString(units) {
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = true)
         append(prefix)
         emit(result ?: checkNotNull(cold).invoke()) { append(it) }
         check(length == units)

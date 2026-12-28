@@ -556,6 +556,48 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertEquals(assistant, rows().last())
     }
 
+    fun testPinnedSendColumnsCrossUtf8BoundariesAndObserveNewSql() {
+        val db = database.writableDatabase
+        val text = ("a".repeat(65535) + "🙂\u0000界").repeat(65)
+        val previous = SQLiteText.replayLegacyDb
+        db.beginTransaction()
+        try {
+            fun update(field: String, data: String) = db.execSQL(
+                "UPDATE messages SET $field=? WHERE id=?", arrayOf(data, assistant.id.value))
+            fun read(field: String): Int = checkNotNull(SQLiteText.withReader(db, "messages", field, "id", assistant.id.value) { source ->
+                val scratch = CharArray(4111)
+                var offset = 0
+                while (true) {
+                    val count = source.read(scratch)
+                    if (count == -1) break
+                    for (i in 0 until count) check(text[offset++] == scratch[i])
+                }
+                offset
+            })
+            for (field in listOf("blocks", "protocol", "history_segments")) update(field, text)
+            fun allocated() = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull() ?: 0L
+            for ((i, legacy) in listOf(true, false, false, true).withIndex()) {
+                SQLiteText.replayLegacyDb = if (legacy) db else null
+                val start = allocated()
+                val before = System.nanoTime()
+                for (field in listOf("blocks", "protocol", "history_segments")) check(read(field) == text.length)
+                val ns = System.nanoTime() - before
+                val delta = allocated() - start
+                android.util.Log.i("DySendColumn", "i=$i legacy=$legacy ns=$ns allocated=$delta")
+                // A failed prefix comparison may stop early; the next read must
+                // use the current SQL, and reject a malformed UTF-8 suffix.
+                check(SQLiteText.withReader(db, "messages", "blocks", "id", assistant.id.value) { it.read() == -1 } == false)
+                db.execSQL("UPDATE messages SET blocks=CAST(blocks || x'E282' AS BLOB) WHERE id=?", arrayOf(assistant.id.value))
+                check(runCatching { read("blocks") }.exceptionOrNull() is java.io.IOException)
+                update("blocks", text)
+            }
+        } finally {
+            SQLiteText.replayLegacyDb = previous
+            db.endTransaction()
+        }
+        assertEquals(assistant, rows().last())
+    }
+
     fun testOversizedColumnAllocationCrossover() {
         if (android.os.Build.VERSION.SDK_INT < 35) return
         val db = database.writableDatabase

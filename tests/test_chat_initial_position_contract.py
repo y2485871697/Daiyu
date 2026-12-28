@@ -242,7 +242,15 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('testSidebarFirstDragCanReachPreparedHistory', device)
         self.assertIn('testSidebarFirstDragAcrossArchivePublication', device)
         self.assertIn('publishedHistory?.visibleSuffix(hidden)', chat)
-        self.assertIn('snapshotFlow { !state.isScrollInProgress || state.firstVisibleItemIndex < 16 }', chat)
+        window = chat.split('fun ArchiveMotionWindow.hiddenPrefix(', 1)[1].split('\n}', 1)[0]
+        # Publish one more key-safe step only after measuring the current one. Waiting
+        # until 16 rows remain can starve an active fling in a single slow frame.
+        self.assertIn('count - shown > ArchiveKeyStep && pointer?.pressed == false', window)
+        self.assertIn('mutableIntStateOf(count - shown - ArchiveKeyStep)', window)
+        measured = 'snapshotFlow { !state.isScrollInProgress || state.layoutInfo.totalItemsCount >= count - hidden + 1 }.first { it }'
+        advance = 'pending.intValue = if (state.isScrollInProgress) (hidden - ArchiveKeyStep).coerceAtLeast(0) else 0'
+        self.assertLess(window.index(measured), window.index(advance))
+        self.assertNotIn('state.firstVisibleItemIndex < 16', window)
 
     def test_sidebar_late_history_growth_only_corrects_the_previous_aligned_anchor_before_draw(self):
         chat = CHAT.read_text()

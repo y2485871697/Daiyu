@@ -51,6 +51,31 @@ open class RunCheckpointQuotedStringsTest {
         assertEquals(raw, link.rebuild())
     }
 
+    @Test fun coldPositionsKeepInvocationAndVideosWithoutReadingPackedBodies() {
+        val large = "abc中文\u0000🙂".repeat(20000)
+        val longCall = call.copy(arguments = "prefix$large")
+        val video = MessageBlock.Video("opaque", "video/mp4", 7L, "a".repeat(64), 1000L, 16, 8)
+        val blocks = listOf(MessageBlock.Text("small", "intro"), video, MessageBlock.Text("large", large),
+            MessageBlock.Tool(call, large), MessageBlock.Tool(longCall, "short"), video)
+        val original = checkpoint().message.copy(blocks = blocks)
+        val cold = RetainedHistory().add(original).blocks
+        assertTrue(cold is ColdHistoryList<*>)
+        assertEquals(listOf(video, video), ColdHistoryList.videos(cold))
+        var ordinary = 0
+        val positions = ColdHistoryList.positions(cold) { block ->
+            ordinary++
+            when (block) {
+                is MessageBlock.Text -> block.copy(text = "")
+                is MessageBlock.Video -> block
+                else -> error("unexpected packed leaf")
+            }
+        }
+        assertEquals(3, ordinary)
+        assertEquals(listOf(MessageBlock.Text("small", ""), video, MessageBlock.Text("large", ""),
+            MessageBlock.Tool(call, null), MessageBlock.Tool(longCall, null), video), positions)
+        assertEquals(blocks, cold)
+    }
+
     @Test fun multiToolLinksSurviveFreezeAndStreamedLegacyCutWithExactBytes() {
         val codec = app.daiyu.android.context.ArchiveCodec
         val id = MessageId("row")

@@ -246,6 +246,16 @@ def observe(source, destination, directory, expected_tests, *, stall_seconds=Non
 
 def stop_command(process):
     # The command owns a separate session; never signal the adb server or other shards.
+    if os.name == 'nt':
+        # No killpg or SIGKILL on Windows. Signal only our Popen handle, never
+        # a process selected by name or the independently owned adb server.
+        if process.poll() is None:
+            process.terminate()
+        try:
+            return process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return process.wait(timeout=5)
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sig)

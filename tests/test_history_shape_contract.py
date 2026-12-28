@@ -18,6 +18,7 @@ class HistoryShapeContract(unittest.TestCase):
         self.assertIn('segment.role != Message.ASSISTANT_ROLE', projection)
         self.assertEqual(2, projection.count('protocolItems = emptyList()'))
         self.assertIn('History(MessageHistory.expand(originals())', src)
+        self.assertIn('ColdHistoryList.positions(blocks) { block -> when (block)', src)
         self.assertIn('block.copy(result = null)', src)
         self.assertIn('block.copy(text = "")', src)
         self.assertIn('return listOf(blocks.invocationOnly())', src)

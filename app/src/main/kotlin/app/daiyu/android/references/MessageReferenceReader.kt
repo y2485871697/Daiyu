@@ -283,7 +283,7 @@ class MessageReferenceReader internal constructor(private val owner: Conversatio
 
         private fun positionBlocks(blocks: List<MessageBlock>): List<MessageBlock> {
             if (blocks is SharedReceiptProtocol.ToolList) return listOf(blocks.invocationOnly())
-            return blocks.map { block -> when (block) {
+            return app.daiyu.android.storage.ColdHistoryList.positions(blocks) { block -> when (block) {
                 is MessageBlock.Tool -> block.copy(result = null)
                 is MessageBlock.Text -> block.copy(text = "")
                 else -> block

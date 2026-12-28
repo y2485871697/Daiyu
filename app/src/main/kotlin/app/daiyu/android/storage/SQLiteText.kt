@@ -279,11 +279,44 @@ internal object SQLiteText {
 
     /** Stream from the same transaction; an optional bounded byte witness is filled as chunks arrive. */
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        read: (java.io.Reader) -> T): T? = readStream(db, table, column, key, id, 0, read = read)?.value
+        read: (java.io.Reader) -> T): T? = withReader(db, table, column, key, id, null, read)
 
     fun <T> withReader(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
-        cancellationSignal: CancellationSignal?, read: (java.io.Reader) -> T): T? =
-        readStream(db, table, column, key, id, 0, cancellationSignal, read = read)?.value
+        cancellationSignal: CancellationSignal?, read: (java.io.Reader) -> T): T? {
+        // Plain decodes and both pre/post-insert comparisons have no byte witness.
+        // Pin one SQL row per column; repeated substr(CAST(...)) otherwise reloads
+        // the entire large field for every MiB. Never share a cursor across writes.
+        if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || cancellationSignal != null ||
+            table != "messages" || key != "id" ||
+            (column != "blocks" && column != "protocol" && column != "history_segments")) {
+            return readStream(db, table, column, key, id, 0, cancellationSignal, read = read)?.value
+        }
+        check(db.inTransaction())
+        fun active() {
+            if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled())
+                throw java.util.concurrent.CancellationException()
+        }
+        active()
+        return db.createRawStatement("SELECT CAST($column AS BLOB), $column IS NULL FROM messages WHERE id=?").use { q ->
+            q.bindText(1, id)
+            check(q.step())
+            if (q.getColumnInt(1) != 0) return@use null
+            val size = q.getColumnLength(0)
+            require(size in 0..64 * CHUNK_BYTES) { "单个文本字段超过64MiB读取上限" }
+            val field = diagnosticField(table, column)
+            RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
+            fun decode(): T {
+                val slab = ByteArray(minOf(size, 64 * 1024))
+                // Like the chunk reader, comparisons may reject a prefix early.
+                // Only the caller's strict parser can establish an exact match.
+                return withSlabReader(size, slab, ::active, { offset, count ->
+                    q.readColumnBlob(0, slab, 0, count, offset)
+                }, false, read)
+            }
+            if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
+                revision = field, size = size.toLong(), work = ::decode)
+        }
+    }
 
     /** Same transactional snapshot, UTF-8 size budget and chunk boundary as withReader. */
     fun <T> withUtf8Bytes(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
@@ -373,7 +406,13 @@ internal object SQLiteText {
     }
 
     private fun <T> readSlabs(length: Int, slab: ByteArray, checkCancelled: () -> Unit,
-        load: (Int, Int) -> Int, displayProjection: Boolean = false, read: (java.io.Reader) -> T): T {
+        load: (Int, Int) -> Int, displayProjection: Boolean = false, read: (java.io.Reader) -> T): T =
+        withSlabReader(length, slab, checkCancelled, load, displayProjection) { source ->
+            read(source).also { check(source.read() == -1) }
+        }
+
+    private fun <T> withSlabReader(length: Int, slab: ByteArray, checkCancelled: () -> Unit,
+        load: (Int, Int) -> Int, displayProjection: Boolean, read: (java.io.Reader) -> T): T {
         val input = object : java.io.InputStream() {
             private var consumed = 0
             private var position = 0
@@ -399,7 +438,7 @@ internal object SQLiteText {
         }
         return try {
             java.io.InputStreamReader(if (displayProjection) HistoryRange.displayInput(input) else input, strictDecoder()).use { source ->
-                read(source).also { check(source.read() == -1); checkCancelled() }
+                read(source).also { checkCancelled() }
             }
         } finally { slab.fill(0) }
     }

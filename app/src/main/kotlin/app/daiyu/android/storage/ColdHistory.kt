@@ -32,6 +32,22 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
     internal fun linkedReceipts() = entries.count { it is ColdReceiptWire }
     override fun get(index: Int): T = entries[index]()
 
+    // Metadata-only consumers must not call get() just to discard a multi-MiB
+    // body. Only these two private, final leaf types can skip materialization;
+    // images, videos and ordinary entries still go through their actual values.
+    private sealed interface PackedBlock : () -> MessageBlock {
+        fun position(): MessageBlock
+    }
+    private class PackedText(val id: String, val body: ColdText) : PackedBlock {
+        override fun invoke() = MessageBlock.Text(id, body())
+        override fun position() = MessageBlock.Text(id, "")
+    }
+    private class PackedTool(val base: MessageBlock.Tool, val args: ColdText?, val output: ColdText?) : PackedBlock {
+        private fun call() = if (args == null) base.invocation else base.invocation.copy(arguments = args())
+        override fun invoke() = MessageBlock.Tool(call(), output?.invoke() ?: base.result)
+        override fun position() = MessageBlock.Tool(call(), null)
+    }
+
     companion object {
         private fun <T> fixed(value: T): () -> T = { value }
         private fun <T> replace(values: List<T>, transform: (T) -> (() -> T)?): List<T> {
@@ -52,12 +68,21 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
             return result?.let { ColdHistoryList(it, units) } ?: values
         }
 
-        // These factories are separate to ensure lambdas capture only metadata and leaves.
-        private fun text(id: String, body: ColdText): () -> MessageBlock = { MessageBlock.Text(id, body()) }
-        private fun tool(base: MessageBlock.Tool, args: ColdText?, output: ColdText?): () -> MessageBlock = {
-            val call = if (args == null) base.invocation else base.invocation.copy(arguments = args())
-            MessageBlock.Tool(call, output?.invoke() ?: base.result)
+        // A position is only for the reference index, never a validation or send row.
+        fun positions(blocks: List<MessageBlock>, strip: (MessageBlock) -> MessageBlock): List<MessageBlock> {
+            val cold = blocks as? ColdHistoryList<*> ?: return blocks.map(strip)
+            return cold.entries.mapIndexed { i, leaf ->
+                if (leaf is PackedBlock) leaf.position() else strip(blocks[i])
+            }
         }
+
+        fun videos(blocks: List<MessageBlock>): List<MessageBlock.Video> {
+            if (blocks !is ColdHistoryList<*>) return blocks.filterIsInstance<MessageBlock.Video>()
+            return blocks.entries.mapIndexedNotNull { i, leaf ->
+                if (leaf is PackedBlock) null else blocks[i] as? MessageBlock.Video
+            }
+        }
+
         private fun reason(base: ReportedReasoning, body: ColdText): () -> ReportedReasoning = { base.copy(text = body()) }
 
         fun pack(row: Message, encoder: PackedSqlBytes.Encoder, scratch: ColdTextScratch): Message {
@@ -77,7 +102,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
             val wires = HashMap<String, ColdReceiptWire>()
             fun blocks(values: List<MessageBlock>) = replace(values) { block ->
                 when (block) {
-                    is MessageBlock.Text -> leaf(block.text)?.let { text(block.itemId, it) }
+                    is MessageBlock.Text -> leaf(block.text)?.let { PackedText(block.itemId, it) }
                     is MessageBlock.Tool -> {
                         val result = block.result
                         if (result != null && result.length >= ColdReceiptWire.MIN) results[block.invocation.id.value] = result
@@ -85,7 +110,7 @@ internal class ColdHistoryList<T> private constructor(private val entries: List<
                         val output = block.result?.let { leaf(it) }
                         if (args == null && output == null) null else {
                             val call = if (args == null) block.invocation else block.invocation.copy(arguments = "")
-                            tool(MessageBlock.Tool(call, if (output == null) block.result else null), args, output)
+                            PackedTool(MessageBlock.Tool(call, if (output == null) block.result else null), args, output)
                         }
                     }
                     else -> null
@@ -123,6 +148,7 @@ internal class ColdText private constructor(private val units: Int, private val 
     @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }
 
     private fun restore(): String {
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = false)
         if (ascii) {
             val bytes = ByteArray(units)
             var offset = 0

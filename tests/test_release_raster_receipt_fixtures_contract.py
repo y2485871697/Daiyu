@@ -75,10 +75,16 @@ class ReleaseRasterReceiptFixturesContractTest(unittest.TestCase):
 
     def test_proot_receipt_has_consistent_host_flags_in_both_paths(self):
         text = (ANDROID / 'ui/screens/chat/conversation/ToolOperationCardTest.kt').read_text()
-        self.assertIn('it.put("root", uid == 0 && !label.contains("PRoot"))', text)
-        self.assertIn('.put("host_root", uid == 0 && !label.contains("PRoot"))', text)
-        self.assertIn('for (mixed in listOf(false, true)) for ((name, target)', text)
-        self.assertIn('assertEquals(0, executions)', text)
+        history, direct = text.split('private fun historicalJobPage(', 1)[1].split(
+            'fun testReceiptTargetLabelsRenderInBothProductionPathsWithoutReexecution()', 1)
+        direct = direct.split('\n    }', 1)[0]
+        self.assertIn('.put("root", hostRoot).put("host_root", hostRoot)', history)
+        self.assertIn('historicalJobPage(jobId, hostRoot)', direct)
+        self.assertIn('it.put("root", hostRoot) .put("host_root", hostRoot)', ' '.join(direct.split()))
+        for name in ('terminal_exec', 'terminal_job_read'):
+            self.assertIn(f'Case("{name}", "linux:debian", 0, "Debian • root", hostRoot = false)', direct)
+        self.assertIn('for (mixed in listOf(false, true)) for ((name, backend, uid, label, hostRoot)', direct)
+        self.assertIn('assertEquals(0, executions)', direct)
         unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/TerminalToolTargetTest.kt').read_text()
         self.assertIn('prootReceiptFlagsMatchTheHostRatherThanGuestUid', unit)
         self.assertIn('assertNull(conflicting.hostIdentity)', unit)

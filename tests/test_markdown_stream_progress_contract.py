@@ -73,7 +73,9 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         # Placement of a running prefix and correction of a measured, settled
         # tail have distinct gates. Check the call sites, not a duplicate count.
         code = ' '.join(chat.split())
+        self.assertIn('val currentActivityWait by rememberUpdatedState(awaitingActivityPage)', code)
         self.assertIn('fun resumePlacementReady(tail: ChatTurnUi.Assistant): Boolean { '
+                      'if (currentActivityWait?.invoke() == true) return false '
                       'val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested && '
                       '!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && '
                       'tail.workProcess?.running != false return if (tail.isStreaming || runningWorkflow) '

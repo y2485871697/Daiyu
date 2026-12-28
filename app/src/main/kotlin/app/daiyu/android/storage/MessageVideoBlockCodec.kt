@@ -47,7 +47,7 @@ internal object MessageVideoBlockCodec {
 }
 
 internal fun List<MessageBlock>.videoAssets(): List<MessageVideoReference> =
-    filterIsInstance<MessageBlock.Video>().map(MessageVideoBlockCodec::toAsset)
+    ColdHistoryList.videos(this).map(MessageVideoBlockCodec::toAsset)
 
 internal fun Message.inlineVideoInputs(): List<MessageVideoInput> =
     (listOf(blocks) + historySegments.map { it.blocks }).flatMap { part ->

@@ -192,7 +192,10 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         tokens = ['CheckpointPreservation.freeze(input)', 'if (supplement == null) checkpointReuse.appendCandidate',
                   'RunCheckpointCodec.stageAppend(checkpoint, checkpointJsonWriter,', 'transactions.run { db ->',
                   'checkpointReuse.preservation(stamp, c.getInt(6) == 1)', 'preparations.preserve(preserved, checkpoint)',
-                  'database.runtimeMessage(db, m, decodeReuse)', 'check(persisted.status == RunStatus.RUNNING)',
+                  'val persisted = if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse,',
+                  'compareExpected = prior?.second != null && supplement == null && m.status == RunStatus.RUNNING)',
+                  'else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)',
+                  'check(persisted.status == RunStatus.RUNNING)',
                   'encoded = output.finish(checkpointReuse, prior)', 'writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)',
                   'checkpointReuse.committed(checkpoint, processOwner, encoded, frame, projection?.result, linked = frameWrite != null)']
         offsets = [commit.index(token) for token in tokens]

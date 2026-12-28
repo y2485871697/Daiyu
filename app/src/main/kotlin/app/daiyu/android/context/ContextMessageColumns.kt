@@ -68,17 +68,18 @@ internal class ContextMessageColumns(
 
     // A native cursor is pinned to the existing read transaction. Fetch the
     // column once instead of repeatedly materializing CAST + substr for every
-    // slab. Never request a whole Java BLOB; larger columns stay on the old path.
+    // slab. Never request a whole Java BLOB. Folded receipts retain their own
+    // smaller eligibility limit; the plain byte comparison uses the SQL read cap.
     @android.annotation.TargetApi(35)
     private fun direct(column: String, array: JSONArray, local: Proof): Boolean? {
-        val bytes = db.compileStatement("SELECT coalesce(length(CAST($column AS BLOB)),0) FROM messages WHERE id=?").use {
-            it.bindString(1, id); it.simpleQueryForLong()
-        }
-        if (bytes !in 1L..(4L * SQLiteText.CHUNK_BYTES)) return null
+        if (db === SQLiteText.replayLegacyDb) return null
         cancelled()
         return db.createRawStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use { query ->
             query.bindText(1, id)
-            if (!query.step() || query.getColumnLength(0).toLong() != bytes) return@use false
+            if (!query.step()) return@use false
+            val bytes = query.getColumnLength(0).toLong()
+            if (bytes !in 1L..(64L * SQLiteText.CHUNK_BYTES)) return@use false
+            if (capture != null && bytes > 4L * SQLiteText.CHUNK_BYTES) return@use null
             val expected = local.comparison
             val actual = local.stored
             val folding = receiptFold()

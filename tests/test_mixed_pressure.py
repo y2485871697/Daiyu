@@ -1,5 +1,6 @@
 from scripts.diagnostics.mixed_pressure import parse, goals
 from pathlib import Path
+import os
 import subprocess
 import unittest
 
@@ -259,8 +260,10 @@ class CloudMixedTest(unittest.TestCase):
 
     def test_only_cloud_emulator_and_bound_compile(self):
         script = Path('scripts/diagnostics/mixed_pressure.sh')
-        subprocess.run(['bash','-n',script],check=True)
-        text = script.read_text()
+        # Match the runner's Git Bash, not System32's optional WSL launcher.
+        bash = Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+        text = script.read_text(encoding='utf-8')
+        subprocess.run([bash, '-n'], input=text.encode('utf-8'), check=True)
         self.assertLess(text.index('ro.kernel.qemu'), text.index('adb install'))
         self.assertIn('mixed20 cloud-only',text)
         self.assertNotIn('tee ', text)

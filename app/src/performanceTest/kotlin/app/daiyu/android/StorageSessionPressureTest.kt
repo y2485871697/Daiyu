@@ -88,8 +88,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val ticket = ChatController.TextSendTicket()
         val done = CountDownLatch(1)
         var accepted = false
+        val observation = if (privateProbe) RuntimeDiagnostics.checkpointPressure?.sendWindow else null
         main {
             check(f.controller.sendText(c, lane + 1L, 1, prompt, ticket) {
+                observation?.let { window -> window.callbackUs = window.elapsedUs() }
                 f.controller.acknowledgeTextSend(ticket)
                 accepted = it is ChatController.TextSendResult.Accepted
                 done.countDown()
@@ -175,9 +177,12 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         args.getString("privateChatDigest")?.let { hash ->
             check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
             check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
-            runPrivate(PrivateChatReplay(hash), plan)
+            val single = args.getString("privateSweep")
+            require(single == null || (single == "once20_v1" && plan == null && args.getString("privateEditOnly") == null))
+            runPrivate(PrivateChatReplay(hash), plan, single != null)
             return
         }
+        require(args.getString("privateSweep") == null)
         val archiveLoad = args.getString("dbArchiveLoad")
         require(archiveLoad == null || archiveLoad == "roundtrip206_v1" && plan != null)
         val visitHeap = org.json.JSONArray()
@@ -463,7 +468,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         }
     }
     // Supplement only: no seed(), no archive substitution, no synthetic acceptance artifact.
-    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan?) {
+    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan?, singleSweep: Boolean) {
         val target = instrumentation.targetContext
         val app = target.applicationContext as ChatApplication
         val original = main { app.controller }
@@ -533,7 +538,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             val live = SendHistoryPressure.HeapInterval()
             val evidence = JSONObject()
             val order = plan?.order ?: chats.indices.toList()
-            val sweeps = if (plan == null) 20 else 1
+            // The one-sweep diagnostic still admits all 20 owners and uses the
+            // full per-lane motion/paint verifier, not the ten-visit mixed plan.
+            val sweeps = if (plan == null && !singleSweep) 20 else 1
+            if (singleSweep) check(order == (0 until 20).toList())
             val visits = IntArray(chats.size)
             var collector = SyntheticFrameCollector(instrumentation, activity.window)
             var drawError: Exception? = null
@@ -613,6 +621,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         val interval = live.endVisit(lane, lane)
                         val phases = window.phasePeaks()
                         sendPeak = maxOf(sendPeak, window.peak.get(), interval.getLong("max_bytes"))
+                        log("send_step=${window.lastStep()} send_elapsed_us=${window.elapsedUs()} send_verified=${window.verifiedRows.get()}")
+                        log("send_callback_us=${window.callbackUs} send_reads=${window.reads.get()}")
                         log("send_rows=${window.rows.get()}")
                         log("send_decode_peak=${window.peak.get()}")
                         log("send_window_peak=${maxOf(window.peak.get(), interval.getLong("max_bytes"))}")
@@ -621,7 +631,9 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         for (step in CheckpointPressure.SendWindow.Step.entries) {
                             val phasePeak = phases.getLong(step.name)
                             sendPeak = maxOf(sendPeak, phasePeak)
-                            log("send_${step.name.lowercase()}=$phasePeak")
+                            val label = step.name.lowercase()
+                            log("send_$label=$phasePeak send_${label}_at_us=${window.enteredUs(step)}")
+                            log("cold_${label}_units=${window.restoredUnits(step)} wire_${label}_units=${window.rebuiltUnits(step)}")
                         }
                         log("admit_low=${interval.getLong("min_bytes")}")
                         log("admit_high=${interval.getLong("max_bytes")}")
@@ -769,10 +781,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             phase = "coverage"
             check(collectorOK)
             if (plan == null) {
-                check(visits.size == 20 && visits.all { it == 20 })
+                check(visits.size == 20 && visits.all { it == sweeps })
                 log("verified_visits=${visits.sum()}")
             }
-            if (plan == null) log("private_pass=1") else log("diagnostic_pass=1")
+            if (plan == null && !singleSweep) log("private_pass=1") else log("diagnostic_pass=1")
         } catch (failure: Exception) {
             log("failed=$phase type=${failure.javaClass.simpleName}")
             // No exception messages, paths, arguments, IDs, owners or stack text.

@@ -17,7 +17,11 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
     def test_lease_decode_reuse_keeps_fresh_sql_validation_and_clears_at_boundaries(self):
         self.assertIn('private val messageDecodeReuse = CommitMessageDecodeReuse()', self.source)
         self.assertIn('val decodeReuse = messageDecodeReuse', self.commit)
-        self.assertIn('database.runtimeMessage(db, m, decodeReuse)', self.commit)
+        self.assertIn('if (decodedPrior == null) database.runtimeMessage(db, m, decodeReuse, '
+                      'compareExpected = prior?.second != null && supplement == null && m.status == RunStatus.RUNNING) '
+                      'else database.runtimeMessage(db, m, decodeReuse, decodedPrior, checkpointJsonWriter)',
+                      ' '.join(self.commit.split()))
+        self.assertIn('beforeCheckpoint = persisted', self.commit)
         self.assertIn('database.writeRuntimeMessage(db, m, decodeReuse, checkpointJsonWriter)', self.commit)
         self.assertNotIn('messageDecodeReuse.clear()', self.commit)
         self.assertLess(self.commit.index('messageDecodeReuse.begin(checkpoint.message)'),
@@ -30,6 +34,10 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertIn('messageDecodeReuse.close()', close)
         database = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/ConversationDatabase.kt').read_text()
         stored = database.split('internal fun storedMessage(', 1)[1].split('internal fun videoInputs', 1)[0]
+        runtime = database.split('internal fun runtimeMessage(', 1)[1].split('internal fun insertRuntimeSupplement', 1)[0]
+        self.assertIn('return readMessageRow(db, expected.conversationId, expected.id.value, decodeReuse', runtime)
+        self.assertIn('updated = if (compareExpected) expected else null, runtimePoint = RuntimeRowRead.Point.BEFORE', runtime)
+        self.assertIn('require(it.runId == expected.runId && it.role == Message.ASSISTANT_ROLE)', runtime)
         self.assertIn('StoredMessageColumns(', stored)
         self.assertIn('decodeReuse.read(columns, ::decodeColumns, ::validateRead)', stored)
         self.assertIn('MessageHistoryCodec.validate(message, decodeReuse?.historyReceipts)', stored)

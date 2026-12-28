@@ -314,6 +314,7 @@ jobs:
                       assert methods['longFramesCrossingUpAreNotLostOrCountedAsDrag'] == 1
                       assert methods['entryHasNoDragAndIncludesStraddlingFrames'] == 1
                   if name == 'MessageActionRenderedRevisionTest':
+                      assert methods['evictsDetachedProjectionAndDoesNotInflateColdLists'] == 1
                       assert methods['regenerationAppearanceUsesRenderedPrecedenceAndBelongsToOneSnapshot'] == 1
                   if name == 'AssistantWorkflowContentTest':
                       assert methods['windowIndexPreservesRenderOrderAndOwnsTheExactPublication'] == 1
@@ -343,7 +344,10 @@ jobs:
                                      'contextChunkProofRequiresExactBytesLengthAndCancellation'):
                           assert methods[method] == 1, methods
                   if name in ('RunCheckpointQuotedStringsTest', 'AndroidRunCheckpointQuotedStringsTest'):
-                      for method in ('streamedCheckpointRequiresCompleteJsonAndPreservesReferenceTypesAndBudgets',
+                      for method in ('coldPositionsKeepInvocationAndVideosWithoutReadingPackedBodies',
+                                     'coldWireRequiresEveryCodeUnitAndDoesNotShareAcrossOwners',
+                                     'multiToolLinksSurviveFreezeAndStreamedLegacyCutWithExactBytes',
+                                     'streamedCheckpointRequiresCompleteJsonAndPreservesReferenceTypesAndBudgets',
                                      'actualCheckpointLargePoolRestoresLegacyAndNewFormatsWithoutChangingTools',
                                      'versionsContextDuplicatePhysicalIdsTransportAndReasoningRemainIdentical'):
                           assert methods[method] == (2 if name.startswith('Android') else 1), methods

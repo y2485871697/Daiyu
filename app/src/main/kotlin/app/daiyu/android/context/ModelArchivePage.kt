@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveTrace
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,7 +62,8 @@ internal object ModelArchivePage {
         }
     }
 
-    fun encode(id: String, offset: Int, fragmentOffset: Int, page: ArchivePage): JSONObject {
+    fun encode(id: String, offset: Int, fragmentOffset: Int, page: ArchivePage,
+        trace: ArchiveTrace? = null): JSONObject {
         val messages = JSONArray()
         val sidecars = JSONObject()
         val result = JSONObject().put("ok", true).put("archive_id", id).put("total", page.total)
@@ -71,7 +74,9 @@ internal object ModelArchivePage {
             Utf8Payload.byteCount(result.toString(), MAX_RECEIPT_BYTES.toLong())
             return result
         }
+        trace?.step = ArchiveStep.FRAGMENT_CURSOR
         require(fragmentOffset == 0 || page.messages.isNotEmpty())
+        trace?.step = ArchiveStep.ENCODE
         var bytes = Utf8Payload.byteCount(result.toString(), MAX_RECEIPT_BYTES.toLong()) + 128
         for (row in page.messages) {
             val encoded = ArchiveCodec.checkpointArray(listOf(row)).getJSONObject(0)
@@ -83,7 +88,9 @@ internal object ModelArchivePage {
             val rowBytes = Utf8Payload.byteCount(json, Long.MAX_VALUE) + entryBytes + 2
             if (fragmentOffset > 0 || bytes + rowBytes > MAX_RECEIPT_BYTES) {
                 if (messages.length() > 0) return finish(offset + messages.length())
+                trace?.step = ArchiveStep.FRAGMENT_CURSOR
                 require(fragmentOffset < json.length && !splitsPair(json, fragmentOffset))
+                trace?.step = ArchiveStep.ENCODE
                 var end = minOf(json.length, fragmentOffset + FRAGMENT_UNITS)
                 if (splitsPair(json, end)) end--
                 val more = end < json.length

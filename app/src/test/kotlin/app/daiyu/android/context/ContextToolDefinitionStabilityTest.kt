@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.domain.tools.*
@@ -199,6 +200,78 @@ class ContextToolDefinitionStabilityTest {
         denied(execute(tools(a, RunId("unknown-run")), "context_usage"))
         denied(execute(tools(a, scope = ContextRegistryScope(a.owner, authorizedRuns = emptySet())), "context_usage"))
         assertFalse(registry.forModel(ContextRegistryScope(a.owner)).execute("context_usage", JSONObject()).getBoolean("ok"))
+    }
+
+    private fun archiveFailures(): List<JSONObject> {
+        val events = RuntimeDiagnostics.export()
+        return (0 until events.length()).map { events.getJSONObject(it) }
+            .filter { it.optString("stage").startsWith("ARCHIVE_TOOL_") }
+    }
+
+    private fun withArchiveDiagnostics(block: () -> Unit) {
+        RuntimeDiagnostics.install(java.nio.file.Files.createTempDirectory("archive-trace").toFile())
+        val previous = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try { block() } finally { RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = previous }
+    }
+
+    @Test fun archiveRejectionsIdentifyTheStepButKeepTheSamePublicReceipt() {
+        val a = seed(); val b = seed()
+        val bound = tools(a)
+        val page = "context_archive_page"
+        val history = "read_compacted_history"
+        fun ref(id: String) = JSONObject().put("archive_id", id).toString()
+        withArchiveDiagnostics {
+            assertTrue(execute(bound, page).getBoolean("ok"))
+            val rejected = listOf(
+                execute(bound, history, """{"mode":"archives","archive_id":"private-ref"}"""),
+                execute(bound, page, ref(b.archive)),
+                execute(bound, page, ref("private-ref")),
+                execute(bound, history, ref("private-ref")),
+                execute(bound, page, """{"fragment_offset":1000000}""")
+            )
+            database.writableDatabase.execSQL("UPDATE context_archives SET revision=? WHERE id=?",
+                arrayOf("0".repeat(64), a.archive))
+            for (result in rejected + execute(bound, page)) {
+                denied(result)
+                assertEquals(2, result.length())
+            }
+            val rows = archiveFailures()
+            assertEquals(listOf("ARGUMENTS", "AUTHORIZATION", "NOT_PUBLISHED", "LIVE_RUN",
+                "FRAGMENT_CURSOR", "PREFIX_VERIFY"), rows.map { it.getString("archive_step") })
+            assertTrue(rows.all { it.getString("code") == "REJECTED" && it.getLong("elapsed_ms") >= 0 })
+            val text = rows.joinToString()
+            for (secret in listOf(a.archive, b.archive, a.owner.value, "private-ref", "事实0", "frames", "fragment_offset"))
+                assertFalse(text.contains(secret))
+        }
+    }
+
+    @Test fun archiveOomIsObservedWithoutSwallowingItOrWritingAfterClear() {
+        val a = seed()
+        val adapter = registry.forModel(ContextRegistryScope(a.owner))
+        val page = "context_archive_page"
+        fun failingArgs(failure: Throwable) = object : JSONObject() {
+            override fun keys(): MutableIterator<String> = throw failure
+        }
+        withArchiveDiagnostics {
+            val oom = OutOfMemoryError("private-error")
+            try {
+                adapter.execute(page, failingArgs(oom))
+                fail("the original error must propagate")
+            } catch (actual: OutOfMemoryError) { assertSame(oom, actual) }
+            denied(adapter.execute(page, failingArgs(IllegalStateException("private-wrapper", oom))))
+            val rows = archiveFailures()
+            assertEquals(2, rows.size)
+            assertTrue(rows.all { it.getString("code") == "OOM" && it.getString("archive_step") == "ARGUMENTS" })
+            assertFalse(rows.joinToString().contains("private-"))
+            val old = RuntimeDiagnostics.ArchiveTrace()
+            RuntimeDiagnostics.clear()
+            RuntimeDiagnostics.archiveToolFailure(page, oom, old)
+            RuntimeDiagnostics.enabled = false
+            denied(adapter.execute(page, JSONObject()))
+            assertTrue(archiveFailures().isEmpty())
+        }
     }
 
     @Test fun archiveDefaultsPreserveExplicitHistoricalIdsAndPersistedOwnerChecks() {

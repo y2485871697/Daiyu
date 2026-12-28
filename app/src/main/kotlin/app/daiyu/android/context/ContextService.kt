@@ -7,6 +7,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveTrace
 import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow.Step as SendStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.SummaryTrace
@@ -480,8 +482,10 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     /** A live reference is not an active archive. Never publish it or expose the retained tail,
      * even when the cut falls inside the assistant message currently being written. */
-    internal fun runningArchivePage(owner: ConversationId, run: RunId, id: String, offset: Int, limit: Int): ArchivePage =
+    internal fun runningArchivePage(owner: ConversationId, run: RunId, id: String, offset: Int, limit: Int,
+        trace: ArchiveTrace? = null): ArchivePage =
         transactions.run { db ->
+            trace?.step = ArchiveStep.LIVE_RUN
             require(offset >= 0 && limit in 1..200 && id.isNotBlank() && !id.startsWith("tool-prune-"))
             val messageId = db.rawQuery("""SELECT m.id FROM messages m JOIN runtime_checkpoints r
                 ON r.message_id=m.id AND r.conversation_id=m.conversation_id AND r.run_id=m.run_id
@@ -490,9 +494,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
                 require(cursor.count == 1 && cursor.moveToFirst())
                 cursor.getString(0)
             }
+            trace?.step = ArchiveStep.LIVE_CHECKPOINT
             val checkpoint = requireNotNull(SQLiteRuntimeStore.readCheckpointSnapshot(db, messageId))
             require((checkpoint.context?.compactions ?: 0) > 0)
+            trace?.step = ArchiveStep.LIVE_VERIFY
             val accepted = requireNotNull(acceptedRunArchive(db, checkpoint, id))
+            trace?.step = ArchiveStep.LIVE_READ
             val start = minOf(offset, accepted.count)
             val end = start + minOf(limit, accepted.count - start)
             ArchivePage(accepted.prefix(start, end).toList(), end.takeIf { it < accepted.count }, accepted.count)
@@ -544,10 +551,12 @@ class ContextService internal constructor(private val store: ConversationDatabas
 
     /** Metadata only. Include inactive checkpoints, never tool-prune receipts, summaries or locators.
      * A directory entry is not proof of integrity: every subsequent read revalidates its archive. */
-    internal fun archiveDirectory(scope: ContextRegistryScope, offset: Int, limit: Int): List<ArchiveDirectoryEntry> =
+    internal fun archiveDirectory(scope: ContextRegistryScope, offset: Int, limit: Int,
+        trace: ArchiveTrace? = null): List<ArchiveDirectoryEntry> =
         transactions.run { db ->
             val owner = scope.conversationId
             require(scope.allowsArchive(owner) && offset >= 0 && limit in 1..200)
+            trace?.step = ArchiveStep.DIRECTORY
             db.rawQuery("""SELECT a.id,a.created,a.active FROM context_archives a
                 JOIN conversations c ON c.id=a.conversation_id
                 WHERE a.conversation_id=? AND a.id NOT LIKE 'tool-prune-%'
@@ -572,27 +581,38 @@ class ContextService internal constructor(private val store: ConversationDatabas
     /** expectedOwner comes from trusted registry authorization, never tool JSON. Validate the
      * complete archive before slicing, including when the requested page will be empty. */
     fun archivePage(archiveId: String, offset: Int = 0, limit: Int = 50,
-        expectedOwner: ConversationId? = null): ArchivePage {
+        expectedOwner: ConversationId? = null): ArchivePage = archivePage(archiveId, offset, limit, expectedOwner, null)
+
+    internal fun archivePage(archiveId: String, offset: Int, limit: Int, expectedOwner: ConversationId?,
+        trace: ArchiveTrace?): ArchivePage {
+        trace?.step = ArchiveStep.ARCHIVE_METADATA
         require(offset >= 0 && limit in 1..200)
         val document = transactions.run { db ->
             db.rawQuery("SELECT blob_hash,revision,conversation_id,prefix_count FROM context_archives WHERE id=? AND (id NOT LIKE 'tool-prune-%' OR summary='ready')", arrayOf(archiveId)).use { c ->
                 require(c.moveToFirst()) { "档案不存在" }
                 val owner = ConversationId(c.getString(2))
+                trace?.step = ArchiveStep.AUTHORIZATION
                 require(expectedOwner == null || owner == expectedOwner) { "档案消息归属不一致" }
+                trace?.step = ArchiveStep.ARCHIVE_METADATA
                 val locator = c.getString(0)
                 val reference = SummaryReference.from(locator)
                 if (reference != null) {
+                    trace?.step = ArchiveStep.HISTORY_READ
                     val original = readHistory(db, owner, null)
+                    trace?.step = ArchiveStep.PREFIX_VERIFY
                     val fit = requireNotNull(reference.match(original, c.getLong(3), c.getString(1))) { "摘要对应的历史已改变" }
                     ArchiveCodec.Document(original.take(fit.physicalCount))
                 } else {
+                    trace?.step = ArchiveStep.BLOB_READ
                     val document = blobs.forConversation(owner.value).readArchive(locator, emptyList())
+                    trace?.step = ArchiveStep.BLOB_VERIFY
                     val messages = document.messages.also { MessageHistory.expand(it) }
                     require(messages.all { it.conversationId == owner } && ContextRevision.digest(messages) == c.getString(1))
                     document
                 }
             }
         }
+        trace?.step = ArchiveStep.PAGE_SLICE
         return archiveSlice(document.inlineMessages(), offset, limit, document.videoSidecars)
     }
 

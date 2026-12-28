@@ -1,6 +1,8 @@
 package app.daiyu.android.context
 
 import android.content.Context
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveStep
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.ArchiveTrace
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.RunId
@@ -88,17 +90,29 @@ class ContextRegistry(private val service: ContextService) {
     /** Explicit non-model compatibility entry. Never expose this method to a model dispatcher. */
     fun executeLocal(name: String, arguments: JSONObject): JSONObject = executeScoped(name, arguments, null)
 
-    private fun executeScoped(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId? = null): JSONObject = try {
-        service.readQuery { executeQuery(name, arguments, scope, hostRun) }
-    } catch (failure: Exception) {
-        RuntimeDiagnostics.archiveToolFailure(name, failure)
-        JSONObject().put("ok", false).put("error", "invalid_arguments_or_archive_unavailable")
+    private fun executeScoped(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId? = null): JSONObject {
+        val trace = if (RuntimeDiagnostics.enabled && (name == "context_archive_page" || name == "read_compacted_history"))
+            ArchiveTrace() else null
+        return try {
+            service.readQuery {
+                executeQuery(name, arguments, scope, hostRun, trace).also { trace?.step = ArchiveStep.TRANSACTION }
+            }
+        } catch (failure: OutOfMemoryError) {
+            if (trace != null) RuntimeDiagnostics.archiveToolFailure(name, failure, trace)
+            throw failure
+        } catch (failure: Exception) {
+            if (trace != null) RuntimeDiagnostics.archiveToolFailure(name, failure, trace)
+            JSONObject().put("ok", false).put("error", "invalid_arguments_or_archive_unavailable")
+        }
     }
 
-    private fun executeQuery(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId?): JSONObject {
+    private fun executeQuery(name: String, arguments: JSONObject, scope: ContextRegistryScope?, hostRun: RunId?,
+        trace: ArchiveTrace?): JSONObject {
+        trace?.step = ArchiveStep.SESSION_OWNER
         if (scope != null) require(service.isUsageOwner(scope.conversationId.value))
         return when (name) {
             "context_archive_page", "read_compacted_history" -> {
+                trace?.step = ArchiveStep.ARGUMENTS
                 val history = name == "read_compacted_history" && scope != null
                 val keys = arguments.keys().asSequence().toSet()
                 val pageKeys = setOf("archive_id", "offset", "limit", "fragment_offset")
@@ -113,7 +127,9 @@ class ContextRegistry(private val service: ContextService) {
                 val limit = number(arguments, "limit", 50).also { require(it in 1..200) }
                 if (mode == "archives") {
                     require(reference == "@current")
-                    val entries = service.archiveDirectory(requireNotNull(scope), offset, limit)
+                    trace?.step = ArchiveStep.AUTHORIZATION
+                    val entries = service.archiveDirectory(requireNotNull(scope), offset, limit, trace)
+                    trace?.step = ArchiveStep.ENCODE
                     return ModelArchivePage.directory(entries, offset, limit)
                 }
                 val filter = when (mode) {
@@ -130,23 +146,29 @@ class ContextRegistry(private val service: ContextService) {
                     filtered -> 200
                     else -> limit
                 }
+                trace?.step = ArchiveStep.OWNER_LOOKUP
                 val persistedOwner = if (scope == null) null else service.archiveOwner(id)
                 val page = when {
-                    scope == null -> service.archivePage(id, offset, pageSize)
+                    scope == null -> service.archivePage(id, offset, pageSize, null, trace)
                     persistedOwner != null -> {
+                        trace?.step = ArchiveStep.AUTHORIZATION
                         require(scope.allowsArchive(persistedOwner))
-                        service.archivePage(id, offset, pageSize, persistedOwner)
+                        service.archivePage(id, offset, pageSize, persistedOwner, trace)
                     }
                     else -> {
                         // Only the host's current run can resolve a not-yet-published summary.
-                        require(name == "read_compacted_history" && hostRun != null && scope.allowsArchive(scope.conversationId))
+                        trace?.step = ArchiveStep.NOT_PUBLISHED
+                        require(name == "read_compacted_history" && hostRun != null)
+                        trace?.step = ArchiveStep.AUTHORIZATION
+                        require(scope.allowsArchive(scope.conversationId))
                         // The live reader materializes logical rows, unlike a slice of a persisted document.
                         val liveLimit = if (filter == null) pageSize else minOf(pageSize, 32)
-                        service.runningArchivePage(scope.conversationId, hostRun, id, offset, liveLimit)
+                        service.runningArchivePage(scope.conversationId, hostRun, id, offset, liveLimit, trace)
                     }
                 }
+                trace?.step = if (filter != null) ArchiveStep.INDEX else ArchiveStep.ENCODE
                 if (filter != null) return ModelArchivePage.index(id, offset, limit, page, filter)
-                if (scope != null) return ModelArchivePage.encode(id, offset, fragmentOffset, page)
+                if (scope != null) return ModelArchivePage.encode(id, offset, fragmentOffset, page, trace)
                 JSONObject().put("ok", true).put("archive_id", id).put("total", page.total)
                     .put("next_offset", page.nextOffset ?: JSONObject.NULL)
                     .put("messages", JSONArray(String(ArchiveCodec.encode(page.messages), Charsets.UTF_8)))

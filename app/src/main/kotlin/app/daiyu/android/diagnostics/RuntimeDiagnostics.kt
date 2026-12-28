@@ -618,15 +618,46 @@ internal object RuntimeDiagnostics {
         emit(stage, code, 0, 0, count, size, critical = code == Code.REJECTED || code == Code.UNKNOWN,
             sourceEpoch = sourceEpoch)
 
-    // Keep only tool category and rejection versus failure; never persist arguments or exception text.
-    internal fun archiveToolFailure(toolName: String, failure: Exception) {
-        val stage = when (toolName) {
-            "context_archive_page" -> Stage.ARCHIVE_TOOL_PAGE_READ
-            "read_compacted_history" -> Stage.ARCHIVE_TOOL_COMPACTED_READ
-            else -> return
+    // Per call, not per thread: concurrent archive requests must not share progress.
+    enum class ArchiveStep {
+        TRANSACTION, SESSION_OWNER, ARGUMENTS, AUTHORIZATION, DIRECTORY, OWNER_LOOKUP,
+        NOT_PUBLISHED, LIVE_RUN, LIVE_CHECKPOINT, LIVE_VERIFY, LIVE_READ,
+        ARCHIVE_METADATA, HISTORY_READ, PREFIX_VERIFY, BLOB_READ, BLOB_VERIFY,
+        PAGE_SLICE, INDEX, FRAGMENT_CURSOR, ENCODE
+    }
+
+    class ArchiveTrace {
+        val epoch = currentEpoch()
+        val started = System.nanoTime()
+        var step = ArchiveStep.TRANSACTION
+    }
+
+    // Never pass the throwable to emit: archive records contain no messages, frames or IDs.
+    internal fun archiveToolFailure(toolName: String, failure: Throwable, trace: ArchiveTrace = ArchiveTrace()) {
+        if (!enabled || trace.epoch != currentEpoch()) return
+        try {
+            val stage = when (toolName) {
+                "context_archive_page" -> Stage.ARCHIVE_TOOL_PAGE_READ
+                "read_compacted_history" -> Stage.ARCHIVE_TOOL_COMPACTED_READ
+                else -> return
+            }
+            val code = when {
+                archiveOutOfMemory(failure) -> { reserve = null; Code.OOM }
+                failure is IllegalArgumentException || failure is SecurityException -> Code.REJECTED
+                else -> Code.FAILURE
+            }
+            emit(stage, code, sequence.incrementAndGet(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - trace.started),
+                -1, -1, critical = true, sourceEpoch = trace.epoch, archiveStep = trace.step)
+        } catch (_: Throwable) { /* Best effort, including when the heap is exhausted. */ }
+    }
+
+    private fun archiveOutOfMemory(failure: Throwable): Boolean {
+        var cause = failure
+        repeat(8) { // Bounded even for cyclic cause chains.
+            if (cause is OutOfMemoryError) return true
+            cause = cause.cause ?: return false
         }
-        val code = if (failure is IllegalArgumentException || failure is SecurityException) Code.REJECTED else Code.FAILURE
-        emit(stage, code, sequence.incrementAndGet(), 0, -1, -1, critical = true)
+        return false
     }
 
     // Ordinary diagnostics remain categorical. The separate evidence file is local-only,
@@ -1021,7 +1052,7 @@ internal object RuntimeDiagnostics {
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
         sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null,
         lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null,
-        spanEnded: Boolean = false) {
+        spanEnded: Boolean = false, archiveStep: ArchiveStep? = null) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
         // Capture independently before JSON or the bounded general queue can reject the row.
@@ -1030,7 +1061,7 @@ internal object RuntimeDiagnostics {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
                 sendCancellation = sendCancellation, tree = tree, virtualCleanup = virtualCleanup,
-                lookupProtocol = lookupProtocol, lookup = lookup)
+                lookupProtocol = lookupProtocol, lookup = lookup, archiveStep = archiveStep)
             val modelFailure = (failure as? app.daiyu.android.domain.ModelRequestException)?.failure
             val retainProtocol = modelFailure == app.daiyu.android.domain.ModelFailure.PROTOCOL
             val retainTls = modelFailure == app.daiyu.android.domain.ModelFailure.TLS
@@ -1087,13 +1118,15 @@ internal object RuntimeDiagnostics {
         failure: Throwable?, owner: Thread, stack: Boolean, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
         sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null,
-        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null): String {
+        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null,
+        archiveStep: ArchiveStep? = null): String {
         val runtime = Runtime.getRuntime()
         val value = JSONObject().put("time_ms", System.currentTimeMillis()).put("stage", stage.name).put("code", code.name)
             .put("process_id", processId).put("process_started_ns", processStartedNs)
             .put("span", id).put("elapsed_ms", elapsed).put("revision_or_count", revision).put("bytes_or_size", size)
             .put("thread_id", owner.id).put("heap_used", runtime.totalMemory() - runtime.freeMemory())
             .put("heap_max", runtime.maxMemory()).put("active_spans", active.size)
+        if (archiveStep != null) value.put("archive_step", archiveStep.name)
         // The normal trace can rotate before restart. On the retained OOM path only,
         // copy bounded numeric evidence from the existing ring. Overlap is not an
         // allocation attribution; an overwritten entry cannot be reconstructed.

@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 
@@ -52,26 +54,28 @@ internal object RuntimeRowRead {
                 val size = query.getColumnLength(0)
                 if (size !in 2..64 * SQLiteText.CHUNK_BYTES ||
                     (column == "history_segments" && size.toLong() != historySize)) return@use false
-                writer.matchesChunks(tree, expected, ::active) { offset, count, last ->
-                    active()
-                    val remaining = size - offset - count
-                    if (remaining < 0 || (!last && remaining == 0L)) return@matchesChunks false
-                    check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
-                    if (!java.util.Arrays.equals(expected, 0, count, actual, 0, count)) return@matchesChunks false
-                    if (!last || remaining == 0L) return@matchesChunks true
-                    // Protocol is never padded. A running array may end with just
-                    // enough ASCII spaces for its last column bucket, even when
-                    // the JSON itself ends exactly on a comparison boundary.
-                    val jsonBytes = size - remaining
-                    val bucket = when {
-                        jsonBytes >= CheckpointJsonWriter.COLUMN_MIN_BYTES -> CheckpointJsonWriter.COLUMN_BUCKET
-                        jsonBytes >= CheckpointJsonWriter.SMALL_COLUMN_MIN_BYTES -> CheckpointJsonWriter.SMALL_COLUMN_BUCKET
-                        else -> return@matchesChunks false
+                heapSite(HeapSite.WORK_COLUMN_COMPARE, size, SQLiteText.diagnosticField("messages", column)) {
+                    writer.matchesChunks(tree, expected, ::active) { offset, count, last ->
+                        active()
+                        val remaining = size - offset - count
+                        if (remaining < 0 || (!last && remaining == 0L)) return@matchesChunks false
+                        check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
+                        if (!java.util.Arrays.equals(expected, 0, count, actual, 0, count)) return@matchesChunks false
+                        if (!last || remaining == 0L) return@matchesChunks true
+                        // Protocol is never padded. A running array may end with just
+                        // enough ASCII spaces for its last column bucket, even when
+                        // the JSON itself ends exactly on a comparison boundary.
+                        val jsonBytes = size - remaining
+                        val bucket = when {
+                            jsonBytes >= CheckpointJsonWriter.COLUMN_MIN_BYTES -> CheckpointJsonWriter.COLUMN_BUCKET
+                            jsonBytes >= CheckpointJsonWriter.SMALL_COLUMN_MIN_BYTES -> CheckpointJsonWriter.SMALL_COLUMN_BUCKET
+                            else -> return@matchesChunks false
+                        }
+                        if (column == "protocol" || remaining >= bucket || size % bucket != 0) return@matchesChunks false
+                        val padding = remaining.toInt()
+                        check(query.readColumnBlob(0, actual, 0, padding, size - padding) == padding)
+                        (0 until padding).all { actual[it] == 32.toByte() }
                     }
-                    if (column == "protocol" || remaining >= bucket || size % bucket != 0) return@matchesChunks false
-                    val padding = remaining.toInt()
-                    check(query.readColumnBlob(0, actual, 0, padding, size - padding) == padding)
-                    (0 until padding).all { actual[it] == 32.toByte() }
                 }
             }
         }
@@ -92,7 +96,9 @@ internal object RuntimeRowRead {
             var bodyBytes: ByteArray? = null
             var historyBytes: ByteArray? = null
             fun text(index: Int): String {
-                val bytes = checkNotNull(cursor.getBlob(index))
+                val bytes = heapSite(HeapSite.NEW_ROW_BLOB, -1, when (index) {
+                    4 -> 1L; 5 -> 4L; 6 -> 2L; else -> 3L
+                }) { checkNotNull(cursor.getBlob(index)) }
                 if (point == Point.AFTER_MESSAGE && written != null && (index == 4 || index == 7)) {
                     written.verify(index, bytes)
                     if (index == 4 && written.body != null) { bodyBytes = bytes; return "" }

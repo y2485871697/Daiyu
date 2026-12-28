@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
@@ -244,8 +246,9 @@ internal object SQLiteText {
         load: (ByteArray, Int, Int) -> Int, read: (java.io.Reader) -> T): Streamed<T> {
         require(length in CHUNK_BYTES..64 * CHUNK_BYTES)
         checkCancelled()
-        val witness = if (length.toLong() <= witnessLimit) ByteArray(length) else null
-        val slab = ByteArray(64 * 1024)
+        val witness = if (length.toLong() <= witnessLimit)
+            heapSite(HeapSite.NEW_HISTORY_WITNESS, length, 3) { ByteArray(length) } else null
+        val slab = heapSite(HeapSite.NEW_HISTORY_SLAB, 64 * 1024, 3) { ByteArray(64 * 1024) }
         RuntimeDiagnostics.checkpointPressure?.let { counters ->
             counters.measuredHistorySlabBytes.addAndGet(slab.size.toLong())
             if (witness != null) counters.measuredHistoryWitnessBytes.addAndGet(length.toLong())
@@ -365,7 +368,8 @@ internal object SQLiteText {
         val (length, first) = indexStats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
             firstChunk(db, table, column, key, id, maxBytes, cancellationSignal)
         } ?: return null
-        val witness = if (length in 1..witnessLimit) ByteArray(length.toInt()) else null
+        val witness = if (length in 1..witnessLimit)
+            heapSite(HeapSite.NEW_SQL_WITNESS, length.toInt(), diagnosticField(table, column)) { ByteArray(length.toInt()) } else null
         witness?.let { first.copyInto(it) }
         // Keep the exact SQL spelling, not a re-encoding of the parsed row. Only
         // the original strict reader can finish this read, including its EOF.
@@ -474,7 +478,7 @@ internal object SQLiteText {
             }
             checkCancelled()
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
-            CharArray(units)
+            heapSite(HeapSite.NEW_SQL_CHARS, units * 2) { CharArray(units) }
         } finally { slab.fill(0) }
         readSlabs(length, slab, checkCancelled, { offset, count ->
             if (offset < first.size) {
@@ -493,7 +497,7 @@ internal object SQLiteText {
             // complete glyph immediately before an invalid or incomplete suffix.
             if (reader.read() != -1) throw java.nio.charset.MalformedInputException(1)
         }
-        return String(chars).also { checkCancelled() }
+        return heapSite(HeapSite.WORK_SQL_STRING, chars.size * 2) { String(chars) }.also { checkCancelled() }
     }
 
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
@@ -522,7 +526,8 @@ internal object SQLiteText {
                     "prepared_chat_display" -> 11
                     else -> diagnosticField(table, column).toInt()
                 }, length)
-                length to if (length == 0L) ByteArray(0) else it.getBlob(1)
+                length to if (length == 0L) ByteArray(0) else heapSite(HeapSite.NEW_SQL_FIRST_BLOB,
+                    minOf(length.toInt(), CHUNK_BYTES), diagnosticField(table, column)) { it.getBlob(1) }
             }
         }
     }
@@ -531,7 +536,8 @@ internal object SQLiteText {
         cancellationSignal: CancellationSignal?, consumed: Long): ByteArray =
         db.rawQuery("SELECT substr(CAST($column AS BLOB),?,$CHUNK_BYTES) FROM $table WHERE $key=?",
             arrayOf((consumed + 1).toString(), id), cancellationSignal).use {
-            check(it.moveToFirst()); it.getBlob(0)
+            check(it.moveToFirst())
+            heapSite(HeapSite.NEW_SQL_NEXT_BLOB, -1, diagnosticField(table, column)) { it.getBlob(0) }
         }
 
     // Stable diagnostic codes (revision_or_count), not schema identifiers from user input.
@@ -604,14 +610,16 @@ internal object SQLiteText {
             val savings = utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true)
             if (savings >= 0) units -= savings
             checkCancelled()
-            if (savings == -1) return String(bytes, Charsets.UTF_8).also { checkCancelled() }
+            if (savings == -1) return heapSite(HeapSite.WORK_SQL_STRING, bytes.size) {
+                String(bytes, Charsets.UTF_8)
+            }.also { checkCancelled() }
             // Corrupt input can predict too little space. Never accept it as a prefix.
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
         }
         val input = java.nio.ByteBuffer.wrap(bytes)
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-        val output = java.nio.CharBuffer.allocate(units)
+        val output = heapSite(HeapSite.NEW_SQL_CHARS, units * 2) { java.nio.CharBuffer.allocate(units) }
         var end = 0
         do {
             checkCancelled()
@@ -629,7 +637,7 @@ internal object SQLiteText {
         if (!finalResult.isUnderflow) finalResult.throwException()
         checkCancelled()
         output.flip()
-        return output.toString().also { checkCancelled() }
+        return heapSite(HeapSite.WORK_SQL_STRING, units * 2) { output.toString() }.also { checkCancelled() }
     }
 
     internal fun decodeChunks(length: Long, first: ByteArray, checkCancelled: () -> Unit,
@@ -647,7 +655,7 @@ internal object SQLiteText {
             return text
         }
         return chunkReader(length, first, checkCancelled, load = load).use { reader ->
-            val result = StringBuilder(length.toInt())
+            val result = heapSite(HeapSite.WORK_SQL_BUILDER, length.toInt()) { StringBuilder(length.toInt()) }
             val chars = CharArray(8192)
             while (true) {
                 checkCancelled()
@@ -656,7 +664,7 @@ internal object SQLiteText {
                 result.append(chars, 0, count)
             }
             checkCancelled()
-            result.toString()
+            heapSite(HeapSite.WORK_SQL_STRING, result.length * 2) { result.toString() }
         }
     }
 

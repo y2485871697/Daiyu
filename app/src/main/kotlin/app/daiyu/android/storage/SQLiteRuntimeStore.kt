@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.withCheckpointMonitor
@@ -375,7 +377,9 @@ internal class SQLiteRuntimeStore private constructor(
                     wide.stamp == found.first && stream != null) {
                     val expected = wide.recipe.resolve()
                     if (expected != null) checkedWide = expected.size
-                    if (expected != null && expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))) {
+                    if (expected != null && heapSite(HeapSite.WORK_PRIOR_COMPARE, expected.size, 5) {
+                            expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))
+                        }) {
                         // This hint is never returned; runtimeMessage must still prove the current row.
                         decodedPrior = wide.hint.get() ?: expected.rowHint()?.also {
                             pressure?.wideRebuiltRows?.incrementAndGet()
@@ -426,7 +430,9 @@ internal class SQLiteRuntimeStore private constructor(
                 // has been checked. Terminal UPDATE retires it in this transaction.
                 seal?.let { checkNotNull(terminalFrame).fillTerminal(db, checkpoint, processOwner, it, encoded) }
                 if (supplement != null) database.insertRuntimeSupplement(db, m, supplement)
-                writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
+                heapSite(HeapSite.WORK_CHECKPOINT_WRITE, encoded.size, 5) {
+                    writeCheckpoint(db, checkpoint, encoded, prior?.first, evidence = plan.evidence)
+                }
                 frameWrite?.verify(db)
                 pressure?.payloadWritten(writeStart)
                 // Initial admission, supplemental admission and terminal writes retain their

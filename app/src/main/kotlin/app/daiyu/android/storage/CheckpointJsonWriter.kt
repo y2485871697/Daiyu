@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONObject
@@ -266,8 +268,8 @@ internal class CheckpointJsonWriter(
             if (bytes < total) released.fill(0x20.toByte(), at, offset + total)
             if (total >= COLUMN_MIN_BYTES) buffers.observeOutput(total, column = true, reused = true)
         }
-        if (body != null) write(body, 0, bodyBytes, bodyEnd)
-        write(history, bodyEnd, historyBytes, historyEnd)
+        if (body != null) heapSite(HeapSite.RANGE_COLUMN, bodyEnd, 1) { write(body, 0, bodyBytes, bodyEnd) }
+        heapSite(HeapSite.RANGE_COLUMN, historyEnd, 3) { write(history, bodyEnd, historyBytes, historyEnd) }
         return RunningColumnRanges(released, bodyEnd, historyEnd)
     }
 
@@ -404,8 +406,17 @@ internal class CheckpointJsonWriter(
         val recycled = if (runningColumn) takeColumn(size + padding) else payload
         reusedPayload = payload != null
         if (recycled == null) allowCopy(size + padding)
-        val result = recycled ?: ByteArray(size + padding)
-        if (stable || shortLink || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
+        val site = when {
+            runningColumn -> if (recycled == null) HeapSite.NEW_COLUMN else HeapSite.REUSE_COLUMN
+            recycled != null -> HeapSite.REUSE_PAYLOAD
+            running || linked -> HeapSite.NEW_PAYLOAD
+            else -> HeapSite.NEW_JSON_OUTPUT
+        }
+        val result = heapSite(site, size + padding) {
+            val result = recycled ?: ByteArray(size + padding)
+            if (stable || shortLink || runningColumn) checkpointBuffers?.observeOutput(result.size, runningColumn, recycled != null)
+            result
+        }
         var offset = 0
         outputPosition = 0
         appendUtf8(root, stable = stable) { bytes, start, length ->
@@ -559,7 +570,10 @@ internal class CheckpointJsonWriter(
             // This is an optimization bound, not a new storage or submission limit.
             val size = try { encoder.measureUtf8(column, 4 * 1024 * 1024) }
                 catch (_: ByteLimitExceeded) { return column.toString() }
-            if (size > scratch.size) scratch = ByteArray((size + 4095) and -4096)
+            if (size > scratch.size) {
+                val capacity = (size + 4095) and -4096
+                scratch = heapSite(HeapSite.NEW_DISPLAY_SCRATCH, capacity) { ByteArray(capacity) }
+            }
             var offset = 0
             try {
                 encoder.appendUtf8(column, exact = true) { bytes, at, count ->

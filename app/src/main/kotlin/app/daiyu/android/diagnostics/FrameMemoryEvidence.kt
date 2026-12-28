@@ -53,6 +53,9 @@ internal class FrameWorkHistory(private val capacity: Int = 256) {
     }
 }
 
+internal val ART_COUNTERS = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
+        "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+
 // ART counters are process-wide and sampled on the FrameMetrics worker. The sample
 // window is reported explicitly: it is NOT a per-frame main-thread wait duration.
 internal class FrameMemoryEvidence(
@@ -62,8 +65,7 @@ internal class FrameMemoryEvidence(
     private val nativeAllocated: () -> Long = Debug::getNativeHeapAllocatedSize,
     private val pressure: () -> CheckpointPressure? = { RuntimeDiagnostics.checkpointPressure },
 ) {
-    private val counters = arrayOf("art.gc.bytes-allocated", "art.gc.bytes-freed", "art.gc.gc-count",
-        "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+    private val counters = ART_COUNTERS
     // Actual array lengths at selected allocation/reuse sites, not total allocation,
     // retained heap or attribution to one frame. Same bracketing as the ART counters.
     private val buffers = arrayOf("new_payload", "reused_payload", "new_column", "reused_column",
@@ -117,6 +119,9 @@ internal class FrameMemoryEvidence(
         if (from <= 0 || until <= from) return
         val info = JSONObject().put("sample_start_ns", now).put("sample_ns", sampleEnd)
             .put("observed_overlaps_count_sized_sum_open", history.overlapping(runtimeEpoch, from, until))
+        // A stall can follow the last runtime span or occur during a pure scroll.
+        // This is a metrics-worker observation, not the vsync or the stalled thread.
+        HeapPeaks.current?.takeIf { it.epoch == runtimeEpoch }?.frameSample()
         val heap = Runtime.getRuntime()
         info.put("heap_used_bytes", heap.totalMemory() - heap.freeMemory()).put("heap_max_bytes", heap.maxMemory())
         // Allocator gauge, not PSS, graphics or a per-frame cost. Only sample on

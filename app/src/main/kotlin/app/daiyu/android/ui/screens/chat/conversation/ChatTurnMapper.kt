@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.delegation.ChildRunOwner
 import app.daiyu.android.domain.MessageBlock
@@ -205,7 +207,7 @@ object ChatTurnMapper {
         reconnects: List<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>,
         childTaskNames: Map<ChildRunOwner, String> = emptyMap(),
         rowKeys: List<ChatTimelineRows.RowKey>? = null,
-    ): List<ChatTurnUi> {
+    ): List<ChatTurnUi> = heapSite(HeapSite.WORK_CHAT_ROWS, -1) {
         // A later read receipt may settle a stored waiting snapshot for presentation only.
         val pendingJobs = mutableMapOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record, MessageBlock.Tool>()
         val commandExits = IdentityHashMap<MessageBlock.Tool, Int>()
@@ -270,7 +272,7 @@ object ChatTurnMapper {
         // Legacy replies copied the physical owner's timestamp across a user
         // interruption. Do not invent an instant or reorder turns to compensate.
         val supplementTimes = mutableMapOf<TurnOwner, Long>()
-        return display.mapIndexedNotNull { index, source ->
+        display.mapIndexedNotNull { index, source ->
             val message = source.combined()
             val successor = display.getOrNull(index + 1)
             val closedWorkflow = source.lastKey in boundariesAfter ||

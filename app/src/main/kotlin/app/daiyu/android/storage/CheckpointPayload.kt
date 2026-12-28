@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.context.CheckpointPreservation
 
 /** Single-use, private to a serialized commit. No changed byte is written into a
@@ -25,7 +27,9 @@ internal class CheckpointPayload private constructor(
         // on that fallback: copy the checked prefix to an independent array instead.
         reusedWitness = prior != null && cache.detachVerified(prior.first, prior.second, bytes)
         val start = end - suffix.size
-        val result = if (reusedWitness) bytes else ByteArray(size).also { bytes.copyInto(it, endIndex = start) }
+        val result = heapSite(if (reusedWitness) HeapSite.REUSE_VERIFIED_PREFIX else HeapSite.NEW_UNVERIFIED_COPY, size) {
+            if (reusedWitness) bytes else ByteArray(size).also { bytes.copyInto(it, endIndex = start) }
+        }
         suffix.copyInto(result, start)
         if (end < size) result.fill(0x20.toByte(), end)
         return result
@@ -55,13 +59,13 @@ internal class CheckpointPayload private constructor(
             check(length in 0..(end - offset))
             val prefix = minOf(length, (boundary - offset).coerceAtLeast(0))
             if (full == null && prefix > 0 && !same(bytes, start, prefix)) {
-                full = ByteArray(old.size).also { old.copyInto(it, endIndex = offset) }
+                full = heapSite(HeapSite.NEW_PREFIX_FALLBACK, old.size) { ByteArray(old.size) }.also { old.copyInto(it, endIndex = offset) }
             }
             val output = full
             if (output != null) {
                 bytes.copyInto(output, offset, start, start + length)
             } else if (length > prefix) {
-                val suffix = tail ?: ByteArray(TAIL_BYTES).also { tail = it }
+                val suffix = tail ?: heapSite(HeapSite.NEW_TAIL, TAIL_BYTES) { ByteArray(TAIL_BYTES) }.also { tail = it }
                 bytes.copyInto(suffix, offset + prefix - boundary, start + prefix, start + length)
             }
             offset += length

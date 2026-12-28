@@ -459,6 +459,7 @@ internal object RuntimeDiagnostics {
                 active.clear()
                 modelStreamProgress.setEnabled(value)
                 replyBodyDrawTrace.setEnabled(value)
+                HeapPeaks.reset(directory, generation.get(), processStartedNs, value)
                 field = value
             }
         }
@@ -470,6 +471,7 @@ internal object RuntimeDiagnostics {
     fun install(root: File) = lock.withLock {
         if (directory != null) return@withLock
         directory = root
+        if (enabled) HeapPeaks.reset(root, generation.get(), processStartedNs, true)
         reserve = ByteArray(64 * 1024)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         if (previous != null) Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
@@ -550,7 +552,7 @@ internal object RuntimeDiagnostics {
             }
             if (code == Code.END) SidebarWorkCounters.completed(stage, size)
             emit(stage, code, id, elapsed(), revision, size, failure, thread,
-                critical = failure != null || code == Code.REJECTED, sourceEpoch = epoch, imageSendTimings = imageSendTimings)
+                critical = failure != null || code == Code.REJECTED, sourceEpoch = epoch, imageSendTimings = imageSendTimings, spanEnded = true)
             } catch (_: Throwable) { }
         }
         fun mark(code: Code, size: Long = -1, count: Long = -1) {
@@ -565,9 +567,18 @@ internal object RuntimeDiagnostics {
     fun begin(stage: Stage, revision: Long = -1, size: Long = -1): Span {
         try {
             if (directory == null || !enabled) return noop
-            if (!lock.tryLock()) { dropped.incrementAndGet(); return noop }
+            val entryEpoch = generation.get()
+            if (!lock.tryLock()) {
+                dropped.incrementAndGet()
+                HeapPeaks.current?.takeIf { it.epoch == entryEpoch }?.runtime(stage, Code.DROPPED, 0, size, revision)
+                return noop
+            }
             val span = try {
-                if (!enabled || active.size >= 128) return noop
+                if (!enabled || entryEpoch != generation.get()) return noop
+                if (active.size >= 128) {
+                    HeapPeaks.current?.runtime(stage, Code.DROPPED, 0, size, revision)
+                    return noop
+                }
                 Span(stage, sequence.incrementAndGet(), revision, size).also { active[it.id] = it }
             } finally { lock.unlock() }
             emit(stage, Code.BEGIN, span.id, 0, revision, size, sourceEpoch = span.epoch)
@@ -1009,9 +1020,12 @@ internal object RuntimeDiagnostics {
         failure: Throwable? = null, owner: Thread = Thread.currentThread(), critical: Boolean = false, stack: Boolean = false, pixels: app.daiyu.android.gui.GuiVisualPixels.Check? = null, sourceEpoch: Long = generation.get(), attachment: JSONObject? = null, presentation: JSONObject? = null, imageSendTimings: ImageSendTimings? = null,
         deletionBlock: ConversationDeleteBlock? = null, terminalReason: String? = null,
         sendCancellation: JSONObject? = null, tree: TreeStats? = null, virtualCleanup: VirtualCleanup? = null,
-        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null) {
+        lookupProtocol: app.daiyu.android.model.ProviderProtocol? = null, lookup: app.daiyu.android.model.LookupSearchTrace? = null,
+        spanEnded: Boolean = false) {
         val epoch = sourceEpoch
         if (directory == null || (!enabled && attachment == null && presentation == null) || epoch != generation.get()) return
+        // Capture independently before JSON or the bounded general queue can reject the row.
+        HeapPeaks.current?.takeIf { it.epoch == epoch }?.runtime(stage, code, id, size, revision, spanEnded)
         try {
             val row = row(stage, code, id, elapsed, revision, size, failure, owner, stack, pixels, attachment, presentation,
                 imageSendTimings = imageSendTimings, deletionBlock = deletionBlock, terminalReason = terminalReason,
@@ -1417,6 +1431,8 @@ internal object RuntimeDiagnostics {
         return exportLocked(childOnly = true)
     }
 
+    internal fun exportHeapPeaks(): JSONArray = lock.withLock { HeapPeaks.export(directory) }
+
     fun export(): JSONArray {
         awaitWrites()
         return exportLocked()
@@ -1474,6 +1490,7 @@ internal object RuntimeDiagnostics {
         active.clear()
         modelStreamProgress.clear()
         replyBodyDrawTrace.clear()
+        HeapPeaks.reset(directory, generation.get(), processStartedNs, enabled, clear = true)
         synchronized(regenerationEvents) { regenerationEvents.clear() }
         synchronized(messageDeletes) { messageDeletes.clear() }
         directory?.let { root ->

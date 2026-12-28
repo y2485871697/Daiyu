@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.context.ArchiveCodec
 import app.daiyu.android.context.readJsonValue
@@ -21,7 +23,7 @@ internal class LargeSqlJson(val size: Int, private val padding: Int,
     init { require(size in 1..RunCheckpointCodec.MAX_BYTES && padding in 0 until size) }
 
     // Only a candidate for the separate, fresh three-column SQL comparison.
-    fun rowHint(): Message? = restore?.invoke()
+    fun rowHint(): Message? = heapSite(HeapSite.WORK_REBUILD_ROW, size, 5) { restore?.invoke() }
 
     internal fun chunks(slab: ByteArray, consume: (Int, Int) -> Unit) {
         require(slab.size == SLAB)
@@ -111,9 +113,11 @@ internal class LargeSqlJson(val size: Int, private val padding: Int,
                     stmt.bindText(1, m.status.name)
                     stmt.bindNull(2)
                     var next = 3
-                    for ((_, value) in columns) {
-                        value.writeInto(released)
-                        stmt.bindBlob(next++, released, 0, value.size)
+                    for ((name, value) in columns) {
+                        heapSite(HeapSite.RANGE_COLUMN, value.size, SQLiteText.diagnosticField("messages", name)) {
+                            value.writeInto(released)
+                            stmt.bindBlob(next++, released, 0, value.size)
+                        }
                     }
                     stmt.bindText(next++, m.id.value)
                     stmt.bindText(next++, m.conversationId.value)

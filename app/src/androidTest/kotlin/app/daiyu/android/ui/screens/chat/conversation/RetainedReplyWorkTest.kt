@@ -342,7 +342,12 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
         csv.writeText("arm,position,height,first,inside,outside,complete_ink,measure_ns,placement_ns\n")
         val timing = ScrollTextTiming()
         var viewport: LayoutCoordinates? = null
-        var segments by mutableStateOf(ReplySegments(deferFirstArchivePlacement = false) { viewport })
+        // This pair isolates *section placement*. A shared, not-yet-mounted header
+        // has height zero and the real card won't paint even in the full arm.
+        // Hold header sharing off on BOTH sides; ArchiveDensityReplayTest covers it.
+        fun session(defer: Boolean) = ReplySegments(deferFirstArchivePlacement = defer,
+            shareFoldedHeaders = false) { viewport }
+        var segments by mutableStateOf(session(false))
         var position by mutableIntStateOf(0)
         var height = 0
         var measureNs = 0L
@@ -413,7 +418,7 @@ class RetainedReplyWorkTest : WiredActivityTestCase() {
                                 }
                             }
                         }
-                    } else segments = ReplySegments { viewport }
+                    } else segments = session(true)
                 }
                 sample(arm, "end") { position = 2 }
                 sample(arm, "middle") { position = 1 }

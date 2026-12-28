@@ -11,6 +11,132 @@ import org.junit.Test
 import java.nio.file.Files
 
 class RuntimeDiagnosticsTest {
+    @Test fun heapPeakAndLaterBlockingWindowSurviveIndependentRingWraps() {
+        val cap = 1L shl 42 // synthetic samples above any real heap on the JVM runner
+        val trace = HeapPeakTrace(4, 17, cap)
+        val counters = LongArray(6)
+        var time = 0L
+        fun tick(heap: Long, blocking: Long) {
+            time += 40_000_000L
+            counters[4] = blocking
+            trace.sample(time, time + 300, heap, -1, counters)
+        }
+        repeat(137) { tick(100, 8) }
+        assertNull(trace.report())
+        trace.runtime(RuntimeDiagnostics.Stage.TOOL_EXECUTION, RuntimeDiagnostics.Code.BEGIN, 18, 123456789, 912345678)
+        trace.runtime(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, RuntimeDiagnostics.Code.BEGIN, 19, 1000000, 3)
+        val token = trace.beginSite(HeapSite.NEW_HISTORY_WITNESS, 1000000, 3)
+        tick(cap - 10, 8)
+        trace.endSite(token, HeapSite.NEW_HISTORY_WITNESS, 1000000, 3, true)
+        trace.runtime(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, RuntimeDiagnostics.Code.END, 19, 1000000, 3, true)
+        trace.runtime(RuntimeDiagnostics.Stage.TOOL_EXECUTION, RuntimeDiagnostics.Code.END, 18, 123456789, 912345678, true)
+        repeat(300) { trace.frameSample(); tick(50, 8) }
+        tick(75, 9)
+        repeat(300) { trace.frameSample(); tick(20, 9) }
+        val report = checkNotNull(trace.report())
+        val peak = report.windows[0]
+        assertEquals(cap - 10, peak.heap)
+        val events = peak.events.toList().chunked(HeapPeakTrace.EVENT_WIDTH)
+        assertEquals(43, events.size)
+        assertEquals(19L, events[2][10]); assertEquals(3L, events[2][8])
+        assertEquals(token, events[2][6]); assertEquals(token, events[3][6])
+        assertEquals(HeapPeakTrace.Kind.SITE_DONE.ordinal.toLong(), events[3][4])
+        assertEquals(0L, events[6][9]); assertEquals(0L, events[6][10])
+        val samples = peak.samples.toList().chunked(HeapPeakTrace.SAMPLE_WIDTH)
+        assertEquals(60, samples.size); assertEquals(peak.seq, samples[39][0])
+        assertEquals(cap - 10, samples[39][3]); assertEquals(8L, samples.last()[11])
+        assertEquals(2, java.lang.Long.bitCount(samples[39][5]))
+        val later = report.windows[1]
+        val art = later.samples.toList().chunked(HeapPeakTrace.SAMPLE_WIDTH)
+        assertEquals(75L, later.heap); assertEquals(8L, art[38][11]); assertEquals(9L, art[39][11])
+        assertEquals(0L, art[39][5]); assertEquals(later.seq, art[39][0]); assertTrue(peak.seq < later.seq)
+        assertEquals(136 * HeapPeakTrace.EVENT_WIDTH, later.events.size)
+        assertFalse(peak.events.contains(123456789L)); assertFalse(peak.events.contains(912345678L))
+        tick(cap - 5, 9)
+        assertEquals(cap - 5, trace.report()!!.windows[0].heap)
+        assertEquals(later.seq, trace.report()!!.windows[1].seq)
+    }
+
+    @Test fun missingOrResetArtCountersDoNotInventBlockingAndDirectoryIsBounded() {
+        val root = Files.createTempDirectory("peak-files").toFile()
+        val files = HeapPeakFiles()
+        try {
+            for (epoch in 1L..4L) {
+                val trace = HeapPeakTrace(epoch, 36, 1L shl 42)
+                fun tick(n: Long) = trace.sample(100, 110, 50, -1, longArrayOf(1, 2, 3, 4, n, -1))
+                tick(-1); tick(88); tick(1); tick(-1); tick(2)
+                assertNull(trace.report())
+                tick(3)
+                assertTrue(files.save(root, trace) { true })
+                repeat(100) { tick(3) }
+                assertTrue(files.save(root, trace) { true })
+                assertFalse(files.save(root, trace) { false })
+                val data = files.export(root, trace.report())
+                assertEquals(minOf(2L, epoch).toInt(), data.length())
+            }
+            val bytes = root.listFiles()!!
+            assertEquals(2, bytes.size); assertTrue(bytes.all { it.length() < 48 * 1024 })
+            val recovered = HeapPeakFiles().export(root, null)
+            assertEquals(4L, recovered.getJSONObject(0).getLong("epoch"))
+            assertEquals(3L, recovered.getJSONObject(1).getLong("epoch"))
+            assertTrue(recovered.getJSONObject(0).has("last_process_blocking_gc_increase"))
+            assertFalse(recovered.getJSONObject(0).has("high_water"))
+            bytes.first { it.name.endsWith(".bin") }.writeText("invalid-private-file")
+            assertEquals(1, files.export(root, null).length())
+            assertFalse(files.export(root, null).toString().contains("invalid-private-file"))
+            files.clear(root); assertEquals(0, files.export(root, null).length())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun heapEvidenceUsesActualSqlBuffersWithoutBodiesAndClearIsAnEpochBarrier() {
+        RuntimeDiagnostics.install(Files.createTempDirectory("heap-log").toFile())
+        RuntimeDiagnostics.awaitWrites(); RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear()
+        try {
+            assertNull(HeapPeaks.current)
+            RuntimeDiagnostics.enabled = true
+            val trace = checkNotNull(HeapPeaks.current)
+            val n = app.daiyu.android.storage.SQLiteText.CHUNK_BYTES
+            val sql = app.daiyu.android.storage.SQLiteText
+            val result = sql.streamHistorySlabs(n, n.toLong(), {}, { slab, _, count ->
+                slab.fill(65); count
+            }) { input ->
+                val scratch = CharArray(2048)
+                var read = 0
+                while (true) {
+                    val count = input.read(scratch)
+                    if (count < 0) break
+                    read += count
+                }
+                read
+            }
+            assertEquals(n, result.value)
+            assertEquals(n, result.witness!!.size)
+            val failure = IllegalArgumentException("private-example-never-export")
+            val caught = runCatching { heapSite<Unit>(HeapSite.NEW_PAYLOAD, n) { throw failure } }.exceptionOrNull()
+            assertSame(failure, caught)
+            trace.runtime(RuntimeDiagnostics.Stage.UI_DISPATCH, RuntimeDiagnostics.Code.DROPPED, 0, -1, -1)
+            trace.sample(100, 120, trace.limit + 1, -1, LongArray(6))
+            val report = RuntimeDiagnostics.exportHeapPeaks().getJSONObject(0)
+            val peak = report.getJSONObject("high_water")
+            val rows = peak.getJSONArray("events")
+            fun count(kind: HeapPeakTrace.Kind, site: HeapSite, bytes: Int) = (0 until rows.length()).count { i ->
+                val r = rows.getJSONArray(i)
+                r.getInt(4) == kind.ordinal && r.getInt(5) == site.ordinal && r.getInt(7) == bytes
+            }
+            assertEquals(1, count(HeapPeakTrace.Kind.SITE_DONE, HeapSite.NEW_HISTORY_WITNESS, n))
+            assertEquals(1, count(HeapPeakTrace.Kind.SITE_DONE, HeapSite.NEW_HISTORY_SLAB, 65536))
+            assertEquals(1, count(HeapPeakTrace.Kind.SITE_FAILED, HeapSite.NEW_PAYLOAD, n))
+            assertEquals(0, count(HeapPeakTrace.Kind.SITE_DONE, HeapSite.NEW_PAYLOAD, n))
+            assertEquals(1L, rows.getJSONArray(rows.length() - 1).getLong(11))
+            assertFalse(report.toString().contains("private-example")); assertFalse(report.toString().contains("AAAAAAAA"))
+            RuntimeDiagnostics.clear()
+            trace.sample(121, 130, trace.limit + 2, 0, LongArray(6))
+            assertNotSame(trace, HeapPeaks.current); assertEquals(0, RuntimeDiagnostics.exportHeapPeaks().length())
+            RuntimeDiagnostics.enabled = false
+            assertNull(HeapPeaks.current)
+        } finally { RuntimeDiagnostics.enabled = false; RuntimeDiagnostics.clear() }
+    }
+
     @Test fun archiveToolFailuresAreRetainedWithoutArgumentsOrExceptionText() {
         RuntimeDiagnostics.install(Files.createTempDirectory("archive-tool-failure").toFile())
         val root = installedTraceRoot()

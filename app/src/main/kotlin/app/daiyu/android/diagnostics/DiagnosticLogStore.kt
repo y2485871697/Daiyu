@@ -157,6 +157,7 @@ internal class DiagnosticLogStore(
             .put("message_delete_trace", RuntimeDiagnostics.exportMessageDeletes())
             .put("regeneration_trace", RuntimeDiagnostics.exportRegeneration())
             .put("runtime_trace", RuntimeDiagnostics.export())
+            .put("heap_pressure", RuntimeDiagnostics.exportHeapPeaks())
             .put("summary_attempts", RuntimeDiagnostics.exportSummaries())
             .put("reconnect_attempts", RuntimeDiagnostics.exportReconnects())
             .put("linux_install_attempts", RuntimeDiagnostics.exportLinuxInstalls())

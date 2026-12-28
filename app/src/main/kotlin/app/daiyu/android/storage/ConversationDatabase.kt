@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.assistants.ConversationSkills
 import android.content.ContentValues
@@ -790,14 +792,16 @@ class ConversationDatabase internal constructor(context: Context, private val af
         if (!same) return null
         // Rebuild lists and run exactly the ordinary validators, including
         // externally backed media. Do not publish a witness or cache this row.
-        val result = reuse.readUncached(hint.id.value, {
-            RuntimeDiagnostics.checkpointPressure?.decodingRow(point.ordinal)
-            Message(hint.id, hint.conversationId, hint.runId, hint.role, decode(body), RunStatus.RUNNING,
-                null, jsonStrings(protocol), MessageHistoryCodec.decode(history, receipts), createdAt = hint.createdAt)
-        }, { row ->
-            MessageHistoryCodec.validate(row, receipts)
-            MessageImages.validate(row)
-        })
+        val result = heapSite(HeapSite.WORK_VALIDATE_ROW, historySize.toInt(), 3) {
+            reuse.readUncached(hint.id.value, {
+                RuntimeDiagnostics.checkpointPressure?.decodingRow(point.ordinal)
+                Message(hint.id, hint.conversationId, hint.runId, hint.role, decode(body), RunStatus.RUNNING,
+                    null, jsonStrings(protocol), MessageHistoryCodec.decode(history, receipts), createdAt = hint.createdAt)
+            }, { row ->
+                MessageHistoryCodec.validate(row, receipts)
+                MessageImages.validate(row)
+            })
+        }
         reuse.recordOversizedProof()
         RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF, RuntimeDiagnostics.Code.OVERSIZED_ROW_VERIFIED,
             size = historySize, count = point.ordinal.toLong())

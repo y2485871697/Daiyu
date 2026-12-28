@@ -1,5 +1,7 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.diagnostics.HeapSite
+import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.context.CheckpointPreservation
 import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.domain.Message
@@ -290,12 +292,14 @@ internal class RuntimeCheckpointReuse(
             scratch = null
             if (size > maxBytes - retainedBytes - reserved) return EMPTY
             retired.clear()
-            scratch = recycled ?: ByteArray(size)
+            scratch = heapSite(if (recycled == null) HeapSite.NEW_RESTORE else HeapSite.REUSE_RESTORE, size) {
+                recycled ?: ByteArray(size)
+            }
             if (recycled == null) pressure()?.freshScratchBytes?.addAndGet(size.toLong())
             else pressure()?.reusedScratchBytes?.addAndGet(size.toLong())
             otherRestore = previous
             trimOthers()
-        } else pressure()?.reusedScratchBytes?.addAndGet(size.toLong())
+        } else heapSite(HeapSite.REUSE_RESTORE, size) { pressure()?.reusedScratchBytes?.addAndGet(size.toLong()) }
         val out = checkNotNull(scratch)
         val timing = pressure()
         val restoreStart = timing?.mark() ?: 0L

@@ -568,8 +568,7 @@ internal object SQLiteText {
     }
 
     private fun utf16Savings(bytes: ByteArray, length: Int, checkCancelled: () -> Unit,
-        signalAscii: Boolean = false): Int {
-        val input = java.nio.ByteBuffer.wrap(bytes)
+        signalAscii: Boolean = false, input: java.nio.ByteBuffer = java.nio.ByteBuffer.wrap(bytes)): Int {
         var savings = 0
         var ascii = true
         var at = 0
@@ -610,8 +609,11 @@ internal object SQLiteText {
         // all-ASCII input is unconditionally valid; every other input still goes
         // through the strict decoder, including truncated and overlong sequences.
         var units = bytes.size
+        // Reuse the same wrapper for the sizing scan and strict decode. Creating
+        // a second ByteBuffer here erased the small but real savings for nearly-ASCII text.
+        val input = java.nio.ByteBuffer.wrap(bytes)
         if (bytes.size >= MEASURE_FROM) {
-            val savings = utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true)
+            val savings = utf16Savings(bytes, bytes.size, checkCancelled, signalAscii = true, input = input)
             if (savings >= 0) units -= savings
             checkCancelled()
             if (savings == -1) return heapSite(HeapSite.WORK_SQL_STRING, bytes.size) {
@@ -620,7 +622,6 @@ internal object SQLiteText {
             // Corrupt input can predict too little space. Never accept it as a prefix.
             if (units < 0) throw java.nio.charset.MalformedInputException(1)
         }
-        val input = java.nio.ByteBuffer.wrap(bytes)
         val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         val output = heapSite(HeapSite.NEW_SQL_CHARS, units * 2) { java.nio.CharBuffer.allocate(units) }

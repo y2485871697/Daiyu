@@ -13,7 +13,12 @@ internal class ReplyReturn(val revision: Long, val snapshot: ChatTurnUi.Assistan
 /** Main-thread only. A retained measured child need not observe either Activity edge.
  * Never hold a page, its history or its callbacks across the stop. */
 internal class ChatActivityReturns {
-    private data class Target(val conversation: String, val row: String, val owner: String)
+    private data class Target(val conversation: String, val row: String, val owner: String, val control: String?) {
+        // Compression seals a display row, not the underlying running message.
+        // Only the stop -> publish edge may change rows, never publish -> bind.
+        fun continues(previous: Target): Boolean = conversation == previous.conversation && owner == previous.owner &&
+            (row == previous.row || owner.isNotBlank() && control == owner && previous.control == owner)
+    }
     private class Ticket(val target: Target, val entry: ReplyReturn)
     private var stopped: Target? = null
     private var pending by mutableStateOf<Ticket?>(null)
@@ -27,7 +32,7 @@ internal class ChatActivityReturns {
         val conversation = page.conversationKey ?: return null
         if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING ||
             reply == null || reply.status != RunStatus.RUNNING || reply.stopRequested || reply.workflowPrefixSealed) return null
-        return Target(conversation, reply.listKey, reply.ownerMessageId)
+        return Target(conversation, reply.listKey, reply.ownerMessageId, page.composer.controlOwnerKey)
     }
 
     fun stop(page: ChatScreenState) {
@@ -42,9 +47,9 @@ internal class ChatActivityReturns {
         val saved = stopped ?: return
         stopped = null
         val tail = presentationReply(page.turns)
-        val same = saved == target(page, tail)
-        if (same) pending = Ticket(saved, ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady }))
-        trace("publish", page, same)
+        val current = target(page, tail)?.takeIf { it.continues(saved) }
+        if (current != null) pending = Ticket(current, ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady }))
+        trace("publish", page, current != null, current != null && saved.row != current.row)
     }
 
     // Read pending inside the scroll observer, not just during recomposition:
@@ -54,7 +59,7 @@ internal class ChatActivityReturns {
         val revision = page.contentRevision
         return {
             val ticket = pending
-            ticket != null && ticket.target == owner && ticket.entry.revision > revision
+            ticket != null && ticket.entry.revision > revision && ticket.target.continues(owner)
         }
     }
 
@@ -73,9 +78,9 @@ internal class ChatActivityReturns {
         return ticket.entry.takeIf { same }
     }
 
-    private fun trace(phase: String, page: ChatScreenState, matched: Boolean) {
+    private fun trace(phase: String, page: ChatScreenState, matched: Boolean, changedRow: Boolean = false) {
         if (ChatGeometryTrace.active) ChatGeometryTrace.sample("reply_activity_return",
-            "phase" to phase, "matched" to matched, "content_revision" to page.contentRevision,
+            "phase" to phase, "matched" to matched, "continued_on_new_row" to changedRow, "content_revision" to page.contentRevision,
             "history_ready" to page.historyReady, "runtime_phase" to page.composer.phase.name)
     }
 }

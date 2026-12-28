@@ -30,6 +30,7 @@ internal class SQLiteRuntimeStore private constructor(
     private val processOwner = UUID.randomUUID().toString()
     private val turns = CheckpointTurns()
     private val preparationGate = CheckpointPreparation()
+    private val displayHashes = CheckpointDisplayEvidence.DisplayHashes()
 
     // Never wait for a ticket while already holding the writer monitor.
     private fun ordered(value: RunCheckpoint, work: () -> Unit) {
@@ -260,7 +261,7 @@ internal class SQLiteRuntimeStore private constructor(
                     CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false))
             }
         } else null
-        return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint), frame)
+        return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint, displayHashes), frame)
     }
 
     private fun commit(plan: PreparedCommit, supplement: Message?, pressure: CheckpointPressure?,
@@ -641,6 +642,7 @@ internal class SQLiteRuntimeStore private constructor(
             runningFrames.clear()
             checkpointReuse.clear()
             checkpointJsonWriter.clear()
+            displayHashes.clear()
             messageDecodeReuse.close()
             synchronized(bindingsLock) {
                 contextUsageBindings.clear()

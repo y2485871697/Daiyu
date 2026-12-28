@@ -74,11 +74,20 @@ class RuntimeCommitHotpathContract(unittest.TestCase):
         self.assertLess(fragment.index('chunks.add(bytes.copyOfRange('), fragment.index('catch (failure: OutOfMemoryError)'))
         self.assertIn('pressure.pause()', fragment)
         self.assertIn('chunks.clear(); pool?.clear(); dropStrings()', fragment)
-        self.assertIn('if (chunks != null && pressure?.paused != true) {', writer.split('bytesTotal += length', 1)[1])
+        # A null capture must emit and return BEFORE entering the optional copy
+        # path. Pausing mid-scan must still prevent publication of partial bytes.
+        fast, capture = writer.split('if (chunks == null) {', 1)[1].split('var bytesTotal = 0', 1)
+        self.assertIn('scanStringUtf8(source, exact, emit = emit)', fast)
+        self.assertLess(fast.index('scanStringUtf8('), fast.index('return'))
+        self.assertNotIn('utf8Strings[', fast)
+        self.assertLess(fragment.index('if (pressure?.paused != true) {'), fragment.index('chunks.add('))
+        publish = capture.split('bytesTotal += length', 1)[1].split('retainedUtf8Bytes += bytesTotal', 1)[0]
+        self.assertRegex(publish, r'if \(pressure\?\.paused != true\) \{\s*check\(bytesTotal == cacheBytes\)\s*'
+                         r'utf8Strings\[checkNotNull\(key\)\] = Utf8String\(chunks, bytesTotal, lossless\)')
 
     def test_each_event_still_encodes_and_commits_before_reuse_publication(self):
         self.assertLess(self.prepare.index('CheckpointPreservation.freeze(input)'),
-                        self.prepare.index('return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint), frame)'))
+                        self.prepare.index('return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint, displayHashes), frame)'))
         self.assertLess(self.commit.index('val checkpoint = plan.value'), self.commit.index('RunCheckpointCodec.encodeUtf8('))
         self.assertIn('c.getLong(1) == checkpoint.revision - 1', self.commit)
         self.assertIn('CAST(payload AS BLOB)=CAST(? AS BLOB)', self.commit)

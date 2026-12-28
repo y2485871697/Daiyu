@@ -102,6 +102,7 @@ jobs:
             --tests app.daiyu.android.storage.CheckpointAppendTest.suffixMatchesIndependentEncodingAndMismatchesDoNotMutateProofs \
             --tests app.daiyu.android.storage.CheckpointAppendTest.boundaryOffsetsPaddingAndAliasedProofsAreSafe \
             --tests app.daiyu.android.storage.CheckpointAppendSQLiteTest.priorProofIsRetiredOnlyOnExactMatchAndRollbackKeepsDurableVersion \
+            --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.displayRowsRebindNullsAndRollbackAnInterruptedReplacement \
             --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.privatePairBoundaryChecksBothTreesAndRejectsMixedOrOversizedKeys \
             --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.privatePairsRotateAcrossTransactionsWithoutGrowingTheSharedAllowance \
             --tests app.daiyu.android.storage.ConversationMessageDecodeReuseSQLiteTest.privatePairFreshSqlSeesPaddingMalformedBytesAndCancellation \
@@ -327,9 +328,11 @@ jobs:
                   if name in ('CheckpointJsonWriterTest', 'AndroidCheckpointJsonWriterTest'):
                       writers[name] = methods
                   if name == 'RuntimeCheckpointReuseTest':
+                      assert methods['displayHashesOnlyReuseTheSameImmutableInputAndNeverShareTheWorkingDigest'] == 1, methods
                       assert methods['discardRevokesOnlyExactOwnerAndRechecksOtherPackedOrPlainRows'] == 1, methods
                       assert methods['retireDropsOnlyTheMatchingConversationAndRunIncludingSecondaryIndexes'] == 1, methods
                   if name == 'ConversationMessageDecodeReuseSQLiteTest':
+                      assert methods['displayRowsRebindNullsAndRollbackAnInterruptedReplacement'] == 1, methods
                       assert len(methods) >= 13, methods
                       for method in ('privatePairBoundaryChecksBothTreesAndRejectsMixedOrOversizedKeys',
                                      'privatePairsRotateAcrossTransactionsWithoutGrowingTheSharedAllowance',

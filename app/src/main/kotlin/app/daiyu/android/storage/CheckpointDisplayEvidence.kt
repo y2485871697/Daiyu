@@ -6,7 +6,9 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.question.QuestionCheckpointEvidence
 import app.daiyu.android.ui.RetainedToolOutcomes
+import java.lang.ref.WeakReference
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /** Presentation-only evidence derived from an entire validated checkpoint. Never used to recover a run. */
 internal object CheckpointDisplayEvidence {
@@ -53,12 +55,34 @@ internal object CheckpointDisplayEvidence {
     internal class Entry(val position: Int, val id: String, val name: String, val arguments: String,
         val result: String?, val disposition: ToolDisposition?)
 
-    // No database or shared writer here. Never keep a second copy of tool payloads.
-    fun prepare(checkpoint: RunCheckpoint): List<Entry> {
+    // Streaming revisions repeatedly publish the same immutable receipt strings.
+    // This lease-local memo has no SQL, message, invocation or disposition and
+    // cannot supply any of them. Slot collisions and collected inputs are misses.
+    // A single atomic read observes the source and its digest as one record.
+    internal class DisplayHashes(slots: Int = 256) {
+        private class Saved(text: String, val digest: String) : WeakReference<String>(text)
+        private val table = AtomicReferenceArray<Saved?>(slots)
+        init { require(slots in 1..256) }
+
+        fun hash(text: String, hasher: Lazy<EvidenceHasher>): String {
+            val slot = (System.identityHashCode(text) and Int.MAX_VALUE) % table.length()
+            val prior = table.get(slot)
+            if (prior != null && prior.get() === text) return prior.digest
+            val digest = hasher.value.hash(text)
+            table.set(slot, Saved(text, digest))
+            return digest
+        }
+        fun clear() { for (i in 0 until table.length()) table.set(i, null) }
+    }
+
+    // Always derive positions, unique IDs and current outcomes from this frozen
+    // revision. Read-side matches below still recompute both hashes independently.
+    fun prepare(checkpoint: RunCheckpoint, hashes: DisplayHashes? = null): List<Entry> {
         if (checkpoint.tools.isEmpty()) return emptyList()
-        val hasher by lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
+        val hasher = lazy(LazyThreadSafetyMode.NONE) { EvidenceHasher() }
+        fun hash(text: String) = hashes?.hash(text, hasher) ?: hasher.value.hash(text)
         fun entry(position: Int, call: ToolInvocation, result: String?, disposition: ToolDisposition?) =
-            Entry(position, call.id.value, call.name, hasher.hash(call.arguments), result?.let(hasher::hash), disposition)
+            Entry(position, call.id.value, call.name, hash(call.arguments), result?.let(::hash), disposition)
         val occurrences = checkpoint.tools.groupingBy { it.invocation.id }.eachCount()
         return buildList {
             RetainedToolOutcomes.outcomes(checkpoint.message, checkpoint.tools).forEach { (key, disposition) ->
@@ -78,11 +102,21 @@ internal object CheckpointDisplayEvidence {
             put("message_id", id); put("conversation_id", m.conversationId.value); put("run_id", m.runId.value)
             put("owner", checkpoint.owner); put("revision", checkpoint.revision); put("recovery_owner", recoveryOwner)
         }) != -1L)
-        for (entry in entries) {
-            check(db.insertOrThrow(TOOLS, null, ContentValues().apply {
-                put("message_id", id); put("position", entry.position); put("call_id", entry.id); put("name", entry.name)
-                put("arguments_hash", entry.arguments); put("result_hash", entry.result); put("disposition", entry.disposition?.name)
-            }) != -1L)
+        if (entries.isEmpty()) return
+        // Keep the header and all rows in the caller's transaction. Do not keep a
+        // statement or any of its bindings across revisions, triggers or failures.
+        db.compileStatement("INSERT INTO $TOOLS(message_id,position,call_id,name,arguments_hash,result_hash,disposition) " +
+            "VALUES(?,?,?,?,?,?,?)").use { row ->
+            row.bindString(1, id)
+            for (entry in entries) {
+                row.bindLong(2, entry.position.toLong())
+                row.bindString(3, entry.id)
+                row.bindString(4, entry.name)
+                row.bindString(5, entry.arguments)
+                if (entry.result == null) row.bindNull(6) else row.bindString(6, entry.result)
+                if (entry.disposition == null) row.bindNull(7) else row.bindString(7, entry.disposition.name)
+                check(row.executeInsert() != -1L)
+            }
         }
     }
 

@@ -845,11 +845,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
     private fun storedArray(raw: String): JSONArray {
         val parser = org.json.JSONTokener(raw)
         val array = parser.nextValue()
-        require(array is JSONArray) { "消息列须为数组" }
+        // Keep the JSONArray(String) error contract without including the
+        // offending column in our diagnostics. nextValue accepts bare literals.
+        if (array !is JSONArray) throw org.json.JSONException("消息列须为数组")
         while (parser.more()) {
             when (parser.next()) {
                 ' ', '\t', '\r', '\n' -> Unit
-                else -> error("消息列含多余内容")
+                else -> throw org.json.JSONException("消息列含多余内容")
             }
         }
         return array

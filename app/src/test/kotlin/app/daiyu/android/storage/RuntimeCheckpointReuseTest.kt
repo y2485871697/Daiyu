@@ -338,6 +338,29 @@ class RuntimeCheckpointReuseTest {
         }
     }
 
+    @Test fun displayHashesOnlyReuseTheSameImmutableInputAndNeverShareTheWorkingDigest() {
+        val cache = CheckpointDisplayEvidence.DisplayHashes(1) // force every collision
+        val original = "x".repeat(8192) + "尾\uD800"
+        val equal = String(original.toCharArray())
+        assertNotSame(original, equal)
+        fun fresh() = lazy { CheckpointDisplayEvidence.EvidenceHasher() }
+        val reference = CheckpointDisplayEvidence.EvidenceHasher()
+        val first = fresh()
+        assertEquals(reference.hash(original), cache.hash(original, first))
+        assertTrue(first.isInitialized())
+        val second = fresh()
+        assertEquals(reference.hash(original), cache.hash(original, second))
+        assertFalse(second.isInitialized())
+        assertEquals(reference.hash(equal), cache.hash(equal, second))
+        assertTrue(second.isInitialized())
+        val changed = original.dropLast(1) + "\uDC00"
+        assertEquals(reference.hash(changed), cache.hash(changed, fresh()))
+        cache.clear()
+        val after = fresh()
+        assertEquals(reference.hash(changed), cache.hash(changed, after))
+        assertTrue(after.isInitialized())
+    }
+
     @Test fun capacityEvictionRetiresOnlyUnaliasedMatchingArraysWithinBudget() {
         val size = 512 * 1024
         val runs = (0..4).map { runFor("rotation-$it") }

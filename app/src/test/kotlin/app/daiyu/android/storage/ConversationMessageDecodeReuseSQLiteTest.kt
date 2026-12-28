@@ -57,6 +57,34 @@ class ConversationMessageDecodeReuseSQLiteTest {
         RunCheckpoint(message, listOf(user), ExecutionPhase.BOUNDARY, owner = "decode-owner", revision = revision)
 
 
+    @Test fun displayRowsRebindNullsAndRollbackAnInterruptedReplacement() {
+        val db = database.writableDatabase
+        val saved = checkpoint()
+        runtime.commitCheckpoint(saved)
+        val done = CheckpointDisplayEvidence.Entry(0, "a", "first", "aa", "bb", ToolDisposition.SUCCEEDED)
+        val waiting = CheckpointDisplayEvidence.Entry(-1, "b", "second", "cc", null, null)
+        fun write(entries: List<CheckpointDisplayEvidence.Entry>) = transaction { sql, _ ->
+            CheckpointDisplayEvidence.write(sql, saved, null, entries)
+        }
+        fun verify() {
+            db.rawQuery("SELECT position,call_id,name,arguments_hash,result_hash,disposition FROM " +
+                "checkpoint_display_tools WHERE message_id=? ORDER BY position DESC", arrayOf(assistant.id.value)).use {
+                assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertEquals("a", it.getString(1))
+                assertEquals("first", it.getString(2)); assertEquals("aa", it.getString(3))
+                assertEquals("bb", it.getString(4)); assertEquals("SUCCEEDED", it.getString(5))
+                assertTrue(it.moveToNext()); assertEquals(-1, it.getInt(0)); assertEquals("b", it.getString(1))
+                assertEquals("second", it.getString(2)); assertEquals("cc", it.getString(3))
+                assertTrue(it.isNull(4)); assertTrue(it.isNull(5)); assertFalse(it.moveToNext())
+            }
+        }
+        write(listOf(done, waiting))
+        verify()
+        rejected { write(listOf(waiting, waiting)) }
+        verify()
+        write(emptyList())
+        assertEquals(0L, db.compileStatement("SELECT count(*) FROM checkpoint_display_tools").use { it.simpleQueryForLong() })
+    }
+
     // One isolated database per case. Race only the writers, not the fixture or the verifier.
     @Test fun stressOneCheckpointWriter() = stressWriters(1)
     @Test fun stressFourCheckpointWriters() = stressWriters(4)

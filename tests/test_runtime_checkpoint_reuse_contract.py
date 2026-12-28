@@ -149,7 +149,8 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIn("internal val historyReceipts = ScreenHistoryReceiptReuse()", reuse)
         self.assertIn("historyReceipts.clear()", reuse.split("fun clear()", 1)[1])
         fallback = database.split("private fun storedArray(raw: String)", 1)[1].split("private fun storedBlockArray", 1)[0]
-        for guard in ("parser.nextValue()", "require(array is JSONArray)", "while (parser.more())", "when (parser.next())", "else -> error("):
+        for guard in ("parser.nextValue()", "if (array !is JSONArray) throw org.json.JSONException(",
+                      "while (parser.more())", "when (parser.next())", "else -> throw org.json.JSONException("):
             self.assertIn(guard, fallback)
         for call in ["MessageHistoryCodec.decode(verified?.history ?: storedArray(columns.history), receipts)",
                      "jsonStrings(storedArray(columns.protocol))", "return storedArray(raw)",
@@ -181,7 +182,7 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
         self.assertIsNotNone(encoded)
         self.assertLess(commit.index("projection = checkpointReuse.projectedHistory(checkpoint, processOwner)"), encoded.start())
         chain = ["CheckpointPreservation.freeze(input)", "RunningHistoryFrame.prepare(checkpoint, processOwner, null,",
-                 "return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint), frame)",
+                 "return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint, displayHashes), frame)",
                  "private fun commit(plan: PreparedCommit", "val checkpoint = plan.value", "it.frame.stillCovers(checkpoint.history)"]
         positions = [commit.index(token) for token in chain] + [encoded.start()]
         self.assertEqual(positions, sorted(positions))

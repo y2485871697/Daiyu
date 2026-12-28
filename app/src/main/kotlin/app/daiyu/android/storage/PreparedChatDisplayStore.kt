@@ -21,6 +21,21 @@ internal object PreparedChatDisplayStore {
         }
     }
 
+    // A reply identity is independent of the message body. Invalidate both
+    // display layers even on a direct import or a change between two reads.
+    fun installIdentityInvalidation(db: SQLiteDatabase) {
+        for (event in listOf("INSERT", "UPDATE", "DELETE")) {
+            val owners = when (event) {
+                "INSERT" -> "NEW.message_id"
+                "DELETE" -> "OLD.message_id"
+                else -> "OLD.message_id,NEW.message_id"
+            }
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS prepared_display_identity_$event AFTER $event ON assistant_reply_identities " +
+                "BEGIN DELETE FROM $TABLE WHERE message_id IN ($owners); " +
+                "UPDATE retained_display_revision SET revision=revision+1 WHERE id=1; END")
+        }
+    }
+
     // A single row and a single SQLite snapshot. No partial payload or second
     // cursor window: oversized records keep the existing chunked transaction.
     private const val INLINE = 256 * 1024
@@ -56,9 +71,10 @@ internal object PreparedChatDisplayStore {
     fun read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String): String? =
         if (present(db, row, variant)) SQLiteText.read(db, TABLE, "payload", "message_id", row.id, MAX_CHARS.toLong() * 4) else null
 
-    fun <T> read(db: SQLiteDatabase, row: ChatHistoryIndex.Row, variant: String, decode: (java.io.Reader) -> T): T? {
+    fun <T> read(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row, variant: String, decode: (java.io.Reader) -> T): T? {
         check(db.inTransaction())
-        if (!present(db, row, variant)) return null
+        if (!db.rawQuery("SELECT 1 FROM $TABLE WHERE $OWNER",
+                arrayOf(row.id, index.conversation.value, row.revision.toString(), variant)).use { it.moveToFirst() }) return null
         return SQLiteText.readStream(db, TABLE, "payload", "message_id", row.id, witnessLimit = 0,
             maxBytes = MAX_CHARS.toLong() * 4, read = decode)?.value
     }

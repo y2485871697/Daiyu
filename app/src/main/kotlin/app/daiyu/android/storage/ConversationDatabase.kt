@@ -79,12 +79,17 @@ class ConversationDatabase internal constructor(context: Context, private val af
             RetainedDisplayWindow.install(transaction)
             CheckpointDisplayEvidence.install(transaction)
             RunningHistoryFrame.install(transaction)
+            // validateRunHistory enumerates this run again after every SQL write.
+            // Lead with run_id so the regular conversation/seq tail keeps its index.
+            // Store only identities, never the potentially multi-MiB message columns.
+            transaction.execSQL("CREATE INDEX IF NOT EXISTS messages_run_sequence ON messages(run_id,conversation_id,seq,id)")
             ChatRowRevision.install(transaction)
             HistoryDisplaySlice.install(transaction)
             ConversationOutputTimes.install(transaction)
             SQLiteChildTaskStore.installAssignmentSchema(transaction)
             app.daiyu.android.timeline.ChatTimelineStore.installArchiveIndex(transaction)
             PreparedChatDisplayStore.install(transaction)
+            PreparedChatDisplayStore.installIdentityInvalidation(transaction)
             SearchTextIndex.install(transaction)
             app.daiyu.android.model.usage.SQLiteChildUsageStore.installSchema(transaction)
         }
@@ -1678,29 +1683,67 @@ class ConversationDatabase internal constructor(context: Context, private val af
             recentIndexes.near(readableDatabase, id, before, limit, transfer)
         }
 
+    // Only independently committed physical rows can cross the gap between
+    // a read snapshot and a write. A group, caller transaction, legacy row or
+    // separate pool continues on the original single-transaction path.
+    private fun canStageDisplay(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row) =
+        Build.VERSION.SDK_INT >= 35 && row.segmentBytes >= 64L * 1024 && row.revision > 0L &&
+            index.belongsTo(db) && !db.inTransaction() && db.isWriteAheadLoggingEnabled
+
+    private fun matchesDisplayRow(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row): Boolean {
+        check(db.inTransaction())
+        return db.rawQuery("SELECT coalesce(r.revision,0) FROM messages m LEFT JOIN chat_row_revision r " +
+            "ON r.message_id=m.id WHERE m.seq=? AND m.id=? AND m.conversation_id=? AND m.run_id=? AND m.role=?",
+            arrayOf(row.seq.toString(), row.id, index.conversation.value, row.run, row.role)).use {
+            it.moveToFirst() && it.getLong(0) == row.revision
+        }
+    }
+
+    private fun readIndexedSource(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
+        transfer: NearDisplaySegments?, persist: Boolean): MessageDisplayWindow? {
+        if (!matchesDisplayRow(db, index, row)) return null
+        // The metadata index can reuse an existing row without scanning it.
+        // Try the backfilled slice on this freshly verified snapshot before reading MBs.
+        if (transfer?.useSlices == true && row.role == Message.ASSISTANT_ROLE &&
+            row.segmentBytes >= SQLiteText.CHUNK_BYTES && row.segments.singleOrNull() == row.id) {
+            transfer.restoreSlice(db, row)
+        }
+        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+        val work = if (persist) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.DISPLAY_TX
+            else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.DISPLAY_WAL
+        probe?.work(work, 1)
+        try {
+            return MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1,
+                slice = transfer?.verifiedSlice(db, row), verifiedSegments = transfer?.take(db, row),
+                rememberSliceBytes = row.segmentBytes.takeIf { transfer?.useSlices == true }, persistCache = persist)
+        } finally { probe?.work(work, -1) }
+    }
+
     internal fun indexedHistoryDisplay(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
         transfer: NearDisplaySegments? = null): MessageDisplayWindow? {
         val db = writableDatabase
+        if (canStageDisplay(db, index, row)) return app.daiyu.android.context.DatabaseTransactions { db }.displaySnapshot {
+            readIndexedSource(it, index, row, transfer, persist = false)
+        }
         db.beginTransactionNonExclusive()
         try {
-            val matches = db.rawQuery("SELECT coalesce(r.revision,0) FROM messages m LEFT JOIN chat_row_revision r " +
-                "ON r.message_id=m.id WHERE m.seq=? AND m.id=? AND m.conversation_id=?",
-                arrayOf(row.seq.toString(), row.id, index.conversation.value)).use {
-                it.moveToFirst() && it.getLong(0) == row.revision
-            }
-            // The metadata index can reuse an existing row without scanning it.
-            // A subsequent display-cache miss then has no worker transfer. Try the
-            // backfilled slice on this freshly verified snapshot before reading MBs.
-            if (matches && transfer?.useSlices == true && row.role == Message.ASSISTANT_ROLE &&
-                row.segmentBytes >= SQLiteText.CHUNK_BYTES && row.segments.singleOrNull() == row.id) {
-                transfer.restoreSlice(db, row)
-            }
-            val result = if (matches) MessageDisplayStore.read(db, index.conversation, row.seq + 1, 1,
-                slice = transfer?.verifiedSlice(db, row), verifiedSegments = transfer?.take(db, row),
-                rememberSliceBytes = row.segmentBytes.takeIf { transfer?.useSlices == true }) else null
+            val result = readIndexedSource(db, index, row, transfer, persist = true)
             db.setTransactionSuccessful()
             return result
         } finally { db.endTransaction() }
+    }
+
+    // The body depends only on this physical revision. The reply identity
+    // lives in a separate table; a change there also requires a fresh read.
+    // Receipts, timeline and child tasks are always projected inside the writer.
+    private fun stillCurrent(db: SQLiteDatabase, index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
+        source: MessageDisplayWindow): Boolean {
+        val (seq, display) = source.rows.singleOrNull() ?: return false
+        if (seq != row.seq || display.id.value != row.id || display.conversationId != index.conversation ||
+            display.runId.value != row.run || display.role != row.role || !index.belongsTo(db) ||
+            !matchesDisplayRow(db, index, row)) return false
+        return row.role != Message.ASSISTANT_ROLE || display.assistantIdentity ==
+            AssistantReplyIdentities.read(db, index.conversation, display.runId, display.id)
     }
 
     // Amortize cache commits only on a tiny, cold, already scanned near batch.
@@ -1753,23 +1796,39 @@ class ConversationDatabase internal constructor(context: Context, private val af
             lap = System.nanoTime()
         }
         val codec = app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
+        fun cachedContent() = try { PreparedChatDisplayStore.read(db, index, row, variant, codec::decode) }
+            catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+            catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
+            catch (_: Exception) { null }
+        // Never upgrade a read transaction. Only the inert single-row projection
+        // crosses this boundary; no cursor, raw JSON, action or tool authority.
+        // Already-transferred small trees keep their transactional slice backfill.
+        var staged: MessageDisplayWindow? = null
+        if (canStageDisplay(db, index, row) && pass.transfer?.readyForGroup(db, row) != true) {
+            val hit = app.daiyu.android.context.DatabaseTransactions { db }.displaySnapshot {
+                val prepared = cachedContent()
+                if (prepared == null) staged = readIndexedSource(it, index, row, pass.transfer, persist = false)
+                prepared
+            }
+            phase("source_snapshot")
+            checkActive()
+            if (hit != null) return hit to true
+        }
         val probe = app.daiyu.android.diagnostics.ScrollTextTiming.replay != null && !db.inTransaction()
         val waiting = System.nanoTime()
         db.beginTransactionNonExclusive()
         val held = System.nanoTime()
         try {
             pass.lastBeginUs = (held - waiting) / 1000
-            val cached = try { PreparedChatDisplayStore.read(db, row, variant, codec::decode) }
-                catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
-                catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
-                catch (_: Exception) { null }
+            val cached = cachedContent()
             checkActive()
             if (cached != null) {
                 db.setTransactionSuccessful()
                 return cached to true
             }
             phase("open_miss")
-            val source = indexedHistoryDisplay(index, row, pass.transfer) ?: return null to false
+            val source = staged?.takeIf { stillCurrent(db, index, row, it) }
+                ?: indexedHistoryDisplay(index, row, pass.transfer) ?: return null to false
             phase("display")
             val result = project(source)
             phase("project")
@@ -1856,19 +1915,33 @@ class ConversationDatabase internal constructor(context: Context, private val af
     }
     // Same frozen, validated rows as chatMessages, not live overlays. Recheck
     // each physical owner in the gallery transaction. Never used to open files.
-    internal fun galleryMessage(db: SQLiteDatabase, id: ConversationId, key: String): Message {
+    // Null means a proven absence of both image and video blocks, not a
+    // missing physical row. A changed, absent or ambiguous witness falls back.
+    internal fun galleryMessage(db: SQLiteDatabase, id: ConversationId, key: String): Message? {
         check(db.inTransaction())
-        val cached = if (db === openPool) chatRows.snapshot(id)[key] else null
-        if (cached != null && cached.revision > 0L && cached.message.id.value == key && cached.message.conversationId == id) {
+        val empty = if (db === openPool) chatRows.emptyMediaRevision(id, key) else null
+        val cached = if (db === openPool && empty == null) chatRows.snapshot(id)[key]?.takeIf {
+            it.message.id.value == key && it.message.conversationId == id
+        } else null
+        val revision = empty ?: cached?.revision
+        if (revision != null && revision > 0L) {
             val same = db.rawQuery("SELECT r.revision FROM messages m JOIN chat_row_revision r ON r.message_id=m.id " +
                 "WHERE m.id=? AND m.conversation_id=?", arrayOf(key, id.value)).use { cursor ->
-                cursor.moveToFirst() && cursor.getLong(0) == cached.revision && !cursor.moveToNext()
+                cursor.moveToFirst() && cursor.getLong(0) == revision && !cursor.moveToNext()
             }
             if (same) {
                 val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
-                if (probe != null) return probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_REUSE) { cached.message }
-                return cached.message
+                if (probe != null) {
+                    val kind = if (empty != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_EMPTY
+                        else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_REUSE
+                    return probe.during(kind) { cached?.message }
+                }
+                return cached?.message
             }
+        }
+        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+        if (probe != null) return probe.during(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_COLD) {
+            storedMessage(db, id, key)
         }
         return storedMessage(db, id, key)
     }
@@ -1901,7 +1974,11 @@ class ConversationDatabase internal constructor(context: Context, private val af
         val cacheable = bounded && !db.inTransaction()
         val previous = if (cacheable) chatRows.snapshot(id) else emptyMap()
         val next = linkedMapOf<String, ChatRowRevision.Entry>()
-        db.beginTransaction()
+        // Bounded display hydration only: pin ids, byte admission, original columns
+        // and supplement order together, without serializing unrelated live saves.
+        if (cacheable && Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled)
+            db.beginTransactionReadOnly()
+        else db.beginTransaction()
         val result = try {
             val sizeColumn = if (bounded) ",coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
             val comparison = if (newer) ">" else "<"

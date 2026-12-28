@@ -63,7 +63,7 @@ internal class ControllerMessageMedia(
     private val assets: VideoAssetStore,
 ) {
     fun capture(conversation: ConversationId, owners: Set<String>? = null, cancelled: () -> Boolean): ControllerMessageMediaSnapshot =
-        DatabaseTransactions { database.readableDatabase }.run { db ->
+        DatabaseTransactions { database.readableDatabase }.displaySnapshot { db ->
             val ids = owners ?: db.rawQuery("SELECT id FROM messages WHERE conversation_id=? ORDER BY seq",
                 arrayOf(conversation.value)).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
@@ -71,7 +71,7 @@ internal class ControllerMessageMedia(
             val images = mutableSetOf<app.daiyu.android.ui.screens.chat.conversation.MessageImageUi>()
             val bindings = ids.flatMap { id ->
                 check(!cancelled()) { "media_projection_cancelled" }
-                val row = database.galleryMessage(db, conversation, id)
+                val row = database.galleryMessage(db, conversation, id) ?: return@flatMap emptyList()
                 app.daiyu.android.domain.MessageHistory.expand(listOf(row)).forEach { source ->
                     val owner = app.daiyu.android.domain.MessageImageOwner(source.conversationId.value, source.id.value)
                     source.blocks.filterIsInstance<app.daiyu.android.domain.MessageBlock.Image>().forEach { block ->

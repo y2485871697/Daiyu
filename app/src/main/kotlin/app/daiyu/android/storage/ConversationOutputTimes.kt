@@ -16,7 +16,39 @@ internal object ConversationOutputTimes {
         db.execSQL("CREATE TRIGGER IF NOT EXISTS conversation_output_delete AFTER DELETE ON messages BEGIN DELETE FROM conversation_output_times WHERE conversation_id=OLD.conversation_id; END")
     }
 
-    fun read(db: SQLiteDatabase): Map<String, Long?> {
+    // The last output can be an embedded user in a large assistant row. Pin all
+    // contributing rows (including older pages) together. A version for just the
+    // last physical row would miss edits to an earlier supplement or a deletion.
+    fun forPane(database: ConversationDatabase): Map<String, Long?> {
+        val db = database.readableDatabase
+        val tx = app.daiyu.android.context.DatabaseTransactions { db }
+        if (android.os.Build.VERSION.SDK_INT < 35 || db.inTransaction() || !db.isWriteAheadLoggingEnabled)
+            return tx.run { read(it, null) }
+        val missing = linkedMapOf<String, Long?>()
+        val (revision, times) = tx.displaySnapshot { snapshot ->
+            RetainedDisplayWindow.revision(snapshot) to read(snapshot, missing)
+        }
+        // A write is optional. Never promote a read transaction or queue a
+        // speculative fill behind an in-flight checkpoint. Hits need no writer.
+        if (missing.isNotEmpty() && !database.checkpointWrites.busy) {
+            tx.run { writer -> publish(writer, revision, missing) }
+        }
+        return times
+    }
+
+    internal fun publish(db: SQLiteDatabase, revision: Long, missing: Map<String, Long?>) {
+        if (RetainedDisplayWindow.revision(db) != revision) return
+        db.compileStatement("INSERT OR IGNORE INTO conversation_output_times(conversation_id,created_at) " +
+            "SELECT id,? FROM conversations WHERE id=?").use { insert ->
+            for ((id, time) in missing) {
+                if (time == null) insert.bindNull(1) else insert.bindLong(1, time)
+                insert.bindString(2, id)
+                insert.executeInsert()
+            }
+        }
+    }
+
+    private fun read(db: SQLiteDatabase, missing: MutableMap<String, Long?>?): Map<String, Long?> {
         app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.OUTPUT_TIMES)
         check(db.inTransaction())
         val cached = db.rawQuery("SELECT c.id,t.conversation_id,t.created_at FROM conversations c " +
@@ -27,7 +59,8 @@ internal object ConversationOutputTimes {
         return buildMap {
             for ((id, hit, value) in cached) {
                 val time = if (hit) value else tailTime(db, id).also { time ->
-                    db.insertOrThrow("conversation_output_times", null, ContentValues().apply {
+                    if (missing != null) missing[id] = time
+                    else db.insertOrThrow("conversation_output_times", null, ContentValues().apply {
                         put("conversation_id", id); put("created_at", time)
                     })
                 }
@@ -93,8 +126,14 @@ internal object ConversationOutputTimes {
     private fun tail(row: android.database.Cursor) = Tail(row.getLong(0), row.getString(1), row.getString(2),
         row.getString(3), row.getString(4), if (row.isNull(5)) null else row.getLong(5), row.getInt(6) != 0)
 
-    private fun readHistory(db: SQLiteDatabase, owner: Tail): HistoryTail =
-        checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", owner.id, ::parseHistory))
+    private fun readHistory(db: SQLiteDatabase, owner: Tail): HistoryTail {
+        val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+        val work = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.OUTPUT_TIME
+        probe?.work(work, 1)
+        try {
+            return checkNotNull(SQLiteText.withReader(db, "messages", "history_segments", "id", owner.id, ::parseHistory))
+        } finally { probe?.work(work, -1) }
+    }
 
     // Closing several runs invalidates multiple sidebar tails at once. Scan
     // metadata only, without accumulating skipped tool outputs or protocols.

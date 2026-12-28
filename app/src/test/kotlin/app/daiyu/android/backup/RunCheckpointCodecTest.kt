@@ -21,6 +21,23 @@ class RunCheckpointCodecTest {
         val empty=value.copy(history=emptyList(),supplements=emptyList(),tools=emptyList(),outputs=emptyList())
         assertEquals(empty,RunCheckpointCodec.decode(RunCheckpointCodec.encode(empty)))
     }
+    @Test fun runIndexesKeepDuplicateAndHandoffChecksOnReorderedRequests() {
+        val requests = List(512) { RequestCheckpoint("r$it", "attempt$it", "owner", RequestOperation.NEXT) }
+        val current = checkpoint().copy(usageRequests = requests)
+        val facts = app.daiyu.android.context.CheckpointPreservation.capture(current)
+        facts.preserve(current)
+        facts.preserve(current.copy(usageRequests = requests.reversed()))
+        reject { facts.preserve(current.copy(usageRequests = requests.drop(1) + requests.last())) }
+        reject { facts.preserve(current.copy(usageRequests = requests.dropLast(1) + requests.last().copy(owner = "other"))) }
+        reject { RunCheckpointCodec.encode(current.copy(usageRequests = requests + requests.first().copy(attemptId = "new"))) }
+        reject { RunCheckpointCodec.encode(current.copy(tools = current.tools + current.tools.single(), outputs = emptyList())) }
+        reject { RunCheckpointCodec.encode(current.copy(outputs = current.outputs + current.outputs.single())) }
+        val second = call.copy(id = ToolCallId("second"))
+        val both = current.copy(tools = current.tools + ToolRecord(second, ToolDisposition.SUCCEEDED, "done"),
+            outputs = listOf(ToolOutput(second.id, "done")) + current.outputs)
+        assertEquals(both, RunCheckpointCodec.decode(RunCheckpointCodec.encode(both)))
+        reject { RunCheckpointCodec.encode(both.copy(outputs = listOf(both.outputs.first(), both.outputs.first()))) }
+    }
     @Test fun longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery() {
         for ((size, completed) in listOf(100 to 6, 101 to 6, 512 to 137)) {
             val requests = List(size) { RequestCheckpoint("s$it", "try$it", "owner", RequestOperation.NEXT) }

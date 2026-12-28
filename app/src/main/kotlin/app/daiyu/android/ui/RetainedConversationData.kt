@@ -51,8 +51,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
         proofs: PreviewProofs? = null): List<ConversationSummaryUi> {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
-        val lastMessages = DatabaseTransactions { database.readableDatabase }.run(
-            app.daiyu.android.storage.ConversationOutputTimes::read)
+        val lastMessages = app.daiyu.android.storage.ConversationOutputTimes.forPane(database)
         return database.conversations().mapIndexed { index, conversation ->
             val date = Instant.ofEpochMilli(conversation.updatedAt).atZone(zone)
             val groupDate = Instant.ofEpochMilli(conversation.sidebarDateMillis).atZone(zone).toLocalDate()
@@ -77,14 +76,14 @@ internal class RetainedConversationData(private val database: ConversationDataba
 
     // Sidebar display needs only text blocks, not provider protocol, receipts or expanded history.
     private fun latestPreview(id: ConversationId, index: Int, previous: PaneSnapshot?, proofs: PreviewProofs?): String =
-        DatabaseTransactions { database.readableDatabase }.run { db ->
+        DatabaseTransactions { database.readableDatabase }.displaySnapshot { db ->
             app.daiyu.android.storage.RecentReadTiming.tag(app.daiyu.android.storage.RecentReadTiming.Source.PREVIEW)
             // Read the tail identity and its trigger-backed revision in the same transaction as
             // the payload. A title, run status or list position is not a message change witness.
             val source = db.rawQuery("SELECT m.id,r.revision FROM messages m LEFT JOIN chat_row_revision r " +
                 "ON r.message_id=m.id WHERE m.conversation_id=? ORDER BY m.seq DESC LIMIT 1",
                 arrayOf(id.value)).use { cursor ->
-                if (!cursor.moveToFirst()) return@run ""
+                if (!cursor.moveToFirst()) return@displaySnapshot ""
                 PreviewSource(cursor.getString(0), if (cursor.isNull(1)) -1L else cursor.getLong(1), index)
             }
             if (proofs != null && proofs.database.get() === db && source.revision > 0L) {
@@ -95,7 +94,7 @@ internal class RetainedConversationData(private val database: ConversationDataba
                     old.messageId == source.messageId &&
                     old.revision == source.revision) {
                     val row = previous.conversations.getOrNull(old.row)
-                    if (row != null && row.id == id.value) return@run row.preview
+                    if (row != null && row.id == id.value) return@displaySnapshot row.preview
                 }
             }
             checkNotNull(SQLiteText.withReader(db, "messages", "blocks", "id", source.messageId, ::readPreview))

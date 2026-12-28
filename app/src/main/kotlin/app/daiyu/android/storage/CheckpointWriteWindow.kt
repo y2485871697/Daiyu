@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.update
  */
 internal class CheckpointWriteWindow {
     private val active = MutableStateFlow(0)
+    // Advisory only: correctness always relies on a transactional recheck.
+    val busy: Boolean get() = active.value != 0
 
     inline fun <T> writing(block: () -> T): T {
         active.update { it + 1 }

@@ -4,6 +4,9 @@ import android.test.InstrumentationTestCase
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
 import app.daiyu.android.testContext
+import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
+import app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory
+import app.daiyu.android.ui.screens.chat.conversation.PreparedHistoryCodec
 import java.util.UUID
 
 /** 在 Android SQLite 上检查消息提交和解码复用，与主机端回归用例对应。 */
@@ -34,6 +37,193 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         assertNotNull("integrity failure must reject", runCatching(work).exceptionOrNull())
     }
     private fun rows() = database.messages(user.conversationId).map { it.second }
+
+    fun testPaneReadsCommittedTailAndRejectsStaleOutputCacheFill() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        check(db.isWriteAheadLoggingEnabled)
+        val tx = app.daiyu.android.context.DatabaseTransactions { db }
+        val pane = app.daiyu.android.ui.RetainedConversationData(database,
+            app.daiyu.android.context.ContextService(context, database))
+        fun setTail(text: String, time: Long) {
+            db.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,created_at=? WHERE id='assistant'",
+                arrayOf(database.encodeStoredBlocks(listOf(MessageBlock.Text("body", text))).toString(), time))
+        }
+        fun cached() = db.rawQuery("SELECT created_at FROM conversation_output_times WHERE conversation_id=?",
+            arrayOf(user.conversationId.value)).use { if (it.moveToFirst()) it.getLong(0) else null }
+        setTail("committed", 200L)
+        val revision = tx.displaySnapshot { RetainedDisplayWindow.revision(it) }
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            fun verifyWhileWriting() {
+                db.beginTransactionNonExclusive()
+                try {
+                    setTail("not committed", 300L)
+                    val nested = pane.paneSnapshot(null)
+                    assertNull(nested.proofs)
+                    assertEquals("not committed", nested.conversations.single().preview)
+                    val outside = pool.submit<Boolean> {
+                        val row = pane.paneSnapshot(null, nested).conversations.single()
+                        row.preview == "committed" && row.lastMessageAtMillis == 200L
+                    }
+                    assertTrue(outside.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                } finally { db.endTransaction() }
+            }
+            // A cold read during a checkpoint must not wait to fill the cache.
+            database.checkpointWrites.writing { verifyWhileWriting() }
+            assertNull(cached())
+            val previous = pane.paneSnapshot(null)
+            assertEquals(200L, checkNotNull(cached()))
+            verifyWhileWriting() // even without the hint, a warm read needs no writer
+            setTail("later", 400L)
+            tx.run { ConversationOutputTimes.publish(it, revision, mapOf(user.conversationId.value to 200L)) }
+            assertNull(cached())
+            val latest = pane.paneSnapshot(null, previous).conversations.single()
+            assertEquals("later", latest.preview)
+            assertEquals(400L, checkNotNull(latest.lastMessageAtMillis))
+            assertEquals(400L, checkNotNull(cached()))
+        } finally { pool.shutdownNow() }
+    }
+
+    fun testPreparedDisplayReadsWithoutWriterThenRechecksRevisionAndCache() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        check(db.isWriteAheadLoggingEnabled)
+        val owner = user.conversationId
+        val variant = "${PreparedHistoryCodec.VERSION}:false:"
+        fun setText(text: String) {
+            val block = MessageBlock.Text("body", text)
+            val history = MessageHistoryCodec.encode(listOf(MessageHistorySegment(assistant.id, "assistant",
+                listOf(block), listOf("p".repeat(100_000)), createdAt = assistant.createdAt)))
+            db.execSQL("UPDATE messages SET status='COMPLETED',blocks=?,history_segments=? WHERE id='assistant'",
+                arrayOf(database.encodeStoredBlocks(listOf(block)).toString(), history.toString()))
+        }
+        fun body(window: MessageDisplayWindow) = (window.rows.single().second.segments.single().blocks.single() as MessageBlock.Text).text
+        fun content(text: String) = IndexedChatHistory.Content(listOf(ChatTurnUi.Assistant("assistant", finalText = text)),
+            emptyList(), mapOf("assistant" to text), emptyList(), 200L)
+        setText("old")
+        val index = database.chatHistoryIndex(owner)
+        val row = index.rows.last()
+        assertTrue(row.revision > 0 && row.segmentBytes > 65536)
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            db.beginTransactionNonExclusive()
+            try {
+                setText("uncommitted")
+                assertNull(database.indexedHistoryDisplay(index, row))
+                val committed = pool.submit<String> {
+                    body(checkNotNull(database.indexedHistoryDisplay(index, row)))
+                }
+                assertEquals("old", committed.get(10, java.util.concurrent.TimeUnit.SECONDS))
+            } finally { db.endTransaction() }
+        } finally { pool.shutdownNow() }
+        assertEquals("old", body(checkNotNull(database.indexedHistoryDisplay(index, row))))
+        val oldPhase = NearDisplaySegments.onPhase
+        var staged = 0
+        try {
+            NearDisplaySegments.onPhase = { phase, _, _ ->
+                if (phase == "source_snapshot") {
+                    assertFalse(db.inTransaction())
+                    staged++
+                    setText("new")
+                }
+            }
+            val stale = database.preparedChatDisplay(PreparedDisplayPass(index, variant, null), row, {}) {
+                error("stale display must not be projected")
+            }
+            assertEquals(1, staged)
+            assertNull(stale.first)
+            assertNull(PreparedChatDisplayStore.read(db, row, variant))
+            val fresh = database.chatHistoryIndex(owner, index)
+            val next = fresh.rows.last()
+            assertTrue(next.revision > row.revision)
+            val winner = content("winner")
+            NearDisplaySegments.onPhase = { phase, _, _ ->
+                if (phase == "source_snapshot") {
+                    assertFalse(db.inTransaction())
+                    PreparedChatDisplayStore.save(db, fresh, next, variant, PreparedHistoryCodec.encode(winner))
+                }
+            }
+            val hit = database.preparedChatDisplay(PreparedDisplayPass(fresh, variant, null), next, {}) {
+                error("competing cache publication must be read in the transaction")
+            }
+            assertTrue(hit.second)
+            assertEquals(winner, hit.first)
+            NearDisplaySegments.onPhase = null
+            db.execSQL("UPDATE prepared_chat_display SET conversation_id='wrong' WHERE message_id='assistant'")
+            val rebuilt = database.preparedChatDisplay(PreparedDisplayPass(fresh, variant, null), next, {}) {
+                assertTrue(db.inTransaction())
+                content(body(it))
+            }
+            assertFalse(rebuilt.second)
+            assertEquals(content("new"), rebuilt.first)
+            val first = app.daiyu.android.assistants.AssistantReplyIdentity("default", "One")
+            AssistantReplyIdentities.insert(db, assistant, first)
+            assertNull(PreparedChatDisplayStore.read(db, next, variant))
+            NearDisplaySegments.onPhase = { phase, _, _ ->
+                if (phase == "source_snapshot") db.execSQL("UPDATE assistant_reply_identities SET name='Two' WHERE message_id='assistant'")
+            }
+            val replaced = database.preparedChatDisplay(PreparedDisplayPass(fresh, variant, null), next, {}) {
+                val identity = checkNotNull(it.rows.single().second.assistantIdentity)
+                assertEquals(first.copy(name = "Two"), identity)
+                content(identity.name)
+            }
+            assertEquals(content("Two"), replaced.first)
+            assertNotNull(PreparedChatDisplayStore.read(db, next, variant))
+            db.execSQL("DELETE FROM assistant_reply_identities WHERE message_id='assistant'")
+            assertNull(PreparedChatDisplayStore.read(db, next, variant))
+            db.execSQL("INSERT INTO prepared_chat_display VALUES(?,?,?,?,?)",
+                arrayOf(next.id, owner.value, next.revision, variant, "{"))
+            NearDisplaySegments.onPhase = null
+            val damaged = database.preparedChatDisplay(PreparedDisplayPass(fresh, variant, null), next, {}) {
+                assertNull(it.rows.single().second.assistantIdentity)
+                content(body(it))
+            }
+            assertEquals(content("new"), damaged.first)
+            assertFalse(damaged.second)
+            assertFalse(db.inTransaction())
+        } finally { NearDisplaySegments.onPhase = oldPhase }
+    }
+
+    fun testRunMembersUseCoveringIndexAcrossReopenAndObserveTransactionChanges() {
+        val query = "SELECT id FROM messages WHERE conversation_id=? AND run_id=? ORDER BY seq"
+        val args = arrayOf(user.conversationId.value, user.runId.value)
+        fun verify(expected: List<String>) {
+            val db = database.readableDatabase
+            val plan = db.rawQuery("EXPLAIN QUERY PLAN $query", args).use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(3)) }.joinToString(" ")
+            }
+            assertTrue(plan, plan.contains("COVERING INDEX messages_run_sequence", ignoreCase = true))
+            assertFalse(plan, plan.contains("TEMP B-TREE", ignoreCase = true))
+            val actual = db.rawQuery(query, args).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            assertEquals(expected, actual)
+        }
+        val members = listOf(user.id.value, assistant.id.value)
+        verify(members)
+        val other = database.create("default").id
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            fun add(id: String, conversation: String, run: String) {
+                db.execSQL("INSERT INTO messages(id,conversation_id,run_id,role,blocks,status,protocol) " +
+                    "SELECT ?,?,?,role,blocks,status,protocol FROM messages WHERE id=?",
+                    arrayOf(id, conversation, run, user.id.value))
+            }
+            add("other-run", args[0], "other")
+            add("other-chat", other.value, args[1])
+            add("supplement", args[0], args[1])
+            verify(members + "supplement")
+            db.execSQL("UPDATE messages SET run_id='other' WHERE id='assistant'")
+            verify(listOf(user.id.value, "supplement"))
+        } finally { db.endTransaction() }
+        verify(members)
+        // Older installations have the same schema version, but no covering index.
+        runtime.close()
+        db.execSQL("DROP INDEX messages_run_sequence")
+        database.close()
+        verify(members)
+        assertEquals(listOf(user, assistant), rows())
+    }
 
     fun testThreeProofsReuseDecodeButSameMetadataDifferentContentMisses() {
         val db = database.writableDatabase

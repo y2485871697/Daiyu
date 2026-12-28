@@ -10,17 +10,30 @@ internal class CheckpointPreservation private constructor(
     private val summaries: List<RequestCheckpoint>,
 ) {
     fun preserve(next: RunCheckpoint) {
-        check(requests.all { old -> next.usageRequests.any {
-            it.owner == old.first && it.requestId == old.second
-        } }) { "main_request_coverage_dropped" }
-        check(summaryUsage == next.usage.filter {
-            it.source == UsageRequestSource.SUMMARY && it.request.owner != next.owner
-        }) { "summary_usage_changed_after_handoff" }
+        // Most revisions append or keep all request identities in order.
+        // A reorder still gets the original subset check, never a size verdict.
+        val current = next.usageRequests
+        if (requests.indices.any { i -> i >= current.size || current[i].owner != requests[i].first ||
+                current[i].requestId != requests[i].second }) {
+            val admitted = current.mapTo(HashSet()) { it.owner to it.requestId }
+            check(admitted.containsAll(requests)) { "main_request_coverage_dropped" }
+        }
+        var matched = 0
+        for (record in next.usage) {
+            if (record.source == UsageRequestSource.SUMMARY && record.request.owner != next.owner) {
+                check(summaryUsage.getOrNull(matched) == record) { "summary_usage_changed_after_handoff" }
+                matched++
+            }
+        }
+        check(matched == summaryUsage.size) { "summary_usage_changed_after_handoff" }
         check((next.context?.compactions ?: 0) >= compactions) { "runtime_compaction_dropped" }
-        val admitted = next.context?.summaries.orEmpty().toHashSet()
+        val offered = next.context?.summaries.orEmpty()
+        val admitted = if (offered.size > 1) offered.toHashSet() else offered
         check(admitted.containsAll(summaries)) { "runtime_summary_admission_dropped" }
-        next.usage.filter { it.source == UsageRequestSource.SUMMARY && it.request.owner == next.owner }
-            .forEach { check(it.request in admitted) { "runtime_summary_without_admission" } }
+        for (record in next.usage) {
+            if (record.source == UsageRequestSource.SUMMARY && record.request.owner == next.owner)
+                check(record.request in admitted) { "runtime_summary_without_admission" }
+        }
     }
 
     companion object {

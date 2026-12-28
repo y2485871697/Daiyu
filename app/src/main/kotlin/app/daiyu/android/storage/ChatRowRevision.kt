@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
 import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.ConversationId
 
 /** A transactional change witness for each row, including direct SQL writers. */
@@ -10,7 +11,30 @@ internal class ChatRowRevision {
     private var owner: ConversationId? = null
     private var entries = emptyMap<String, Entry>()
     @Synchronized fun snapshot(id: ConversationId): Map<String, Entry> = if (owner == id) entries else emptyMap()
+    // A validated text-only row can be too expensive to retain, but decoding
+    // its full provider history again cannot add any attachment. Retain only
+    // its bounded identity and positive physical revision, never a row or file.
+    private var withoutMedia = emptyMap<String, Long>()
+    @Synchronized fun emptyMediaRevision(id: ConversationId, key: String): Long? =
+        if (owner == id) withoutMedia[key] else null
+
+    private fun noMedia(message: Message): Boolean {
+        fun absent(blocks: List<MessageBlock>) = blocks !is ColdHistoryList<*> && blocks.all {
+            when (it) {
+                is MessageBlock.Image, is MessageBlock.Video -> false
+                is MessageBlock.Text, is MessageBlock.Tool -> true
+            }
+        }
+        return absent(message.blocks) && message.historySegments.all { absent(it.blocks) }
+    }
+
     @Synchronized fun put(id: ConversationId, rows: Map<String, Entry>) {
+        withoutMedia = buildMap {
+            for ((key, entry) in rows.entries.asSequence().take(ChatHistoryPayload.MAX_ROWS)) {
+                if (entry.revision > 0L && key.length <= 200 && entry.message.conversationId == id &&
+                    entry.message.id.value == key && noMedia(entry.message)) put(key, entry.revision)
+            }
+        }
         owner = id
         var remaining = HistoryMemoryBudget.current().retainedRowBytes
         entries = rows.entries.asSequence().take(ChatHistoryPayload.MAX_ROWS)
@@ -22,7 +46,7 @@ internal class ChatRowRevision {
             }
             .associate { it.key to it.value }
     }
-    @Synchronized fun clear() { owner = null; entries = emptyMap() }
+    @Synchronized fun clear() { owner = null; entries = emptyMap(); withoutMedia = emptyMap() }
 
     companion object {
         fun install(db: SQLiteDatabase) {

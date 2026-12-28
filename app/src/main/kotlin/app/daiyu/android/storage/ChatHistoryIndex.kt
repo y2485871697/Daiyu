@@ -93,7 +93,10 @@ class ChatHistoryIndex internal constructor(
                     db.beginTransactionReadOnly()
                 else db.beginTransactionNonExclusive()
             }
+            val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+            val work = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.INDEX_SCAN
             try {
+                probe?.work(work, 1)
                 // Casting TEXT to BLOB for length on *every* hot row can still
                 // touch the large payload. Fetch the size only on a revision miss.
                 checkActive()
@@ -185,7 +188,10 @@ class ChatHistoryIndex internal constructor(
                 return if (valid) ChatHistoryIndex(id, rows, if (standalone) WeakReference(db) else null,
                     nearLowerBound = before?.let { physical.first().seq }, nearUpperBound = before,
                     nearExhausted = before != null && physical.size < pageLimit) else null
-            } finally { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
+            } finally {
+                try { stats.measure(IndexReadStats.Phase.END) { db.endTransaction() } }
+                finally { probe?.work(work, -1) }
+            }
         }
 
         private fun hasUnseenSegmentOwner(db: SQLiteDatabase, id: ConversationId, rows: List<Row>,

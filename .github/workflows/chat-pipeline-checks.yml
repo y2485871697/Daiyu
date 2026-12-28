@@ -218,7 +218,8 @@ jobs:
               'ShizukuCommandEngineTest': (
                   'pagesAreIndependentAndStopAtWrittenBytes',
               ),
-              'RunCheckpointCodecTest': ('longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery',),
+              'RunCheckpointCodecTest': ('longSummaryLedgerKeepsEveryAttemptAndReceiptAcrossRecovery',
+                                         'runIndexesKeepDuplicateAndHandoffChecksOnReorderedRequests'),
               'ChatTurnMapperTest': ('continuedReplyAndLegacyClockMatchAcrossBothDisplayPaths',
                                      'onlyMountedEmbeddedUsersSuppressPhysicalRowsAcrossThePageCut'),
               'ChatIsolationTest': (

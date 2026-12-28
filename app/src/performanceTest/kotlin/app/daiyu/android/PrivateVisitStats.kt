@@ -124,7 +124,24 @@ private class VisitEvidence : VisitProbe {
     private val longestMs = AtomicLong()
     fun active(kind: VisitProbe.Work) = live.get(kind.ordinal) > 0
     fun capture(counts: IntArray) { for (i in counts.indices) counts[i] = live.get(i) }
+    // Attribute the existing segment byte reports on the calling thread, not
+    // by overlapping wall-clock intervals. The stack holds only fixed enums.
+    private val scope = ThreadLocal<java.util.ArrayDeque<VisitProbe.Work>>()
+    private val readers = arrayOf(VisitProbe.Work.INDEX_SCAN, VisitProbe.Work.RECENT_READ,
+        VisitProbe.Work.DISPLAY_WAL, VisitProbe.Work.DISPLAY_TX, VisitProbe.Work.GALLERY_COLD,
+        VisitProbe.Work.OUTPUT_TIME)
+    private val segmentReads = LongArray(readers.size + 1)
     override fun work(kind: VisitProbe.Work, delta: Int) {
+        if (kind in readers) {
+            if (delta > 0) {
+                val stack = scope.get() ?: java.util.ArrayDeque<VisitProbe.Work>().also { scope.set(it) }
+                stack.push(kind)
+            } else {
+                val stack = scope.get()
+                if (stack != null && stack.peek() == kind) stack.pop()
+                if (stack.isNullOrEmpty()) scope.remove()
+            }
+        }
         if (delta > 0) entered.incrementAndGet(kind.ordinal)
         if (kind == VisitProbe.Work.THUMB_LOAD) {
             if (delta > 0) since.set(System.nanoTime()) else {
@@ -134,7 +151,9 @@ private class VisitEvidence : VisitProbe {
         }
         live.addAndGet(kind.ordinal, delta)
     }
-    private class Seen(val visit: Int, value: Any) : WeakReference<Any>(value)
+    private class Seen(val visit: Int, value: Any) : WeakReference<Any>(value) {
+        val preview = (value as? app.daiyu.android.ui.screens.chat.conversation.IndexedChatHistory)?.preview == true
+    }
     private class Bucket {
         val seen = ArrayList<Seen>()
         var count = 0L
@@ -153,11 +172,18 @@ private class VisitEvidence : VisitProbe {
     @Synchronized fun begin() {
         visit++
         fields.fill(0L)
+        segmentReads.fill(0L)
         buckets.forEach { it.reset() }
         recording = true
     }
     @Synchronized override fun field(category: Int, length: Long) {
-        if (recording && category in fields.indices) fields[category] += length
+        if (!recording || category !in fields.indices) return
+        fields[category] += length
+        if (category == 3) {
+            val reader = scope.get()?.peek()
+            val slot = if (reader == null) readers.size else readers.indexOf(reader)
+            segmentReads[slot] += length
+        }
     }
     @Synchronized override fun prepared(kind: Kind, value: Any, count: Long) {
         if (!recording) return
@@ -173,6 +199,10 @@ private class VisitEvidence : VisitProbe {
             recording = false
             buildList<String> {
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
+                for (i in segmentReads.indices) {
+                    val label = readers.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "other"
+                    add("segment_source_$label=${segmentReads[i]}")
+                }
                 val start = since.get()
                 add("thumbnail_active_ms=${if (start == 0L) 0L else (System.nanoTime() - start) / 1_000_000L}")
                 add("thumbnail_longest_ms=${longestMs.get()}")
@@ -186,11 +216,19 @@ private class VisitEvidence : VisitProbe {
                     val label = kind.name.lowercase()
                     var current = 0
                     var old = 0
+                    var oldPreview = 0
                     val seen = bucket.seen.iterator()
                     while (seen.hasNext()) {
                         val ref = seen.next()
                         if (ref.get() == null) seen.remove()
-                        else if (ref.visit == visit) current++ else old++
+                        else if (ref.visit == visit) current++ else {
+                            old++
+                            if (ref.preview) oldPreview++
+                        }
+                    }
+                    if (kind == Kind.INDEX) {
+                        add("prior_index_preview=$oldPreview")
+                        add("prior_index_complete=${old - oldPreview}")
                     }
                     add("seen_${label}=${bucket.count}")
                     add("units_${label}=${bucket.amount}")

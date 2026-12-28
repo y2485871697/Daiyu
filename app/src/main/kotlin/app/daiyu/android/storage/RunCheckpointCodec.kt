@@ -309,8 +309,11 @@ internal object RunCheckpointCodec {
         require(m.role == Message.ASSISTANT_ROLE)
         value.request?.let { require(value.phase == ExecutionPhase.TERMINAL || it.owner == value.owner) }
         require(value.usageRequests.size <= 10_000)
-        require(value.usageRequests.map { it.owner to it.requestId }.distinct().size == value.usageRequests.size)
+        // Build each identity index at most once per revision, not a mapped
+        // list, its distinct copy and a second index over the same requests.
+        val main = HashSet<Pair<String, String>>()
         value.usageRequests.forEach {
+            require(main.add(it.owner to it.requestId))
             require(it.operation != RequestOperation.OPEN)
             require(value.phase == ExecutionPhase.TERMINAL || it.owner == value.owner)
         }
@@ -321,7 +324,6 @@ internal object RunCheckpointCodec {
                 })
             }
             require(state.compactions in 0..state.summaries.size)
-            val main = value.usageRequests.map { it.owner to it.requestId }.toSet()
             listOfNotNull(state.input, state.calibration).forEach { input ->
                 require(input.request in value.usageRequests)
             }
@@ -341,7 +343,10 @@ internal object RunCheckpointCodec {
             }
         }
         require(value.usage.size <= 10_000)
-        require(value.usage.map { it.request.owner to it.request.requestId }.distinct().size == value.usage.size)
+        if (value.usage.size > 1) {
+            val seen = HashSet<Pair<String, String>>()
+            for (record in value.usage) require(seen.add(record.request.owner to record.request.requestId))
+        }
         value.usage.forEach {
             require(value.phase == ExecutionPhase.TERMINAL || it.request.owner == value.owner ||
                 it.source == UsageRequestSource.SUMMARY)
@@ -360,38 +365,50 @@ internal object RunCheckpointCodec {
                 require(prior == null || (prior && flat))
             }
         }
-        require(value.supplements.map { it.id }.distinct().size == value.supplements.size)
+        if (value.supplements.size > 1) {
+            val seen = HashSet<MessageId>()
+            for (row in value.supplements) require(seen.add(row.id))
+        }
         require(value.supplements.all { it.conversationId == m.conversationId && it.runId == m.runId &&
             it.id != m.id && it.role == Message.USER_ROLE && it.status == RunStatus.COMPLETED &&
             it.error == null && it.historySegments.isEmpty() && it.blocks.none { block -> block is MessageBlock.Tool } })
         require(value.tools.size <= 10_000 && value.outputs.size <= 10_000)
-        require(value.tools.map { it.invocation.id }.distinct().size == value.tools.size)
-        value.tools.forEach { require(it.invocation.id.value.isNotBlank() && it.invocation.id.value.length <= 200 &&
-            it.invocation.name.isNotBlank() && it.invocation.name.length <= 200)
-            require(hasResult(it.disposition) == (it.result != null)) }
+        val records = HashMap<ToolCallId, ToolRecord>()
+        value.tools.forEach {
+            require(records.put(it.invocation.id, it) == null)
+            require(it.invocation.id.value.isNotBlank() && it.invocation.id.value.length <= 200 &&
+                it.invocation.name.isNotBlank() && it.invocation.name.length <= 200)
+            require(hasResult(it.disposition) == (it.result != null))
+        }
         require((value.phase == ExecutionPhase.WAITING_USER) == (value.pending != null))
         value.pending?.let { pending ->
-            val record = value.tools.singleOrNull { it.invocation.id == pending.callId }
+            val record = records[pending.callId]
             require(record != null && record.invocation.name == ASK_USER_TOOL_NAME &&
                 record.disposition == ToolDisposition.IN_FLIGHT)
             require(value.tools.count { it.disposition == ToolDisposition.IN_FLIGHT } == 1)
         }
-        require(value.outputs.map { it.callId }.distinct().size == value.outputs.size)
-        val records = value.tools.associateBy { it.invocation.id }
-        val reportedUnknown = m.blocks.filterIsInstance<MessageBlock.Tool>()
-            .filter { ModelHistory.isUnknownToolResult(it.result) }.associateBy { it.invocation.id }
+        // Consume a local record exactly once. Missing records and duplicate
+        // outputs both reject. Only an UNKNOWN output needs a report lookup.
+        var reports: Map<ToolCallId, MessageBlock.Tool>? = null
         value.outputs.forEach { out ->
-            val record = requireNotNull(records[out.callId])
+            val record = requireNotNull(records.remove(out.callId))
             require(if (record.disposition == ToolDisposition.UNKNOWN) {
-                val block = reportedUnknown[out.callId]
+                val index = reports ?: HashMap<ToolCallId, MessageBlock.Tool>().also { byId ->
+                    for (item in m.blocks) if (item is MessageBlock.Tool && ModelHistory.isUnknownToolResult(item.result))
+                        byId[item.invocation.id] = item
+                    reports = byId
+                }
+                val block = index[out.callId]
                 block != null && block.invocation == record.invocation && block.result == out.output
             } else hasResult(record.disposition) && record.result == out.output)
         }
     }
     private fun validateReportedReasoning(row: Message) = MessageHistory.validateSegment(
         MessageHistorySegment(row.id, row.role, row.blocks, row.protocolItems, row.createdAt, row.reportedReasoning))
-    private fun hasResult(disposition: ToolDisposition) = disposition in setOf(
-        ToolDisposition.SUCCEEDED, ToolDisposition.FAILED, ToolDisposition.NOT_EXECUTED)
+    private fun hasResult(disposition: ToolDisposition) = when (disposition) {
+        ToolDisposition.SUCCEEDED, ToolDisposition.FAILED, ToolDisposition.NOT_EXECUTED -> true
+        else -> false
+    }
     internal fun encodeMeter(value: ContextMeterCheckpoint): JSONObject = JSONObject()
         .put("anchor_header", value.anchorHeader ?: JSONObject.NULL)
         .put("anchor_estimate", value.anchorEstimate ?: JSONObject.NULL)

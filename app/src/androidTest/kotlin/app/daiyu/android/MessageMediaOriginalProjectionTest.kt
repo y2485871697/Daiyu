@@ -53,6 +53,61 @@ class MessageMediaOriginalProjectionTest : InstrumentationTestCase() {
         } finally { super.tearDown() }
     }
 
+    fun testGalleryAndChatWindowUseCommittedBindingsWhileWriterIsHeld() {
+        if (android.os.Build.VERSION.SDK_INT < 35) return
+        val db = database.writableDatabase
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            db.beginTransactionNonExclusive()
+            try {
+                db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(user.id.value))
+                assertTrue(media.capture(user.conversationId) { false }.videos(user).isEmpty())
+                val committed = pool.submit<Boolean> {
+                    val rows = database.chatMessages(user.conversationId)
+                    val binding = media.capture(user.conversationId) { false }.videos(user).single()
+                    rows.first().second.inlineVideoInputs().single().references.single() == reference &&
+                        binding.reference == reference
+                }
+                assertTrue(committed.get(10, java.util.concurrent.TimeUnit.SECONDS))
+            } finally { db.endTransaction() }
+            assertEquals(reference, media.capture(user.conversationId) { false }.videos(user).single().reference)
+            db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(user.id.value))
+            assertTrue(media.capture(user.conversationId) { false }.videos(user).isEmpty())
+        } finally { pool.shutdownNow() }
+    }
+
+    fun testGalleryEmptyWitnessRejectsAddedVideoAndNeverSurvivesAnOuterRollback() {
+        val db = database.writableDatabase
+        val key = user.id.value
+        val owner = user.conversationId
+        val original = db.rawQuery("SELECT blocks FROM messages WHERE id=?", arrayOf(key)).use {
+            check(it.moveToFirst()); it.getString(0)
+        }
+        fun gallery() = app.daiyu.android.context.DatabaseTransactions { db }.displaySnapshot {
+            database.galleryMessage(it, owner, key)
+        }
+        db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(key))
+        database.chatMessages(owner)
+        assertNull(gallery())
+        db.beginTransaction()
+        try {
+            db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(original, key))
+            assertEquals(reference, media.capture(owner) { false }.videos(user).single().reference)
+        } finally { db.endTransaction() }
+        assertNull(gallery())
+        db.execSQL("UPDATE messages SET blocks=? WHERE id=?", arrayOf(original, key))
+        assertEquals(reference, media.capture(owner) { false }.videos(user).single().reference)
+        db.beginTransaction()
+        try {
+            db.execSQL("UPDATE messages SET blocks='[]' WHERE id=?", arrayOf(key))
+            database.chatMessages(owner)
+            assertTrue(media.capture(owner) { false }.videos(user).isEmpty())
+        } finally { db.endTransaction() }
+        // The rolled-back revision may be allocated again for unrelated content.
+        db.execSQL("UPDATE messages SET blocks=blocks WHERE id=?", arrayOf(key))
+        assertEquals(reference, media.capture(owner) { false }.videos(user).single().reference)
+    }
+
     fun testColdAndExpandedDisplayWindowsKeepVerifiedVideo() {
         for (latest in listOf(true, false)) {
             val window = database.displayMessages(user.conversationId, latestRunOnly = latest)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,6 +59,9 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
     val ctx = LocalContext.current
     val s by ProxyRuntime.state.collectAsState()
     LaunchedEffect(Unit) { ProxyRuntime.load(ctx) }
+    // Keep parent offsets outside key(page); a short child must never clamp its parent's list.
+    val homeList = rememberLazyListState()
+    val channelList = rememberLazyListState()
     var page by remember { mutableStateOf(Panel.HOME) }
     var edit by remember { mutableStateOf<Edit?>(null) }
     var selected by remember { mutableStateOf("") }
@@ -89,7 +93,12 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
         if (parent != null) PageBackHandler(onBack = back)
         WithoutPressRipple {
             key(page) {
-                SettingsScaffoldPage(title, back, modifier, actions = {
+                val list = when (page) {
+                    Panel.HOME -> homeList
+                    Panel.CHANNELS -> channelList
+                    else -> rememberLazyListState()
+                }
+                SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
                     if (page in listOf(Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL)) {
                         Box(Modifier.size(48.dp).testTag("proxy-add").spaceTap(!s.busy) { add() }, contentAlignment = Alignment.Center) {
                             DaiyuIcon(DaiyuIcons.Add, if (page == Panel.CHANNELS) "添加渠道" else "添加账号", tint = tint, size = 23.dp)
@@ -102,7 +111,7 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                 }) {
                     if (s.pending != null) item { SettingsCard { SettingsRow("${s.pending} · 等待授权", { act("cancel") }, trailing = { Text("停止等待", color = tint) }) } }
                     when (page) {
-                        Panel.HOME -> item {
+                        Panel.HOME -> item(key = "proxy-home") {
                             ProxyHome(s, { act("toggle") }, { page = it }, { ctx.copyProxyText(s.address) })
                         }
                         Panel.CHANNELS -> item {

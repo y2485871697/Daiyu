@@ -78,9 +78,30 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         assertFalse(ProxyRuntime.state.value.running)
         assertTrue(ProxyRuntime.state.value.channels.isEmpty())
         capture("missing")
-        reveal("settings-row:用量统计", "反代").performClick()
+        val usage = reveal("settings-row:用量统计", "反代")
+        fun scroll() = node("page:反代").fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        val offset = scroll()
+        assertTrue("Must leave the top before testing return", offset > 0f)
+        val top = usage.fetchSemanticsNode().boundsInRoot.top
+        capture("before-back")
+        usage.performClick()
         ui.onNodeWithText("暂无用量数据").assertIsDisplayed()
         ui.onNodeWithText("请求次数").assertDoesNotExist()
         capture("usage")
+        ui.onNodeWithContentDescription(activity.getString(R.string.action_back)).performClick()
+        fun assertRestored() {
+            awaitUniqueTag("page:反代")
+            ui.waitForIdle()
+            // Do not reveal/scroll on return: measure the real first visible position.
+            assertEquals(offset, scroll(), 1f)
+            assertEquals(top, usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+        }
+        assertRestored()
+        capture("after-back")
+        usage.performClick()
+        awaitUniqueTag("page:用量统计")
+        androidx.test.espresso.Espresso.pressBack()
+        assertRestored()
     }
 }

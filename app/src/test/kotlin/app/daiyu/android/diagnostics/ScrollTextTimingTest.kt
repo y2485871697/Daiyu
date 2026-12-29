@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.ui.screens.chat.conversation.clearedTablePrefix
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -30,6 +31,43 @@ class ScrollTextTimingTest {
             visits.reset(); visits.next()
             assertEquals(ScrollTextTiming.Admission.INITIAL, visits.admit(0))
         } finally { ScrollTextTiming.endReplay(times) }
+    }
+
+    @Test fun guardedPrefixKeepsOriginalCutsAndPinnedLastRow() {
+        val edges = intArrayOf(0, 30, 89, 112, 195)
+        for (pin in listOf(false, true)) for (height in listOf(0, 210)) {
+            for (top in listOf(Float.NaN, Float.NEGATIVE_INFINITY, 0f, -999f) +
+                edges.flatMap { edge -> listOf(-.25f, 0f, .25f).map { it - 19f - edge } }) {
+                for (safeBottom in listOf(-1, 30, 89, 195)) {
+                    var calls = 0
+                    val first = clearedTablePrefix(edges, top, height, 19, pin) { calls++; it <= safeBottom }
+                    fun keep(i: Int): Boolean {
+                        val y = top + edges[i]
+                        val h = edges[i + 1] - edges[i]
+                        return pin && i == edges.lastIndex - 1 || height <= 0 || !y.isFinite() ||
+                            y + h > -19f || edges[i + 1] > safeBottom
+                    }
+                    val all = (0 until edges.lastIndex).filter(::keep)
+                    assertEquals(all, (first until edges.lastIndex).filter(::keep))
+                    assertEquals(true, calls <= 1)
+                }
+            }
+        }
+        assertEquals(3, clearedTablePrefix(edges, -999f, 210, 19, true) { it == 112 })
+        assertEquals(0, clearedTablePrefix(edges, -999f, 210, 19, false) { it < 195 })
+    }
+
+    @Test fun initialLayoutsSplitByPhysicalBandWithoutCountingRemounts() {
+        val clock = ScrollTextTiming.RowClock()
+        val areas = listOf(-30f, -29.5f, -10f, -9.5f, 99.5f, 100f, 119.5f, 120f, Float.NaN)
+        for (y in areas) {
+            clock.begin(ScrollTextTiming.Admission.INITIAL, ScrollTextTiming.rowBand(y, 10, 100, 20))
+            clock.first(3L); clock.end(7L)
+        }
+        clock.begin(ScrollTextTiming.Admission.RETURNED, ScrollTextTiming.RowBand.VISIBLE)
+        clock.first(100L); clock.end(101L)
+        assertArrayEquals(longArrayOf(2, 6, 4, 12, 1, 3, 1, 3, 1, 3), clock.initialBands())
+        assertArrayEquals(longArrayOf(9, 63, 9, 27), clock.snapshot().copyOfRange(0, 4))
     }
 
     @Test fun clipsTimedWorkToFrameAndReportsLostPrefix() {

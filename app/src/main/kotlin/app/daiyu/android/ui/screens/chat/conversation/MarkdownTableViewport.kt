@@ -271,6 +271,35 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
     }
 }
 
+// Subcompose compares content identity. Keep one wrapper per requested index of
+// the mounted short table. No text layout, measurable or coordinate is retained.
+private class NativeRowContent(count: Int, private val content: @Composable (Int) -> Unit) {
+    private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
+    fun row(index: Int): @Composable () -> Unit {
+        slots[index]?.let { return it }
+        val render: @Composable () -> Unit = { content(index) }
+        slots[index] = render
+        return render
+    }
+}
+
+// Keep the original float addition order. One live guard check at the deepest
+// eligible bottom proves every preceding bottom; otherwise use per-row checks.
+internal inline fun clearedTablePrefix(edges: IntArray, top: Float, height: Int, margin: Int,
+    pinEndpoint: Boolean, clears: (Int) -> Boolean,
+): Int {
+    if (height <= 0 || !top.isFinite()) return 0
+    val limit = edges.lastIndex - (if (pinEndpoint) 1 else 0)
+    var i = 0
+    while (i < limit) {
+        val y = top + edges[i]
+        val h = edges[i + 1] - edges[i]
+        if (h <= 0 || !y.isFinite() || y + h > -margin.toFloat()) break
+        i++
+    }
+    return if (i > 0 && clears(edges[i])) i else 0
+}
+
 // All omitted cells below the clearance fence would own a pending publication.
 // Keep a single blocker for that suffix, distinct from every real native leaf.
 // The next placement registers returning leaves before retiring the blocker.
@@ -289,6 +318,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
+    val nativeRows = if (batch == null && count in 4..128)
+        remember(count, content) { NativeRowContent(count, content) } else null
     val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
     val boundaries = tableBoundaries(table, columns, viewport.shortHeights,
         if (batch != null) viewport.geometry else null, shortSlot)
@@ -308,8 +339,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
-        fun native(index: Int) = subcompose(index) { content(index) }.single().measure(incoming).also {
+        fun native(index: Int): androidx.compose.ui.layout.Placeable {
+            val row = if (nativeRows == null) subcompose(index) { content(index) }.single().measure(incoming)
+                else subcompose(index, nativeRows.row(index)).single().measure(incoming)
             shortTrace?.short(ShortEvent.MEASURED)
+            return row
         }
         // A stop can retract layoutEnd to the last real draw before the parent
         // recomposes. Anchor correction can synchronously remeasure this old tree.
@@ -398,7 +432,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     var changed = false
                     for (position in rows.indices) {
                         val i = span.row(position)
-                        if (visits != null) clock?.begin(visits.admit(i))
+                        if (visits != null) clock?.begin(visits.admit(i),
+                            ScrollTextTiming.rowBand(top + edges[i], edges[i + 1] - edges[i], height, margin))
                         val rowStart = if (visits != null) System.nanoTime() else 0L
                         val row = rows[position].measure(incoming)
                         if (visits != null) clock?.end(System.nanoTime() - rowStart)
@@ -418,7 +453,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 var heldBelow = false
                 var mounted = 0
                 var changed = false
-                for (i in 0 until count) {
+                val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
+                    guard == null || guard.whollyAboveViewport(here, bottom)
+                }
+                for (i in first until count) {
                     val h = edges[i + 1] - edges[i]
                     val y = top + edges[i]
                     // Preserve the final leaf even outside the clip; its original
@@ -435,7 +473,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         shortTrace?.short(ShortEvent.DEFERRED, count - i)
                         break
                     }
-                    if (visits != null) clock?.begin(visits.admit(i))
+                    if (visits != null) clock?.begin(visits.admit(i), ScrollTextTiming.rowBand(y, h, height, margin))
                     val rowStart = if (visits != null) System.nanoTime() else 0L
                     val row = native(i)
                     if (visits != null) clock?.end(System.nanoTime() - rowStart)

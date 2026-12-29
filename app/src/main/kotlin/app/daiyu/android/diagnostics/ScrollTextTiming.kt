@@ -48,6 +48,8 @@ internal class ScrollTextTiming {
     // this mounted table and input. A different table (even with identical text)
     // does not inherit a visit. No content, identifiers or UI objects are stored.
     enum class Admission { INITIAL, CONTINUED, RETURNED }
+    // Physical location during placement, never a paint receipt.
+    enum class RowBand { VISIBLE, BUFFER, ABOVE, BELOW, UNKNOWN }
     class RowVisits(count: Int) {
         private val last = IntArray(count)
         private var pass = 0
@@ -68,11 +70,14 @@ internal class ScrollTextTiming {
     // batch composition, edge premeasurement, drawing or fallback to any row.
     class RowClock {
         private val cells = LongArray(Admission.entries.size * 4)
+        private val initial = LongArray(RowBand.entries.size * 2)
+        private var band = RowBand.UNKNOWN
         private var threadId = -1L
         private var slot = 0
         private var calls = 0L
         private var ns = 0L
-        @Synchronized fun begin(kind: Admission) {
+        @Synchronized fun begin(kind: Admission, area: RowBand = RowBand.UNKNOWN) {
+            band = area
             slot = kind.ordinal * 4
             threadId = Thread.currentThread().id
             calls = 0; ns = 0
@@ -86,8 +91,13 @@ internal class ScrollTextTiming {
             cells[slot + 1] += elapsed
             cells[slot + 2] += calls
             cells[slot + 3] += ns
+            if (slot == Admission.INITIAL.ordinal * 4) {
+                initial[band.ordinal * 2] += calls
+                initial[band.ordinal * 2 + 1] += ns
+            }
         }
         @Synchronized fun snapshot() = cells.copyOf()
+        @Synchronized fun initialBands() = initial.copyOf()
     }
     @Volatile var rowClock: RowClock? = null
 
@@ -300,6 +310,14 @@ internal class ScrollTextTiming {
     }
 
     companion object {
+        fun rowBand(y: Float, h: Int, height: Int, margin: Int): RowBand = when {
+            !y.isFinite() || height <= 0 || h <= 0 -> RowBand.UNKNOWN
+            y + h <= -margin.toFloat() -> RowBand.ABOVE
+            y >= height.toFloat() + margin -> RowBand.BELOW
+            y + h <= 0f || y >= height.toFloat() -> RowBand.BUFFER
+            else -> RowBand.VISIBLE
+        }
+
         @Volatile var replay: ScrollTextTiming? = null
             private set
         @Volatile var active: ScrollTextTiming? = null

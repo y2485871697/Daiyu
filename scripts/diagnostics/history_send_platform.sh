@@ -16,6 +16,9 @@ target=app.daiyu.android.HistoryRefreshPressureTest#testSendCopyBoundaries
 timeout 240 adb shell am instrument -w -r -e class "$target" \
   app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"
 grep -Fq 'OK (1 test)' "$report"
+grep -Eq '^INSTRUMENTATION_CODE: -1[[:space:]]*$' "$report"
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -E '^index_copy=1 bytes=[0-9]+ cursor_alloc=[0-9]+ slab_alloc=[0-9]+ cancel=1 strict_tail=1 once=1$'
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -E '^mapped_row=1 cold_alloc=[0-9]+ mapped_alloc=[0-9]+ fresh=1 protocol=1 bad_tail=1 rollback=1$'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'raw_mapped=1 strict_tail=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'paged_revision=1 wire=1 fallback=1 prefix=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'send_read=ok multi=ok alternate=ok trigger=ok rollback=ok'

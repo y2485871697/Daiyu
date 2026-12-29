@@ -36,7 +36,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText(names.first()).assertIsDisplayed()
         ui.onNodeWithText("TRAE").assertDoesNotExist()
         capture("providers", true)
-        ui.onNodeWithText(names.last()).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(names.last()).scrollToVisible().assertIsDisplayed()
         ui.onNodeWithText("添加渠道").assertIsDisplayed()
         capture("providers-tail", true)
         node("settings-row:${names.last()}").performClick()

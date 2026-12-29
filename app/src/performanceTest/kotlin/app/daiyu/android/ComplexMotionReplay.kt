@@ -179,6 +179,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val owned = timing != null && ScrollTextTiming.replay === timing
         val rowClock = timing?.rowClock
         val rowStart = rowClock?.snapshot()
+        val bandStart = rowClock?.initialBands()
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
         val shortStart = timing?.shortGeometrySnapshot()
@@ -227,6 +228,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val wrapEnd = timing?.wrapSnapshot()
         val costEnd = timing?.tableClockSnapshot()
         val rowEnd = rowClock?.snapshot()
+        val bandEnd = rowClock?.initialBands()
         val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
@@ -270,6 +272,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 costs.put(phase.name, values)
             }
             row.put("table_clock", costs)
+            if (bandStart != null && bandEnd != null) {
+                row.put("initial_row_bands", JSONArray(List(bandStart.size) { i -> bandEnd[i] - bandStart[i] }))
+            }
             if (rowStart != null && rowEnd != null) {
                 row.put("native_row_work", JSONArray(List(rowStart.size) { i -> rowEnd[i] - rowStart[i] }))
             }

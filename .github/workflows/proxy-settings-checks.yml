@@ -27,6 +27,21 @@ jobs:
       - env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: test "$GITHUB_SHA" = "$EXPECTED_SHA" && python3 scripts/cooperation/proxy_smoke.py
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        guest: [debian, venv, alpine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GUEST: ${{ matrix.guest }}
+        run: test "$GITHUB_SHA" = "$EXPECTED_SHA" && python3 scripts/cooperation/proxy_smoke.py "$GUEST"
   workflow:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
@@ -94,7 +109,8 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-missing.png > proxy-missing.png
             adb exec-out run-as app.daiyu.android cat files/proxy-usage.png > proxy-usage.png
             adb exec-out run-as app.daiyu.android cat files/proxy-credits.png > proxy-credits.png
-            grep -F 'OK (2 tests)' proxy-test.txt
+            adb exec-out run-as app.daiyu.android cat files/proxy-preparing.png > proxy-preparing.png
+            grep -F 'OK (3 tests)' proxy-test.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

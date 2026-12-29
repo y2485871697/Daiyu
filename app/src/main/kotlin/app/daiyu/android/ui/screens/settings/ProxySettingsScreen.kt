@@ -212,13 +212,18 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
 }
 
 @Composable
+internal fun ProxyPowerRow(s: ProxyState, toggle: () -> Unit) {
+    SettingsSwitchRow("反代总开关", s.running, !s.busy, "proxy-power", summary = s.status) { toggle() }
+}
+
+@Composable
 private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, copy: () -> Unit) {
     val accent = tint
     val today = s.days.lastOrNull()
     val fraction = if (today != null && today > 0) (s.stream.toFloat() / today).coerceIn(0f, 1f) else 0f
     Column {
         SettingsCard {
-            SettingsSwitchRow("反代总开关", s.running, !s.busy, "proxy-power", summary = s.status) { toggle() }
+            ProxyPowerRow(s, toggle)
             Column(Modifier.fillMaxWidth().spaceTap { open(Panel.USAGE) }.padding(horizontal = 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

@@ -20,6 +20,11 @@ REV = 'b16132bbf00ebd0dd6276eca510289a86d56be93'
 DIGEST = 'addd163b97cd2c9028205cf69b2f4ffb39d8c45f54f489017db383612b15e75b'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
+ALPINE = Path('/etc/alpine-release').is_file()
+if ALPINE:
+    # Alpine uses musl wheels; keep the Debian lock and its runtime cache unchanged.
+    overrides = {line.split('==')[0]: line for line in '''@DAIYU_MUSL@'''.splitlines()}
+    LOCK = ''.join(overrides.get(line.split('==')[0], line) + '\n' for line in LOCK.splitlines())
 BASE = Path.home() / '.daiyu-proxy'
 HOME = BASE / 'profile'
 ENV = BASE / ('runtime-' + REV[:12] + '-' + hashlib.sha256(LOCK.encode()).hexdigest()[:12] + '-%d.%d' % sys.version_info[:2])
@@ -42,8 +47,16 @@ def prepare():
     marker = ENV / 'ready'
     if not marker.is_file() or marker.read_text() != DIGEST:
         stage('venv')
-        subprocess.run([sys.executable, '-I', '-m', 'venv', str(ENV)], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        def setup(args):
+            subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        setup([sys.executable, '-I', '-m', 'venv', '--without-pip', str(ENV)])
+        stage('pip')
+        if ALPINE:
+            # Use distro pip as a driver only; --python targets the isolated environment.
+            pip = [sys.executable, '-I', '-m', 'pip', '--isolated', '--python', str(PYTHON)]
+        else:
+            setup([str(PYTHON), '-I', '-m', 'ensurepip', '--upgrade', '--default-pip'])
+            pip = [str(PYTHON), '-I', '-m', 'pip', '--isolated']
         stage('download')
         with urllib.request.urlopen(ARCHIVE, timeout=40) as response:
             raw = response.read(16 * 1024 * 1024)
@@ -52,7 +65,7 @@ def prepare():
             raise ValueError('release')
         stage('dependencies')
         (ENV / 'requirements.lock').write_text(LOCK)
-        subprocess.run([str(PYTHON), '-I', '-m', 'pip', '--isolated', 'install',
+        subprocess.run(pip + ['install',
                         '--disable-pip-version-check', '--only-binary=:all:',
                         '--require-hashes', '-r', str(ENV / 'requirements.lock')], timeout=240, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

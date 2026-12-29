@@ -4,10 +4,67 @@ from pathlib import Path
 
 assets = Path('app/src/main/assets/proxy')
 source = (assets / 'linux_gateway.py').read_text().replace('@DAIYU_LOCK@', (assets / 'requirements.lock').read_text())
+source = source.replace('@DAIYU_MUSL@', (assets / 'requirements-musl.lock').read_text())
 source = source.replace('# @DAIYU_CREDITS@', (assets / 'credits.py').read_text())
 payload = base64.b64encode(gzip.compress(source.encode())).decode()
 bootstrap = f'import base64,gzip;exec(gzip.decompress(base64.b64decode("{payload}")))'
-assert len(bootstrap) < 32000
+def command(port):
+    script = f"export TZ='UTC'; s='{bootstrap}'; port=18178; control={port}\n" + (assets / 'bootstrap.sh').read_text()
+    assert len(script.encode()) < 32768 - 128
+    return script
+
+
+def container_case(case):
+    # Only the disposable container executes package manager commands. No mounted checkout.
+    image = 'alpine:3.24' if case == 'alpine' else 'debian:trixie-slim'
+    cid = subprocess.check_output(['docker', 'run', '--rm', '-d', '--network=host', image, 'sleep', '900'], text=True).strip()
+    try:
+        run = ['docker', 'exec', cid, '/bin/sh', '-c']
+        subprocess.run(run + ['! command -v python3'], check=True)
+        denied = subprocess.run(['docker', 'exec', '-u', '65534', '-e', 'HOME=/tmp', cid, '/bin/sh', '-c', command(1)],
+                                text=True, stdout=subprocess.PIPE, timeout=60)
+        assert denied.returncode and denied.stdout.strip() in ('DY:index', 'DY:packages'), denied.stdout[:100]
+        if case == 'venv':
+            subprocess.run(run + ['apt-get -qq update && apt-get -qq -y --no-install-recommends install python3 ca-certificates '
+                                  '&& ! python3 -I -c "import ensurepip" 2>/dev/null'], check=True, stdout=subprocess.DEVNULL)
+        for cold in (True, False):
+            with socket.socket() as server:
+                server.bind(('127.0.0.1', 0))
+                server.listen(1)
+                server.settimeout(12)
+                proc = subprocess.Popen(run + [command(server.getsockname()[1])], stdout=subprocess.PIPE, text=True)
+                stages = []
+                for line in proc.stdout:
+                    if line.startswith('DY:ready:'):
+                        proof = line.strip().split(':')[-1]
+                        break
+                    if line.startswith('DY:'):
+                        stages.append(line.strip()[3:])
+                        print(case, stages[-1], flush=True)
+                else:
+                    raise RuntimeError('no ready receipt: ' + str(stages))
+                with server.accept()[0] as sock, sock.makefile('rb') as stream:
+                    sock.settimeout(10)
+                    assert len(proof) == 64 and stream.readline().decode().strip() == proof
+                    sock.sendall(b'{"action":"snapshot"}\n')
+                    state = json.loads(stream.readline())
+                    assert not state['channels'] and not state['automation']['enabled']
+                assert proc.wait(timeout=15) == 0
+                assert stages[-2:] == ['loading', 'bind'], stages
+                if cold:
+                    assert 'packages' in stages and 'verify_python' in stages and 'dependencies' in stages
+                else:
+                    assert stages == ['python_ok', 'loading', 'bind'], stages
+        print(case, 'permission failure, cold start and cached restart passed')
+    finally:
+        subprocess.run(['docker', 'rm', '-f', cid], check=True)
+
+if len(sys.argv) == 2:
+    assert sys.argv[1] in ('debian', 'venv', 'alpine')
+    container_case(sys.argv[1])
+    sys.exit(0)
+
+command(65535)
 with tempfile.TemporaryDirectory() as home, socket.socket() as server:
     server.bind(('127.0.0.1', 0))
     server.listen(1)

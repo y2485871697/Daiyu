@@ -30,13 +30,16 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
     private fun command(port: Int, control: Int): String {
         fun read(path: String) = app.assets.open("proxy/$path").bufferedReader().use { it.readText() }
         val code = read("linux_gateway.py").replace("@DAIYU_LOCK@", read("requirements.lock"))
+            .replace("@DAIYU_MUSL@", read("requirements-musl.lock"))
             .replace("# @DAIYU_CREDITS@", read("credits.py"))
         val zone = java.util.TimeZone.getDefault().id.takeIf { it.matches(Regex("[A-Za-z0-9_+./:-]+")) } ?: "UTC"
         val bytes = ByteArrayOutputStream()
         GZIPOutputStream(bytes).use { it.write(code.toByteArray()) }
         val payload = Base64.getEncoder().encodeToString(bytes.toByteArray())
         val boot = "import base64,gzip;exec(gzip.decompress(base64.b64decode(\"$payload\")))"
-        return "export TZ='$zone'; s='$boot'; exec python3 -I -c \"\$s\" $port $control \"\$s\"".also { require(it.length <= 32768) }
+        val script = "export TZ='$zone'; s='$boot'; port=$port; control=$control\n" + read("bootstrap.sh")
+        require(script.toByteArray().size <= 32768)
+        return script
     }
 
     suspend fun start(port: Int, scope: CoroutineScope) {
@@ -72,7 +75,7 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
                 } catch (_: Exception) { /* Exit ownership is independent of pipe EOF. */ }
                 finally { proof.completeExceptionally(IllegalStateException("guest_exit")) }
             }
-            val expected = withTimeout(450000) { proof.await() }
+            val expected = withTimeout(720000) { proof.await() }
             val deadline = SystemClock.elapsedRealtime() + 10000
             server.soTimeout = 10000
             while (SystemClock.elapsedRealtime() < deadline) {

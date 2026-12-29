@@ -18,6 +18,25 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
         }
     }
+    fun testPreparingDoesNotShowRunning() {
+        val state = app.daiyu.android.proxy.ProxyState(busy = true, status = ProxyRuntime.PACKAGES)
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.SettingsScaffoldPage("反代", {}) {
+                        item {
+                            app.daiyu.android.ui.screens.settings.SettingsCard {
+                                app.daiyu.android.ui.screens.settings.ProxyPowerRow(state) { error("busy") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        node("proxy-power").assertIsOff().assertIsNotEnabled()
+        ui.onNodeWithText(ProxyRuntime.PACKAGES).assertIsDisplayed()
+        capture("preparing")
+    }
     fun testCreditsScheduleEditor() {
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {

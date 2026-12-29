@@ -21,6 +21,7 @@ internal object ProxyRuntime {
     private var guest: ProxyGuest? = null
     private val current = MutableStateFlow(ProxyState())
     val state = current.asStateFlow()
+    const val PACKAGES = "正在补齐 Python 和 venv…"
     private const val NEED = "需要 Linux 环境"
     private const val PREFS = "local_proxy"
     private fun toast(context: Context, text: String) {
@@ -67,14 +68,21 @@ internal object ProxyRuntime {
         var failure = NEED
         val g = ProxyGuest(app) { stage ->
             val labels = when (stage) {
-                "venv" -> "准备 Python 环境…" to "需要 Python 3 和 venv"
+                "python" -> "检查 Python 环境…" to "无法检查 Python 环境"
+                "index" -> "更新软件包索引…" to "索引更新失败，请检查 Linux 网络和软件源"
+                "packages" -> PACKAGES to "安装失败，请检查 Linux 软件源、权限和空间"
+                "unsupported" -> "检查软件源…" to "当前 Linux 不支持自动补齐 Python 环境"
+                "verify_python" -> "验证 Python 环境…" to "Python、虚拟环境组件或证书不可用"
+                "python_ok" -> "准备运行目录…" to "无法准备反代运行目录"
+                "venv" -> "创建虚拟环境…" to "虚拟环境创建失败，请检查 Linux 目录权限和空间"
+                "pip" -> "准备依赖安装工具…" to "虚拟环境内的 pip 初始化失败"
                 "download" -> "下载网关…" to "网关下载失败"
                 "integrity" -> "校验源码…" to "源码校验未通过"
                 "dependencies" -> "安装依赖…" to "依赖安装失败"
                 "loading" -> "加载网关…" to "无法加载网关"
                 "bind" -> "启动本机服务…" to "网关启动失败，请检查端口"
                 "drain" -> "等待 Linux 进程退出…" to failure
-                else -> "准备运行环境…" to "需要 Python 3.9 或更高版本"
+                else -> "准备运行环境…" to "反代启动失败"
             }
             failure = labels.second
             current.update { it.copy(status = labels.first) }

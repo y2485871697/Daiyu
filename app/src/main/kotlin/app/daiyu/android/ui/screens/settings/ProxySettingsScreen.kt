@@ -29,7 +29,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.*
-import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.components.WithoutPressRipple
 import app.daiyu.android.ui.components.managedInput
 import app.daiyu.android.ui.icons.DaiyuIcon
@@ -41,9 +40,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 import androidx.compose.foundation.text.selection.SelectionContainer
-import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.app.LocalAppearanceSettings
-import app.daiyu.android.data.model.AppearanceThemeMode
 import org.json.JSONArray
 
 private enum class Panel(val title: String) {
@@ -83,10 +79,6 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
     val channel = s.channels.find { it.provider.id == visit.id }
     var edit by remember { mutableStateOf<Edit?>(null) }
     var info by remember { mutableStateOf<ProxyInfo?>(null) }
-    var darkOverride by remember { mutableStateOf<Boolean?>(null) }
-    val dark = darkOverride ?: LocalAppearanceDark.current
-    val theme = LocalAppearanceSettings.current.copy(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT)
-    val switchTheme = { darkOverride = !dark }
     fun open(next: Panel, id: String = "", query: String = "") {
         if (stack.last() !== visit) return
         visit.position = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
@@ -114,88 +106,85 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
         }
     }
     val title = if (page == Panel.ACCOUNTS && channel != null) "账号池 · ${channel.name}" else page.title
-    AgentAppTheme(theme, applyInterfaceScale = false) {
-        PageBackStack(visit.takeUnless { page == Panel.HOME }, stack.getOrNull(stack.size - 2)?.takeUnless { it.page == Panel.HOME }) {
-            if (page != Panel.HOME) PageBackHandler(onBack = back)
-            WithoutPressRipple {
-                key(visit) {
-                    SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
-                        when (page) {
-                            Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL -> ProxyToolbarIcon(DaiyuIcons.Add,
-                                if (page == Panel.CHANNELS) "添加渠道" else "添加账号", "proxy-add", !s.busy, ::add)
-                            Panel.HOME, Panel.HEALTH -> ProxyToolbarIcon(ProxyArt.refresh, "刷新", "proxy-refresh", !s.busy, ::refresh)
-                            else -> ProxyToolbarIcon(ProxyArt.moon, "切换明暗模式", "proxy-theme", true, switchTheme)
+    PageBackStack(visit.takeUnless { page == Panel.HOME }, stack.getOrNull(stack.size - 2)?.takeUnless { it.page == Panel.HOME }) {
+        if (page != Panel.HOME) PageBackHandler(onBack = back)
+        WithoutPressRipple {
+            key(visit) {
+                SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
+                    when (page) {
+                        Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL -> ProxyToolbarIcon(DaiyuIcons.Add,
+                            if (page == Panel.CHANNELS) "添加渠道" else "添加账号", "proxy-add", !s.busy, ::add)
+                        Panel.HOME, Panel.HEALTH -> ProxyToolbarIcon(ProxyArt.refresh, "刷新", "proxy-refresh", !s.busy, ::refresh)
+                        else -> Unit
+                    }
+                }) {
+                    when (page) {
+                        Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) }
+                        Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
+                        Panel.DETAIL -> item {
+                            ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
+                                { if (channel?.enabled == true) open(Panel.MODELS, query = channel.name) else notify("请先启用此渠道") },
+                                { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) })
                         }
-                    }) {
-                        when (page) {
-                            Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) }
-                            Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
-                            Panel.DETAIL -> item {
-                                ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
-                                    { if (channel?.enabled == true) open(Panel.MODELS, query = channel.name) else notify("请先启用此渠道") },
-                                    { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) })
+                        Panel.ACCOUNTS -> item { ProxyAccounts(channel) { info = it } }
+                        Panel.MODELS -> {
+                            val catalog = s.channels.filter { it.ready }.flatMap { c -> c.models.map { c to it } }
+                            val rows = catalog.filter { (c, model) ->
+                                "${c.name} $model".contains(visit.query.trim(), true) &&
+                                    (visit.filter == 0 || (visit.filter == 2) == (model in c.closed))
                             }
-                            Panel.ACCOUNTS -> item { ProxyAccounts(channel) { info = it } }
-                            Panel.MODELS -> {
-                                val catalog = s.channels.filter { it.ready }.flatMap { c -> c.models.map { c to it } }
-                                val rows = catalog.filter { (c, model) ->
-                                    "${c.name} $model".contains(visit.query.trim(), true) &&
-                                        (visit.filter == 0 || (visit.filter == 2) == (model in c.closed))
+                            item {
+                                Column {
+                                    SettingsSearch(visit.query, { visit.query = it }, "搜索模型或渠道", "proxy-search")
+                                    ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it }
+                                    ProxyHeading("模型列表", "${rows.size} 个")
                                 }
-                                item {
-                                    Column {
-                                        SettingsSearch(visit.query, { visit.query = it }, "搜索模型或渠道", "proxy-search")
-                                        ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it }
-                                        ProxyHeading("模型列表", "${rows.size} 个")
+                            }
+                            if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
+                            items(rows.size) { index ->
+                                val (c, model) = rows[index]
+                                ProxyListCell(index, rows.size) {
+                                    SettingsSwitchRow(model, model !in c.closed, !s.busy, "proxy-model:${c.provider.id}:$model",
+                                        summary = c.name, leading = { ProxyIcon(ProxyArt.model, c.provider.tone()) }) { on ->
+                                        act("model", JSONArray().put(c.provider.id).put(model).put(on).toString())
                                     }
                                 }
-                                if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
-                                items(rows.size) { index ->
-                                    val (c, model) = rows[index]
-                                    ProxyListCell(index, rows.size) {
-                                        SettingsSwitchRow(model, model !in c.closed, !s.busy, "proxy-model:${c.provider.id}:$model",
-                                            summary = c.name, leading = { ProxyIcon(ProxyArt.model, c.provider.tone()) }) { on ->
-                                            act("model", JSONArray().put(c.provider.id).put(model).put(on).toString())
-                                        }
-                                    }
-                                }
-                            }
-                            Panel.CREDITS -> item { ProxyCreditsPanel(s.automation, s.busy, submit) }
-                            Panel.POLICY -> item {
-                                ProxyPolicy(s, { act("strategy", it) }, { edit = Edit.FLOOR }, { edit = Edit.THRESHOLD })
-                            }
-                            Panel.ACCESS -> item {
-                                ProxyAccess(s, ::copyAddress, ::port, { edit = Edit.SCOPE }, { edit = Edit.DOCS }, { act("trace") })
-                            }
-                            Panel.USAGE -> item { ProxyUsage(s, visit.day, { visit.day = it }) { open(Panel.DETAIL, it) } }
-                            Panel.LOGS -> item { ProxyLogs(s, visit.filter, { visit.filter = it }, { edit = Edit.CLEAR }) { info = it } }
-                            Panel.HEALTH -> item {
-                                ProxyHealth(s, ::refresh, { edit = Edit.SCOPE }, ::port, { open(Panel.CHANNELS) }) { open(Panel.DETAIL, it) }
                             }
                         }
-                        item { ProxyFooter(dark, switchTheme) }
+                        Panel.CREDITS -> item { ProxyCreditsPanel(s.automation, s.busy, submit) }
+                        Panel.POLICY -> item {
+                            ProxyPolicy(s, { act("strategy", it) }, { edit = Edit.FLOOR }, { edit = Edit.THRESHOLD })
+                        }
+                        Panel.ACCESS -> item {
+                            ProxyAccess(s, ::copyAddress, ::port, { edit = Edit.SCOPE }, { edit = Edit.DOCS }, { act("trace") })
+                        }
+                        Panel.USAGE -> item { ProxyUsage(s, visit.day, { visit.day = it }) { open(Panel.DETAIL, it) } }
+                        Panel.LOGS -> item { ProxyLogs(s, visit.filter, { visit.filter = it }, { edit = Edit.CLEAR }) { info = it } }
+                        Panel.HEALTH -> item {
+                            ProxyHealth(s, ::refresh, { edit = Edit.SCOPE }, ::port, { open(Panel.CHANNELS) }) { open(Panel.DETAIL, it) }
+                        }
                     }
                 }
             }
         }
-        val dismiss = { edit = null }
-        s.pending?.let { login -> ProxyLoginSheet(login, s.busy) { act("cancel") } }
-        info?.let { ProxyInfoSheet(it, dismiss = { info = null }) }
-        edit?.let { e ->
-            when (e) {
-                Edit.ADD -> ProxyProviderSheet(s.providers, dismiss) { id -> dismiss(); act("add", id) }
-                Edit.SCOPE -> ProxyInfoSheet(ProxyInfo(e.title, "监听地址为 127.0.0.1，仅供本机应用访问；不开放局域网和公网。"), dismiss)
-                Edit.DOCS -> ProxyInfoSheet(ProxyInfo(e.title, "在客户端填入接口地址和访问密钥，选择 Chat Completions 兼容模式。",
-                    listOf("GET" to "/v1/models", "POST" to "/v1/chat/completions")), dismiss,
-                    if (s.running) "复制访问密钥" else null, !s.busy) { act("key") }
-                Edit.CLEAR -> ProxyInfoSheet(ProxyInfo(e.title, "清空运行日志，不会更改用量统计或渠道配置。"), dismiss,
-                    "确认清空", s.running && !s.busy) { dismiss(); act("clear") }
-                Edit.ADDRESS -> ChatSelectionSheet(e.title, onDismiss = dismiss, showCloseButton = false,
-                    titleTextAlign = TextAlign.Center, titleFontSize = 20.sp) {
-                    SelectionContainer { Text("长按下方地址复制\n${s.address}", Modifier.padding(18.dp)) }
-                }
-                else -> ProxyNumberSheet(e, s, dismiss) { dismiss(); act(e.op, it) }
+    }
+    val dismiss = { edit = null }
+    s.pending?.let { login -> ProxyLoginSheet(login, s.busy) { act("cancel") } }
+    info?.let { ProxyInfoSheet(it, dismiss = { info = null }) }
+    edit?.let { e ->
+        when (e) {
+            Edit.ADD -> ProxyProviderSheet(s.providers, dismiss) { id -> dismiss(); act("add", id) }
+            Edit.SCOPE -> ProxyInfoSheet(ProxyInfo(e.title, "监听地址为 127.0.0.1，仅供本机应用访问；不开放局域网和公网。"), dismiss)
+            Edit.DOCS -> ProxyInfoSheet(ProxyInfo(e.title, "在客户端填入接口地址和访问密钥，选择 Chat Completions 兼容模式。",
+                listOf("GET" to "/v1/models", "POST" to "/v1/chat/completions")), dismiss,
+                if (s.running) "复制访问密钥" else null, !s.busy) { act("key") }
+            Edit.CLEAR -> ProxyInfoSheet(ProxyInfo(e.title, "清空运行日志，不会更改用量统计或渠道配置。"), dismiss,
+                "确认清空", s.running && !s.busy) { dismiss(); act("clear") }
+            Edit.ADDRESS -> ChatSelectionSheet(e.title, onDismiss = dismiss, showCloseButton = false,
+                titleTextAlign = TextAlign.Center, titleFontSize = 20.sp) {
+                SelectionContainer { Text("长按下方地址复制\n${s.address}", Modifier.padding(18.dp)) }
             }
+            else -> ProxyNumberSheet(e, s, dismiss) { dismiss(); act(e.op, it) }
         }
     }
 }

@@ -26,7 +26,6 @@ internal object ProxyArt {
     private fun icon(name: String, path: String) = ImageVector.Builder("proxy-$name", 24.dp, 24.dp, 24f, 24f)
         .addPath(PathParser().parsePathString(path).toNodes(), fill = null, stroke = SolidColor(Color.Black),
             strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
-    val moon = icon("moon", "M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z")
     val gateway = icon("gateway", "M3 6h16l-4-4m4 4-4 4M21 18H5l4-4m-4 4 4 4")
     val channel = icon("channel", "M9 4H5a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h4Zm12 9h-6v7h4a2 2 0 0 0 2-2zM9 7.5h6a3 3 0 0 1 3 3V13m-3 4H9a3 3 0 0 1-3-3v-3")
     val model = icon("model", "m12 2 10 5-10 5L2 7zm-10 10 10 5 10-5M2 17l10 5 10-5")

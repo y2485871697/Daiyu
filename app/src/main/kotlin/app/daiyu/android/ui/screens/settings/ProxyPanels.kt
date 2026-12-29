@@ -67,17 +67,6 @@ internal fun ProxyToolbarIcon(icon: ImageVector, name: String, tag: String, enab
 }
 
 @Composable
-internal fun ProxyFooter(dark: Boolean, change: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("代鱼", color = sub, fontSize = 12.sp)
-        Row(Modifier.spaceTap(action = change).heightIn(min = 42.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            DaiyuIcon(ProxyArt.moon, null, tint = ink, size = 17.dp)
-            Text(if (dark) "  浅色模式" else "  深色模式", color = ink, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
 internal fun ProxyIcon(icon: ImageVector, tone: ProxyTone) = DaiyuIcon(icon, null, tint = tone.color, size = 23.dp)
 
 @Composable

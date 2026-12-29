@@ -1,6 +1,9 @@
 package app.daiyu.android
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
@@ -11,12 +14,23 @@ import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import java.io.File
 
 class ProxySettingsActivityTest : WiredActivityTestCase() {
-    private fun capture(name: String, sheet: Boolean = false) {
+    private fun capture(name: String, sheet: Boolean = false): Bitmap {
         ui.waitForIdle()
         val image = (if (sheet) node("chat-selection-sheet") else ui.onRoot()).captureToImage().asAndroidBitmap()
         File(activity.filesDir, "proxy-$name.png").outputStream().use {
-            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
+        return image
+    }
+
+    // Sample the empty side of the model list, below the controls and rows.
+    private fun pageLuminance(image: Bitmap): Float =
+        Color.luminance(image.getPixel(image.width / 20, image.height * 3 / 4))
+
+    private fun assertNoPreviewControls() {
+        ui.onNodeWithContentDescription("切换明暗模式", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("代鱼", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("色模式", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
     fun testChannelPickerScrollsAndUsesIds() {
         val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Qoder 国际版", "Qoder 国内版", "Cline", "ZCode")
@@ -133,7 +147,10 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     }
 
     // Controlled renderer data only: never installs accounts or starts an authorization flow.
-    private fun fixture(running: Boolean = true): MutableList<Pair<String, String>> {
+    private fun fixture(
+        running: Boolean = true,
+        appearance: () -> AppearanceSettings = { AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT) },
+    ): MutableList<Pair<String, String>> {
         val provider = ProxyProvider("buddy", "WorkBuddy 国内版", "browser", "网页授权", "credits")
         val other = ProxyProvider("qodercn", "Qoder 国内版", "device", "设备授权", "credits")
         val channels = listOf(ProxyChannel(provider, true, listOf(ProxyAccount("测试账号", "可用", "526", "••••7231")),
@@ -147,7 +164,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
             activity.setContent {
-                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                AgentAppTheme(appearance(), true) {
                     app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
                 }
             }
@@ -180,13 +197,18 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("login", true)
     }
     fun testNestedChannelsAndModels() {
-        val commands = fixture()
+        val appearance = mutableStateOf(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT))
+        val commands = fixture { appearance.value }
+        node("proxy-refresh").assertIsDisplayed()
         capture("populated")
         follow("渠道管理")
+        ui.onNodeWithContentDescription("添加渠道").assertIsDisplayed()
         capture("channels")
         follow("WorkBuddy 国内版", "渠道管理")
+        ui.onNodeWithContentDescription("添加账号").assertIsDisplayed()
         capture("detail")
         follow("账号池", "渠道详情")
+        node("proxy-add").assertIsDisplayed()
         capture("accounts")
         node("proxy-account:测试账号").performClick()
         capture("account", true)
@@ -197,11 +219,15 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         node("proxy-model:buddy:workbuddy:alpha").assertIsOn()
         ui.onNodeWithText("已关闭").performClick()
         node("proxy-model:buddy:workbuddy:alpha").assertDoesNotExist()
-        capture("closed")
+        assertNoPreviewControls()
+        val light = pageLuminance(capture("closed"))
         node("proxy-model:buddy:workbuddy:beta").assertIsOff().performClick()
         ui.runOnIdle { assertEquals(listOf("model" to "[\"buddy\",\"workbuddy:beta\",true]"), commands) }
-        node("proxy-theme").performClick()
-        capture("models-dark")
+        ui.runOnIdle { appearance.value = appearance.value.copy(themeMode = AppearanceThemeMode.DARK) }
+        node("proxy-tab:2").assertIsSelected()
+        assertNoPreviewControls()
+        val dark = pageLuminance(capture("models-dark"))
+        assertTrue("Model settings should follow app appearance: light=$light, dark=$dark", light > .8f && dark < .3f)
         previousPage()
         awaitUniqueTag("page:渠道详情")
     }
@@ -249,12 +275,15 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     fun testAccessAndEmptyPages() {
         fixture(false)
         follow("接入设置")
+        assertNoPreviewControls()
         capture("access")
         for ((title, name) in listOf("访问范围" to "scope", "接口说明" to "docs", "监听端口" to "port")) {
             follow(title, "接入设置")
             capture(name, true)
             closeOverlay()
         }
+        node("page:接入设置").performScrollToKey("bottom_spacer")
+        assertNoPreviewControls()
         previousPage()
         for ((title, name) in listOf("渠道管理" to "channels-empty", "模型管理" to "models-empty", "运行日志" to "events-empty", "连接诊断" to "health-off")) {
             follow(title)

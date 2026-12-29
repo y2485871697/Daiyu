@@ -180,7 +180,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
         }
         val dismiss = { edit = null }
         s.pending?.let { login -> ProxyLoginSheet(login, s.busy) { act("cancel") } }
-        info?.let { ProxyInfoSheet(it) { info = null } }
+        info?.let { ProxyInfoSheet(it, dismiss = { info = null }) }
         edit?.let { e ->
             when (e) {
                 Edit.ADD -> ProxyProviderSheet(s.providers, dismiss) { id -> dismiss(); act("add", id) }

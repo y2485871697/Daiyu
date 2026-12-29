@@ -94,7 +94,9 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
                 }
             }
         }
-        reveal("settings-row:反代", "设置").performClick()
+        val entry = reveal("settings-row:反代", "设置")
+        capture("settings")
+        entry.performClick()
         node("proxy-power").assertIsOff()
         capture("home")
         node("proxy-power").performClick()
@@ -165,6 +167,17 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         androidx.test.espresso.Espresso.pressBack()
         ui.waitForIdle()
         node("chat-selection-sheet").assertDoesNotExist()
+    }
+    fun testPendingLoginSheet() {
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyLoginSheet(ProxyLogin("WorkBuddy 国内版", ""), false) {}
+                }
+            }
+        }
+        ui.onNodeWithText("停止等待").assertIsDisplayed()
+        capture("login", true)
     }
     fun testNestedChannelsAndModels() {
         val commands = fixture()

@@ -95,12 +95,17 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             import runpy
             channels = runpy.run_path(str(registry))['CHANNELS']
             providers = state['providers']
-            assert len(channels) >= 14 and [p['id'] for p in providers] == list(channels)
+            expected = [k for k, ch in channels.items() if 'chat' in ch.capabilities]
+            assert expected and [p['id'] for p in providers] == expected
+            assert 'zcode' in expected and 'trae' not in expected
             for p in providers:
                 ch = channels[p['id']]
-                assert p['name'] == ch.name and p['chat'] == ('chat' in ch.capabilities)
+                assert p['name'] == ch.name
                 assert p['method'] in ('browser', 'qr') and p['method'] in ch.method.split('+')
-            print('registry parity:', len(providers), 'providers;', sum(p['chat'] for p in providers), 'chat')
+            for action in ('add', 'channel'):
+                sock.sendall(json.dumps(dict(action=action, value='trae')).encode()+b'\n')
+                assert json.loads(stream.readline())['error']
+            print('registry:', len(channels), 'chat providers:', expected)
             runtime = registry.parent.parent
             subprocess.run([str(runtime / 'bin/python'), '-I', 'scripts/cooperation/proxy_authorization_check.py', str(runtime)],
                            check=True, timeout=25, env={'HOME':home, 'PATH':os.environ['PATH']})

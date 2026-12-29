@@ -3,13 +3,12 @@ package app.daiyu.android.proxy
 import org.json.JSONObject
 
 internal data class ProxyAccount(val name: String, val status: String, val credits: String)
-internal data class ProxyProvider(val id: String, val name: String, val method: String, val label: String, val chat: Boolean, val unit: String)
-internal class ProxyLogin(val name: String, val hint: String, val qr: android.graphics.Bitmap?)
+internal data class ProxyProvider(val id: String, val name: String, val method: String, val label: String, val unit: String)
+internal class ProxyLogin(val name: String, val hint: String)
 internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boolean, val accounts: List<ProxyAccount>, val models: List<String>) {
     val name get() = provider.name
-    val ready get() = provider.chat && enabled && accounts.any { it.status == "可用" } && models.isNotEmpty()
+    val ready get() = enabled && accounts.any { it.status == "可用" } && models.isNotEmpty()
     val status get() = when {
-        !provider.chat -> "仅账号"
         !enabled -> "已停用"
         accounts.none { it.status == "可用" } -> "待授权"
         models.isEmpty() -> "暂无模型"
@@ -46,7 +45,7 @@ internal data class ProxyState(
         val providers = List(catalog.length()) { i ->
             val item = catalog.getJSONObject(i)
             ProxyProvider(item.getString("id"), item.getString("name"), item.getString("method"),
-                item.getString("label"), item.getBoolean("chat"), item.getString("unit"))
+                item.getString("label"), item.getString("unit"))
         }
         val byId = providers.associateBy { it.id }
         val rows = json.getJSONArray("channels")

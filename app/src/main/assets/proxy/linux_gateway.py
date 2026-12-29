@@ -103,7 +103,7 @@ def serve():
     from wbspy.pool import AccountPool
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
-    providers = [provider_info(channel) for channel in CHANNELS.values()]
+    providers = chat_catalog(CHANNELS)
     # Fixed local profile, independent of the Android master switch.
     cfg = load_config()
     cfg.setdefault('gateway', {}).update(enabled=True, aggregate=False, vision=True,
@@ -155,6 +155,8 @@ def serve():
             rows = pool.models_by_account()
             data = {}
             for item in rows:
+                if item['channel_id'] not in providers:
+                    continue
                 group = data.setdefault(item['channel_id'], set())
                 group.update(m['id'] for m in item['models'] if isinstance(m.get('id'), str))
             cache['models'] = data
@@ -175,7 +177,7 @@ def serve():
         stats = LEDGER.summary()
         day = stats.get(str(today), {})
         docs = load_accounts()
-        for cid, channel in CHANNELS.items():
+        for cid in providers:
             accounts = []
             for doc in docs:
                 if doc.channel_id != cid:
@@ -185,9 +187,9 @@ def serve():
                 accounts.append(dict(name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
-                rows.append(dict(id=cid, name=channel.name, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
+                rows.append(dict(id=cid, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(automation=credits.snapshot(docs), providers=providers, channels=rows, trace=trace, logs=list(logs.copy()),
+        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, trace=trace, logs=list(logs.copy()),
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -260,11 +262,11 @@ def serve():
                 if op.startswith('credits_'):
                     credits.action(op, value)
                 elif op == 'add':
-                    result = login.start(CHANNELS[value])
+                    result = login.start(providers[value])
                 elif op == 'cancel':
                     login.close()
                 elif op == 'poll' and login.ticket:
-                    status = sessions.poll(login.ticket.id)['status']
+                    status = sessions.poll(login.ticket)['status']
                     if status in ('success', 'failed', 'expired'):
                         login.close()
                         if status == 'success':
@@ -285,12 +287,14 @@ def serve():
                     elif op == 'trace':
                         cfg['daiyu_trace'] = not trace
                     else:
-                        disabled = pool.disabled_channels() ^ {CHANNELS[value].id}
+                        disabled = pool.disabled_channels() ^ {providers[value]['id']}
                         gw['disabled_channels'] = sorted(disabled)
                     save_config(cfg)
                     trace = cfg.get('daiyu_trace', False)
                     pool.invalidate_model_cache()
                     gateway.state.model_cached_at = 0.0
+                    if op == 'channel':
+                        refresh()
                 elif op == 'clear':
                     logs.clear()
                 elif op == 'refresh':

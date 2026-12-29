@@ -132,7 +132,7 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                                     if (s.channels.isEmpty()) SettingsRow(if (s.running) "暂无渠道" else "反代未开启")
                                     s.channels.forEach { ch ->
                                         SettingsRow(ch.name, { selected = ch.provider.id; open(Panel.DETAIL) },
-                                            "${ch.accounts.size} 个账号" + if (ch.provider.chat) " · ${ch.models.size} 个模型" else " · 不支持对话转发",
+                                            "${ch.accounts.size} 个账号 · ${ch.models.size} 个模型",
                                             leading = { DaiyuIcon(ProxyArt.channel, null, tint = ProxyTone.Teal.color, size = 22.dp) },
                                             trailing = { ProxyBadge(ch.status, if (ch.ready) ProxyTone.Green else ProxyTone.Violet) })
                                     }
@@ -149,11 +149,9 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                                 if (channel != null) {
                                     SettingsSectionTitle("渠道设置")
                                     SettingsCard {
-                                        if (channel.provider.chat) {
-                                            SettingsSwitchRow("启用渠道", channel.enabled, !s.busy) { act("channel", selected) }
-                                            SettingsRow("管理模型", { query = channel.name; fromDetail = true; open(Panel.MODELS) },
-                                                trailing = { Text("${channel.models.size} 个", color = muted) })
-                                        } else SettingsRow("后端未提供对话转发")
+                                        SettingsSwitchRow("启用渠道", channel.enabled, !s.busy) { act("channel", selected) }
+                                        SettingsRow("管理模型", { query = channel.name; fromDetail = true; open(Panel.MODELS) },
+                                            trailing = { Text("${channel.models.size} 个", color = muted) })
                                         SettingsRow("账号池", { open(Panel.ACCOUNTS) }, "查看账号、积分与可用状态",
                                             trailing = { Text("${channel.accounts.size} 个账号", color = muted) })
                                         SettingsRow("连接诊断", { fromDetail = true; open(Panel.HEALTH) })
@@ -242,7 +240,6 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                                 SettingsRow("控制连接", summary = "已连接")
                                 if (s.channels.isEmpty()) SettingsRow("暂无已授权渠道")
                                 s.channels.forEach { ch -> SettingsRow(ch.name, summary = when {
-                                    !ch.provider.chat -> "后端未提供对话转发"
                                     !ch.enabled -> "已停用"
                                     ch.models.isEmpty() -> "未获取到模型"
                                     else -> "已获取 ${ch.models.size} 个模型"

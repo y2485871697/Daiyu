@@ -1,6 +1,5 @@
 package app.daiyu.android.ui.screens.settings
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -85,7 +84,6 @@ internal fun ProxyProviderSheet(providers: List<ProxyProvider>, dismiss: () -> U
             providers.forEachIndexed { i, p ->
                 val tone = listOf(ProxyTone.Teal, ProxyTone.Blue, ProxyTone.Gold, ProxyTone.Pink, ProxyTone.Violet)[i % 5]
                 SettingsRow(p.name, if (p.method.isBlank()) null else ({ add(p.id) }),
-                    summary = if (p.chat) null else "后端未提供对话转发",
                     leading = { DaiyuIcon(ProxyArt.channel, null, tint = tone.color, size = 22.dp) },
                     trailing = { ProxyBadge(p.label, ProxyTone.Violet) })
             }
@@ -99,10 +97,6 @@ internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, cancel: () -> Uni
         titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, dismissEnabled = !busy,
         footer = { ProxyAction("停止等待", !busy, cancel) }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            login.qr?.let {
-                Image(it.asImageBitmap(), "授权二维码", Modifier.size(240.dp).background(Color.White).padding(8.dp),
-                    filterQuality = FilterQuality.None)
-            }
             Text(login.hint.ifBlank { "请在浏览器完成授权" }, Modifier.padding(12.dp), textAlign = TextAlign.Center,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
         }

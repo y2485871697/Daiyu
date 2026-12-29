@@ -19,17 +19,10 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         }
     }
     fun testChannelPickerScrollsAndUsesIds() {
-        val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Raccoon", "CodeArts", "LobsterAI", "Qoder 国际版",
-            "Qoder 国内版", "TRAE", "Cline", "Loomy", "MiniMax Code", "ZCode", "豆包工作", "Gemini Code Assist")
+        val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Qoder 国际版", "Qoder 国内版", "Cline", "ZCode")
         val providers = names.mapIndexed { index, name ->
-            val qr = index in listOf(2, 9, 10, 11, 12)
-            val label = when (index) {
-                2, 9, 12 -> "扫码授权"
-                5, 6, 8, 10 -> "设备授权"
-                else -> "网页授权"
-            }
-            app.daiyu.android.proxy.ProxyProvider("test-$index", name, if (qr) "qr" else "browser", label,
-                index in listOf(0, 1, 5, 6, 8, 11), "credits")
+            app.daiyu.android.proxy.ProxyProvider("test-$index", name, if (index == 5) "qr" else "browser",
+                if (index in 2..4) "设备授权" else "网页授权", "credits")
         }
         val selected = mutableListOf<String>()
         mainThread {
@@ -41,12 +34,13 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         }
         ui.onNodeWithText("添加渠道").assertIsDisplayed()
         ui.onNodeWithText(names.first()).assertIsDisplayed()
+        ui.onNodeWithText("TRAE").assertDoesNotExist()
         capture("providers", true)
         ui.onNodeWithText(names.last()).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("添加渠道").assertIsDisplayed()
         capture("providers-tail", true)
         node("settings-row:${names.last()}").performClick()
-        ui.runOnIdle { assertEquals(listOf("test-13"), selected) }
+        ui.runOnIdle { assertEquals(listOf("test-5"), selected) }
     }
     fun testPreparingDoesNotShowRunning() {
         val state = app.daiyu.android.proxy.ProxyState(busy = true, status = ProxyRuntime.PACKAGES)

@@ -1721,6 +1721,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 check(withTools && seed.isEmpty() && slowReceipts)
                 var sent = 0
                 var atReturn = 0
+                var sampledFirstLine = false
                 // A small real backlog keeps the character clock busy without turning
                 // the entire stream into a single catch-up batch. No cursor injection.
                 for (index in 0 until live.length * 8) {
@@ -1757,6 +1758,15 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         if (gap < ChatTailClearance.value - 2f / density || gap > ChatTailClearance.value + 26f) {
                             if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts)
                         }
+                        if (!sampledFirstLine) {
+                            // Measure before asking for a window capture, which may cause another traversal.
+                            val first = frameDiagnostic(index, gap, layouts)
+                            val instant = ui.mainClock.currentTime
+                            val image = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
+                            assertEquals(instant, ui.mainClock.currentTime)
+                            saveDiagnostic(image, "live-first", first)
+                            sampledFirstLine = true
+                        }
                     }
                     if (shown.length >= capturedLength + 30 || index == resumeAtFrame) {
                         val sample = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
@@ -1775,7 +1785,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 assertTrue("Live growth before and after resume: seen=${previousText.length} return=$atReturn " +
                     "pending=$pendingFrames growth=$growthFrames viewport=${geometry()}",
-                    resumed && previousText == live && previousText.length > atReturn && pendingFrames > 120 && growthFrames > 120)
+                    sampledFirstLine && resumed && previousText == live && previousText.length > atReturn &&
+                        pendingFrames > 120 && growthFrames > 120)
             }
             if (slowReceipts) {
                 val primer = full.take(lead.length + seed.length + 1)

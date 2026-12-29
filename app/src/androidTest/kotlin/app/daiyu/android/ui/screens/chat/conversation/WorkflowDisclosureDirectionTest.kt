@@ -64,6 +64,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = getName() in setOf(
+        "testFollowingUpperHeaderExpandsDownBehindComposerWithoutMovingItsTop",
         "testLongWorkflowOpeningDrawTrace",
         "testNestedWorkflowAndToolMoveTheirReadingWindowInsteadOfClippingTheIdentity",
         "testFirstQuestionReplacementKeepsHeadersWithThePhysicalList",
@@ -165,15 +166,28 @@ class WorkflowDisclosureDirectionTest : WiredActivityTestCase() {
         assertTrue(geometry().contains("follow=true"))
         val anchor = top()
         val initialHeight = bottom() - anchor
+        fun capture(name: String) {
+            val instant = ui.mainClock.currentTime
+            val image = captureScreenNode(ui.onNodeWithTag("chat-messages"), advanceAnimationClock = false)
+            assertEquals(instant, ui.mainClock.currentTime)
+            val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/upper-disclosure")
+            check(folder.isDirectory || folder.mkdirs())
+            File(folder, "$name.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
         ui.mainClock.autoAdvance = false
         try {
+            capture("01-closed")
             touchHeader()
             repeat(60) {
                 ui.mainClock.advanceTimeByFrame(); ui.waitForIdle()
                 assertDirection(false)
                 assertTrue("Downward opening must cancel follow: ${geometry()}", geometry().contains("follow=false"))
                 assertEquals("Downward disclosure holds its upper edge: ${geometry()}", anchor, top(), 2f)
+                if (it == 6) capture("02-opening")
             }
+            capture("03-open")
         } finally { ui.mainClock.autoAdvance = true }
         ui.onNodeWithTag("work-process-header").assert(SemanticsMatcher.expectValue(
             androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "已展开"))

@@ -157,7 +157,8 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('val pixels = layoutHeight(expanded, settledExpanded)', extent)
         work = (CHAT / 'WorkProcessCard.kt').read_text()
         self.assertIn('detailExtent::pendingHeight', work)
-        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged && !terminalOverflow) return', pre_draw)
+        self.assertIn('if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged &&', pre_draw)
+        self.assertIn('(!protectsReveal(context) || (anchorClearance() ?: 0f) <= .5f)) return', pre_draw)
         self.assertIn('correctAnchor(refreshGeometry = refreshGeometry)', pre_draw)
         anchor = motion.split('private fun correctAnchor(', 1)[1].split('private fun chooseDirection()', 1)[0]
         self.assertIn('if (refreshGeometry || settling || abs(anchorDelta()) > .5f', anchor)
@@ -165,13 +166,25 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
 
     def test_terminal_reveal_keeps_the_tail_clear_while_a_disclosure_owns_scroll(self):
         motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
-        self.assertIn('val terminalOverflow = viewport.protectsTerminalReveal(context.itemKey)', motion)
-        self.assertIn('protectsTerminalReveal(context.itemKey) && turnClearance > 0f', motion)
+        self.assertIn('context.viewport.protectsTerminalReveal(context.itemKey) ||', motion)
+        self.assertIn('turnClearance > 0f && protectsReveal(context)', motion)
         self.assertIn('turnClearance else workflowDisclosureCardClearance', motion)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         guard = chat.split('protectsTerminalReveal = { itemKey ->', 1)[1].split('},', 1)[0]
         for condition in ('itemKey == currentTailKey', 'followBottom', 'turn.status != RunStatus.RUNNING',
                           'projectionReady(turn)', '!revealSettled(turn)', 'typingPending == true'):
+            self.assertIn(condition, guard)
+
+    def test_streaming_handoff_only_lifts_an_automatic_close_for_the_active_tail(self):
+        motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
+        self.assertIn('automaticClose = automatic && !opening && collapseUp', motion)
+        self.assertIn('automaticClose && !expanded && anchorRequester == null && context.viewport.protectsLiveHandoff(context.itemKey)', motion)
+        chat = (CHAT / 'ChatMessageList.kt').read_text()
+        guard = chat.split('protectsLiveHandoff = { itemKey ->', 1)[1].split('},', 1)[0]
+        for condition in ('itemKey == currentTailKey', 'itemKey == currentWorkflowTailOwner', 'followBottom',
+                          '!resumeFollowPending', 'turn.status == RunStatus.RUNNING', 'turn.isStreaming',
+                          '!turn.stopRequested', '!turn.reasoningStopped', 'playback?.paused != true',
+                          'playback?.control?.stopped != true', 'turn.hasBodyTextActions()', '!revealSettled(turn)'):
             self.assertIn(condition, guard)
 
     def test_full_extent_is_a_parent_measure_dependency_even_when_the_viewport_is_fixed(self):

@@ -61,6 +61,7 @@ internal class WorkflowDisclosureViewport(
     val detachFollow: () -> Unit = {},
     val protectsTerminalReveal: (String) -> Boolean = { false },
     val atSettledTailEnd: (String) -> Boolean = { false },
+    val protectsLiveHandoff: (String) -> Boolean = { false },
 ) {
     var followingOnPress = false
     var diagnostics: () -> String = { "" }
@@ -129,6 +130,7 @@ internal class WorkflowDisclosureMotion(
     private var anchoredSafeBottom: Float? = null
     private var anchorGesture = -1L
     private var manualChange = false
+    private var automaticClose = false
     private var correctingAnchor = false
     private var lastRequested = 0f
     private var lastConsumed = 0f
@@ -234,8 +236,10 @@ internal class WorkflowDisclosureMotion(
         val refreshGeometry = pendingHeight != null && pendingHeight != lastRefreshedHeight
         lastRefreshedHeight = pendingHeight
         val safeBottomChanged = viewport.bounds()?.bottom != anchoredSafeBottom
-        val terminalOverflow = viewport.protectsTerminalReveal(context.itemKey) && (anchorClearance() ?: 0f) > .5f
-        if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged && !terminalOverflow) return
+        // The first answer line can grow below an unchanged card. The disclosure is
+        // still the sole scroll owner until the close finishes, even on such a draw.
+        if (!anchorCorrectionPosted && !refreshGeometry && !safeBottomChanged &&
+            (!protectsReveal(context) || (anchorClearance() ?: 0f) <= .5f)) return
         anchorCorrectionPosted = false
         correctAnchor(refreshGeometry = refreshGeometry)
         requester.finishIfSettled()
@@ -283,6 +287,10 @@ internal class WorkflowDisclosureMotion(
             else placed.positionInWindow().y + placed.size.height - anchorBottom
     }
 
+    private fun protectsReveal(context: WorkflowDisclosureContext): Boolean =
+        context.viewport.protectsTerminalReveal(context.itemKey) ||
+            (automaticClose && !expanded && anchorRequester == null && context.viewport.protectsLiveHandoff(context.itemKey))
+
     private fun anchorClearance(): Float? {
         // The composer overlays detached content; a downward opening only anchors its title.
         if (detachedOpening) return null
@@ -293,9 +301,10 @@ internal class WorkflowDisclosureMotion(
         val animating = !(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom
         val turnClearance = context.viewport.anchorClearance(context.itemKey) ?: return null
         val placed = container?.takeIf { it.isAttached } ?: return null
-        // Content appended below the anchored card stays with the paced list follower.
+        // Only positive measured overflow can lift an automatic close for live prose.
+        // Manual disclosures still follow their own card, not later streamed content.
         val cardBottom = placed.positionInWindow().y + placed.size.height
-        val overflow = if (context.viewport.protectsTerminalReveal(context.itemKey) && turnClearance > 0f)
+        val overflow = if (turnClearance > 0f && protectsReveal(context))
             turnClearance else workflowDisclosureCardClearance(turnClearance, cardBottom, safe.bottom)
         return overflow.takeIf { !animating && anchorAtTop || it > 0f }
     }
@@ -398,6 +407,7 @@ internal class WorkflowDisclosureMotion(
         // Freeze direction through reversals and the matching collapse; a new closed cycle may choose again.
         if ((opening || expanded) && !cycleChosen) cycleChosen = chooseDirection()
         manualChange = true
+        automaticClose = automatic && !opening && collapseUp
         if (viewport != null) {
             viewport.followingOnPress = false
             val openingDownwards = opening && !upwards

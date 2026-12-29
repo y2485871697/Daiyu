@@ -1774,6 +1774,16 @@ private fun ChatMessageListContent(
                     turn.status != RunStatus.RUNNING && !turn.isStreaming && projectionReady(turn) &&
                     !revealSettled(turn) && nestedStates[itemKey]?.textClearance?.typingPending == true
             },
+            protectsLiveHandoff = { itemKey ->
+                val turn = currentAssistants[itemKey]
+                val playback = currentPlayback
+                itemKey == currentTailKey && itemKey == currentWorkflowTailOwner && followBottom &&
+                    !resumeFollowPending && !holdingReplacement && currentRevisionExit == null &&
+                    turn != null && turn.status == RunStatus.RUNNING && turn.isStreaming &&
+                    !turn.stopRequested && !turn.reasoningStopped && !turn.workflowPrefixSealed &&
+                    playback?.paused != true && playback?.control?.stopped != true &&
+                    turn.hasBodyTextActions() && !revealSettled(turn)
+            },
             atSettledTailEnd = { itemKey ->
                 val tail = currentAssistants[itemKey]
                 val inner = nestedStates[itemKey]

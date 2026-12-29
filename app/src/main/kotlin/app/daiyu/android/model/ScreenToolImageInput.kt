@@ -212,8 +212,17 @@ internal object ScreenToolImageInput {
         fileMetadata.forEach { item ->
             val row = projectedRows.getJSONObject(item.location.row)
             val content = JSONObject(item.value).apply {
-                if (item.location in fileCandidates) put("image_attached", true)
-                else put("image_omitted", "consumed_read_image")
+                when {
+                    item.location in fileCandidates -> put("image_attached", true)
+                    pendingCallIds != null && item.location.receipt.id in pendingCallIds -> {
+                        put("image_omitted", "non_result_tail")
+                        put("image_note", "本次结果后还有其他消息，当前请求未附图。")
+                    }
+                    else -> {
+                        put("image_omitted", "consumed_read_image")
+                        put("image_note", "历史回执，本次不重发图片；不能据此判断此前是否看到画面。")
+                    }
+                }
             }.toString()
             when (protocol) {
                 ProviderProtocol.RESPONSES -> row.put("output", content)

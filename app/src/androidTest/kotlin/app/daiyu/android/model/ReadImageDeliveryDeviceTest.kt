@@ -58,24 +58,47 @@ class ReadImageDeliveryDeviceTest {
         val assetReads = mutableListOf<String>()
         val settings = ModelSettings("https://fixture.invalid/v1/responses", "fixture", "synthetic-key", false,
             protocol = ProviderProtocol.RESPONSES)
+        val afterImage = ToolInvocation(ToolCallId("after-image"), "next_step", "{}")
+        val nextTool = ToolDefinition("next_step", "fixture", """{"type":"object","properties":{}}""", false)
         val model = ResponsesModel(settings, { url ->
             check(url.host == "fixture.invalid")
-            Wire(url, stream(if (bodies.isEmpty()) calls else emptyList()), bodies)
+            Wire(url, stream(when (bodies.size) {
+                0 -> calls
+                1 -> listOf(afterImage)
+                else -> emptyList()
+            }), bodies)
         }, true, sessionContext = SessionGatewayContext(room) { id, receipt ->
             assetReads.add(id)
             store.read(room.value, id, receipt, run.value)
         })
         val tool = ToolDefinition("read_image", "fixture", """{"type":"object","properties":{"path":{"type":"string"}}}""", false)
         try {
-            val live = model.open(emptyList(), listOf(tool))
+            val live = model.open(emptyList(), listOf(tool, nextTool))
             try {
                 live.next(emptyList()) {}
                 live.next(outputs) {}
+                live.next(listOf(ToolOutput(afterImage.id, "done"))) {}
             } finally { live.cancel() }
-            assertEquals(2, bodies.size)
+            assertEquals(3, bodies.size)
             assertEquals(calls.map { it.id.value }, assetReads)
             assertTrue(images(bodies.first()).isEmpty())
-            val sent = bodies.last()
+            val sent = bodies[1]
+            assertTrue(sent.toString().contains("仅本次附图"))
+            assertFalse(sent.toString().contains("consumed_read_image"))
+            // Same live session, before finishRun: the asset still exists but is not replayed.
+            val followUp = bodies[2]
+            assertTrue(images(followUp).isEmpty())
+            assertFalse(followUp.toString().contains("image_asset"))
+            val historyRows = followUp.getJSONArray("input")
+            val previous = (0 until historyRows.length()).map { historyRows.getJSONObject(it) }
+                .filter { it.optString("type") == "function_call_output" && it.optString("call_id") != afterImage.id.value }
+            assertEquals(3, previous.size)
+            previous.forEach {
+                val metadata = JSONObject(it.getString("output"))
+                assertEquals("consumed_read_image", metadata.getString("image_omitted"))
+                assertTrue(metadata.getString("image_note").contains("历史回执"))
+                assertFalse(metadata.has("image_attached"))
+            }
             val rows = sent.getJSONArray("input")
             val results = (0 until rows.length()).map { rows.getJSONObject(it) }
                 .filter { it.optString("type") == "function_call_output" }
@@ -97,12 +120,34 @@ class ReadImageDeliveryDeviceTest {
             }, RunStatus.COMPLETED)
             val later = model.open(listOf(history), listOf(tool))
             try { later.next(emptyList()) {} } finally { later.cancel() }
-            assertEquals(3, bodies.size)
+            assertEquals(4, bodies.size)
             assertTrue(images(bodies.last()).isEmpty())
             assertTrue(bodies.last().toString().contains("consumed_read_image"))
             assertFalse(bodies.last().toString().contains("image_asset"))
             assertEquals(3, assetReads.size)
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun pendingPngWithLaterMessageIsNotReportedAsConsumedHistory() {
+        val settings = ModelSettings("https://fixture.invalid/v1/responses", "fixture", "synthetic-key", false,
+            protocol = ProviderProtocol.RESPONSES)
+        val id = "pending-frame"
+        val receipt = JSONObject().put("image_source", "read_image").put("mime_type", "image/png")
+            .put("width", 32).put("height", 24).put("image_asset", JSONObject().put("temporary", true))
+        val source = JSONArray().put(JSONObject().put("type", "function_call").put("name", "read_image")
+            .put("call_id", id).put("arguments", JSONObject().put("path", "/tmp/frame.png").toString()))
+            .put(JSONObject().put("type", "function_call_output").put("call_id", id).put("output", receipt.toString()))
+            .put(JSONObject().put("role", "user").put("content", "later"))
+        val request = JSONObject().put("model", settings.model).put("input", source)
+        val wire = ScreenToolImageInput.prepare(request, source, settings, true, emptyList(), { false },
+            { _, _ -> error("blocked image must not be read") }, setOf(id)).request
+        val metadata = JSONObject(wire.getJSONArray("input").getJSONObject(1).getString("output"))
+        assertEquals("non_result_tail", metadata.getString("image_omitted"))
+        assertFalse(metadata.has("image_attached"))
+        assertFalse(wire.toString().contains("consumed_read_image"))
+        assertFalse(wire.toString().contains("image_asset"))
+        assertTrue(images(wire).isEmpty())
+        assertEquals(receipt.toString(), source.getJSONObject(1).getString("output"))
     }
 
     @Test fun finalWireEvidenceRequiresAnExactImageBesideEachUniqueToolLabel() {

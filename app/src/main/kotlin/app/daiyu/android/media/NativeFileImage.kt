@@ -11,7 +11,8 @@ internal class NativeFileImage private constructor(
     val metadata: String,
 ) {
     fun inputLabel(callId: String) =
-        "read_image文件图像（call_id=$callId，${width}×${height}像素），不是设备屏幕截图。"
+        "read_image文件图像（call_id=$callId，${width}×${height}像素），不是设备屏幕截图。" +
+            "仅本次附图；如需继续调用工具，请先简述实际看到的要点。"
 
     companion object {
         private const val MAX_RESULT_CHARS = 4096

@@ -334,6 +334,8 @@ internal class RunCommandTools(
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("read_image", 1,
             "实际查看当前已绑定 Linux 的 /tmp 下 PNG 抽帧图片，并把画面交给视觉模型；不操作或观察手机屏幕。" +
                 "请先用 terminal_exec 在当前 Linux 抽帧。" + VIDEO_FRAME_GUIDANCE +
+                "图片仅随当次结果提供。继续调用工具前，先用简短文字说明与任务相关的可见内容。" +
+                "历史中的 consumed_read_image 只表示本次不重发，不能据此认定之前读图失败或已看清画面。" +
                 "这里只读取图片，不删除源文件。查看并完成分析后，用 Linux 命令删除本次临时目录及产物，保留原视频。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("path", ArgumentType.Text(maxLength = 2048, minimumLength = 10)))))

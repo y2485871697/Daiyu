@@ -24,7 +24,7 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
         }
         ScrollDrawTiming.Kind.entries.forEach { add("draw_${it.name.lowercase(Locale.ROOT)}") }
     }
-    private val history = FrameWorkSpans(labels.size)
+    private val history = FrameWorkSpans(labels.size, gapCapacity = 16)
     private val started = System.nanoTime()
     private var finished = -1L
 
@@ -40,12 +40,17 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
         if (Thread.currentThread() === uiThread) history.add(drawOffset + kind.ordinal, start, end)
     }
 
+    fun pauseWorkflow() { check(Thread.currentThread() === uiThread); history.pause(System.nanoTime()) }
+    fun resumeWorkflow() { check(Thread.currentThread() === uiThread); history.resume(System.nanoTime()) }
     fun finish() { check(Thread.currentThread() === uiThread); finished = System.nanoTime() }
 
-    fun header(): JSONObject = JSONObject().put("schema", "daiyu.synthetic.motion_work.v1")
+    fun header(): JSONObject = JSONObject().put("schema", "daiyu.synthetic.motion_work.v2")
         .put("span_count", history.count).put("omitted_spans", history.skipped)
         .put("diagnostic_buffer_bytes", history.bufferBytes).put("heap_acceptance", false)
-        .put("pairs", JSONArray(listOf("starts_in_slice", "inclusive_overlap_ns")))
+        .put("workflow_capture_gaps_ns", JSONArray().apply {
+            val gaps = history.captureGaps()
+            for (i in gaps.indices step 2) put(JSONArray().put(gaps[i]).put(gaps[i + 1]))
+        }).put("pairs", JSONArray(listOf("starts_in_slice", "inclusive_overlap_ns")))
 
     fun append(output: JSONObject, range: FrameUiRange?) {
         if (range == null) { output.put("work_status", "ui_bounds_unavailable"); return }
@@ -64,7 +69,11 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
         }
         val before = slice(range.intended, range.input)
         val ui = slice(range.input, range.drawEnd)
-        output.put("work_status", if (before == null || ui == null) "trace_truncated" else "captured")
+        output.put("work_status", when {
+            history.intersectsGap(range.intended, range.drawEnd) -> "workflow_gap"
+            before == null || ui == null -> "trace_truncated"
+            else -> "captured"
+        })
         output.put("before_ui_overlap", before ?: JSONObject.NULL).put("in_ui_overlap", ui ?: JSONObject.NULL)
     }
 }

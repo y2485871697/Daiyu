@@ -87,6 +87,12 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('row.optBoolean("release_evidence_missing")', collector)
         self.assertNotIn('returned_ns', collector)
         self.assertNotIn('frame.label', collector)
+        replay = (perf / 'ComplexMotionReplay.kt').read_text()
+        self.assertEqual(1, replay.count('frameWork?.pauseWorkflow()'))
+        workflow = replay.split('segment("workflow_live", 0L)', 1)[1].split('// Do not turn a slow drag', 1)[0]
+        self.assertLess(workflow.index('frameWork?.pauseWorkflow()'), workflow.index('probe.begin('))
+        self.assertIn('try { probe.finish() } finally { frameWork?.resumeWorkflow() }', workflow)
+        self.assertIn('checkNotNull(timing).frameWorkTap = frameWork', replay)
 
     def test_up_waits_for_next_frame_without_queued_start(self):
         host = (APP / 'navigation/PageBackGestures.kt').read_text()

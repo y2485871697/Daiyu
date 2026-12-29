@@ -19,8 +19,8 @@ internal class FrameUiRange(val intended: Long, val input: Long, val drawEnd: Lo
 
 /** Single writer, then read after drain. Primitive bounded storage, no row identifiers.
  * Append order is completion order, so the start of an omitted nested span can be earlier. */
-internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20) {
-    init { require(kinds in 1..256 && capacity > 0) }
+internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20, gapCapacity: Int = 0) {
+    init { require(kinds in 1..256 && capacity > 0 && gapCapacity in 0..16) }
     // Eight bytes per common span, with nanosecond precision: signed 32-bit
     // start delta from an anchor, unsigned 24-bit duration, unsigned 8-bit kind.
     // Rebase on sparse timestamps. Long nested spans keep exact bounds in a
@@ -32,7 +32,10 @@ internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20) 
     private val wideStarts = LongArray(auxiliary)
     private val wideEnds = LongArray(auxiliary)
     private val wideKinds = ByteArray(auxiliary)
-    val bufferBytes: Long get() = 8L * packed.size + 29L * auxiliary
+    private val gaps = LongArray(gapCapacity * 2)
+    private var gapCount = 0
+    private var gapStart = -1L
+    val bufferBytes: Long get() = 8L * packed.size + 29L * auxiliary + 8L * gaps.size
     private var packedCount = 0
     private var wideCount = 0
     private var anchors = 0
@@ -41,8 +44,41 @@ internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20) 
         private set
     private var firstOmittedStart = Long.MAX_VALUE
 
+    // Open and close on the writer. An intentional pause does not exhaust the
+    // buffer or invalidate later frames. A slice touching it is not zero work.
+    fun pause(at: Long) {
+        check(gapStart < 0 && gapCount < gaps.size / 2 && at >= 0 &&
+            (gapCount == 0 || at >= gaps[gapCount * 2 - 1]))
+        gapStart = at
+    }
+
+    fun resume(at: Long) {
+        check(gapStart >= 0 && at >= gapStart)
+        if (at > gapStart) {
+            gaps[gapCount * 2] = gapStart
+            gaps[gapCount * 2 + 1] = at
+            gapCount++
+        }
+        gapStart = -1L
+    }
+
+    fun captureGaps(): LongArray {
+        check(gapStart < 0)
+        return gaps.copyOf(gapCount * 2)
+    }
+
+    fun intersectsGap(from: Long, until: Long): Boolean {
+        check(gapStart < 0)
+        if (until <= from) return false
+        for (i in 0 until gapCount * 2 step 2) {
+            if (gaps[i] >= until) break
+            if (gaps[i + 1] > from) return true
+        }
+        return false
+    }
+
     fun add(kind: Int, start: Long, end: Long) {
-        if (start < 0 || end <= start) return
+        if (start < 0 || end <= start || (gapStart >= 0 && start >= gapStart)) return
         require(kind in 0 until kinds)
         if (count == packed.size) { omit(start); return }
         val duration = end - start
@@ -71,7 +107,8 @@ internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20) 
     // Pairs: starts inside the half-open slice and inclusive wall time clipped to it.
     // Cross-boundary work contributes time, not a second start. Null means lost evidence.
     fun sample(from: Long, until: Long): LongArray? {
-        if (from < 0 || until < from || (until > from && until > firstOmittedStart)) return null
+        if (from < 0 || until < from || (until > from && until > firstOmittedStart) ||
+            intersectsGap(from, until)) return null
         val totals = LongArray(kinds * 2)
         if (until == from) return totals
         fun sum(kind: Int, start: Long, end: Long) {

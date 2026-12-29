@@ -93,7 +93,8 @@ jobs:
                           'test_markdown_typing_contract.py', 'test_reasoning_stream_cost_contract.py',
                           'test_message_generation_actions_contract.py', 'test_compression_presentation_resume_contract.py',
                           'test_navigation_transition_work_contract.NavigationTransitionWorkContract.test_private_navigation_measures_both_drags_and_frames_crossing_up',
-                          'test_navigation_transition_work_contract.NavigationTransitionWorkContract.test_generated_frame_work_is_opt_in_and_only_joined_after_drain')
+                          'test_navigation_transition_work_contract.NavigationTransitionWorkContract.test_generated_frame_work_is_opt_in_and_only_joined_after_drain',
+                          'test_replay_coverage.py')
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'interaction-readiness':
               patterns = ('test_bottom_sheet_dismiss_motion_contract.py', 'test_sheet_selection_exit_contract.py',
                           'test_dialog_motion_contract.py', 'test_page_enter_contract.py',

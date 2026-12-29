@@ -114,6 +114,30 @@ class NavigationFrameBandTest {
         assertTrue(work.bufferBytes < 9 * 1024 * 1024L)
     }
 
+    @Test fun workflowGapCannotConsumeCapacityOrTurnOverlapIntoZero() {
+        val work = FrameWorkSpans(kinds = 1, capacity = 3, gapCapacity = 2)
+        work.add(0, 90, 100)
+        work.pause(110)
+        // Keep the known pre-gap portion of a span that finishes after the boundary.
+        work.add(0, 105, 115)
+        repeat(200) { work.add(0, 118, 180) }
+        work.resume(200)
+        work.pause(205)
+        work.add(0, 205, 210)
+        work.resume(220)
+        work.add(0, 220, 250)
+        assertEquals(3, work.count)
+        assertEquals(0L, work.skipped)
+        assertArrayEquals(longArrayOf(110, 200, 205, 220), work.captureGaps())
+        assertArrayEquals(longArrayOf(2, 15), checkNotNull(work.sample(90, 110)))
+        assertNull(work.sample(109, 111))
+        assertNull(work.sample(120, 199))
+        assertArrayEquals(longArrayOf(0, 0), checkNotNull(work.sample(150, 150)))
+        assertArrayEquals(longArrayOf(0, 0), checkNotNull(work.sample(200, 205)))
+        assertNull(work.sample(210, 240))
+        assertArrayEquals(longArrayOf(1, 30), checkNotNull(work.sample(220, 250)))
+    }
+
     @Test fun omittedNestedWorkCannotBeReportedAsZero() {
         val work = FrameWorkSpans(kinds = 1, capacity = 2)
         work.add(0, 120, 129)

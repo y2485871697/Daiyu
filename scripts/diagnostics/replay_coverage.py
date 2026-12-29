@@ -103,12 +103,25 @@ def check_motion_work(meta, frames):
             env['workflow'] is True and env['expanded'] is False and env['send_pressure'] is False and
             env.get('archive_load') is None and env.get('visit_plan') is None, 'unexpected_motion_work_scope')
     work = env.get('slow_frame_work')
-    require(work and work['schema'] == 'daiyu.synthetic.motion_work.v1' and work['heap_acceptance'] is False and
-            work['span_count'] > 0, 'motion_work_missing')
+    require(work and work['schema'] in ('daiyu.synthetic.motion_work.v1', 'daiyu.synthetic.motion_work.v2') and
+            work['heap_acceptance'] is False and work['span_count'] > 0, 'motion_work_missing')
+    has_gaps = work['schema'] == 'daiyu.synthetic.motion_work.v2'
+    gaps = []
+    if has_gaps:
+        gaps = work['workflow_capture_gaps_ns']
+        waves = [(r['start_ns'], r['end_ns']) for r in env['motion'] if r['kind'] == 'workflow_live']
+        require(isinstance(gaps, list) and 0 < len(gaps) == len(waves) <= 16, 'missing_workflow_capture_gaps')
+        last_end = 0
+        for gap, (wave_start, wave_end) in zip(gaps, waves):
+            require(isinstance(gap, list) and len(gap) == 2 and all(type(t) is int for t in gap) and
+                    wave_start <= gap[0] < gap[1] <= wave_end and last_end <= gap[0], 'invalid_workflow_capture_gap')
+            last_end = gap[1]
     require(len(frames) == meta['frame_count'] and all(r['type'] == 'frame' and r['index'] == i
             for i, r in enumerate(frames)), 'motion_work_raw_rows')
     start_metric = meta['metric_names'].index('intended_vsync_timestamp_ns')
     total_metric = meta['metric_names'].index('total_duration_ns')
+    clock_metrics = [meta['metric_names'].index(key + '_ns') for key in
+                     ('unknown_delay', 'input_handling', 'animation', 'layout_measure', 'draw')] if has_gaps else []
     slow = [(i, r['metrics'][start_metric], r['metrics'][total_metric]) for i, r in enumerate(frames)
             if r['metrics'][total_metric] > 32_000_000]
     expected = {}
@@ -148,14 +161,32 @@ def check_motion_work(meta, frames):
         require(key not in actual, 'duplicate_motion_work_peak')
         actual[key] = (row['frame_index'], row['starts_before_boundary'])
         status = row['work_status']
-        require(status in ('captured', 'trace_truncated', 'ui_bounds_unavailable', 'outside_capture'),
-                'invalid_motion_work_status')
+        statuses = ('captured', 'trace_truncated', 'ui_bounds_unavailable', 'outside_capture')
+        require(status in statuses or (has_gaps and status == 'workflow_gap'), 'invalid_motion_work_status')
+        if has_gaps and status in ('captured', 'trace_truncated', 'workflow_gap'):
+            frame_index = row['frame_index']
+            require(type(frame_index) is int and 0 <= frame_index < len(frames), 'invalid_motion_work_frame')
+            metrics = frames[frame_index]['metrics']
+            intended, total = metrics[start_metric], metrics[total_metric]
+            timing = [metrics[i] for i in clock_metrics]
+            first = intended + timing[0]
+            end = intended + sum(timing)
+            require(all(t >= 0 for t in timing) and intended >= 0 and first < end <= intended + total and
+                    first == row['estimated_input_ns'] and end == row['estimated_draw_end_ns'], 'motion_work_ui_bounds')
+            def touches_gap(a, b):
+                return a < b and any(a < y and x < b for x, y in gaps)
+            before_gap, ui_gap = touches_gap(intended, first), touches_gap(first, end)
+            require((before_gap or ui_gap) == (status == 'workflow_gap'), 'motion_work_gap_status')
+            before, ui = row['before_ui_overlap'], row['in_ui_overlap']
+            require((not before_gap or before is None) and (not ui_gap or ui is None), 'workflow_gap_reported_as_work')
+            if status == 'trace_truncated':
+                require(before is None or ui is None, 'truncated_motion_work_has_no_missing_slice')
         if status == 'captured':
             require(all(isinstance(row[k], dict) for k in ('before_ui_overlap', 'in_ui_overlap')),
                     'missing_motion_work_slices')
             captured += 1
     print('synthetic_motion_work', 'peaks', len(actual), 'captured', captured, 'release_missing', missing_release,
-          'omitted_spans', work['omitted_spans'], 'heap_acceptance', False)
+          'omitted_spans', work['omitted_spans'], 'workflow_gaps', len(gaps), 'heap_acceptance', False)
     require(actual == expected, 'motion_work_peak_mismatch')
     require(captured > 0, 'motion_work_not_observed')
 

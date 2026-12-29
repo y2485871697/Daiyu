@@ -201,6 +201,37 @@ class ReplayCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'motion_work_missing'):
             reader.check_motion_work(header, frames)
 
+    def test_skipped_workflow_and_paired_ui_slices_are_independently_verified(self):
+        ms = 1_000_000
+        windows = [dict(kind='workflow_live', start_ns=100*ms, end_ns=205*ms),
+                   dict(kind='settings_enter', start_ns=210*ms, end_ns=300*ms),
+                   dict(kind='long_older', start_ns=310*ms, end_ns=380*ms)]
+        metrics = ['intended_vsync_timestamp_ns', 'total_duration_ns', 'unknown_delay_ns',
+                   'input_handling_ns', 'animation_ns', 'layout_measure_ns', 'draw_ns']
+        frames = [dict(type='frame', index=i, metrics=[v*ms for v in timing]) for i, timing in enumerate(
+            [(185, 45, 27, 0, 2, 2, 3), (320, 36, 0, 0, 1, 2, 3)])]
+        entry = dict(motion_index=1, band='entry', frame_index=0, starts_before_boundary=True,
+                     work_status='workflow_gap', estimated_input_ns=212*ms, estimated_draw_end_ns=219*ms,
+                     before_ui_overlap=None, in_ui_overlap={'draw_geometry': [1, 2*ms]})
+        other = dict(motion_index=2, band='window', frame_index=1, starts_before_boundary=False,
+                     work_status='captured', estimated_input_ns=320*ms, estimated_draw_end_ns=326*ms,
+                     before_ui_overlap={}, in_ui_overlap={})
+        work = dict(schema='daiyu.synthetic.motion_work.v2', heap_acceptance=False, span_count=20,
+                    omitted_spans=0, workflow_capture_gaps_ns=[[111*ms, 200*ms]], peaks=[entry, other])
+        header = dict(synthetic_data=True, business_acceptance=False, production_delivery=False,
+                      frame_count=len(frames), metric_names=metrics, environment=dict(lanes=5, rich=True,
+                      workflow=True, expanded=False, send_pressure=False, slow_frame_work=work, motion=windows))
+        reader.check_motion_work(header, frames)
+        with self.assertRaisesRegex(ValueError, 'workflow_gap_reported_as_work'):
+            entry['before_ui_overlap'] = {}
+            reader.check_motion_work(header, frames)
+        with self.assertRaisesRegex(ValueError, 'motion_work_gap_status'):
+            entry['work_status'] = 'captured'
+            reader.check_motion_work(header, frames)
+        with self.assertRaisesRegex(ValueError, 'invalid_workflow_capture_gap'):
+            work['workflow_capture_gaps_ns'][0][1] = 208*ms
+            reader.check_motion_work(header, frames)
+
     def test_extra_drain_observation_cannot_hide_a_peak(self):
         self.stages.append(dict(stage='drain_overlap', used=350 * 1024 * 1024))
         self.check()

@@ -544,12 +544,24 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             if (workflow != null) {
                 val probe = workflow
                 segment("workflow_live", 0L) {
-                    main { probe.begin(c, round, lane) {
-                        host.hasWindowFocus() && host.window.decorView.isShown && page.invoke(host) == "chat" &&
-                            drawer.invoke(host) == false && (selected.get(host) as? Conversation)?.id == c.id
-                    } }
+                    main {
+                        // This interval has its own paint evidence and no slow-frame work peak.
+                        // Use existing UI calls as boundaries; do not add a gesture/clock fence.
+                        frameWork?.pauseWorkflow()
+                        try {
+                            probe.begin(c, round, lane) {
+                                host.hasWindowFocus() && host.window.decorView.isShown && page.invoke(host) == "chat" &&
+                                    drawer.invoke(host) == false && (selected.get(host) as? Conversation)?.id == c.id
+                            }
+                        } catch (failure: Throwable) {
+                            frameWork?.resumeWorkflow()
+                            throw failure
+                        }
+                    }
                     // Hands off during this separate sample. No extension of switch, focus or gesture deadlines.
-                    try { Thread.sleep(15_000L) } finally { main { probe.finish() } }
+                    try { Thread.sleep(15_000L) } finally { main {
+                        try { probe.finish() } finally { frameWork?.resumeWorkflow() }
+                    } }
                 }
             }
             // Do not turn a slow drag into a fast sample. Repeat short flicks, not scrollTo.

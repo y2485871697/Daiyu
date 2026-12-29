@@ -141,8 +141,17 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
     def test_first_draw_requires_committed_target_owner_and_editor_generation(self):
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
         self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', host)
-        self.assertIn('if (authorized && routeVisible && resumed', host)
-        self.assertLess(host.index('drawLayer(layer)'), host.index('onPresentedDraw?.invoke()'))
+        draw = host.split('}.drawWithContent {', 1)[1].split('val cap = ChatPageHostProbe.replayFlingCap', 1)[0]
+        self.assertIn('val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)', draw)
+        self.assertIn('val presenting = authorized && routeVisible && resumed && size.width > 0f && size.height > 0f', draw)
+        # The first-draw callback is not a layer-record event; require successful draw under both gates.
+        self.assertRegex(draw, r'(?m)^([ ]*)if \(frame\.recorded\) \{\n'
+                              r'\1    drawLayer\(layer\)\n'
+                              r'\1    if \(presenting\) \{\n'
+                              r'(?:\1        [^\n]*\n)*'
+                              r'\1        onPresentedDraw\?\.invoke\(\)\n'
+                              r'\1    \}')
+        self.assertEqual(1, draw.count('onPresentedDraw?.invoke()'))
         trace = (SRC / 'diagnostics/SidebarSwitchTrace.kt').read_text()
         self.assertIn('if (drawnOwner != owner || shownGeneration != generation) return false', trace)
 

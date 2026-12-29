@@ -357,9 +357,17 @@ class PageBackGestureContractTest(unittest.TestCase):
         layers = (APP / 'ui/navigation/PageBackPreviewLayers.kt').read_text()
         retained = (APP / 'ui/navigation/PageRetainedContent.kt').read_text()
         self.assertNotIn('retainedDisplayList', layers + self.host)
-        preview = self.host.split('private fun DrawScope.drawPreview(', 1)[1]
+        preview = self.host.split('private fun DrawScope.drawPreview(', 1)[1].split('\n}', 1)[0]
         self.assertNotIn('drawLayer(', preview)
-        self.assertIn('if (image != null) drawImage(image)', preview)
+        self.assertEqual(2, preview.count('drawImage('))
+        # A missing frozen bitmap must neither report a draw nor enter the replay timing hook.
+        self.assertIn(
+            'val image = frame.image ?: return false\n'
+            '    if (phase == null) drawImage(image)\n'
+            '    else NavigationFrameWork.timed(phase) { drawImage(image) }\n'
+            '    return true',
+            preview,
+        )
         for guard in ('frame.readyGeneration = generation', 'frame.size == size',
                       'previewEpoch == epoch', 'frames[frame.key] === frame',
                       '!frame.releaseRequested', 'frame.captureEpoch == captureEpoch',

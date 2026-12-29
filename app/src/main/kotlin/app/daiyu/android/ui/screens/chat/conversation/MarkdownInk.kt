@@ -160,7 +160,10 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
         archiveMount?.paintedLeaf(this, offset, whole)
     }
-    fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) {
+    fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) =
+        reportDraw(offset, whole) { boundaries }
+
+    internal inline fun reportDraw(offset: Int, whole: Int, boundaries: () -> MarkdownTextBoundaries) {
         recordFirstGlyph(offset, whole)
         val end = offset + whole
         if (end <= tickFrontier) return
@@ -168,9 +171,11 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         tickFrontier = end
         if (dynamicPlayback && end < linePacing.pulseAt) return
         val notify = onGlyphDrawn ?: run { HapticTrace.mark(HC.INK_NO_LISTENER); return }
+        // Repainting already-spent text still records ink, but never needs grapheme lookup.
+        val lookup = boundaries()
         var count = 0
         while (start < whole && count < ReplyCharacterTicks.BURST) {
-            start = boundaries.next(start)
+            start = lookup.next(start)
             count++
         }
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(if (dynamicPlayback) 1 else count) }
@@ -489,6 +494,14 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
     val receipt: ReplayThoughtLeaf? = null) {
     private var end = Double.NaN
     private var cursor: State<Double>? = null
+    private var boundsText: String? = null
+    private var cachedBounds: MarkdownTextBoundaries? = null
+
+    fun boundaries(text: String): MarkdownTextBoundaries {
+        cachedBounds?.let { if (text === boundsText || text == boundsText) return it }
+        boundsText = text
+        return MarkdownTextBoundaries(text).also { cachedBounds = it }
+    }
 
     fun read(length: Int, trailingHiddenChars: Int): Double {
         val upper = offset.toDouble() + length + trailingHiddenChars
@@ -504,11 +517,12 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
 }
 
 internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: MarkdownInk?, offset: Int,
-    boundaries: MarkdownTextBoundaries?, stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0,
+    stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0,
     origin: ScrollTextTiming.Origin? = null) {
-    if (ink == null || boundaries == null) { drawContent(); return }
+    if (ink == null) { drawContent(); return }
     if (layout == null) return
-    val end = layout.layoutInput.text.length
+    val text = layout.layoutInput.text
+    val end = text.length
     val cursor = checkNotNull(drawCursor).read(end, trailingHiddenChars)
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing == null) 0L else System.nanoTime()
@@ -520,13 +534,14 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
                 // A compact code window can omit its final newline without dropping its cursor slot.
                 if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
                 if (end > 0) {
-                    ink.reportDraw(offset, end, boundaries)
+                    ink.reportDraw(offset, end) { drawCursor.boundaries(text.text) }
                     drawCursor.receipt?.painted(layout, offset, end, density)
                     if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, end)
                 }
             }
             return
         }
+        val boundaries = drawCursor.boundaries(text.text)
         val whole = boundaries.floor(p.toInt())
         val scope = this
         if (whole > 0) clipPath(layout.getPathForRange(0, whole)) { scope.drawContent() }

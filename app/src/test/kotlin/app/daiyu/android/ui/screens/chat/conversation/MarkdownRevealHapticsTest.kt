@@ -168,6 +168,34 @@ class MarkdownRevealHapticsTest {
         assertEquals(2, AnswerPaint().record(parser.parse("首字", streaming = true)))
     }
 
+    @Test fun spentNativeInkKeepsTheDrawReceiptWithoutOpeningGraphemeLookup() {
+        val prefix = "已有"
+        val appended = prefix + "🌱新"
+        val ink = MarkdownInk(prefix.length)
+        val bursts = mutableListOf<Int>()
+        ink.onGlyphDrawn = { bursts.add(it) }
+        repeat(2) {
+            ink.reportDraw(0, prefix.length) { error("Restored ink must not allocate a boundary index") }
+        }
+        assertTrue(ink.hasPaintedGlyph)
+        assertEquals(prefix.length.toDouble(), checkNotNull(ink.firstGlyphCursor), 0.0)
+        assertEquals(prefix.length, ink.feedbackFrontier)
+        assertTrue(bursts.isEmpty())
+
+        var opened = 0
+        ink.reportDraw(0, appended.length) { opened++; MarkdownTextBoundaries(appended) }
+        assertEquals(1, opened)
+        assertEquals(listOf(2), bursts)
+        ink.reportDraw(0, appended.length) { error("Repeated draw must not reopen the boundary index") }
+        assertEquals(appended.length, ink.feedbackFrontier)
+        assertEquals(listOf(2), bursts)
+
+        val silent = MarkdownInk(0)
+        silent.reportDraw(0, appended.length) { error("No consumer for grapheme counts") }
+        assertTrue(silent.hasPaintedGlyph)
+        assertEquals(appended.length, silent.feedbackFrontier)
+    }
+
     @Test fun batchedDrawCountsNewGraphemesOnlyAndNeverReplaysHistory() {
         val ink = MarkdownInk(2)
         val boundaries = MarkdownTextBoundaries("历史😀abc更多")

@@ -78,8 +78,11 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
 
     def test_glyph_and_label_must_co_sign_the_existing_receipts(self):
         ink = (CHAT / 'MarkdownInk.kt').read_text()
-        for frontier in ('end', 'whole'):
-            draw = ink.split(f'ink.reportDraw(offset, {frontier}, boundaries)', 1)[1].lstrip()
+        for frontier, feedback in (
+            ('end', 'ink.reportDraw(offset, end) { drawCursor.boundaries(text.text) }'),
+            ('whole', 'ink.reportDraw(offset, whole, boundaries)'),
+        ):
+            draw = ink.split(feedback, 1)[1].lstrip()
             self.assertTrue(draw.startswith(f'drawCursor.receipt?.painted(layout, offset, {frontier}, density)'))
         paint = (CHAT / 'ExpandedWorkflowPaint.kt').read_text()
         self.assertIn('visible.contains(center)', paint)

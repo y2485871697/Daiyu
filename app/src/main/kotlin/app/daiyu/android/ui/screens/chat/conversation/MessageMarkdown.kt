@@ -382,13 +382,6 @@ private class ClearanceMeasurements(
 }
 
 private class MarkdownTextFrame(nativeResult: State<TextLayoutResult?>) {
-    private var boundsText: String? = null
-    private var cachedBounds: MarkdownTextBoundaries? = null
-    fun boundaries(text: String): MarkdownTextBoundaries {
-        cachedBounds?.let { if (text === boundsText || text == boundsText) return it }
-        boundsText = text
-        return MarkdownTextBoundaries(text).also { cachedBounds = it }
-    }
     var coordinates by mutableStateOf<LayoutCoordinates?>(null)
     var availableHeight by mutableStateOf(0f)
     var nextAdvance = 0
@@ -535,7 +528,6 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     if (clearance == null) {
         nativeInput = text
         val result by nativeResult
-        val bounds = remember(ink, text.text) { ink?.let { MarkdownTextBoundaries(text.text) } }
         nativeModifier = modifier.layout { measurable, constraints ->
             val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.INK_ONLY, text.length, constraints.maxWidth, inkOffset, origin,
                 { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { result.measureInputChange(text) } }) {
@@ -545,7 +537,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             layout(child.width, constraints.constrainHeight(height)) { child.placeRelative(0, 0) }
         }.drawWithContent {
             val layout = result?.takeIf { it.layoutInput.text == text }
-            drawMarkdownInk(layout, ink, inkOffset, bounds, inkControl?.stopped == true, drawCursor, trailingHiddenChars, origin)
+            drawMarkdownInk(layout, ink, inkOffset, inkControl?.stopped == true, drawCursor, trailingHiddenChars, origin)
         }
     } else {
         val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
@@ -743,8 +735,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 }
             }
             if (completePaint && actual != null) {
-                val inkBounds = if (ink == null) null else frame.boundaries(actual.layoutInput.text.text)
-                drawMarkdownInk(actual, ink, inkOffset, inkBounds, inkControl?.stopped == true, drawCursor,
+                drawMarkdownInk(actual, ink, inkOffset, inkControl?.stopped == true, drawCursor,
                     trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                     frame.drawn = actual

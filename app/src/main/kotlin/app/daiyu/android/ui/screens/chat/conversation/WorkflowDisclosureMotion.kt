@@ -60,6 +60,7 @@ internal class WorkflowDisclosureViewport(
     val outputPending: (String) -> Boolean = { false },
     val detachFollow: () -> Unit = {},
     val protectsTerminalReveal: (String) -> Boolean = { false },
+    val atSettledTailEnd: (String) -> Boolean = { false },
 ) {
     var followingOnPress = false
     var diagnostics: () -> String = { "" }
@@ -318,6 +319,8 @@ internal class WorkflowDisclosureMotion(
             try {
                 // Deliver this tick's layout invalidation before the list's forceRemeasure.
                 if (refreshGeometry) Snapshot.sendApplyNotifications()
+                // A skipped correction never invokes remaining(). It must not inherit an old request.
+                lastRequested = 0f
                 lastConsumed = viewport.correctAnchor(context.itemKey) {
                     val anchor = anchorDelta()
                     val clearance = anchorClearance()
@@ -337,6 +340,18 @@ internal class WorkflowDisclosureMotion(
             if (tracing) trace("disclosure_anchor", "phase" to "complete", "settling" to settling,
                 "anchor_error_px" to anchorDelta(), "requested_scroll_px" to lastRequested,
                 "consumed_scroll_px" to lastConsumed)
+        }
+        // A tall workflow can lose more height than the whole remaining scroll range.
+        // Once closed, its old (often off-screen) title cannot stay fixed at the physical
+        // end. Only a measured, actually attempted zero-movement correction can yield.
+        if (settling && animationIdle && collapseUp && !expanded && anchorAtTop &&
+            anchorRequester == null && borrowedBoundary == null && viewport.active === this &&
+            anchorGesture == viewport.gesture && lastRequested > .5f && lastConsumed == 0f &&
+            anchorDelta() > .5f && viewport.atSettledTailEnd(context.itemKey)) {
+            if (tracing) trace("disclosure_finish", "phase" to "tail_edge",
+                "row" to ChatGeometryTrace.replayOwnerId(context.itemKey),
+                "requested_scroll_px" to lastRequested, "consumed_scroll_px" to lastConsumed)
+            return true
         }
         return abs(anchorDelta()) <= .5f && (anchorClearance() ?: 0f) <= .5f
     }

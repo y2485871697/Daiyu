@@ -1739,6 +1739,19 @@ private fun ChatMessageListContent(
                     turn.status != RunStatus.RUNNING && !turn.isStreaming && projectionReady(turn) &&
                     !revealSettled(turn) && nestedStates[itemKey]?.textClearance?.typingPending == true
             },
+            atSettledTailEnd = { itemKey ->
+                val tail = currentAssistants[itemKey]
+                val inner = nestedStates[itemKey]
+                val layout = listState.layoutInfo
+                val last = layout.visibleItemsInfo.lastOrNull()
+                itemKey == currentTailKey && followBottom && !currentDragging &&
+                    tail != null && tail.status != RunStatus.RUNNING && !tail.isStreaming &&
+                    inner != null && !inner.migrating && !inner.textClearance.typingPending &&
+                    (!inner.bounded || inner.scrollOffset >= inner.maxOffset - .5f) &&
+                    !listState.canScrollForward && last != null && last.key == itemKey &&
+                    last.index == currentTailIndex && last.index == layout.totalItemsCount - 1 &&
+                    last.size > 0 && last.size == inner.contentHeight
+            },
             detachFollow = { followBottom = false; wasDragged = false },
             correctAnchor = { itemKey, remaining ->
                 var consumed = 0f
@@ -5447,6 +5460,7 @@ internal fun rememberAssistantTextBody(plainNarration: Set<String>, sources: Lis
                 }
                 app.daiyu.android.diagnostics.ChatGeometryTrace.sample("reply_text_draw",
                     "owner" to current.diagnosticOwner, "part" to index, "lane" to if (streamAnswer) "body" else "workflow",
+                    "row" to app.daiyu.android.diagnostics.ChatGeometryTrace.replayOwnerId(traceRow),
                     "draw_source" to drawSource,
                     "source_chars" to text.text.length, "parsed_chars" to displayed.length,
                     "visible_chars" to current.limit(text.itemId), "ink_cursor_chars" to cursor,

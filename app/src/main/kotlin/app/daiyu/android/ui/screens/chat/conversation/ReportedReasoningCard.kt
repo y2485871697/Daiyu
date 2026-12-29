@@ -322,6 +322,7 @@ internal fun ReportedReasoningCard(
                                         val reveal = display.reveal
                                         val ink = reveal.publication.inks[summary.itemId]
                                         trace.sample("reply_text_draw", "owner" to reveal.diagnosticOwner, "part" to 0,
+                                            "row" to trace.replayOwnerId(replyKey),
                                             "lane" to "reasoning", "draw_source" to replyDrawSourceId(replyKey, "reasoning", summary.itemId),
                                             "source_chars" to summary.text.length, "parsed_chars" to displayed.length,
                                             "visible_chars" to reveal.limit(summary.itemId), "ink_cursor_chars" to ink?.position,

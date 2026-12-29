@@ -572,6 +572,10 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     private val topEdgeFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val sendScrollFileBytes = minOf(maxFileBytes, 128L * 1024)
     private val replyProgressFileBytes = minOf(maxFileBytes, 128L * 1024)
+    private val replyReturnFileBytes = minOf(maxFileBytes, 128L * 1024)
+    private var returnEpoch = -1L
+    private val returnInk = HashMap<Long, Int>()
+    private var returnInkBudget = 0
     private val deliveryHtmlFileBytes = minOf(maxFileBytes, 32L * 1024)
     @Volatile private var enabled = false
     @Volatile private var epoch = 0L
@@ -653,6 +657,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                                         writeRow(bytes, "chat-top-edge", topEdgeFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") in replyProgressEvents)
                                         writeRow(bytes, "reply-progress", replyProgressFileBytes)
+                                    if (row.optString("kind") == "chat_geometry" && retainReturn(expectedEpoch, row))
+                                        writeRow(bytes, "reply-return", replyReturnFileBytes)
                                     if (row.optString("kind") == "chat_geometry" && row.optString("event") == "delivery_html_preview") {
                                         // Rapid gestures must never rotate out first-open timing.
                                         val edge = row.optString("phase") in HTML_EDGE_PHASES
@@ -679,6 +685,35 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
             } catch (_: java.util.concurrent.RejectedExecutionException) { queueDrops.incrementAndGet() }
         }
     }
+    // Worker only. Timer probes, historical mounts and per-frame geometry must not
+    // rotate away the return boundary. Retain only first samples and regressions
+    // per numeric draw source; a regression alone is not proof of a replay.
+    private fun retainReturn(capture: Long, row: JSONObject): Boolean {
+        val event = row.optString("event")
+        val entered = event == "workflow_reopen_snapshot" ||
+            event == "reply_presentation_state" && row.optBoolean("active") && row.optString("status") == "RUNNING"
+        if (returnEpoch != capture || entered) {
+            returnEpoch = capture
+            returnInk.clear()
+            returnInkBudget = if (entered) 32 else 0
+        }
+        return when (event) {
+            "reply_activity_return", "reply_presentation_state", "workflow_reopen_snapshot",
+            "workflow_reopen_section", "resume_follow_end", "workflow_node_animation_start" -> true
+            "workflow_progress_frontier" -> row.optBoolean("active") && row.optBoolean("running")
+            "disclosure_finish" -> row.optString("phase") == "tail_edge"
+            "reply_text_draw" -> {
+                if (returnInkBudget <= 0 || row.isNull("draw_source") || row.isNull("visible_chars")) return false
+                val visible = row.getInt("visible_chars")
+                val previous = returnInk.put(row.getLong("draw_source"), visible)
+                if (previous != null && visible >= previous) return false
+                returnInkBudget--
+                true
+            }
+            else -> false
+        }
+    }
+
     // Worker only, under fileLock. Never join separate pages, gestures, or capture sessions.
     // Keep the pair together even when ordinary draw/scroll logs rotate before a report arrives.
     private fun retainTailShift(capture: Long, row: JSONObject) {
@@ -779,7 +814,9 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
     fun clear() = synchronized(fileLock) {
         synchronized(lock) { epoch++ } // Queued writes and in-progress callback windows belong to the old capture epoch.
         previousTailDraw = null
-        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "sidebar-history-work", "draft-delete", "chat-tail-follow", "chat-send-scroll", "chat-top-edge", "reply-progress", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
+        returnInk.clear()
+        returnInkBudget = 0
+        for (prefix in listOf("chat-tail-shift", "frames", "workflow-motion", "chat-scroll-stalls", "navigation-frames", "chat-text-selection", "accessibility-activity", "sidebar-input", "sidebar-switch", "sidebar-history-work", "draft-delete", "chat-tail-follow", "chat-send-scroll", "chat-top-edge", "reply-progress", "reply-return", "compression-boundary", "delivery-html-preview", "delivery-html-edge", "delivery-html-work")) for (index in 0..2)
             File(directory, "$prefix-$index.jsonl").let { check(!it.exists() || it.delete()) }
         queueDrops.set(0); writeFailures.set(0); captureFailures.set(0)
     }
@@ -855,6 +892,8 @@ internal class FramePerformanceLog(private val directory: File, private val maxF
                 .put("chat_send_scroll", exportRows("chat-send-scroll", sendScrollFileBytes))
                 .put("reply_progress", exportRows("reply-progress", replyProgressFileBytes))
                 .put("reply_progress_max_retained_bytes", replyProgressFileBytes * 3)
+                .put("reply_return", exportRows("reply-return", replyReturnFileBytes))
+                .put("reply_return_max_retained_bytes", replyReturnFileBytes * 3)
                 .put("delivery_html_work", exportRows("delivery-html-work", deliveryHtmlFileBytes))
                 .put("delivery_html_edge", exportRows("delivery-html-edge", deliveryHtmlFileBytes))
                 .put("delivery_html_preview", exportRows("delivery-html-preview", deliveryHtmlFileBytes))

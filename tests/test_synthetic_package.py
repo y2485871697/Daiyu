@@ -177,6 +177,25 @@ class SyntheticPackageTests(unittest.TestCase):
                            'testCollectRawFramesAndSyntheticInputUpperBounds'),
                           ('ReleaseSyntheticPerformanceTest.kt',
                            'testCollectFullScaleScrollInputAndBackendMigration'),
-                          ('StorageSessionPressureTest.kt', 'testParallelStorageSessions')], entries)
+                          ('StorageSessionPressureTest.kt', 'testParallelStorageSessions'),
+                          ('WideReplyPressureTest.kt', 'testFixedHistoryTape')], entries)
         self.assertIn('args.getString("daiyuFullPerformance") == "true"', entry)
         self.assertIn('explicit_full_performance_opt_in_required', entry)
+
+    def test_fixed_tape_is_local_only_and_cannot_report_sweep_success(self):
+        path = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android/WideReplyPressureTest.kt'
+        tape = path.read_text().split('fun testFixedHistoryTape()', 1)[1]
+        guards, setup = tape.split('val input = PrivateChatReplay(', 1)
+        for check in ('target.packageName == "app.daiyu.android.synthetic"',
+                      'instrumentation.context.packageName == "${target.packageName}.test"',
+                      'target.applicationInfo.isProfileableByShell',
+                      'target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0',
+                      'args.getString("privateChatLocalOnly") == "true"',
+                      'args.getString("privateHandsetStage") == null',
+                      'args.getString("privateSweep") == null',
+                      'args.getString("dbArchiveLoad") == null'):
+            self.assertIn(check, guards)
+        self.assertTrue(setup.startswith('checkNotNull(args.getString("privateChatDigest")))'))
+        self.assertIn('privateHistory = input', setup)
+        for marker in ('private_pass=', 'diagnostic_pass=', 'paint_passed=', 'motion_passed='):
+            self.assertNotIn(marker, tape)

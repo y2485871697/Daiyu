@@ -160,6 +160,47 @@ class ReplayCoverageTest(unittest.TestCase):
         self.assertIn('replay_failure=instrumentation_rejected\n  outcome=1\nfi', script[verdict:gate])
         self.assertIn('adb pull ', script[verdict:gate])
 
+    def test_cloud_motion_work_is_one_guarded_synthetic_shard(self):
+        flow = (ROOT / '.github/workflows/build.yml').read_text()
+        runner = (ROOT / 'scripts/diagnostics/storage_sessions.sh').read_text()
+        matrix = """inputs.database_replay_shard != 'all' && '[{"storage_only":"workflow5","lanes":5}]'"""
+        self.assertIn(matrix, flow)
+        self.assertIn("DB_FRAME_WORK: ${{ inputs.database_replay_shard == 'motion-work5' }}", flow)
+        gate = runner[runner.index('frame_work=${DB_FRAME_WORK:-false}'):runner.index('adb install')]
+        self.assertIn('"$lanes" == 5', gate)
+        self.assertIn('"${DB_RICH:-false}" == true', gate)
+        self.assertIn('motion_args=(-e dbFrameWork true -e dbSeconds 120)', gate)
+        self.assertIn('"${motion_args[@]}" -e class "$target"', runner)
+        self.assertNotIn('privateChatDigest', runner)
+        self.assertNotIn('dbArchiveLoad', runner)
+
+    def test_motion_work_matches_raw_rows_without_substituting_driver_return(self):
+        ms = 1_000_000
+        windows = [dict(kind='release', start_ns=100*ms, drag_ns=120*ms, release_ns=220*ms,
+                        returned_ns=300*ms, end_ns=400*ms),
+                   dict(kind='settings_enter', start_ns=500*ms, end_ns=620*ms),
+                   dict(kind='long_older', start_ns=800*ms, end_ns=900*ms),
+                   dict(kind='release', start_ns=940*ms, end_ns=1020*ms, release_evidence_missing=True)]
+        frames = [dict(type='frame', index=i, metrics=[at*ms, total*ms]) for i, (at, total) in enumerate(
+            [(110, 35), (150, 40), (180, 40), (182, 40), (228, 60), (490, 33), (810, 33), (970, 34)])]
+        peaks = [dict(motion_index=w, band=b, frame_index=i, starts_before_boundary=before, work_status='captured',
+                      before_ui_overlap={}, in_ui_overlap={}) for w, b, i, before in (
+            (0, 'drag', 1, True), (0, 'crosses_release', 2, True), (0, 'after_release', 4, False),
+            (1, 'entry', 5, True), (2, 'window', 6, False))]
+        work = dict(schema='daiyu.synthetic.motion_work.v1', heap_acceptance=False, span_count=20,
+                    omitted_spans=0, peaks=peaks)
+        header = dict(synthetic_data=True, business_acceptance=False, production_delivery=False, frame_count=len(frames),
+                      metric_names=['intended_vsync_timestamp_ns', 'total_duration_ns'],
+                      environment=dict(lanes=5, rich=True, workflow=True, expanded=False, send_pressure=False,
+                                       slow_frame_work=work, motion=windows))
+        reader.check_motion_work(header, frames)
+        peaks[2]['frame_index'] = 3
+        with self.assertRaisesRegex(ValueError, 'motion_work_peak_mismatch'):
+            reader.check_motion_work(header, frames)
+        del header['environment']['slow_frame_work']
+        with self.assertRaisesRegex(ValueError, 'motion_work_missing'):
+            reader.check_motion_work(header, frames)
+
     def test_extra_drain_observation_cannot_hide_a_peak(self):
         self.stages.append(dict(stage='drain_overlap', used=350 * 1024 * 1024))
         self.check()

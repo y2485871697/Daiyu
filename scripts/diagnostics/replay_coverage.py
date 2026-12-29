@@ -95,7 +95,72 @@ def check(stages, motion, meta, lanes, workflow):
     require(peak <= budget, 'stage_heap_over_budget')
 
 
-def main(folder, lanes, workflow):
+def check_motion_work(meta, frames):
+    """Verify selection against raw rows; this is not a performance verdict."""
+    env = meta['environment']
+    require(meta['synthetic_data'] is True and meta['business_acceptance'] is False and
+            meta['production_delivery'] is False and env['lanes'] == 5 and env['rich'] is True and
+            env['workflow'] is True and env['expanded'] is False and env['send_pressure'] is False and
+            env.get('archive_load') is None and env.get('visit_plan') is None, 'unexpected_motion_work_scope')
+    work = env.get('slow_frame_work')
+    require(work and work['schema'] == 'daiyu.synthetic.motion_work.v1' and work['heap_acceptance'] is False and
+            work['span_count'] > 0, 'motion_work_missing')
+    require(len(frames) == meta['frame_count'] and all(r['type'] == 'frame' and r['index'] == i
+            for i, r in enumerate(frames)), 'motion_work_raw_rows')
+    start_metric = meta['metric_names'].index('intended_vsync_timestamp_ns')
+    total_metric = meta['metric_names'].index('total_duration_ns')
+    slow = [(i, r['metrics'][start_metric], r['metrics'][total_metric]) for i, r in enumerate(frames)
+            if r['metrics'][total_metric] > 32_000_000]
+    expected = {}
+    missing_release = 0
+    for motion, row in enumerate(env['motion']):
+        kind, start, end = row['kind'], row['start_ns'], row['end_ns']
+        release = kind in ('child_swipe', 'release')
+        if release:
+            if row.get('release_evidence_missing') is True:
+                require('drag_ns' not in row and 'release_ns' not in row, 'ambiguous_release_evidence')
+                missing_release += 1
+                continue
+            down, up = row['drag_ns'], row['release_ns']
+            require(start <= down < up < end, 'invalid_release_evidence')
+        candidates = {}
+        for index, vsync, total in slow:
+            if vsync < 0 or vsync >= end:
+                continue
+            if release:
+                band = ('after_release' if vsync >= up else 'crosses_release' if vsync + total >= up
+                        else 'drag' if vsync >= down else None)
+                boundary = up
+            elif kind in ('settings_enter', 'child_enter'):
+                band = 'entry' if vsync + total >= start else None
+                boundary = start
+            else:
+                band = ('window' if vsync >= start and kind in
+                        ('drawer_enter', 'drawer_exit', 'switch_draw', 'long_older', 'long_newer') else None)
+                boundary = start
+            if band is not None and (band not in candidates or total > candidates[band][0]):
+                candidates[band] = (total, index, vsync < boundary)
+        expected.update({(motion, band): (i, before) for band, (_, i, before) in candidates.items()})
+    actual = {}
+    captured = 0
+    for row in work['peaks']:
+        key = (row['motion_index'], row['band'])
+        require(key not in actual, 'duplicate_motion_work_peak')
+        actual[key] = (row['frame_index'], row['starts_before_boundary'])
+        status = row['work_status']
+        require(status in ('captured', 'trace_truncated', 'ui_bounds_unavailable', 'outside_capture'),
+                'invalid_motion_work_status')
+        if status == 'captured':
+            require(all(isinstance(row[k], dict) for k in ('before_ui_overlap', 'in_ui_overlap')),
+                    'missing_motion_work_slices')
+            captured += 1
+    print('synthetic_motion_work', 'peaks', len(actual), 'captured', captured, 'release_missing', missing_release,
+          'omitted_spans', work['omitted_spans'], 'heap_acceptance', False)
+    require(actual == expected, 'motion_work_peak_mismatch')
+    require(captured > 0, 'motion_work_not_observed')
+
+
+def main(folder, lanes, workflow, frame_work='false'):
     root = Path(folder)
     def read(name):
         with (root / name).open(encoding='utf-8') as stream:
@@ -103,6 +168,9 @@ def main(folder, lanes, workflow):
     report, = [f for f in root.glob('*.jsonl') if f.name not in ('stages.jsonl', 'motion.jsonl')]
     with report.open(encoding='utf-8') as f:
         meta = json.loads(next(f))
+        require(frame_work in ('true', 'false'), 'unexpected_motion_work_flag')
+        if frame_work == 'true':
+            check_motion_work(meta, [json.loads(line) for line in f])
     require(workflow in ('true', 'false'), 'unexpected_workflow_flag')
     check(read('stages.jsonl'), read('motion.jsonl'), meta, int(lanes), workflow == 'true')
 

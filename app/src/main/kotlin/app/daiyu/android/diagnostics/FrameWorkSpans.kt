@@ -19,7 +19,7 @@ internal class FrameUiRange(val intended: Long, val input: Long, val drawEnd: Lo
 
 /** Single writer, then read after drain. Primitive bounded storage, no row identifiers.
  * Append order is completion order, so the start of an omitted nested span can be earlier. */
-internal class FrameWorkHistory(private val kinds: Int, capacity: Int) {
+internal class FrameWorkSpans(private val kinds: Int, capacity: Int) {
     private val starts = LongArray(capacity)
     private val ends = LongArray(capacity)
     private val types = IntArray(capacity)

@@ -39,7 +39,7 @@ class NavigationFrameBandTest {
     }
 
     @Test fun workIsClippedWithoutCountingCrossBoundaryStartsTwice() {
-        val work = FrameWorkHistory(kinds = 2, capacity = 4)
+        val work = FrameWorkSpans(kinds = 2, capacity = 4)
         work.add(0, 90, 120)
         work.add(1, 100, 130)
         work.add(0, 120, 160)
@@ -49,7 +49,7 @@ class NavigationFrameBandTest {
     }
 
     @Test fun omittedNestedWorkCannotBeReportedAsZero() {
-        val work = FrameWorkHistory(kinds = 1, capacity = 2)
+        val work = FrameWorkSpans(kinds = 1, capacity = 2)
         work.add(0, 120, 129)
         work.add(0, 150, 161)
         work.add(0, 170, 195)

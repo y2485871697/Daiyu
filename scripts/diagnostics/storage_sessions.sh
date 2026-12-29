@@ -3,6 +3,16 @@ set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$(adb get-serialno)" =~ ^emulator-[0-9]+$ ]]
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+lanes=${DB_LANES:-5}
+[[ "$lanes" =~ ^(5|10|15|20)$ ]]
+[[ "$lanes" == 5 || "${DB_WORKFLOW:-false}" == true ]]
+frame_work=${DB_FRAME_WORK:-false}
+[[ "$frame_work" == true || "$frame_work" == false ]]
+motion_args=()
+if [[ "$frame_work" == true ]]; then
+  [[ "$lanes" == 5 && "${DB_RICH:-false}" == true && "${DB_WORKFLOW:-false}" == true && "${DB_STORAGE_ONLY:-false}" == false ]]
+  motion_args=(-e dbFrameWork true -e dbSeconds 120)
+fi
 mkdir db-replay
 timeout 120 adb install performance-delivery/app-synthetic.apk
 timeout 120 adb install -t performance-delivery/tests/platform-test.apk
@@ -14,9 +24,6 @@ cleanup() {
   rm -rf -- "$capture"
 }
 trap cleanup EXIT
-lanes=${DB_LANES:-5}
-[[ "$lanes" =~ ^(5|10|15|20)$ ]]
-[[ "$lanes" == 5 || "${DB_WORKFLOW:-false}" == true ]]
 if [[ "${DB_RICH:-false}" == true ]]; then
   # Read only. An absent value uses Android's default; the test checks the
   # process setting as well. Do not repair a bad environment in place.
@@ -46,7 +53,7 @@ fence() {
 fence begin
 outcome=0
 target=app.daiyu.android.StorageSessionPressureTest#testParallelStorageSessions
-timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" -e class "$target" \
+timeout 1000 adb shell am instrument -w -r -e dbSessions "$lanes" -e dbWorkflow "${DB_WORKFLOW:-false}" -e dbStorageOnly "${DB_STORAGE_ONLY:-false}" -e dbRich "${DB_RICH:-false}" -e dbMotion "${DB_RICH:-false}" "${motion_args[@]}" -e class "$target" \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner > "$report" 2>&1 || outcome=$?
 fence end || outcome=1
 # Still export partial evidence on failure. Never append a second logcat dump:
@@ -126,7 +133,7 @@ if [[ "${DB_RICH:-false}" == true ]]; then
   # The immutable frame header is written before the UI scorecard. Preserve it
   # for failed runs too, but never substitute it for a missing trace or verdict.
   adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/. db-replay/
-  python3 scripts/diagnostics/replay_coverage.py db-replay "$lanes" "${DB_WORKFLOW:-false}"
+  python3 scripts/diagnostics/replay_coverage.py db-replay "$lanes" "${DB_WORKFLOW:-false}" "$frame_work"
 fi
 test "$outcome" = 0
 tr -d '\r' < "$report" | grep -Fx 'OK (1 test)'

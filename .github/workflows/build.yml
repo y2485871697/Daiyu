@@ -27,9 +27,9 @@ on:
         type: boolean
         default: false
       database_replay_shard:
-        description: 回放分片；workflow5 只复验五路动效，不重复全矩阵或独立截图
+        description: 回放分片；workflow5 只复验五路动效，motion-work5 额外采集慢帧工作；均不跑全矩阵或独立截图
         type: choice
-        options: [all, workflow5]
+        options: [all, workflow5, motion-work5]
         default: all
       jank_diagnostics:
         description: 仅compile诊断Release，自动帧留证及shell profileable（非普通交付）
@@ -479,8 +479,12 @@ jobs:
         env:
           DEVICE_BUILD: ${{ inputs.mode == 'performance' && inputs.physical_compile_only }}
           DATABASE_REPLAY: ${{ inputs.mode == 'performance' && inputs.database_replay }}
+          FRAME_WORK: ${{ inputs.database_replay_shard == 'motion-work5' }}
         run: |
           set -euo pipefail
+          if [[ "$FRAME_WORK" == true ]]; then
+            test "$DATABASE_REPLAY" = true && test "$DEVICE_BUILD" != true || exit 1
+          fi
           if [[ "$DEVICE_BUILD" == true ]]; then
             test "$DATABASE_REPLAY" != true || { echo '真机编译与模拟器回放不能同时选择'; exit 1; }
             echo '仅编译真机隔离包；测试未执行，不产生通过回执'
@@ -558,12 +562,13 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.database_replay_shard == 'workflow5' && '[{"storage_only":"workflow5","lanes":5}]' ||
+          ${{ fromJSON(inputs.database_replay_shard != 'all' && '[{"storage_only":"workflow5","lanes":5}]' ||
           '[{"storage_only":"false"},{"storage_only":"true"},{"storage_only":"rich"},{"storage_only":"workflow5","lanes":5},{"storage_only":"workflow10","lanes":10},{"storage_only":"workflow15","lanes":15},{"storage_only":"workflow20","lanes":20}]') }}
     env:
       DB_STORAGE_ONLY: ${{ matrix.storage_only == 'true' && 'true' || 'false' }}
       DB_RICH: ${{ (matrix.storage_only == 'rich' || matrix.lanes) && 'true' || 'false' }}
       DB_WORKFLOW: ${{ matrix.lanes && 'true' || 'false' }}
+      DB_FRAME_WORK: ${{ inputs.database_replay_shard == 'motion-work5' }}
       DB_LANES: ${{ matrix.lanes || 5 }}
     if: inputs.mode == 'performance' && inputs.database_replay && !inputs.physical_compile_only && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
@@ -599,7 +604,7 @@ jobs:
       - name: 核对文字准入和绘制的定向契约
         if: matrix.storage_only == 'workflow5'
         env:
-          INCLUDE_VISUAL: ${{ inputs.database_replay_shard != 'workflow5' }}
+          INCLUDE_VISUAL: ${{ inputs.database_replay_shard == 'all' }}
         run: |
           python3 -B -m unittest discover -s tests -p test_markdown_body_visibility_contract.py
           python3 -B -m unittest discover -s tests -p test_streaming_occlusion_contract.py
@@ -622,7 +627,7 @@ jobs:
           # A motion run must see the stock emulator. The runner otherwise writes
           # zero to all three global scales before starting instrumentation.
           disable-animations: ${{ env.DB_RICH != 'true' }}
-          script: ${{ inputs.database_replay_shard == 'workflow5' && 'bash scripts/diagnostics/storage_sessions.sh' || 'bash scripts/diagnostics/storage_sessions_with_visual.sh' }}
+          script: ${{ inputs.database_replay_shard != 'all' && 'bash scripts/diagnostics/storage_sessions.sh' || 'bash scripts/diagnostics/storage_sessions_with_visual.sh' }}
       - name: 只归档合成回放的数值和阶段
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -631,7 +636,7 @@ jobs:
           path: db-replay/*.jsonl
           if-no-files-found: warn
       - name: 上传定向合成界面留证
-        if: always() && matrix.storage_only == 'workflow5' && inputs.database_replay_shard != 'workflow5'
+        if: always() && matrix.storage_only == 'workflow5' && inputs.database_replay_shard == 'all'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: database-markdown-admission-visual

@@ -2,7 +2,7 @@ package app.daiyu.android
 
 import android.os.Looper
 import app.daiyu.android.diagnostics.FrameUiRange
-import app.daiyu.android.diagnostics.FrameWorkHistory
+import app.daiyu.android.diagnostics.FrameWorkSpans
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import org.json.JSONArray
@@ -25,7 +25,7 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
         ScrollDrawTiming.Kind.entries.forEach { add("draw_${it.name.lowercase(Locale.ROOT)}") }
     }
     private val capacity = 1 shl 18
-    private val history = FrameWorkHistory(labels.size, capacity)
+    private val history = FrameWorkSpans(labels.size, capacity)
     private val started = System.nanoTime()
     private var finished = -1L
 

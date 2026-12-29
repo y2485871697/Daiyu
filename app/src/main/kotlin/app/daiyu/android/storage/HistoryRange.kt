@@ -6,6 +6,9 @@ internal object HistoryRange {
     private val loaded by lazy {
         try { System.loadLibrary("daiyu_history"); true } catch (_: UnsatisfiedLinkError) { false }
     }
+    // A descriptor-backed copy is useful only if we can map it. In particular,
+    // a host JVM has no Android history JNI; keep the existing cursor proof.
+    val canMapCopy: Boolean get() = loaded
     private external fun identical(a: ByteArray, x: Int, b: ByteArray, y: Int, length: Int): Int
 
     const val RAW_LIMIT = 32 * 1024 * 1024

@@ -263,9 +263,6 @@ val hostTestJavaLauncher = extensions.getByType<org.gradle.jvm.toolchain.JavaToo
     .launcherFor { languageVersion.set(org.gradle.jvm.toolchain.JavaLanguageVersion.of(21)) }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     javaLauncher.set(hostTestJavaLauncher)
-    // Robolectric's ParcelFileDescriptor.adoptFd interceptor calls SharedSecrets
-    // when SQLite returns a BLOB fd on API 26–34. Only the test worker needs it.
-    jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
     // Robolectric and full-size media fixtures share this worker, not the Gradle daemon heap.
     maxHeapSize = "2g"
     systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")

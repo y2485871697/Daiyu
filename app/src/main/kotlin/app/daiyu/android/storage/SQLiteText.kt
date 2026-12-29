@@ -80,6 +80,8 @@ internal object SQLiteText {
             HistoryReadStop.checkActive()
             if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }
+        active()
+        if (!HistoryRange.canMapCopy) return null
         val copy = stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
             try {
                 db.compileStatement("SELECT CAST(history_segments AS BLOB) FROM messages WHERE id=?").use {
@@ -236,7 +238,7 @@ internal object SQLiteText {
             it.simpleQueryForLong()
         }
         active()
-        if (bytes !in CHUNK_BYTES.toLong()..HistoryRange.RAW_LIMIT.toLong()) return null
+        if (bytes !in CHUNK_BYTES.toLong()..HistoryRange.RAW_LIMIT.toLong() || !HistoryRange.canMapCopy) return null
         val window = RuntimeDiagnostics.checkpointPressure?.sendWindow
         window?.rawAttempts?.incrementAndGet()
         val start = if (window != null) System.nanoTime() else 0L

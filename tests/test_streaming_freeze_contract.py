@@ -82,7 +82,11 @@ class StreamingFreezeContract(unittest.TestCase):
         self.assertIn('value is String -> charge(stringByteCount(value))', measure)
         self.assertIn('visit(root, 0)', measure)
         self.assertNotRegex(measure, r'\bByteArray\(')
-        self.assertLess(encode.index('val expanded = measureUtf8(root, maxBytes, scan)'), encode.index('scan.pack(root)'))
+        checkpoint = encode.split('private inline fun <T> measuredCheckpoint(', 1)[1].split('fun writeLinkedUtf8(', 1)[0]
+        pack = 'val packed = scan.pack(root, if (running) expanded else 0)'
+        self.assertEqual(1, checkpoint.count('scan.pack('))
+        self.assertLess(checkpoint.index('val expanded = measureUtf8(root, maxBytes, scan)'), checkpoint.index(pack))
+        self.assertLess(checkpoint.index(pack), checkpoint.index('if (packed === root) expanded else measureUtf8(packed, maxBytes)'))
         self.assertLess(encode.index('if (packed === root) expanded else measureUtf8(packed, maxBytes)'),
                         encode.index('writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)'))
         self.assertLess(measure.index('if (bytes > maxBytes - size) throw ByteLimitExceeded()'), measure.index('size += bytes'))

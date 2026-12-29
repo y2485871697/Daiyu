@@ -3887,7 +3887,7 @@ class MainActivity : ComponentActivity() {
                                     !sidebarVisible && voiceForeground && generationResumed()
                             }, onResume = { resumeContextManagementPage(page, epoch) }, seed = manualCompressionSeed,
                             seedLoading = manualCompressionLoading, reloadSeed = ::loadManualCompression,
-                            onConfirmed = ::rememberManualCompression)
+                            onPreferenceChanged = ::rememberManualCompression)
                     }
                 }
                 if (retainedPage == "browser") {
@@ -11037,6 +11037,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rememberManualCompression(seed: CompressionDialogSeed) {
+        if (manualCompressionSeed == seed) return
         val previous = manualCompressionWrite
         manualCompressionSeed = seed
         manualCompressionWrite = lifecycleScope.launch {
@@ -11044,7 +11045,8 @@ class MainActivity : ComponentActivity() {
             val saved = withContext(Dispatchers.IO) {
                 runCatching { ManualCompressionSettingsStore(applicationContext).save(seed.settings()) }.isSuccess
             }
-            if (!saved && activityUsable()) toast("手动压缩偏好未保存；不影响本次压缩")
+            if (!saved && manualCompressionSeed === seed && activityUsable())
+                toast("手动压缩偏好未保存，重启后可能需要重新选择")
         }
     }
 

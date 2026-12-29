@@ -69,7 +69,12 @@ internal class ProviderHttpConnection(url: URL, baseUrl: String) : ModelHttpConn
         val connection = DefaultBHttpClientConnection(Http1Config.custom()
             .setMaxLineLength(16 * 1024).setMaxHeaderCount(128).setMaxEmptyLineCount(8).build())
         try {
-            socket.connect(InetSocketAddress(target.host, if (target.port == -1) 80 else target.port), connectTimeout)
+            val address = InetSocketAddress(target.host, if (target.port == -1) 80 else target.port)
+            // Check the exact resolved socket address, not a separate DNS lookup.
+            if (target.host.equals("localhost", true)) require(address.address?.isLoopbackAddress == true) {
+                "localhost 未解析为本机回环地址"
+            }
+            socket.connect(address, connectTimeout)
             socket.soTimeout = readTimeout
             connection.bind(socket)
             val deadline = object : AsyncTimeout() {

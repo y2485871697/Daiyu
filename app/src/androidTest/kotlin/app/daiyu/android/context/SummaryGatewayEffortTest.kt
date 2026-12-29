@@ -62,15 +62,76 @@ class SummaryGatewayEffortTest {
         }
     }
 
-    private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false, custom: Boolean = false) {
-        val checkpoint = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
-        val stream = """data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(checkpoint)}},"finish_reason":null}]}
+    private val checkpoint get() = SummaryCheckpoint.sections.joinToString("\n") { "## $it\n- fact" }
+    private val stream get() = """data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":${JSONObject.quote(checkpoint)}},"finish_reason":null}]}
 
 data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 
 """
+
+    @Test fun remoteHttpAndMalformedAddressesAreRejectedBeforeSummaryIo() {
+        val binding = SummaryModelBinding("relay", "model")
+        fun describe(url: String) = SummaryProfileDescriptor(binding, "revision", url, binding.modelId)
+        fun validate(url: String) = SummaryProviderFactory.validate(ProviderSnapshot.capture(
+            ModelSettings(url, binding.modelId, "fixture-key", false, protocol = ProviderProtocol.CHAT_COMPLETIONS)))
+        for (base in listOf("http://127.0.0.1:8800", "http://localhost:8800", "http://[::1]:8800", "https://remote.invalid")) {
+            assertEquals(base, describe(base).endpoint)
+            validate(base)
+        }
+        for (host in listOf("remote.invalid", "192.168.1.5", "127.0.0.1.example.org", "localhost.invalid", "[::2]")) {
+            val url = "http://$host:8080/v1"
+            val failure = assertThrows(IllegalArgumentException::class.java) { describe(url) }
+            assertTrue(compressionFailureMessage(failure).contains("HTTPS"))
+            assertEquals(failure.message, assertThrows(IllegalArgumentException::class.java) { validate(url) }.message)
+        }
+        for (url in listOf("http://user@127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+            "http://127.0.0.1/v1/../secret", "http://127.0.0.1?secret", "https://remote.invalid#secret", "bad url")) {
+            val error = assertThrows(IllegalArgumentException::class.java) { describe(url) }
+            assertFalse(compressionFailureMessage(error).contains("secret"))
+        }
+    }
+
+    @Test fun manualLoopbackPostsOneSummaryToTheConfiguredPath() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 10_000
+            val base = "http://127.0.0.1:${server.localPort}/v1"
+            val binding = SummaryModelBinding("relay", "independent-model")
+            val settings = ModelSettings(base, binding.modelId, "fixture-key", false,
+                protocol = ProviderProtocol.CHAT_COMPLETIONS, contextWindowOverride = 32768)
+            val descriptor = SummaryProfileDescriptor(binding, "revision", settings.requestEndpoint(), binding.modelId)
+            val config = CatalogSummaryExecutionPolicy.configuration(descriptor.binding, settings)
+            val request = java.util.concurrent.FutureTask {
+                server.accept().use { client ->
+                    client.soTimeout = 10_000
+                    val reader = client.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    val size = headers.single { it.startsWith("Content-Length:", true) }.substringAfter(':').trim().toInt()
+                    val bytes = ByteArray(size) { reader.read().also { check(it >= 0) }.toByte() }
+                    val body = stream.toByteArray()
+                    val head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().apply { write(head.toByteArray()); write(body); flush() }
+                    headers.first() to JSONObject(String(bytes, Charsets.UTF_8))
+                }
+            }
+            kotlin.concurrent.thread(isDaemon = true, name = "fixture-summary-loopback") { request.run() }
+            var claims = 0
+            val usage = BoundSummaryUsagePort("owner", { claims++ }) {}
+            val model = checkNotNull(ProviderSummaryModelResolver({ config }, usage).resolve(binding))
+                .startingAt(SummaryReasoningLevel.LOW)
+            val input = CompressionInput(listOf(Message(MessageId("m"), ConversationId("owner"), RunId("r"),
+                Message.USER_ROLE, listOf(MessageBlock.Text("id", "frozen evidence")), RunStatus.COMPLETED)), "revision")
+            assertEquals(checkpoint, ModelContextSummarizer(model, ContextPreparationCancellation()).summarize(input))
+            val (line, payload) = request.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals("POST /v1/chat/completions HTTP/1.1", line)
+            assertEquals(binding.modelId, payload.getString("model"))
+            assertEquals("low", payload.getString("reasoning_effort"))
+            assertEquals(1, claims)
+        }
+    }
+
+    private fun exerciseRoutes(coded: Boolean, exhaust: Boolean = false, custom: Boolean = false) {
         val binding = SummaryModelBinding("relay", "independent-model")
         val provider = ProviderSnapshot.capture(ModelSettings("https://example.invalid/v1", binding.modelId,
             "fixture-not-a-credential", true, protocol = ProviderProtocol.CHAT_COMPLETIONS))

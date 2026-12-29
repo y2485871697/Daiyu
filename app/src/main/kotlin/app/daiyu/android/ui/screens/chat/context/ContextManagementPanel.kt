@@ -41,7 +41,7 @@ internal class ContextManagementPresentation {
     }
 }
 
-/** The sheet remembers only its own confirmed choices. A stored ticket is not execution consent. */
+/** The sheet remembers its own choices even when dismissed. A stored ticket is not execution consent. */
 internal data class CompressionDialogSeed(val draft: CompressionDialogDraft, val binding: SummaryModelBinding?) {
     fun settings() = ManualCompressionSettings(draft.customModel, binding, draft.modelLabel, draft.protocol, draft.reasoning)
 
@@ -67,7 +67,7 @@ internal fun ContextManagementRoute(
     seed: CompressionDialogSeed? = null,
     seedLoading: Boolean = false,
     reloadSeed: (() -> Unit)? = null,
-    onConfirmed: (CompressionDialogSeed) -> Unit = {},
+    onPreferenceChanged: (CompressionDialogSeed) -> Unit = {},
 ) {
     val state = adapter?.state?.collectAsState()?.value
     LaunchedEffect(adapter, state?.compressionAccepted) {
@@ -94,25 +94,29 @@ internal fun ContextManagementRoute(
     val operation = state?.operation
     val canEdit = draft != null && adapter != null && state?.confirmingCompression != true &&
         state?.compressionAccepted != true && operation == null
+    fun rememberChoice(next: CompressionDialogDraft, target: SummaryModelBinding?) {
+        presentation.retain(next, target)
+        presentation.notice = null
+        // Switching custom mode on before the first selection is not a usable preference.
+        if (!next.customModel || target != null) onPreferenceChanged(CompressionDialogSeed(next, target))
+    }
     if (presentation.choosingModel && draft != null) {
         SettingsModelPicker("压缩模型", source, draft.modelKey,
             protocols = setOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS),
             onSelect = select@ { choice ->
-                if (!isCurrent() || adapter == null) return@select
+                if (!isCurrent() || !canEdit || adapter == null || adapter.state.value.compressionAccepted) return@select
                 adapter.dismissCompression()
-                presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key,
+                rememberChoice(draft.copy(modelLabel = choice.label, modelKey = choice.key,
                     reasoning = if (choice.key == draft.modelKey) draft.reasoning else SummaryReasoningLevel.OFF),
                     CatalogSummaryBindings.encode(ProviderCatalogRunTarget(choice.provider,
                         choice.selection.providerIdentity, choice.selection.expectedRevision,
                         choice.selection.record.settings.localIdentity, choice.selection.record.id, choice.protocol)))
-                presentation.notice = null
             }, onDismiss = { if (isCurrent()) presentation.choosingModel = false })
     } else {
         CompressionConversationDialog(draft, onChange = change@ {
                 if (!isCurrent() || !canEdit || adapter == null || draft == null || adapter.state.value.compressionAccepted) return@change
                 adapter.dismissCompression()
-                presentation.retain(it, binding)
-                presentation.notice = null
+                rememberChoice(it, binding)
             }, onChooseModel = {
                 if (isCurrent() && canEdit && adapter != null && draft != null && !adapter.state.value.compressionAccepted) {
                     adapter.dismissCompression()
@@ -128,8 +132,8 @@ internal fun ContextManagementRoute(
                 if (state?.requiresRefresh == true || adapter.state.value.compressionAccepted) return@confirm
                 val selection = ContextManagementSelection(if (draft.customModel) binding else null, draft.protocol,
                     if (draft.customModel) draft.reasoning else SummaryReasoningLevel.OFF)
-                if (adapter.submitCompression(selection)) onConfirmed(CompressionDialogSeed(draft, binding))
-                else presentation.notice = adapter.state.value.notice ?: "当前有任务占用，请稍后再压缩"
+                if (!adapter.submitCompression(selection))
+                    presentation.notice = adapter.state.value.notice ?: "当前有任务占用，请稍后再压缩"
             }, enabled = canEdit,
             notice = presentation.notice ?: state?.notice ?: when {
                 adapter == null -> "会话已暂停，请重新读取配置"

@@ -34,6 +34,7 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
             listOf(message), PreparedContext(listOf(message), 1234, null), configuration, null)
     }
     private var routeCloses = 0
+    private val preferences = mutableListOf<CompressionDialogSeed>()
     private inner class Actions(private val holdRefresh: Boolean = false, private val accepts: Boolean = true) : ContextManagementControllerAdapter {
         override val state = MutableStateFlow(ContextManagementState(owner,
             snapshot = if (holdRefresh) null else snapshot()))
@@ -76,7 +77,8 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 ContextManagementRoute(actions,
                     source, onClose = { routeCloses++ },
-                    presentation = presentation, seed = seed, seedLoading = seedLoading)
+                    presentation = presentation, seed = seed, seedLoading = seedLoading,
+                    onPreferenceChanged = { preferences.add(it) })
             }
         } }
         if (awaitConfiguration) awaitUniqueTag("context-management") else awaitVisualIdle()
@@ -95,6 +97,7 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
         val before = fixture.settings.load()
         show(actions, presentation)
         node("compression-dialog-custom").performClick()
+        assertTrue(preferences.isEmpty()) // No custom target yet.
         node("compression-dialog-model").performClick()
         ui.waitUntil(timeoutMillis = 5000) {
             ui.onAllNodes(hasTestTag("chat-model-picker") and SemanticsMatcher.expectValue(
@@ -110,6 +113,8 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
             ui.onNode(hasTestTag("chat-model-option:$id") or hasTestTag("chat-model-option:$provider:$id")).performClick()
             assertTrue(presentation.choosingModel)
             assertEquals(choice.key, presentation.draft?.modelKey)
+            assertEquals(choice.key, preferences.last().draft.modelKey)
+            assertEquals(presentation.binding, preferences.last().settings().binding)
             assertEquals(id, checkNotNull(CatalogSummaryBindings.decode(checkNotNull(presentation.binding))).apiModel)
             assertSame(sheet, node("chat-selection-sheet").fetchSemanticsNode().root)
             node("chat-model-option:$id").assertIsSelected()
@@ -419,6 +424,7 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
             awaitDialogTouchReady(node("thinking-depth-slider"))
         }
         open()
+        val sheet = node("thinking-depth-slider").fetchSemanticsNode().root
         node("subagent-thinking-value").assertTextEquals("关闭")
         node("thinking-depth-slider").performTouchInput { click(center) }
         awaitVisualIdle()
@@ -426,18 +432,40 @@ class ContextManagementPanelTest : WiredActivityTestCase() {
         assertFalse(presentation.choosingModel)
         val changed = CompressionDialogSeed(checkNotNull(presentation.draft), presentation.binding)
         assertEquals(saved.copy(reasoning = SummaryReasoningLevel.MEDIUM), changed.settings())
-        open()
+        assertEquals(changed, preferences.single())
+        assertSame(sheet, node("thinking-depth-slider").fetchSemanticsNode().root)
         node("subagent-thinking-value").assertTextEquals("中")
         val viewport = ui.onNode(hasTestTag("preview-dialog-viewport") and hasAnyDescendant(hasTestTag("thinking-depth-slider")))
         val bitmap = captureScreenNode(viewport).asAndroidBitmap()
         val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/summary-effort").apply { mkdirs() }
         java.io.File(dir, "manual.png").outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
         node("thinking-depth-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(2f)) }
+        node("subagent-thinking-value").assertTextEquals("低")
+        assertSame(sheet, node("thinking-depth-slider").fetchSemanticsNode().root)
+        awaitNodeWindowFocus(node("thinking-depth-slider"))
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitNodeWindowFocus(node("context-close"))
+        node("context-close").performClick()
+        assertNull(actions.selection)
+        assertEquals(1, routeCloses)
+        assertEquals(saved.copy(reasoning = SummaryReasoningLevel.LOW), preferences.last().settings())
+        // Recreate the sheet from its independent preference record, not the in-memory draft.
+        val isolated = testContext(instrumentation.targetContext, "manual-reopen-${java.util.UUID.randomUUID()}")
+        ManualCompressionSettingsStore(isolated).save(preferences.last().settings())
+        val reopened = Actions(holdRefresh = true)
+        show(reopened, seed = CompressionDialogSeed.from(ManualCompressionSettingsStore(isolated).snapshot()))
+        node("compression-dialog-model").assertTextContains(checkNotNull(saved.modelLabel))
+        node("compression-dialog-api:responses").assertIsSelected()
+        open()
+        node("subagent-thinking-value").assertTextEquals("低")
+        assertNull(reopened.selection)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         awaitNodeWindowFocus(node("context-compress"))
         node("context-compress").performClick()
         awaitVisualIdle()
-        assertEquals(ContextManagementSelection(selected, protocol, SummaryReasoningLevel.LOW), actions.selection)
-        assertEquals(1, actions.events.count { it == "submit" })
+        assertEquals(ContextManagementSelection(selected, protocol, SummaryReasoningLevel.LOW), reopened.selection)
+        assertEquals(1, reopened.events.count { it == "submit" })
+        assertEquals(2, preferences.size)
         assertEquals(0, fixture.opens.get())
     }
 }

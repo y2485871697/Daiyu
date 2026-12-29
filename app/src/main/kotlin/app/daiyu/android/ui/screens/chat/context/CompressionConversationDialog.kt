@@ -137,7 +137,6 @@ internal fun CompressionConversationDialog(
         }
         if (showThinking && canAdjust && draft != null) {
             CompressionThinkingPicker(draft.reasoning, onDismiss = { showThinking = false }) { level ->
-                showThinking = false
                 onChange(draft.copy(reasoning = level))
             }
         }

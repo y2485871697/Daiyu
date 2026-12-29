@@ -42,11 +42,9 @@ internal data class SummaryProfileDescriptor(
     val apiModel: String,
 ) {
     init {
-        val url = java.net.URI(endpoint)
-        require(url.scheme.equals("https", ignoreCase = true) && !url.host.isNullOrBlank() &&
-            url.userInfo == null && url.query == null && url.fragment == null &&
-            (url.port == -1 || url.port in 1..65535))
-        require(apiModel.isNotBlank() && apiModel.length <= 200 && revision.isNotBlank())
+        SummaryProviderFactory.validateEndpoint(endpoint)
+        require(apiModel.isNotBlank() && apiModel.length <= 200) { "压缩模型 ID 为空或过长，请重新选择模型" }
+        require(revision.isNotBlank()) { "压缩配置版本无效，请刷新后重新选择模型" }
     }
 }
 

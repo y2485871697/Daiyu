@@ -114,11 +114,11 @@ class SelectionStaysOpenContractTest(unittest.TestCase):
         context = (SRC / "ui/screens/chat/context/ContextManagementPanel.kt").read_text().split('SettingsModelPicker("压缩模型"', 1)[1]
         selected, dismiss = context.split("onDismiss =", 1)
         self.assertNotIn("presentation.choosingModel = false", selected)
-        self.assertIn("presentation.retain(draft.copy(modelLabel = choice.label, modelKey = choice.key,", selected)
+        self.assertIn("rememberChoice(draft.copy(modelLabel = choice.label, modelKey = choice.key,", selected)
         self.assertIn("if (choice.key == draft.modelKey) draft.reasoning else SummaryReasoningLevel.OFF", selected)
         self.assertNotIn("submitCompression(", selected)
         self.assertNotIn("onConfirmed(", selected)
-        self.assertIn("if (!isCurrent() || adapter == null) return@select", selected)
+        self.assertIn("if (!isCurrent() || !canEdit || adapter == null || adapter.state.value.compressionAccepted) return@select", selected)
         self.assertIn("presentation.choosingModel = false", dismiss)
 
     def test_settings_values_do_not_reset_on_value_changes(self):

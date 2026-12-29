@@ -597,10 +597,16 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         assertEquals(before, raw.all)
     }
 
-    fun testManualSummarySelectedProviderAndProtocolDoNotMutateChatOrSavedSelection() {
+    fun testManualSummarySelectedProviderAndProtocolDoNotMutateChatOrSavedSelection() =
+        checkManualProvider("https://manual-other.invalid")
+
+    fun testManualSummaryLoopbackKeepsConfiguredPortAndCatalogBinding() =
+        checkManualProvider("http://127.0.0.1:18232/v1")
+
+    private fun checkManualProvider(endpoint: String) {
         store.save(initial)
         val repository = ProviderRepository(context, primary = store)
-        val other = initial.copy(endpoint = "https://manual-other.invalid", apiKey = "manual-other-key")
+        val other = initial.copy(endpoint = endpoint, apiKey = "manual-other-key")
         val registered = repository.registerConfigured(repository.snapshot().revision, "Manual other", other,
             false, enabled = true, admit = {})
         val editor = repository.editor(registered.providers.single { it.name == "Manual other" }.slotId)
@@ -622,7 +628,8 @@ class ModelSettingsCatalogBindingTest : InstrumentationTestCase() {
         assertEquals("one-shot-summary", frozen.apiModel)
         assertEquals(other.apiKey, frozen.provider.apiKey)
         assertEquals(app.daiyu.android.model.ProviderProtocol.CHAT_COMPLETIONS, frozen.provider.protocol)
-        assertTrue(descriptor.endpoint.endsWith("/chat/completions"))
+        assertEquals(endpoint.removeSuffix("/v1") + "/v1/chat/completions", descriptor.endpoint)
+        assertEquals(descriptor.endpoint, frozen.provider.asModelSettings().requestEndpoint())
         assertEquals(saved, repository.snapshot())
         assertEquals(initial, store.load())
         assertEquals(other, repository.editing(editor).settings)

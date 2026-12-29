@@ -65,6 +65,19 @@ internal fun CompressionSettingsScreen(
     val page = remember(editor) { CompressionPage() }
     val currentOwner by rememberUpdatedState(ownerCurrent)
 
+    var thinkingKey by remember(editor) { mutableStateOf<String?>(null) }
+    var requestedEffort by remember(editor) { mutableStateOf<SummaryPriority?>(null) }
+
+    // The editor admits only one save. Keep the latest stop, not every intermediate draft.
+    fun prepareEffort(settings: ProductionCompressionSettings): CompressionSettingsEditor.Work? {
+        val wanted = requestedEffort ?: return null
+        if (settings.summaryModel == null) return null
+        val row = settings.priorities.singleOrNull { it.key == wanted.key && it.binding == wanted.binding } ?: return null
+        if (row.reasoning == wanted.reasoning) return null
+        val rows = settings.priorities.map { if (it == row) it.copy(reasoning = wanted.reasoning) else it }
+        return editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings.copy(priorities = rows)))
+    }
+
     fun submit(work: CompressionSettingsEditor.Work, save: Boolean) {
         busy = true
         saving = save
@@ -87,17 +100,29 @@ internal fun CompressionSettingsScreen(
                             is CompressionSettingsEditor.Outcome.Loaded, is CompressionSettingsEditor.Outcome.Saved -> {
                                 confirmed = settings
                                 notice = null
+                                // Rebase only after verified read-back. Never retry a failed write.
+                                if (outcome is CompressionSettingsEditor.Outcome.Saved && settings != null) {
+                                    val next = prepareEffort(settings)
+                                    if (next != null) {
+                                        submit(next, save = true)
+                                        return@onSuccess
+                                    }
+                                }
                             }
                             is CompressionSettingsEditor.Outcome.Failed -> {
+                                thinkingKey = null
                                 if (outcome.writesMayHaveOccurred) confirmed = null
                                 notice = if (outcome.writesMayHaveOccurred) "无法确认设置是否已保存，请核对后重新保存。"
                                     else "设置读取或保存失败，请重新操作。"
                             }
                             CompressionSettingsEditor.Outcome.Revoked -> return@onSuccess
                         }
+                        requestedEffort = null
                         busy = false
                         saving = false
                     }.onFailure {
+                        requestedEffort = null
+                        thinkingKey = null
                         confirmed = null
                         notice = "设置操作未确认，请核对后重新操作。"
                         busy = false
@@ -108,6 +133,8 @@ internal fun CompressionSettingsScreen(
         } catch (_: RejectedExecutionException) {
             editor.revoke()
             page.active = false
+            requestedEffort = null
+            thinkingKey = null
             busy = false
             saving = false
             notice = "设置页面已结束，请重新进入。"
@@ -129,7 +156,6 @@ internal fun CompressionSettingsScreen(
     BackHandler(onBack = leave)
     val value = confirmed ?: ProductionCompressionSettings()
     val entries = remember(value) { value.priorities.map { PriorityEntry(it.key, it.provider, it.name, it.endpoint) } }
-    var thinkingKey by remember(editor, value) { mutableStateOf<String?>(null) }
     fun current() = page.active && currentOwner() && !busy && confirmed === value
     fun save(settings: ProductionCompressionSettings) {
         if (current()) editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings))?.let { submit(it, save = true) }
@@ -157,13 +183,15 @@ internal fun CompressionSettingsScreen(
             }
         })
     val target = value.priorities.firstOrNull { it.key == thinkingKey }
-    if (target != null && !busy && value.summaryModel != null) {
-        CompressionThinkingPicker(target.reasoning, onDismiss = { thinkingKey = null }) { level ->
-            if (thinkingKey == target.key && current()) {
-                thinkingKey = null
-                save(value.copy(priorities = value.priorities.map {
-                    if (it.key == target.key) it.copy(reasoning = level) else it
-                }))
+    if (target != null && value.summaryModel != null) {
+        val shown = requestedEffort?.takeIf { it.key == target.key }?.reasoning ?: target.reasoning
+        CompressionThinkingPicker(shown, onDismiss = { thinkingKey = null }) { level ->
+            if (thinkingKey == target.key && page.active && currentOwner()) {
+                requestedEffort = target.copy(reasoning = level)
+                if (!busy) {
+                    val next = confirmed?.let { prepareEffort(it) }
+                    if (next == null) requestedEffort = null else submit(next, save = true)
+                }
             }
         }
     }

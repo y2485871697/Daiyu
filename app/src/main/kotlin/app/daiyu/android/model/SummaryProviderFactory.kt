@@ -1,6 +1,7 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.ModelPort
+import app.daiyu.android.domain.providerBaseUri
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -9,13 +10,25 @@ import javax.net.ssl.HttpsURLConnection
  * 自定义请求只接受已知字段，防止覆盖模型、输出与推理预算、指令或工具配置。
  */
 internal object SummaryProviderFactory {
+    /** Use the same address policy for the consent descriptor and the frozen summary request.
+     * Do not resolve arbitrary host names in order to grant the cleartext exception. */
+    fun validateEndpoint(endpoint: String) {
+        val url = providerBaseUri(endpoint)
+        require(url.scheme.equals("https", true) || url.host == "127.0.0.1" ||
+            url.host == "[::1]" || url.host == "::1" || url.host.equals("localhost", true)) {
+            "远程压缩模型必须使用 HTTPS；HTTP 仅限本机回环地址（如 127.0.0.1）"
+        }
+    }
+
     /** 配置保存、加载、冻结和创建传输时共用的纯校验。 */
     fun validate(snapshot: ProviderSnapshot) {
         validatedCustomBody(snapshot)
     }
 
     private fun validatedCustomBody(snapshot: ProviderSnapshot): JSONObject {
-        snapshot.asModelSettings().validate()
+        val settings = snapshot.asModelSettings()
+        settings.validate()
+        validateEndpoint(settings.requestEndpoint())
         require(snapshot.protocol in setOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS)) {
             "摘要模型尚不支持 ${snapshot.protocol.wireName}；仅支持 Responses/Messages/Chat Completions"
         }

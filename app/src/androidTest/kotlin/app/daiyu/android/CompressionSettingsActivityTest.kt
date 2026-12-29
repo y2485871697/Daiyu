@@ -121,17 +121,33 @@ class CompressionSettingsActivityTest : WiredActivityTestCase() {
             awaitDialogTouchReady(node("thinking-depth-slider"))
         }
         open()
+        val sheet = node("thinking-depth-slider").fetchSemanticsNode().root
         node("subagent-thinking-value").assertTextEquals("关闭")
         node("thinking-depth-slider").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(4f)) }
         val expected = settings.copy(priorities = listOf(rows[0].copy(reasoning = SummaryReasoningLevel.HIGH), rows[1]))
-        ui.waitUntil(5000) { store.snapshot() == expected &&
-            ui.onAllNodes(hasTestTag("priority-row:0") and isEnabled()).fetchSemanticsNodes().size == 1 }
-        open()
+        ui.waitUntil(5000) { store.snapshot() == expected }
+        assertSame(sheet, node("thinking-depth-slider").fetchSemanticsNode().root)
         node("subagent-thinking-value").assertTextEquals("高")
         val viewport = ui.onNode(hasTestTag("preview-dialog-viewport") and hasAnyDescendant(hasTestTag("thinking-depth-slider")))
         val bitmap = captureScreenNode(viewport).asAndroidBitmap()
         val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/summary-effort").apply { mkdirs() }
         java.io.File(dir, "auto.png").outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        // Both commits are delivered in one UI turn, before the first worker can post its read-back.
+        node("thinking-depth-slider").performSemanticsAction(SemanticsActions.SetProgress) {
+            assertTrue(it(2f))
+            assertTrue(it(3f))
+        }
+        val latest = settings.copy(priorities = listOf(rows[0].copy(reasoning = SummaryReasoningLevel.MEDIUM), rows[1]))
+        ui.waitUntil(5000) { store.snapshot() == latest }
+        node("subagent-thinking-value").assertTextEquals("中")
+        assertSame(sheet, node("thinking-depth-slider").fetchSemanticsNode().root)
+        awaitNodeWindowFocus(node("thinking-depth-slider"))
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitHostWindowFocus(activity)
+        ui.waitUntil(5000) {
+            ui.onAllNodes(hasTestTag("priority-row:0") and isEnabled()).fetchSemanticsNodes().size == 1 }
+        open()
+        node("subagent-thinking-value").assertTextEquals("中")
         assertEquals(0, fixture.opens.get())
     }
 }

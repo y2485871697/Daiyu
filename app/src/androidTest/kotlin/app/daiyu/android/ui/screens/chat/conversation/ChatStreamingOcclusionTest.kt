@@ -1632,7 +1632,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         "lines=${result.lineCount} lineBottom=${result.getLineBottom(result.lineCount - 1)}"
                 }
         fun pixels(layouts: List<Pair<SemanticsNode, androidx.compose.ui.text.TextLayoutResult>> = emptyList(),
-            sample: androidx.compose.ui.graphics.ImageBitmap? = null): IntArray {
+            sample: androidx.compose.ui.graphics.ImageBitmap? = null, verifyFirstGlyph: Boolean = false): IntArray {
             val host = ui.onNodeWithTag("paced-host")
             val bounds = host.fetchSemanticsNode().boundsInRoot
             val bitmap = sample ?: captureScreenNode(host, advanceAnimationClock = false)
@@ -1642,6 +1642,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     result.layoutInput.text.text.substring(result.getLineStart(line), result.getLineEnd(line)).isNotBlank()
                 }?.let { line -> Triple(node, result, line) }
             }.maxByOrNull { (node, result, line) -> node.positionInRoot.y + result.getLineBottom(line) }
+            if (verifyFirstGlyph) assertNotNull("A drawn answer needs a visible line", lastLine)
             lastLine?.let { (node, result, line) ->
                 val left = (node.positionInRoot.x + result.getLineLeft(line) - bounds.left).toInt().coerceIn(0, image.width)
                 val right = (node.positionInRoot.x + result.getLineRight(line) - bounds.left).toInt().coerceIn(0, image.width)
@@ -1683,6 +1684,19 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 assertEquals("The latest revealed line must match its independently rasterized fractional ink: ${geometry()}",
                     0, differences)
+                if (verifyFirstGlyph) {
+                    // Equal white rasters are not evidence of a visible character. Limit the
+                    // witness to the first BMP cell, excluding the card, preface and cursor.
+                    assertTrue("Sample the first answer line", preceding == 0 && line == 0 && frontier >= 1.0)
+                    val cell = result.getBoundingBox(0).translate(node.positionInRoot - bounds.topLeft)
+                    var inkPixels = 0
+                    for (y in maxOf(top, ceil(cell.top).toInt()) until minOf(bottom, floor(cell.bottom).toInt())) {
+                        for (x in maxOf(left, ceil(cell.left).toInt()) until minOf(right, floor(cell.right).toInt())) {
+                            if (inkDark(image[x, y]) && inkDark(reference[x, y])) inkPixels++
+                        }
+                    }
+                    assertTrue("The first answer glyph must be on screen: pixels=$inkPixels", inkPixels > 2)
+                }
             }
             return IntArray(image.width * image.height) { index ->
                 image[index % image.width, index / image.width].hashCode()
@@ -1722,6 +1736,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 var sent = 0
                 var atReturn = 0
                 var sampledFirstLine = false
+                var sampledFirstGlyph = false
                 // A small real backlog keeps the character clock busy without turning
                 // the entire stream into a single catch-up batch. No cursor injection.
                 for (index in 0 until live.length * 8) {
@@ -1746,6 +1761,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     if (pending) pendingFrames++
                     val detail = "frame=$index sent=$sent old=${previousText.length} shown=${shown.length}"
                     assertTrue(detail, live.take(sent).startsWith(shown) && shown.startsWith(previousText))
+                    if (!sampledFirstGlyph) assertTrue("No painted answer glyph: $detail", index < 90)
                     if (shown.isEmpty()) { assertTrue(detail, index < 90); continue }
                     if (ready.get() && pending) sawReadyWhileTyping = true
                     if (shown.length > previousText.length) growthFrames++
@@ -1758,14 +1774,31 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         if (gap < ChatTailClearance.value - 2f / density || gap > ChatTailClearance.value + 26f) {
                             if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts)
                         }
-                        if (!sampledFirstLine) {
-                            // Measure before asking for a window capture, which may cause another traversal.
-                            val first = frameDiagnostic(index, gap, layouts)
-                            val instant = ui.mainClock.currentTime
-                            val image = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
-                            assertEquals(instant, ui.mainClock.currentTime)
-                            saveDiagnostic(image, "live-first", first)
-                            sampledFirstLine = true
+                        if (!sampledFirstGlyph) {
+                            // Layout can lead the ink clock. Keep the original gap sample, then
+                            // check the first whole glyph receipt, not an arbitrary later frame.
+                            var drewAnswer = false
+                            ui.runOnUiThread {
+                                paintSlots.sampleInk("paced-tail") {
+                                    if (it.sourceId == "paced-answer" && it.painted > 0 && it.ink.hasPaintedGlyph)
+                                        drewAnswer = true
+                                }
+                            }
+                            if (!sampledFirstLine || drewAnswer) {
+                                val first = frameDiagnostic(index, gap, layouts)
+                                val instant = ui.mainClock.currentTime
+                                val image = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
+                                if (!sampledFirstLine) {
+                                    saveDiagnostic(image, "live-layout", first)
+                                    sampledFirstLine = true
+                                }
+                                if (drewAnswer) {
+                                    saveDiagnostic(image, "live-first", first)
+                                    pixels(layouts, image, verifyFirstGlyph = true)
+                                    sampledFirstGlyph = true
+                                }
+                                assertEquals(instant, ui.mainClock.currentTime)
+                            }
                         }
                     }
                     if (shown.length >= capturedLength + 30 || index == resumeAtFrame) {
@@ -1785,7 +1818,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 assertTrue("Live growth before and after resume: seen=${previousText.length} return=$atReturn " +
                     "pending=$pendingFrames growth=$growthFrames viewport=${geometry()}",
-                    sampledFirstLine && resumed && previousText == live && previousText.length > atReturn &&
+                    sampledFirstLine && sampledFirstGlyph && resumed && previousText == live && previousText.length > atReturn &&
                         pendingFrames > 120 && growthFrames > 120)
             }
             if (slowReceipts) {

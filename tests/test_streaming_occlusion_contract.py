@@ -747,6 +747,22 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("The strict latest-line ink probe must detect the deliberately clipped line", source)
 
 
+    def test_live_first_glyph_requires_both_an_answer_receipt_and_nonblank_pixels(self):
+        source = DEVICE.read_text().split('private fun verifyTerminalPacedText(', 1)[1]
+        probe, live = source.split('var previousPixels = pixels()', 1)
+        for token in ('result.getBoundingBox(0)', 'frontier >= 1.0',
+                      'inkDark(image[x, y]) && inkDark(reference[x, y])', 'inkPixels > 2'):
+            self.assertIn(token, probe)
+        capture = live.split('if (!sampledFirstGlyph) {', 1)[1].split('if (shown.length >= capturedLength', 1)[0]
+        self.assertIn('it.sourceId == "paced-answer" && it.painted > 0 && it.ink.hasPaintedGlyph', capture)
+        self.assertIn('saveDiagnostic(image, "live-layout", first)', capture)
+        self.assertIn('advanceAnimationClock = false', capture)
+        self.assertIn('assertEquals(instant, ui.mainClock.currentTime)', capture)
+        painted = capture.split('if (drewAnswer) {', 1)[1].split('sampledFirstGlyph = true', 1)[0]
+        self.assertIn('saveDiagnostic(image, "live-first", first)', painted)
+        self.assertIn('pixels(layouts, image, verifyFirstGlyph = true)', painted)
+        self.assertIn('sampledFirstLine && sampledFirstGlyph && resumed', live)
+
     def test_terminal_latest_line_uses_an_independent_fractional_raster_oracle(self):
         source = DEVICE.read_text()
         method = source.split('private fun verifyTerminalPacedText(', 1)[1]

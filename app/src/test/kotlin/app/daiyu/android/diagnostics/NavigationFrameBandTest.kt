@@ -7,6 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationFrameBandTest {
+    @Test fun layerBucketsDistinguishAnExistingLayerFromAnAuthorizedFirstDraw() {
+        val timing = NavigationFrameWork
+        val kind = NavigationFrameWork.Phase.CHAT_REPEAT_VISIBLE
+        assertEquals(NavigationFrameWork.Phase.CHAT_FIRST_VISIBLE, timing.layerKind(true, true, false))
+        assertEquals(kind, timing.layerKind(true, true, true))
+        for (recorded in listOf(false, true)) {
+            assertEquals(NavigationFrameWork.Phase.CHAT_WAITING, timing.layerKind(true, false, recorded))
+            assertEquals(NavigationFrameWork.Phase.CHAT_RETAINED, timing.layerKind(false, false, recorded))
+        }
+        val records = mutableListOf<Triple<NavigationFrameWork.Phase, Long, Long>>()
+        val listener = NavigationFrameWork.Capture { phase, a, b -> records.add(Triple(phase, a, b)) }
+        timing.attach(listener)
+        try {
+            val result = timing.timed(NavigationFrameWork.Phase.CHAT_LAYER_RECORD, kind) {
+                val before = System.nanoTime()
+                while (System.nanoTime() == before) Unit
+                123
+            }
+            assertEquals(123, result)
+            assertEquals(2, records.size)
+            assertEquals(NavigationFrameWork.Phase.CHAT_LAYER_RECORD, records[0].first)
+            assertEquals(records[0].copy(first = kind), records[1])
+        } finally { timing.detach(listener) }
+    }
+
     @Test fun longFramesCrossingUpAreNotLostOrCountedAsDrag() {
         fun band(start: Long, duration: Long) = NavigationFrameBand.of(start, duration, 500L, 1000L, 2000L)
         assertEquals(NavigationFrameBand.OUTSIDE, band(499, 400))

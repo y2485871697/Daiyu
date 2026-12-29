@@ -70,6 +70,30 @@ class MarkdownPreparationCompositionTest {
             clearance.reservedHeight(83, 120, true))
     }
 
+    @Test fun deferredSuffixCannotClearAnotherTableOrLoseARolledBackBlocker() {
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val above = DeferredTableRows(publication)
+        val below = DeferredTableRows(publication)
+        below.pending(true)
+        repeat(10) { above.pending(false) }
+        assertFalse(publication.ready)
+        val abandoned = Snapshot.takeMutableSnapshot()
+        try {
+            abandoned.enter {
+                below.pending(false)
+                assertTrue(publication.ready)
+            }
+        } finally { abandoned.dispose() }
+        assertFalse(publication.ready)
+        below.pending(false)
+        assertTrue(publication.ready)
+        above.pending(true)
+        below.pending(false)
+        assertFalse(publication.ready)
+        above.pending(false)
+        assertTrue(publication.ready)
+    }
+
     @Test fun leafReservationRetiresOnlyItsOwnSpaceEvenAfterAnAbandonedUpdate() {
         val clearance = StreamingTextClearance()
         val completed = StreamingTextClearance.LineReservation(clearance)

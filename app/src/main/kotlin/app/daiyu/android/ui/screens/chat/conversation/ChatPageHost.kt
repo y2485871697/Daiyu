@@ -255,7 +255,9 @@ internal fun ChatPageHost(
                             if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
                                 val recordWork = timing?.begin(NavigationStage.RECORD)
                                 traceReturnPage("daiyu.chat.page-record") {
-                                    NavigationFrameWork.timed(NavigationPhase.CHAT_LAYER_RECORD) {
+                                    val detail = if (NavigationFrameWork.capture == null) null else
+                                        NavigationFrameWork.layerKind(requested, presenting, frame.recorded)
+                                    NavigationFrameWork.timed(NavigationPhase.CHAT_LAYER_RECORD, detail) {
                                         layer.record { this@drawWithContent.drawContent() }
                                     }
                                 }

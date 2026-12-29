@@ -119,6 +119,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (frameWork != null) {
             NavigationFrameWork.attach(frameWork)
             checkNotNull(timing).frameWorkTap = frameWork
+            // The same native-row counters as the private replay. Generated
+            // five-lane diagnostics never install a private profile.
+            timing.rowClock = ScrollTextTiming.RowClock()
         }
         if (rich) {
             ChatGeometryTrace.replayNavReady = { readyPage = it }
@@ -143,6 +146,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     override fun close() {
         if (frameWork != null) main {
             checkNotNull(timing).frameWorkTap = null
+            timing.rowClock = null
             NavigationFrameWork.detach(frameWork)
             frameWork.finish()
         }

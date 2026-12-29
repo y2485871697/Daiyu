@@ -737,6 +737,18 @@ internal object SQLiteText {
         return heapSite(HeapSite.WORK_SQL_STRING, units * 2) { output.toString() }.also { checkCancelled() }
     }
 
+    // Each unread byte costs at most one UTF-16 unit. Charge the lead of a
+    // split scalar to the prefix, including its savings; the continuation
+    // bytes are included in length. Never fetch a second copy to size a field.
+    // This is allocation sizing only: chunkReader still validates every byte.
+    internal fun chunkCapacity(length: Int, first: ByteArray, checkCancelled: () -> Unit): Int {
+        require(length > first.size)
+        val capacity = length - utf16Savings(first, first.size, checkCancelled)
+        checkCancelled()
+        if (capacity < 0) throw java.nio.charset.MalformedInputException(1)
+        return capacity
+    }
+
     internal fun decodeChunks(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): String {
         check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
@@ -752,7 +764,8 @@ internal object SQLiteText {
             return text
         }
         return chunkReader(length, first, checkCancelled, load = load).use { reader ->
-            val result = heapSite(HeapSite.WORK_SQL_BUILDER, length.toInt()) { StringBuilder(length.toInt()) }
+            val capacity = chunkCapacity(length.toInt(), first, checkCancelled)
+            val result = heapSite(HeapSite.WORK_SQL_BUILDER, capacity) { StringBuilder(capacity) }
             val chars = CharArray(8192)
             while (true) {
                 checkCancelled()

@@ -483,13 +483,18 @@ internal class StreamingTextClearance {
             placed.viewport?.isAttached == true && list.size.height > 0 && placed.listHeight == list.size.height
     }
 
-    fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int): Boolean {
+    // The table has just projected its own origin into host, in this same
+    // placement pass. Do not retain it or reuse it for a different list.
+    fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int,
+        host: LayoutCoordinates? = null, projectedTop: Float = Float.NaN,
+    ): Boolean {
         if (!positioned || height <= 0) return false
         val current = viewportGeometry ?: return false
         val list = current.list?.takeIf { it.isAttached } ?: return false
         if (current.viewport?.isAttached != true) return false
         val leaf = coordinates?.takeIf { it.isAttached } ?: return false
         val visibleTop = list.boundsInWindow().top - list.positionInWindow().y
+        if (list === host && projectedTop.isFinite()) return projectedTop + height <= visibleTop
         return list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop
     }
 

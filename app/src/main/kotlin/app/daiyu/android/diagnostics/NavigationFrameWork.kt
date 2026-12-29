@@ -7,6 +7,10 @@ internal object NavigationFrameWork {
         ROUTE_CHANGE("nav_route_change"), TRANSITION_SETUP("nav_transition_setup"),
         CHAT_LAYER_RECORD("nav_chat_layer_record"), ENTRY_PREVIEW_DRAW("nav_entry_preview_draw"),
         RETURN_PREVIEW_DRAW("nav_return_preview_draw"),
+        CHAT_FIRST_VISIBLE("nav_chat_presenting_first_record"),
+        CHAT_REPEAT_VISIBLE("nav_chat_presenting_repeat_record"),
+        CHAT_WAITING("nav_chat_requested_not_presenting"),
+        CHAT_RETAINED("nav_chat_retained_record"),
     }
 
     fun interface Capture { fun record(phase: Phase, start: Long, end: Long) }
@@ -23,13 +27,25 @@ internal object NavigationFrameWork {
         if (capture === owner) capture = null
     }
 
-    inline fun <T> timed(phase: Phase, work: () -> T): T {
+    // One of these labels partitions CHAT_LAYER_RECORD, not an additional cost.
+    // recorded describes the layer (even if it was hidden), not a presentation.
+    fun layerKind(requested: Boolean, presenting: Boolean, recorded: Boolean): Phase = when {
+        !requested -> Phase.CHAT_RETAINED
+        !presenting -> Phase.CHAT_WAITING
+        recorded -> Phase.CHAT_REPEAT_VISIBLE
+        else -> Phase.CHAT_FIRST_VISIBLE
+    }
+
+    inline fun <T> timed(phase: Phase, detail: Phase? = null, work: () -> T): T {
         val owner = capture ?: return work()
         val start = System.nanoTime()
         return try { work() } finally {
             if (capture === owner) {
                 val end = System.nanoTime()
-                if (end > start) owner.record(phase, start, end)
+                if (end > start) {
+                    owner.record(phase, start, end)
+                    if (detail != null && capture === owner) owner.record(detail, start, end)
+                }
             }
         }
     }

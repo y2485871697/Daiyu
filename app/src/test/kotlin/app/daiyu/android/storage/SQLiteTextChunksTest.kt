@@ -58,6 +58,24 @@ class SQLiteTextChunksTest {
         }
     }
 
+    @Test fun chunkCapacityAccountsForSplitScalarsWithoutReadingTheContinuation() {
+        val n = SQLiteText.CHUNK_BYTES
+        for (glyph in listOf("é", "数", "🙂")) {
+            for (split in 1 until glyph.toByteArray().size) {
+                val prefix = "中".repeat((n - split) / 3) + "x".repeat((n - split) % 3)
+                val text = prefix + glyph + "abc"
+                val bytes = text.toByteArray()
+                val units = SQLiteText.chunkCapacity(bytes.size, bytes.copyOf(n)) {}
+                assertEquals(text.length, units)
+                assertTrue(bytes.size - units > n / 2)
+                assertEquals(text to listOf(n.toLong()), decode(bytes))
+            }
+        }
+        assertEquals(n + 1, SQLiteText.chunkCapacity(n + 1, ByteArray(n)) {})
+        val broken = ByteArray(n + 1) { 0xff.toByte() }
+        assertTrue(runCatching { decode(broken) }.exceptionOrNull() is java.nio.charset.CharacterCodingException)
+    }
+
     @Test fun multiMiBValuesRoundTripAllBytesWithOneLoadPerContinuationChunk() {
         val text = "a".repeat(SQLiteText.CHUNK_BYTES - 1) + "🙂数\u0000" + "数🙂".repeat(340_000) + " \n"
         val bytes = text.toByteArray(Charsets.UTF_8)

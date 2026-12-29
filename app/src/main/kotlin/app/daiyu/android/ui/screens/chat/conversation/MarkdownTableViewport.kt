@@ -303,8 +303,15 @@ internal inline fun clearedTablePrefix(edges: IntArray, top: Float, height: Int,
 // Keep one blocker for the omitted suffix, distinct from every real native
 // leaf. Detachment is not a draw and cannot discharge outstanding ink.
 // The next placement registers returning leaves before retiring the blocker.
-private class DeferredTableRows(private val publication: MarkdownPaintPublication) {
-    fun pending(value: Boolean) = publication.setPending(this, value)
+internal class DeferredTableRows(private val publication: MarkdownPaintPublication) {
+    // Above-viewport tables normally never defer a suffix. Only skip a clear
+    // before the first offer. Never cache the current Snapshot map membership:
+    // a removal in an abandoned mutable snapshot must not suppress the next one.
+    private var offered = false
+    fun pending(value: Boolean) {
+        if (value) offered = true
+        if (offered) publication.setPending(this, value)
+    }
 }
 
 /** Place the real native rows immediately, including on placement-only scrolling.
@@ -422,7 +429,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // strictly increasing, so every preceding row also clears both
                 // cutoffs. A partial table still takes the exact per-row path.
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
-                    (guard == null || guard.whollyAboveViewport(here, edges.last()))) {
+                    (guard == null || guard.whollyAboveViewport(here, edges.last(), list, top))) {
                     deferred?.pending(false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
@@ -462,7 +469,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 var mounted = 0
                 var changed = false
                 val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
-                    guard == null || guard.whollyAboveViewport(here, bottom)
+                    guard == null || guard.whollyAboveViewport(here, bottom, list, top)
                 }
                 for (i in first until count) {
                     val h = edges[i + 1] - edges[i]

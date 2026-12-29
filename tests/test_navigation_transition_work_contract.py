@@ -93,6 +93,11 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertLess(workflow.index('frameWork?.pauseWorkflow()'), workflow.index('probe.begin('))
         self.assertIn('try { probe.finish() } finally { frameWork?.resumeWorkflow() }', workflow)
         self.assertIn('checkNotNull(timing).frameWorkTap = frameWork', replay)
+        install = replay.split('if (frameWork != null) {', 1)[1].split('if (rich)', 1)[0]
+        self.assertIn('timing.rowClock = ScrollTextTiming.RowClock()', install)
+        self.assertIn('timing.rowClock = null', replay.split('override fun close()', 1)[1])
+        for key in ('initial_row_bands', 'below_row_work', 'native_row_work'):
+            self.assertIn(f'row.put("{key}",', replay)
 
     def test_up_waits_for_next_frame_without_queued_start(self):
         host = (APP / 'navigation/PageBackGestures.kt').read_text()

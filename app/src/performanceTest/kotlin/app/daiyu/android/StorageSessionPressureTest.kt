@@ -577,6 +577,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             fun reportProgress() {
                 RuntimeDiagnostics.checkpointPressure?.let { pressure ->
                     val counters = JSONObject().also { pressure.appendTo(it) }
+                    log("stream_input=${pressure.streamPieces.get()} stream_emit=${pressure.streamEmits.get()} stream_idle=${pressure.streamIdle.get()}")
+                    log("stream_input_units=${pressure.streamUnits.get()} stream_emit_units=${pressure.streamEmitUnits.get()}")
                     log("row_proof_before=${pressure.compactBefore.get()}")
                     log("row_proof_after=${pressure.compactAfter.get()}")
                     log("prior_no_entry=${pressure.priorNoEntry.get()}")
@@ -780,6 +782,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     }
                     phase = "draw_observation"
                     val motionError = observeDraw("motion") { checkNotNull(motion).verify() }
+                    checkNotNull(paint).reportCoverage(plan, ::log)
                     val paintError = observeDraw("paint") { checkNotNull(paint).verify(plan) }
                     drawError = motionError ?: paintError
                     log("completed_visits=${visits.sum()}")

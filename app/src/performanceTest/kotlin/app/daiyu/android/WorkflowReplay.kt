@@ -92,7 +92,9 @@ internal object WorkflowReplay {
         val thinking = AtomicInteger()
         @Volatile var phase = "initial"
         @Volatile var bodyTicks = 0
-        val checkpointClock = app.daiyu.android.diagnostics.CheckpointPressure.EventClock()
+        val checkpointClock = app.daiyu.android.diagnostics.CheckpointPressure.EventClock().also {
+            it.delivered = { navigationDelta?.invoke(lane) }
+        }
         private var spent = 0L
         private var enteredAt = 0L
         // A window can cut through a blocked synchronous sink. Include only its overlap,
@@ -131,7 +133,6 @@ internal object WorkflowReplay {
                         val index = emitted.get()
                         deliver(ModelEvent.TextDelta("body-$round", parts[index % parts.size]), sink)
                         emitted.incrementAndGet()
-                        navigationDelta?.invoke(lane)
                     }
                     bodyTicks++
                     if (waitTick()) return
@@ -142,7 +143,6 @@ internal object WorkflowReplay {
             val id = "wf-thought-$lane-$round"
             for (chunk in reason.chunked(if (expanded) 1 else 2)) {
                 deliver(ModelEvent.ReasoningDelta(id, chunk), sink); thinking.incrementAndGet()
-                navigationDelta?.invoke(lane)
                 if (cancelled.await(if (expanded) 14L else tick, TimeUnit.MILLISECONDS)) return
             }
             deliver(ModelEvent.ReasoningFinal(id, reason), sink)

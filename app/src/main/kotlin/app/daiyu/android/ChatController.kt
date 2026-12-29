@@ -443,6 +443,7 @@ class ChatController internal constructor(private val application:Application,
         java.io.File(application.filesDir, "chat-viewport-v1"))
     internal val replyPresentationRetention = app.daiyu.android.ui.screens.chat.conversation.ChatReplyPresentationRetention()
     internal val replyAdmission = app.daiyu.android.domain.runtime.ReplyAdmissionGate()
+    private val parallelStreamInput = app.daiyu.android.model.ParallelStreamInput()
     private var pendingTextState: TextSendState? = null
     @Synchronized internal fun textSendState(): TextSendState? = pendingTextState
     @Synchronized internal fun acknowledgeTextSend(ticket: TextSendTicket) {
@@ -5192,7 +5193,8 @@ class ChatController internal constructor(private val application:Application,
         var preparingDevices: RunDeviceResources? = null
         var preparingChildren: RunChildModels? = null
         var preparingLiveMcp: app.daiyu.android.mcp.McpLiveScope? = null
-        val observedModel = object : ModelPort by monitoredModel {
+        val inputPort = parallelStreamInput.wrap(monitoredModel) { replyAdmission.isVisible(conversationId) }
+        val observedModel = object : ModelPort by inputPort {
             override fun prepareRequest() {
                 liveAssistant.prepare()
                 monitoredModel.prepareRequest()

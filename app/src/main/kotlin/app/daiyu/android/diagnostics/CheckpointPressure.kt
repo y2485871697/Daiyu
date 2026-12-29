@@ -164,6 +164,8 @@ internal class CheckpointPressure {
     // Isolated replay only. A synchronous event may straddle either window edge.
     // Track just numeric durations on its delivering thread, never thread/owner IDs.
     internal class EventClock {
+        // Isolated replay only. Called on actual return from the runner, never on enqueue.
+        var delivered: (() -> Unit)? = null
         private var enteredAt = 0L
         private var acquiredAt = 0L
         private var waitNs = 0L
@@ -268,6 +270,12 @@ internal class CheckpointPressure {
                 heldNs + (if (acquiredAt == 0L) 0L else now - acquiredAt), count)
         }
     }
+    // Concurrent readouts are watermarks, not a drained equality proof.
+    val streamPieces = AtomicLong()
+    val streamUnits = AtomicLong()
+    val streamEmits = AtomicLong()
+    val streamEmitUnits = AtomicLong()
+    val streamIdle = AtomicLong()
     val replayEvent = ThreadLocal<EventClock>()
     // Published only by the synthetic runner. Subtimers are nested; do not sum
     // them with their parents. A reused projected range is not a cache byte saving.

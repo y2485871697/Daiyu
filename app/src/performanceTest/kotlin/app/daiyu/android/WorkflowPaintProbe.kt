@@ -812,6 +812,17 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         observer.close()
         reportReuse()
     }
+    // All three sets are independent. Preserve per-lane evidence even if the
+    // first assertion in verify() aborts before the remaining assertions run.
+    fun reportCoverage(plan: MixedVisitPlan?, log: (String) -> Unit) {
+        val targets = plan?.order?.toSet() ?: conversations.indices.toSet()
+        for (i in targets.sorted()) {
+            val lane = checkNotNull(sessions[i].stream)
+            log("coverage_lane=$i coverage_live=${if (i in seen) 1 else 0} " +
+                "coverage_ink=${if (i in typedLanes) 1 else 0} coverage_terminal=${if (i in terminalLanes) 1 else 0} " +
+                "coverage_rounds=${lane.completed.get()}")
+        }
+    }
     fun verify(plan: MixedVisitPlan?) {
         val targets = plan?.order?.toSet() ?: conversations.indices.toSet()
         check(seen == targets) { "workflow_live_draw_missing_${seen.size}" }

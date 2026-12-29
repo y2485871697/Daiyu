@@ -53,7 +53,7 @@ internal object SettingsCatalog {
             SettingsEntry("pet", "鲸鱼女仆", DaiyuIcons.Pet, SettingControl.PAGE, FeatureRoute.PET_SETTINGS, summary = "桌面伙伴与互动"),
             SettingsEntry("skills", "Skills", DaiyuIcons.Skills, SettingControl.PAGE, FeatureRoute.SKILLS, summary = "技能管理与工具扩展"),
             SettingsEntry("mcp", "MCP 服务器", DaiyuIcons.Gateway, SettingControl.PAGE, FeatureRoute.MCP_SETTINGS, summary = "外部工具与服务连接"),
-            SettingsEntry("proxy", "反代", DaiyuIcons.Gateway, localPage = SettingsLocalPage.PROXY, summary = "本机网关、渠道与模型管理"),
+            SettingsEntry("proxy", "反代", DaiyuIcons.Forwarding, localPage = SettingsLocalPage.PROXY, summary = "本机网关、渠道与模型管理"),
         )),
         SettingsGroup("tools", "工具与环境", "工作区、Linux 与任务执行偏好", listOf(
             SettingsEntry("platform_tools", "平台只读工具与私密出站", DaiyuIcons.Shield, SettingControl.PAGE),

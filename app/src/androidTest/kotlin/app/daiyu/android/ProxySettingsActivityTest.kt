@@ -109,6 +109,10 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             }
         }
         val entry = reveal("settings-row:反代", "设置")
+        fun textStart(text: String) = ui.onNodeWithText(text, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left
+        assertEquals("Proxy title aligns with neighboring settings", textStart("MCP 服务器"), textStart("反代"), 1f)
+        assertEquals("Proxy summary aligns with neighboring settings", textStart("外部工具与服务连接"), textStart("本机转发与模型管理"), 1f)
         capture("settings")
         entry.performClick()
         node("proxy-power").assertIsOff()

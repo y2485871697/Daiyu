@@ -758,6 +758,17 @@ object DaiyuIcons {
         }.build()
     }
 
+    val Forwarding: ImageVector by lazy {
+        ImageVector.Builder(name = "Daiyu.Forwarding", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, fill = null) {
+                moveTo(3f, 7f); lineTo(21f, 7f)
+                moveTo(17f, 3f); lineTo(21f, 7f); lineTo(17f, 11f)
+                moveTo(21f, 17f); lineTo(3f, 17f)
+                moveTo(7f, 13f); lineTo(3f, 17f); lineTo(7f, 21f)
+            }
+        }.build()
+    }
+
     val Vision: ImageVector by lazy {
         ImageVector.Builder(name = "Daiyu.Vision", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
             path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, fill = null) {

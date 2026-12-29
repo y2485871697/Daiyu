@@ -278,11 +278,12 @@ internal class CheckpointJsonWriter(
     }
 
     // Own the normalized tree through both passes; never cache sizes for mutable JSON.
-    private inline fun <T> measuredCheckpoint(root: JSONObject, maxBytes: Int, encode: (JSONObject, Int) -> T): T {
+    private inline fun <T> measuredCheckpoint(root: JSONObject, maxBytes: Int, running: Boolean,
+        encode: (JSONObject, Int) -> T): T {
         resetOutput()
         val scan = CheckpointStringPool.Scan()
         val expanded = measureUtf8(root, maxBytes, scan)
-        val packed = scan.pack(root)
+        val packed = scan.pack(root, if (running) expanded else 0)
         // Only an actual envelope needs a second size check. Validate both before allocation.
         val size = if (packed === root) expanded else measureUtf8(packed, maxBytes)
         return encode(packed, size)
@@ -291,7 +292,7 @@ internal class CheckpointJsonWriter(
     // Only the lease writer issues linked snapshots. Other callers retain exact
     // lengths, including cold frames, SQL columns and terminal checkpoints.
     fun writeLinkedUtf8(root: JSONObject, maxBytes: Int): ByteArray =
-        measuredCheckpoint(root, maxBytes) { packed, size ->
+        measuredCheckpoint(root, maxBytes, running = true) { packed, size ->
             writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false, linked = true)
         }
 
@@ -302,7 +303,7 @@ internal class CheckpointJsonWriter(
         check(projected == null)
         projected = projection
         try {
-            return measuredCheckpoint(root, maxBytes) { packed, size ->
+            return measuredCheckpoint(root, maxBytes, running) { packed, size ->
                 writeMeasuredUtf8(packed, size, maxBytes, running, runningColumn = false)
             }
         } finally { projected = null }
@@ -314,7 +315,7 @@ internal class CheckpointJsonWriter(
         check(projected == null)
         projected = projection
         try {
-            return measuredCheckpoint(root, maxBytes) { packed, size ->
+            return measuredCheckpoint(root, maxBytes, running = true) { packed, size ->
                 val padding = paddingFor(size, maxBytes, stable = size >= STABLE_MIN_BYTES, runningColumn = false)
                 if (append == null && projection?.reused != true && checkpointBuffers?.exceedsBudget(size + padding) == true) {
                     paddingBytes = padding
@@ -341,7 +342,7 @@ internal class CheckpointJsonWriter(
     }
 
     internal fun stageAppend(root: JSONObject, maxBytes: Int, previous: ByteArray): CheckpointPayload =
-        measuredCheckpoint(root, maxBytes) { packed, size ->
+        measuredCheckpoint(root, maxBytes, running = true) { packed, size ->
             val padding = paddingFor(size, maxBytes, stable = size >= STABLE_MIN_BYTES, runningColumn = false)
             if (size < STABLE_MIN_BYTES || previous.size != size + padding) {
                 CheckpointPayload(writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false))

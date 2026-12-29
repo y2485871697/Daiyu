@@ -9,6 +9,10 @@ import android.test.InstrumentationTestCase
 import android.view.WindowManager.LayoutParams
 import androidx.test.platform.app.InstrumentationRegistry
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.CheckpointPressure.SendWindow
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe
+import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work
+import java.util.concurrent.atomic.AtomicLongArray
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.tools.DispatchOutcome
@@ -96,6 +100,7 @@ private class WideSamples(private val tape: WideReply) : AutoCloseable {
         val stack = thread.stackTrace
         val frame = stack.firstOrNull { it.className.startsWith("app.daiyu.android.") &&
             it.fileName?.endsWith(".kt") == true && it.fileName != "WideReplyPressureTest.kt" }
+        if (slot == 2 && frame == null) return
         val top = stack.firstOrNull()?.className.orEmpty()
         val group = when {
             top == "android.os.MessageQueue" -> 1
@@ -111,16 +116,54 @@ private class WideSamples(private val tape: WideReply) : AutoCloseable {
     }
     private val thread = Thread({
         val ui = Looper.getMainLooper().thread
+        val candidates = arrayOfNulls<Thread>(160)
+        var sequence = 0
         while (running) {
             sample(ui, 0)
-            tape.worker?.let { sample(it, 1) }
+            val runner = tape.worker
+            runner?.let { sample(it, 1) }
+            // The writer is not bound until the first model call. The send
+            // preparation and concurrent readers are NOT that thread.
+            if (sequence++ % 3 == 0) {
+                val n = Thread.enumerate(candidates)
+                for (i in 0 until n) {
+                    val t = candidates[i] ?: continue
+                    candidates[i] = null
+                    if (t !== ui && t !== runner && t !== Thread.currentThread() && t.state == Thread.State.RUNNABLE) sample(t, 2)
+                }
+            }
             Thread.sleep(32)
         }
     }, "wide-source-sample").apply { start() }
     override fun close() {
         running = false
         thread.join()
-        counts.entries.sortedByDescending { it.value }.take(160).forEach { wideLog("${it.key} count=${it.value}") }
+        counts.entries.groupBy { it.key.substringBefore(" top=") }.values.forEach { bucket ->
+            bucket.sortedByDescending { it.value }.take(12).forEach { wideLog("${it.key} count=${it.value}") }
+        }
+    }
+}
+
+// Source run only. Aggregate completed spans, including nested work. They are
+// not disjoint wall time or CPU time and cannot be summed as either.
+private class WideWork : VisitProbe {
+    private val calls = AtomicLongArray(Work.entries.size)
+    private val nanos = AtomicLongArray(Work.entries.size)
+    override fun <T> during(kind: Work, block: () -> T): T {
+        val begin = System.nanoTime()
+        return try { block() } finally {
+            nanos.addAndGet(kind.ordinal, System.nanoTime() - begin)
+            calls.incrementAndGet(kind.ordinal)
+        }
+    }
+    override fun prepared(kind: VisitProbe.Kind, value: Any, count: Long) = Unit
+    override fun field(category: Int, length: Long) = Unit
+    fun report(step: Int) {
+        for (kind in Work.entries) {
+            val n = calls.getAndSet(kind.ordinal, 0)
+            val us = nanos.getAndSet(kind.ordinal, 0) / 1000
+            if (n != 0L || us != 0L) wideLog("work=$step kind=${kind.ordinal} n=$n us=$us")
+        }
     }
 }
 
@@ -203,6 +246,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
         val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
         val timer = checkNotNull(ScrollTextTiming.replay)
         val live = SendHistoryPressure.HeapInterval(trackCollections = true)
+        val probe = if (sources == null) null else WideWork()
         val spans = mutableListOf<Pair<Long, Long>>()
         val evidence = JSONObject()
         fun stat(key: String) = checkNotNull(Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
@@ -223,6 +267,8 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 val heap = live.endVisit(id, 0)
                 val after = snapshot()
                 val done = pressure.timingSnapshot()
+                probe?.report(id)
+                wideLog("links=$id writes=${pressure.linkedWrites.get()} cold=${pressure.linkedCold.get()} read_bytes=${pressure.frameReadBytes.get()}")
                 val rendered = timer.completedWork()
                 wideLog("step=$id elapsed_us=${(end - t) / 1000} peak=${heap.getLong("max_bytes")} low=${heap.getLong("min_bytes")} gc_low=${heap.optLong("gc_low_bytes", -1)}")
                 fun delta(a: LongArray, b: LongArray, keys: List<String>) = keys.mapIndexed { k, key -> "$key=${b[k] - a[k]}" }.joinToString(" ")
@@ -252,7 +298,11 @@ class WideReplyPressureTest : InstrumentationTestCase() {
         }
         live.start()
         try {
+            check(pressure.visitProbe == null && pressure.sendWindow == null)
+            pressure.visitProbe = probe
             step(0) { select(background, 0) }
+            val admission = if (sources == null) null else SendWindow()
+            pressure.sendWindow = admission
             step(1) {
                 val prompt = "固定输出对照"
                 f.database.draft(chat.id, prompt)
@@ -268,6 +318,11 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 }) }
                 check(done.await(45, TimeUnit.SECONDS) && accepted && session.entered.await(45, TimeUnit.SECONDS))
                 check(tape.ready.await(90, TimeUnit.SECONDS))
+            }
+            pressure.sendWindow = null
+            if (admission != null) for (phase in SendWindow.Step.entries) {
+                wideLog("admit=${phase.ordinal} entered_us=${admission.enteredUs(phase)} paged=${admission.pagedUnits(phase)} " +
+                    "compared=${admission.comparedUnits(phase)} restored=${admission.restoredUnits(phase)} rebuilt=${admission.rebuiltUnits(phase)}")
             }
             var rev = state(1)
             // B-A-A-B: identical synchronous events, mount and drag in their own idle windows.
@@ -299,6 +354,8 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 })
             }
         } finally {
+            pressure.visitProbe = null
+            pressure.sendWindow = null
             live.end(evidence, "wide")
             val stats = JSONObject().also { pressure.appendTo(it) }
             wideLog("whole=${evidence.getLong("wide_peak")} admissions=${stats.getLong("cp_admitted_total")} mismatch=${stats.getLong("cp_mismatch_total")}")

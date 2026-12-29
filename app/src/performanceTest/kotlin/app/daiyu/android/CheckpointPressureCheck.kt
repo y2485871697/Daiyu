@@ -5,6 +5,9 @@ import android.os.Debug
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.ExecutionPhase
 import app.daiyu.android.domain.runtime.RunCheckpoint
+import app.daiyu.android.domain.runtime.ToolDisposition
+import app.daiyu.android.domain.runtime.ToolRecord
+import app.daiyu.android.storage.CheckpointStringPool
 import app.daiyu.android.storage.CheckpointCachePressure
 import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.RunCheckpointCodec
@@ -14,6 +17,7 @@ import org.json.JSONObject
 
 /** Only in the isolated history check. Inject heap readings, never exhaust the phone. */
 internal fun verifyCheckpointPressure() {
+    verifyReceiptDictionary()
     val mib = 1024L * 1024
     var used = 150 * mib
     var probes = 0
@@ -103,4 +107,51 @@ internal fun verifyCheckpointPressure() {
     check(w.writeRunningColumnUtf8(column, limit).contentEquals(expected) && w.retainedUtf8Bytes == warm)
     android.util.Log.i("DaiyuHistoryCheck", "checkpoint_pressure=ok warm=$warm paused=0 mid=65536 small=ok append=ok " +
         "limit=ok mismatch=ok resume=ok sqlite_recovered=${full.size} alloc_normal=$normal alloc_pressure=$constrained")
+}
+
+
+// Exercise both decoders and the expanded budget. This is separate from the
+// private tape: no fixture, network, or live tool invocations are needed.
+private fun verifyReceiptDictionary() {
+    val a = "Aa".repeat(24 * 1024) + "中🙂</\"\n\u0000\\"
+    val b = a.replace("Aa", "BB")
+    check(a != b && a.hashCode() == b.hashCode())
+    val long = "L".repeat(CheckpointStringPool.MIN_CHARS)
+    val tools = List(25) { n ->
+        val data = when (n) { 0 -> long; 1 -> a; 2 -> b; else -> "$n:$a" }
+        ToolRecord(ToolInvocation(ToolCallId("t$n"), "screen", "{}"), ToolDisposition.SUCCEEDED, data)
+    }
+    val outputs = tools.map { ToolOutput(it.invocation.id, checkNotNull(it.result)) }
+    val row = Message(MessageId("m"), ConversationId("c"), RunId("r"), "assistant",
+        tools.map { MessageBlock.Tool(it.invocation, it.result) }, RunStatus.RUNNING)
+    val cp = RunCheckpoint(row, emptyList(), ExecutionPhase.STREAMING, tools, outputs, owner = "o", revision = 1)
+    val limit = RunCheckpointCodec.MAX_BYTES - RunCheckpointCodec.RECOVERY_RESERVE
+    val writer = CheckpointJsonWriter()
+    val raw = RunCheckpointCodec.encodeUtf8(cp, writer)
+    val legacy = RunCheckpointCodec.encode(cp)
+    fun parse() = RunCheckpointCodec.parseStorage(raw.inputStream().reader(Charsets.UTF_8))
+    val encoded = parse()
+    check(encoded.getInt("checkpoint_storage") == 2 && encoded.getJSONArray("strings").length() == tools.size)
+    check(raw.size * 2 < legacy.toByteArray().size)
+    check(RunCheckpointCodec.decodeWithRecovery(encoded, raw.size).checkpoint == cp)
+    check(RunCheckpointCodec.decode(String(raw, Charsets.UTF_8)) == cp && RunCheckpointCodec.decode(legacy) == cp)
+    val expanded = writer.measureUtf8(CheckpointStringPool.unpack(parse(), limit), limit)
+    fun rejects(block: () -> Unit) { check(runCatching(block).exceptionOrNull() is IllegalArgumentException) }
+    rejects { CheckpointStringPool.unpack(parse(), expanded - 1) }
+    rejects { CheckpointStringPool.unpack(parse().put("checkpoint_storage", 1), limit) }
+    rejects {
+        val invalid = parse()
+        val refs = invalid.getJSONArray("references")
+        refs.put(1, refs.get(0))
+        CheckpointStringPool.unpack(invalid, limit)
+    }
+    // Crossing the slot limit only disables the optional part, never v1.
+    val over = JSONArray().apply { repeat(CheckpointStringPool.MAX_ITEMS) { put(a) } }
+    val excessive = JSONObject().put("message", over).put("tools", JSONArray().put(long).put(long))
+    val scan = CheckpointStringPool.Scan()
+    val n = writer.measureUtf8(excessive, limit, scan)
+    val fallback = scan.pack(excessive, n)
+    check(fallback.getInt("checkpoint_storage") == 1 && fallback.getJSONArray("strings").length() == 1)
+    check(CheckpointStringPool.unpack(fallback, limit).getJSONArray("message").getString(0) == a)
+    android.util.Log.i("DaiyuHistoryCheck", "receipt_dictionary=ok exact=1 legacy=1 limit=1 fallback=1 collision=1")
 }

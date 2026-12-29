@@ -75,6 +75,8 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         guard = storage.split('val frameWork =', 1)[1].split('val handset =', 1)[0]
         self.assertIn('args.getString("dbFrameWork") ?: "false"', guard)
         self.assertIn('rich && motion && lanes == 5 && seconds == 120 && plan == null', guard)
+        self.assertIn('workflow && !expanded && !sendPressure', guard)
+        self.assertIn('args.getString("dbArchiveLoad") == null', guard)
         self.assertIn('args.getString("privateChatDigest") == null', guard)
         report = storage.split('try { liveHeap?.end(sendEvidence, "live") }', 1)[1].split('markFlow("before_drain")', 1)[0]
         self.assertLess(report.index('frames?.close()'), report.index('replay?.frameWorkEvidence()'))

@@ -19,26 +19,53 @@ internal class FrameUiRange(val intended: Long, val input: Long, val drawEnd: Lo
 
 /** Single writer, then read after drain. Primitive bounded storage, no row identifiers.
  * Append order is completion order, so the start of an omitted nested span can be earlier. */
-internal class FrameWorkSpans(private val kinds: Int, capacity: Int) {
-    private val starts = LongArray(capacity)
-    private val ends = LongArray(capacity)
-    private val types = IntArray(capacity)
-    var count = 0
-        private set
+internal class FrameWorkSpans(private val kinds: Int, capacity: Int = 1 shl 20) {
+    init { require(kinds in 1..256 && capacity > 0) }
+    // Eight bytes per common span, with nanosecond precision: signed 32-bit
+    // start delta from an anchor, unsigned 24-bit duration, unsigned 8-bit kind.
+    // Rebase on sparse timestamps. Long nested spans keep exact bounds in a
+    // separate bounded column set instead of rounding or discarding them.
+    private val packed = LongArray(capacity)
+    private val auxiliary = minOf(capacity, 4096)
+    private val anchorAt = IntArray(auxiliary)
+    private val anchorNs = LongArray(auxiliary)
+    private val wideStarts = LongArray(auxiliary)
+    private val wideEnds = LongArray(auxiliary)
+    private val wideKinds = ByteArray(auxiliary)
+    val bufferBytes: Long get() = 8L * packed.size + 29L * auxiliary
+    private var packedCount = 0
+    private var wideCount = 0
+    private var anchors = 0
+    val count: Int get() = packedCount + wideCount
     var skipped = 0L
         private set
     private var firstOmittedStart = Long.MAX_VALUE
 
     fun add(kind: Int, start: Long, end: Long) {
         if (start < 0 || end <= start) return
-        if (count == starts.size) {
-            skipped++
-            firstOmittedStart = minOf(firstOmittedStart, start)
+        require(kind in 0 until kinds)
+        if (count == packed.size) { omit(start); return }
+        val duration = end - start
+        if (duration > DURATION_MASK) {
+            if (wideCount == wideStarts.size) { omit(start); return }
+            wideStarts[wideCount] = start
+            wideEnds[wideCount] = end
+            wideKinds[wideCount++] = kind.toByte()
             return
         }
-        types[count] = kind
-        starts[count] = start
-        ends[count++] = end
+        var offset = if (anchors == 0) Long.MIN_VALUE else start - anchorNs[anchors - 1]
+        if (offset < Int.MIN_VALUE || offset > Int.MAX_VALUE) {
+            if (anchors == anchorNs.size) { omit(start); return }
+            anchorAt[anchors] = packedCount
+            anchorNs[anchors++] = start
+            offset = 0
+        }
+        packed[packedCount++] = (offset shl 32) or (duration shl 8) or kind.toLong()
+    }
+
+    private fun omit(start: Long) {
+        skipped++
+        firstOmittedStart = minOf(firstOmittedStart, start)
     }
 
     // Pairs: starts inside the half-open slice and inclusive wall time clipped to it.
@@ -47,13 +74,23 @@ internal class FrameWorkSpans(private val kinds: Int, capacity: Int) {
         if (from < 0 || until < from || (until > from && until > firstOmittedStart)) return null
         val totals = LongArray(kinds * 2)
         if (until == from) return totals
-        for (i in 0 until count) {
-            val overlap = minOf(ends[i], until) - maxOf(starts[i], from)
-            if (overlap <= 0) continue
-            val at = types[i] * 2
-            if (starts[i] >= from) totals[at]++
+        fun sum(kind: Int, start: Long, end: Long) {
+            val overlap = minOf(end, until) - maxOf(start, from)
+            if (overlap <= 0) return
+            val at = kind * 2
+            if (start >= from) totals[at]++
             totals[at + 1] += overlap
         }
+        var anchor = 0
+        for (i in 0 until packedCount) {
+            if (anchor + 1 < anchors && i == anchorAt[anchor + 1]) anchor++
+            val value = packed[i]
+            val start = anchorNs[anchor] + (value shr 32)
+            sum(value.toInt() and 0xff, start, start + ((value ushr 8) and DURATION_MASK))
+        }
+        for (i in 0 until wideCount) sum(wideKinds[i].toInt() and 0xff, wideStarts[i], wideEnds[i])
         return totals
     }
+
+    private companion object { const val DURATION_MASK = 0xFF_FFFFL }
 }

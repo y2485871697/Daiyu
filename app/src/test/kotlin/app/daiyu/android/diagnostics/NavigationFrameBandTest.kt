@@ -3,6 +3,7 @@ package app.daiyu.android.diagnostics
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationFrameBandTest {
@@ -46,6 +47,71 @@ class NavigationFrameBandTest {
         assertArrayEquals(longArrayOf(0, 20, 1, 20), checkNotNull(work.sample(100, 120)))
         assertArrayEquals(longArrayOf(1, 20, 0, 10), checkNotNull(work.sample(120, 140)))
         assertArrayEquals(longArrayOf(0, 0, 0, 0), checkNotNull(work.sample(120, 120)))
+    }
+
+    @Test fun packedWorkKeepsExactLongNestedSpansAndSparseAnchors() {
+        val work = FrameWorkSpans(kinds = 256, capacity = 5)
+        val start = 70_000_000_000L
+        val later = start + 3_000_000_000L
+        work.add(255, start, start + 53)
+        work.add(255, later + 40, later + 61)
+        // This enclosing span finishes last but starts before the current anchor.
+        work.add(0, start + 90, later + 71)
+        // A short span whose start is before the current base uses a signed offset.
+        work.add(1, later - 20, later + 75)
+        val totals = checkNotNull(work.sample(later + 45, later + 63))
+        assertEquals(4, work.count)
+        assertEquals(0L, work.skipped)
+        assertEquals(18L, totals[1])
+        assertEquals(18L, totals[3])
+        assertEquals(0L, totals[510])
+        assertEquals(16L, totals[511])
+        assertEquals(53L, checkNotNull(work.sample(start, start + 60))[511])
+    }
+
+    @Test fun packedAndWideDurationsStayExactAtTheEncodingBoundary() {
+        val work = FrameWorkSpans(kinds = 256, capacity = 4)
+        val at = 70_000_000_000L
+        val longestPacked = 16_777_215L
+        work.add(254, at, at + longestPacked)
+        work.add(255, at, at + longestPacked + 1)
+        val until = at + longestPacked
+        val totals = checkNotNull(work.sample(until - 1, until + 1))
+        assertEquals(0L, totals[508])
+        assertEquals(1L, totals[509])
+        assertEquals(0L, totals[510])
+        assertEquals(2L, totals[511])
+        val full = checkNotNull(work.sample(at, until + 1))
+        assertEquals(longestPacked, full[509])
+        assertEquals(longestPacked + 1, full[511])
+    }
+
+    @Test fun wideOverflowDoesNotMasqueradeAsCapturedWork() {
+        val work = FrameWorkSpans(kinds = 2)
+        val base = 70_000_000_000L
+        repeat(4096) { work.add(0, base + it, base + 20_000_000L + it) }
+        // A later completion can reveal that even an earlier slice has missing work.
+        work.add(0, base - 200, base + 30_000_000L)
+        work.add(1, base + 30_000_001L, base + 30_000_002L)
+        assertEquals(4097, work.count)
+        assertEquals(1L, work.skipped)
+        assertArrayEquals(longArrayOf(0, 0, 0, 0), checkNotNull(work.sample(base - 300, base - 200)))
+        assertNull(work.sample(base - 201, base - 199))
+    }
+
+    @Test fun workCapacityCoversTheObservedGeneratedTraceVolume() {
+        val work = FrameWorkSpans(kinds = 2)
+        val start = 70_000_000_000L
+        val events = 810_986 // first generated five-lane report, retained plus omitted
+        repeat(events) { index ->
+            val at = start + index * 150_000L
+            work.add(0, at, at + 701)
+        }
+        assertEquals(events, work.count)
+        assertEquals(0L, work.skipped)
+        val last = start + (events - 1) * 150_000L
+        assertArrayEquals(longArrayOf(1, 701, 0, 0), checkNotNull(work.sample(last, last + 701)))
+        assertTrue(work.bufferBytes < 9 * 1024 * 1024L)
     }
 
     @Test fun omittedNestedWorkCannotBeReportedAsZero() {

@@ -24,8 +24,7 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
         }
         ScrollDrawTiming.Kind.entries.forEach { add("draw_${it.name.lowercase(Locale.ROOT)}") }
     }
-    private val capacity = 1 shl 18
-    private val history = FrameWorkSpans(labels.size, capacity)
+    private val history = FrameWorkSpans(labels.size)
     private val started = System.nanoTime()
     private var finished = -1L
 
@@ -45,7 +44,7 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
 
     fun header(): JSONObject = JSONObject().put("schema", "daiyu.synthetic.motion_work.v1")
         .put("span_count", history.count).put("omitted_spans", history.skipped)
-        .put("diagnostic_buffer_bytes", capacity * 20).put("heap_acceptance", false)
+        .put("diagnostic_buffer_bytes", history.bufferBytes).put("heap_acceptance", false)
         .put("pairs", JSONArray(listOf("starts_in_slice", "inclusive_overlap_ns")))
 
     fun append(output: JSONObject, range: FrameUiRange?) {

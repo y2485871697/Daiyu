@@ -178,6 +178,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         // The bounded extra buffer is for fault isolation, never a private replay
         // or an acceptance heap measurement.
         require(!frameWork || (rich && motion && lanes == 5 && seconds == 120 && plan == null &&
+            workflow && !expanded && !sendPressure && args.getString("dbArchiveLoad") == null &&
             args.getString("privateChatDigest") == null))
         val handset = args.getString("privateHandsetStage")
         if (handset != null) require(handset == "once_v1" && args.getString("privateChatDigest") != null)

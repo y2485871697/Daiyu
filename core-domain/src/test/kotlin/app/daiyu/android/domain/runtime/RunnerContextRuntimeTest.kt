@@ -146,6 +146,13 @@ class RunnerContextRuntimeTest {
 
     @Test fun realUsageCompactsWithinToolRunWithNoLocalCalibrationAndNoOutputReplay() {
         val store = Store(); var opens = 0; var tools = 0; var summaries = 0
+        val imageBoundaries = mutableListOf<Pair<FileImageBatchBoundary, Int>>()
+        val diagnostics = object : RunDiagnostics {
+            override fun begin(stage: RunDiagnosticStage) = RunDiagnosticSpan { }
+            override fun fileImageBatchLeftPending(boundary: FileImageBatchBoundary, count: Int) {
+                imageBoundaries += boundary to count
+            }
+        }
         val waitingBoundaries = mutableListOf<Message>()
         var waitingCleared = 0
         var compactionFinished = 0
@@ -191,7 +198,7 @@ class RunnerContextRuntimeTest {
                     assertTrue(outputs.isEmpty())
                     sink(ModelEvent.InputEstimate(100))
                     if (tools == 0) {
-                        sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("call"), "read", "{}")))
+                        sink(ModelEvent.ToolReady(ToolInvocation(ToolCallId("call"), "read_image", "{}")))
                         sink(ModelEvent.Usage(900, 10))
                     } else sink(ModelEvent.TextFinal("end", "answer"))
                 }
@@ -199,10 +206,11 @@ class RunnerContextRuntimeTest {
             }
         }
         val runner = ChatRunner(model, object : ConversationStore { override fun save(message: Message) {} },
-            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime)) {}
+            BatteryTool { tools++; "done" }, RunnerOptions(runtimeStore = store, contextRuntime = runtime, diagnostics = diagnostics)) {}
         val result = runner.run(initial, listOf(user("u", "long source")))
         assertEquals(RunStatus.COMPLETED, result.status)
         assertEquals(1, tools); assertEquals(1, summaries); assertEquals(2, opens)
+        assertEquals(listOf(FileImageBatchBoundary.COMPACTION to 1), imageBoundaries)
         assertEquals(1, waitingBoundaries.size)
         assertEquals(1, waitingCleared)
         assertEquals(1, compactionFinished)

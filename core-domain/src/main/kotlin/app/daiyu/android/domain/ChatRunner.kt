@@ -567,6 +567,16 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
         val calls = linkedMapOf<ToolCallId, ToolInvocation>()
         val results = mutableMapOf<ToolCallId, String>()
         val unknownOperations = mutableSetOf<Pair<String, String>>()
+        var outputsOffered = false
+        fun clearOutputs(boundary: FileImageBatchBoundary) {
+            val diagnostics = options.diagnostics
+            if (diagnostics != null && !outputsOffered) {
+                val count = outputs.count { calls[it.callId]?.name == "read_image" }
+                if (count > 0) try { diagnostics.fileImageBatchLeftPending(boundary, count) } catch (_: Throwable) { }
+            }
+            outputs = emptyList()
+            outputsOffered = false
+        }
         fun compactAtBoundary(cloudPressure: CloudPressure? = null,
             boundaryRuntime: RunContextRuntime? = null, overflow: Boolean = false): Boolean {
             val base = boundaryRuntime ?: contextRuntime?.compressionSnapshot() ?: return false
@@ -646,7 +656,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 acceptedContextSegments = sealed.historySegments.size
                 sourceHistory = own(candidate); modelHistory = sourceHistory
                 sharePrefix = stablePrefix(modelHistory)
-                outputs = emptyList()
+                clearOutputs(FileImageBatchBoundary.COMPACTION)
                 transportCheckpoint = null
                 contextState = checkNotNull(contextState).let { state -> state.copy(input = null, calibration = null, pressure = null,
                     meter = ContextMeterCheckpoint(anchorHeader = state.meter?.anchorHeader,
@@ -681,7 +691,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     failedRuntime.failed(error)
                 } catch (_: Exception) { }
                 // The terminal checkpoint retains the original blocks, tool receipts and usage.
-                outputs = emptyList()
+                clearOutputs(FileImageBatchBoundary.COMPACTION_FAILED)
                 transportCheckpoint = null
                 contextState = checkNotNull(contextState).copy(pressure = null)
                 throw CompactionFailure(failure)
@@ -821,7 +831,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 pressureChecked = false
                 val sealed = segmentHistory.sealSession(current, acceptedUsers)
                 segmentHistory = RunnerHistorySegments(sealed) { reasoningInterruptedAtNanos ?: System.nanoTime() }
-                outputs = emptyList()
+                clearOutputs(FileImageBatchBoundary.SESSION_REOPEN)
                 modelHistory = own(if (contextRuntime == null) sourceHistory + sealed.copy(status = RunStatus.COMPLETED, error = null)
                     else effectiveHistory())
                 sharePrefix = stablePrefix(modelHistory)
@@ -1384,10 +1394,14 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                     val batchSink: (ModelEventBatch) -> ModelDeliveryAck = { batch ->
                                         delivery.deliverAcknowledged { diagnostic(RunDiagnosticStage.MODEL_ACK) { acknowledgedSink(batch) } }
                                     }
-                                    if (attempt == 0) checkpointed.nextAcknowledged(outputs, attemptSink, batchSink)
-                                    else checkpointed.resumeAcknowledged(batchSink)
-                                } else if (attempt == 0) active.next(outputs, attemptSink)
-                                else (active as ResumableModelSession).resume(attemptSink)
+                                    if (attempt == 0) {
+                                        outputsOffered = true
+                                        checkpointed.nextAcknowledged(outputs, attemptSink, batchSink)
+                                    } else checkpointed.resumeAcknowledged(batchSink)
+                                } else if (attempt == 0) {
+                                    outputsOffered = true
+                                    active.next(outputs, attemptSink)
+                                } else (active as ResumableModelSession).resume(attemptSink)
                                 }
                                 reconnectBudget?.check()
                             } finally {
@@ -1786,6 +1800,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                 } finally {
                     synchronized(terminalLock) { execution = execution.copy(activeToolCalls = emptySet(), preparingBatch = false, batchPreparationNs = null) }
                 }
+                outputsOffered = false // A new tool-result batch has not reached ModelSession.next.
                 if (contextRuntime != null && compactAtBoundary()) {
                     cancelSession(active); active = open(); reopenAfterCompaction = false
                 } else checkpoint()

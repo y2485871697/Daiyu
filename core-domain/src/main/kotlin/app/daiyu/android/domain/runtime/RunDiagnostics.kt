@@ -4,7 +4,9 @@ package app.daiyu.android.domain.runtime
 enum class RunDiagnosticStage { MODEL_OPEN, MODEL_REQUEST, MODEL_EVENT, MODEL_ACK, TOOL_EXECUTION, SUPPLEMENT_DURABLE }
 fun interface RunDiagnosticSpan { fun end(failure: Throwable?) }
 enum class InputKind { TEXT_DELTA, TEXT_FINAL, REASON_DELTA, REASON_FINAL, OTHER }
+enum class FileImageBatchBoundary { COMPACTION, COMPACTION_FAILED, SESSION_REOPEN }
 fun interface RunDiagnostics {
     fun begin(stage: RunDiagnosticStage): RunDiagnosticSpan
     fun input(kind: InputKind, length: Int) { }
+    fun fileImageBatchLeftPending(boundary: FileImageBatchBoundary, count: Int) { }
 }

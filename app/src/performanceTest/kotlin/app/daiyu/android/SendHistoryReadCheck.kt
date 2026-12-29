@@ -136,3 +136,65 @@ internal fun verifyHistoryOnlyRotation(context: Context) {
     }
     android.util.Log.i("DaiyuHistoryCheck", "history_only=4 reused=1 trigger=1 rollback=1")
 }
+
+
+/** On pre-35 SQLite, compare all three fields afresh at each boundary. No app DB. */
+internal fun verifyMappedRunningRow(context: Context) {
+    check(context.packageName == "app.daiyu.android.synthetic")
+    val store = ConversationDatabase(context)
+    val owner = ConversationId("wide-local")
+    val id = MessageId("active")
+    val text = "界".repeat(1_050_000) + "\u0000\"</🙂"
+    val parts = List(3) { MessageBlock.Text("b$it", "$it:$text") }
+    val protocol = listOf("{\"name\":\"alpha\"}")
+    val start = Message(id, owner, RunId("r"), Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING, createdAt = 42L)
+    val row = start.copy(blocks = parts.take(1), protocolItems = protocol, historySegments = listOf(
+        MessageHistorySegment(id, start.role, parts, protocol, createdAt = start.createdAt)))
+    val writer = app.daiyu.android.storage.CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
+    fun allocated() = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")).toLong()
+    SQLiteDatabase.create(null).use { db ->
+        db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,conversation_id TEXT," +
+            "run_id TEXT,role TEXT,blocks TEXT,status TEXT,error TEXT,protocol TEXT,history_segments TEXT,created_at INTEGER)")
+        db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY)")
+        db.execSQL("INSERT INTO conversations VALUES(?)", arrayOf(owner.value))
+        db.insertOrThrow("messages", null, ContextService.messageValues(start))
+        var cold = 0L
+        var mapped = 0L
+        db.beginTransaction()
+        try {
+            app.daiyu.android.storage.CommitMessageDecodeReuse().use { reuse ->
+                store.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true, beforeCheckpoint = start)
+                check(reuse.oversizedProofs == 1)
+                val begin = allocated()
+                check(store.runtimeMessage(db, row, reuse) == row)
+                cold = allocated() - begin
+                val next = allocated()
+                val fresh = store.runtimeMessage(db, row, reuse, row, writer)
+                mapped = allocated() - next
+                check(fresh == row && fresh !== row && fresh.historySegments !== row.historySegments)
+                check(reuse.oversizedProofs == 2 && reuse.retainedEntries == 0)
+                store.writeRuntimeMessage(db, row, reuse, writer, allowUnchanged = true, beforeCheckpoint = fresh)
+                check(reuse.oversizedProofs == 4)
+                // Same-length protocol replacement must not be accepted as a match.
+                db.execSQL("UPDATE messages SET protocol=replace(protocol,'alpha','omega')")
+                val actual = store.runtimeMessage(db, row, reuse, row, writer)
+                check(actual.protocolItems == listOf(protocol.single().replace("alpha", "omega")))
+                check(reuse.oversizedProofs == 4)
+                db.execSQL("UPDATE messages SET protocol=replace(protocol,'omega','alpha')")
+                db.execSQL("CREATE TRIGGER damage AFTER UPDATE OF blocks ON messages BEGIN UPDATE messages SET " +
+                    "history_segments=CAST(substr(CAST(history_segments AS BLOB),1,length(CAST(history_segments AS BLOB))-1) AS TEXT)||'!' " +
+                    "WHERE id=NEW.id; END")
+                val changed = row.copy(blocks = row.blocks + MessageBlock.Text("tail", "more"))
+                val error = runCatching {
+                    store.writeRuntimeMessage(db, changed, reuse, writer, allowUnchanged = true, beforeCheckpoint = fresh)
+                }.exceptionOrNull()
+                check(error is Exception && reuse.oversizedProofs == 5)
+                check(db.compileStatement("SELECT count(*) FROM messages WHERE substr(history_segments,-1)='!'").use {
+                    it.simpleQueryForLong() } == 1L)
+            }
+        } finally { db.endTransaction(); writer.clear() }
+        check(store.storedMessage(db, owner, id.value) == start)
+        android.util.Log.i("DaiyuHistoryCheck", "mapped_row=1 cold_alloc=$cold mapped_alloc=$mapped " +
+            "fresh=1 protocol=1 bad_tail=1 rollback=1")
+    }
+}

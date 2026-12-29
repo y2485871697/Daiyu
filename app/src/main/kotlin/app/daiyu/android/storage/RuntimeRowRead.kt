@@ -34,7 +34,6 @@ internal object RuntimeRowRead {
     // compare their canonical spelling against fresh SQL without caching.
     // This comparison owns no row, and no statement or byte proof survives a
     // trigger. Only immutable leaves of the verified trees may be shared.
-    @android.annotation.TargetApi(35)
     internal fun matchesOversized(db: SQLiteDatabase, id: String, historySize: Long,
         body: org.json.JSONArray, protocol: org.json.JSONArray, history: org.json.JSONArray): Boolean {
         check(db.inTransaction())
@@ -42,31 +41,26 @@ internal object RuntimeRowRead {
         val expected = ByteArray(64 * 1024)
         val actual = ByteArray(expected.size)
         fun active() {
-            if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled())
+                throw java.util.concurrent.CancellationException()
         }
         fun matches(column: String, tree: org.json.JSONArray): Boolean {
             active()
-            // Keep just one column in SQLite at a time. Caller has just read
-            // the row identity and timestamp in this same transaction.
-            val sql = "SELECT CAST($column AS BLOB) FROM messages WHERE id=? AND error IS NULL " +
-                "AND typeof(created_at) IN ('integer','null')"
-            return db.createRawStatement(sql).use { query ->
-                query.bindText(1, id)
-                if (!query.step()) return@use false
-                val size = query.getColumnLength(0)
+            fun compare(size: Int, load: (ByteArray, Int, Int) -> Int): Boolean {
                 if (size !in 2..64 * SQLiteText.CHUNK_BYTES ||
-                    (column == "history_segments" && size.toLong() != historySize)) return@use false
-                heapSite(HeapSite.WORK_COLUMN_COMPARE, size, SQLiteText.diagnosticField("messages", column)) {
+                    (column == "history_segments" && size.toLong() != historySize)) return false
+                return heapSite(HeapSite.WORK_COLUMN_COMPARE, size, SQLiteText.diagnosticField("messages", column)) {
                     writer.matchesChunks(tree, expected, ::active) { offset, count, last ->
                         active()
                         val remaining = size - offset - count
                         if (remaining < 0 || (!last && remaining == 0L)) return@matchesChunks false
-                        check(query.readColumnBlob(0, actual, 0, count, offset.toInt()) == count)
-                        if (!java.util.Arrays.equals(expected, 0, count, actual, 0, count)) return@matchesChunks false
+                        check(load(actual, offset.toInt(), count) == count)
+                        if (count == expected.size) {
+                            if (!expected.contentEquals(actual)) return@matchesChunks false
+                        } else for (i in 0 until count) if (expected[i] != actual[i]) return@matchesChunks false
                         if (!last || remaining == 0L) return@matchesChunks true
-                        // Protocol is never padded. A running array may end with just
-                        // enough ASCII spaces for its last column bucket, even when
-                        // the JSON itself ends exactly on a comparison boundary.
+                        // Protocol is never padded. Require the precise running-column bucket,
+                        // even when the final JSON byte ends exactly at a slab boundary.
                         val jsonBytes = size - remaining
                         val bucket = when {
                             jsonBytes >= CheckpointJsonWriter.COLUMN_MIN_BYTES -> CheckpointJsonWriter.COLUMN_BUCKET
@@ -75,11 +69,46 @@ internal object RuntimeRowRead {
                         }
                         if (column == "protocol" || remaining >= bucket || size % bucket != 0) return@matchesChunks false
                         val padding = remaining.toInt()
-                        check(query.readColumnBlob(0, actual, 0, padding, size - padding) == padding)
+                        active()
+                        check(load(actual, size - padding, padding) == padding)
                         (0 until padding).all { actual[it] == 32.toByte() }
                     }
                 }
             }
+            // The caller just read scalar identity, role, status and time in this transaction.
+            val where = " FROM messages WHERE id=? AND error IS NULL AND typeof(created_at) IN ('integer','null')"
+            val sql = "SELECT CAST($column AS BLOB)$where"
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                return db.createRawStatement(sql).use { query ->
+                    query.bindText(1, id)
+                    if (!query.step()) return@use false
+                    compare(query.getColumnLength(0)) { slab, offset, count ->
+                        query.readColumnBlob(0, slab, 0, count, offset)
+                    }
+                }
+            }
+            // No incremental blob API here. Close each read-only descriptor before the
+            // next field. A missing mapping is a miss, not permission to trust a hint.
+            val length = db.rawQuery("SELECT length(CAST($column AS BLOB))$where", arrayOf(id)).use {
+                if (!it.moveToFirst() || it.isNull(0)) return false
+                it.getLong(0)
+            }
+            if (length !in 2L..HistoryRange.RAW_LIMIT.toLong()) return false
+            active()
+            if (length >= SQLiteText.CHUNK_BYTES) {
+                return SQLiteText.rawMessageCopy(db, id, column, length, ::active, consume = ::compare) == true
+            }
+            // In particular, an empty protocol is the two literal bytes of [].
+            val bytes = db.rawQuery(sql, arrayOf(id)).use {
+                if (!it.moveToFirst() || it.isNull(0)) return false
+                it.getBlob(0)
+            }
+            return try {
+                bytes.size.toLong() == length && compare(bytes.size) { slab, offset, count ->
+                    bytes.copyInto(slab, 0, offset, offset + count)
+                    count
+                }
+            } finally { bytes.fill(0) }
         }
         return try {
             (matches("protocol", protocol) && matches("blocks", body) && matches("history_segments", history))

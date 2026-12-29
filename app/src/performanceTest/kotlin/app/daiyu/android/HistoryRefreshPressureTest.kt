@@ -175,6 +175,7 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
                 }.exceptionOrNull()
                 check(error is java.io.IOException)
                 indexCopy(db, mapped == true)
+                if (mapped == true) verifyMappedRunningRow(target)
                 android.util.Log.i("DaiyuHistoryCheck", "raw_mapped=${if (mapped == true) 1 else 0} strict_tail=1")
             } finally { db.endTransaction() }
         }

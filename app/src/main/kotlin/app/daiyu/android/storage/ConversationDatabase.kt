@@ -672,8 +672,13 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // history cannot use the single-text cold pair. Compare all three
         // physical columns in slabs instead of first rebuilding their Strings.
         // Keep hot witnesses and the post-UPDATE bound pair on their own paths.
+        // On older Android compare only oversized rows with an actual prior or
+        // post-write proposal. A new text delta is not the previous SQL value.
         if (streamed && !strictBlocks && decodeReuse != null && hint != null &&
-            android.os.Build.VERSION.SDK_INT >= 35 &&
+            (android.os.Build.VERSION.SDK_INT >= 35 || (db !== SQLiteText.replayLegacyDb &&
+                metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES &&
+                metadata.historyBytes <= HistoryRange.RAW_LIMIT && HistoryRange.canMapCopy &&
+                (runtimePoint != RuntimeRowRead.Point.BEFORE || decodedPrior != null))) &&
             metadata.historyBytes <= 64L * SQLiteText.CHUNK_BYTES && hint.id.value == messageId &&
             hint.conversationId == conversation && hint.runId.value == metadata.runId &&
             metadata.role == Message.ASSISTANT_ROLE && hint.role == metadata.role &&
@@ -777,7 +782,6 @@ class ConversationDatabase internal constructor(context: Context, private val af
             else decodeReuse.read(columns, ::decodeColumns, ::validateRead)
         }
     }
-    @android.annotation.TargetApi(35)
     private fun readOversizedRunning(db: SQLiteDatabase, hint: Message, historySize: Long,
         reuse: CommitMessageDecodeReuse, point: RuntimeRowRead.Point): Message? {
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()

@@ -281,6 +281,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
             wideLog("begin=$id")
             val before = snapshot()
             val times = pressure.timingSnapshot()
+            val writes = pressure.writeIntervals()
             val texts = timer.completedWork()
             val t = System.nanoTime()
             live.beginVisit()
@@ -290,6 +291,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 val heap = live.endVisit(id, 0)
                 val after = snapshot()
                 val done = pressure.timingSnapshot()
+                val written = pressure.writeIntervals()
                 probe?.report(id)
                 wideLog("links=$id writes=${pressure.linkedWrites.get()} cold=${pressure.linkedCold.get()} read_bytes=${pressure.frameReadBytes.get()}")
                 val rendered = timer.completedWork()
@@ -297,6 +299,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 fun delta(a: LongArray, b: LongArray, keys: List<String>) = keys.mapIndexed { k, key -> "$key=${b[k] - a[k]}" }.joinToString(" ")
                 wideLog("step=$id " + delta(before, after, listOf("allocated", "freed", "gc", "blocking", "new_payload", "reused_payload", "new_column", "reused_column")))
                 wideLog("step=$id " + delta(times, done, listOf("wait_us", "held_us", "encode_us", "before_us", "prior_us", "row_us", "write_us", "finish_us", "publish_us")))
+                wideLog("step=$id " + delta(writes, written, listOf("payload_us", "second_us", "columns_us", "update_us", "verify_us")))
                 wideLog("step=$id " + ScrollTextTiming.Part.entries.joinToString(" ") { part ->
                     val i = part.ordinal * 2
                     val key = part.name.lowercase(java.util.Locale.ROOT)

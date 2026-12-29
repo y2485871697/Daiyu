@@ -73,7 +73,6 @@ internal class AdjacentStreamInput(
     private var failure: Throwable? = null
     private var item: String? = null
     private var reason = false
-    private var inFront = false
     private var since = 0L
     private var epoch = 0L
     private var alarm: Runnable? = null
@@ -94,16 +93,25 @@ internal class AdjacentStreamInput(
         }
         counters?.streamPieces?.incrementAndGet()
         counters?.streamUnits?.addAndGet(text.length.toLong())
-        val load = requests()
-        val front = load >= 3 && visible()
-        if (load < 3 || id != item || reason != thought || front != inFront || text.isEmpty() || text.length >= LIMIT) {
+        // A background sink is the transport's backpressure. Returning early on
+        // every lane lets in-flight replies grow together, displacing the bounded
+        // SQL witnesses. Keep only the visible lane eligible for batching. Reset
+        // the key on departure, so the first visible piece is synchronous too.
+        if (requests() < 3 || !visible()) {
             flush()
-            item = id; reason = thought; inFront = front
+            item = null
+            counters?.streamDirect?.incrementAndGet()
+            emit(event, text.length)
+            return
+        }
+        if (id != item || reason != thought || text.isEmpty() || text.length >= LIMIT) {
+            flush()
+            item = id; reason = thought
             emit(event, text.length)
             return
         }
         if ((pending?.length ?: 0) > LIMIT - text.length) flush()
-        val ms = if (front) 144L else minOf(512L, 64L * load)
+        val ms = 144L
         val builder = pending ?: StringBuilder().also {
             since = now()
             val ticket = ++epoch

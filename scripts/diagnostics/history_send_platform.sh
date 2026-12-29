@@ -19,5 +19,7 @@ grep -Fq 'OK (1 test)' "$report"
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'raw_mapped=1 strict_tail=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'paged_revision=1 wire=1 fallback=1 prefix=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'send_read=ok multi=ok alternate=ok trigger=ok rollback=ok'
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'history_only=4 reused=1 trigger=1 rollback=1'
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'stream_front=1 background_sync=19 direct=228 reentry=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'stream_units=1 order=1 idle=1 failure=1 cancel=1 capabilities=1'
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -E '^checkpoint_pressure=ok '

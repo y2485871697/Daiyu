@@ -123,6 +123,10 @@ internal class CheckpointJsonWriter(
         require(history !== body)
         firstColumn = body; secondColumn = history
     }
+    internal fun lendHistory(history: ByteArray) {
+        // Unlike a paired rewrite the old body is still a proposed SQL witness.
+        firstColumn = null; secondColumn = history
+    }
     internal fun releaseColumns() { firstColumn = null; secondColumn = null }
     private fun takeColumn(size: Int): ByteArray? {
         firstColumn?.takeIf { it.size == size }?.let { firstColumn = null; return it }

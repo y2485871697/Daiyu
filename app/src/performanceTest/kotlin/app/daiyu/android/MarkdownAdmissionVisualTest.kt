@@ -14,6 +14,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownInk
+import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownTableViewport
+import app.daiyu.android.ui.screens.chat.conversation.MarkdownInk
+import app.daiyu.android.ui.screens.chat.conversation.MarkdownTableViewport
+import app.daiyu.android.ui.screens.chat.conversation.ParsedMessageMarkdown
+import app.daiyu.android.ui.screens.chat.conversation.markdownBlocksDisplayText
+import app.daiyu.android.ui.screens.chat.conversation.markdownTableCellOffsets
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -86,6 +100,16 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 clearance = if (guarded) coordinates.size.height else 0, height = 0,
                 protect = guarded, clampToViewport = true)
         }
+        val source = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n以上为本次进度。"
+        val blocks = MarkdownParser.parse(source)
+        val table = blocks.first() as MarkdownBlock.Table
+        val last = markdownTableCellOffsets(table).last().last()
+        val full = markdownBlocksDisplayText(blocks).length
+        val frontier = mutableIntStateOf(full)
+        val ink = MarkdownInk(full)
+        val tableView = MarkdownTableViewport { null }
+        var painted = -1
+        var measured = 0
         main {
             activity.setContent {
                 CompositionLocalProvider(LocalStreamingTextClearance provides clearance,
@@ -98,6 +122,26 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                             }) {
                             ClearanceText(sample, 0, Modifier.fillMaxWidth().padding(12.dp),
                                 TextStyle(color = Color(0xff25324A), fontSize = 18.sp, lineHeight = 28.sp))
+                        }
+                    }
+                }
+                // Keep the original three-line guard fixture separate. Mount the
+                // native table before the immutable ink endpoint, then revoke and
+                // restore its last row without replacing its selection owner.
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                    Box(Modifier.fillMaxSize().padding(start = 36.dp, end = 36.dp, top = 208.dp)) {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides tableView, LocalMarkdownInk provides ink) {
+                            Layout(content = { Box { ParsedMessageMarkdown(source, blocks, visibility = frontier) } },
+                                modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().drawWithContent {
+                                    drawContent()
+                                    painted = frontier.intValue
+                                }) { items, constraints ->
+                                val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                                layout(child.width, minOf(constraints.maxHeight, child.height)) {
+                                    child.placeRelative(0, 0)
+                                    measured = child.height
+                                }
+                            }
                         }
                     }
                 }
@@ -116,6 +160,16 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         await("released_leaf_owes_actual_draw") {
             viewport === initial && initial.size == size && activity.hasWindowFocus() && publication.ready
         }
+        await("table_full") { painted == full && measured > 0 }
+        val originalHeight = main { measured }
+        main { frontier.intValue = markdownTableCellOffsets(table).last().first() }
+        await("table_short") { painted == frontier.intValue && measured in 1 until originalHeight }
+        val shortHeight = main { measured }
+        main { frontier.intValue = last + 1 }
+        await("table_partial") { painted == last + 1 && measured > shortHeight }
+        main { frontier.intValue = full }
+        await("table_return") { painted == full && measured == originalHeight && publication.ready && activity.hasWindowFocus() }
+        instrumentation.waitForIdleSync()
         val original = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             val width = minOf(original.width, 480)

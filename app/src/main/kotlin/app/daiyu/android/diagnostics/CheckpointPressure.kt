@@ -275,6 +275,7 @@ internal class CheckpointPressure {
     val streamUnits = AtomicLong()
     val streamEmits = AtomicLong()
     val streamEmitUnits = AtomicLong()
+    val streamDirect = AtomicLong()
     val streamIdle = AtomicLong()
     val replayEvent = ThreadLocal<EventClock>()
     // Published only by the synthetic runner. Subtimers are nested; do not sum

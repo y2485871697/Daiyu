@@ -612,7 +612,8 @@ class ConversationDatabase internal constructor(context: Context, private val af
             (boundHistory?.size ?: 0) < SQLiteText.CHUNK_BYTES && (boundBlocks?.size ?: 0) < SQLiteText.CHUNK_BYTES) {
             val transferred = if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && candidate != null &&
                 updated != null && updated.id.value == messageId && updated.conversationId == conversation && boundHistory != null)
-                decodeReuse.compactWritten(db, updated, boundBlocks, boundHistory, candidate, ::encodeStoredBlocks) else null
+                decodeReuse.compactWritten(db, updated, boundBlocks ?: candidate.detachedBody,
+                    boundHistory, candidate, ::encodeStoredBlocks) else null
             transferred ?: RuntimeRowRead.read(db, messageId, conversation.value, runtimePoint, candidate)
         } else if (compactRead && db.inTransaction()) db.rawQuery(
             "SELECT run_id,role,status,created_at,blocks,error,protocol,history_segments FROM messages " +
@@ -646,7 +647,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 MessageImages.validate(message)
             }
             return if (runtimePoint == RuntimeRowRead.Point.AFTER_MESSAGE && candidate != null && decodeReuse != null)
-                decodeReuse.readRow(compact, boundBlocks, boundHistory, ::decode, ::validate)
+                decodeReuse.readRow(compact, boundBlocks ?: candidate.detachedBody, boundHistory, ::decode, ::validate)
             else decodeReuse?.read(compact, ::decode, ::validate) ?: decode().also(::validate)
         }
         // The same transaction still reads every admitted column below. Avoid
@@ -1255,6 +1256,15 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 prior.blocks == message.blocks && prior.protocolItems == message.protocolItems
             val candidate = if ((allowUnchanged && running || stopWithSameBody) && decodeReuse != null && db.inTransaction())
                 RuntimeRowRead.Written(writer) else null
+            if (running && !changeBody && changeHistory && candidate != null && message.error == null &&
+                message.protocolItems.isEmpty() && releasedPayload == null) {
+                // No change to UPDATE columns. On a miss keep the original two
+                // decoders. The body must match its entire BLOB again after UPDATE.
+                decodeReuse?.detachHistory(prior, writer)?.let { unchanged ->
+                    candidate.detachedBody = unchanged
+                    candidate.body = encodeStoredBlocks(prior.blocks)
+                }
+            }
             // Only build both trees up front for the oversized path. No range
             // may be published as a witness: validateRunHistory reads fresh SQL.
             val stream = directColumns && releasedPayload != null && android.os.Build.VERSION.SDK_INT >= 35 && running &&

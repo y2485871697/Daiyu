@@ -56,3 +56,67 @@ internal fun verifyLargeSendRead(context: Context) {
     }
     android.util.Log.i("DaiyuHistoryCheck", "send_read=ok multi=ok alternate=ok trigger=ok rollback=ok")
 }
+
+/** Exercise the real UPDATE, both post-write BLOB proofs and fresh cold reads. */
+internal fun verifyHistoryOnlyRotation(context: Context) {
+    check(context.packageName == "app.daiyu.android.synthetic")
+    val store = ConversationDatabase(context)
+    val owner = ConversationId("history-rotation")
+    val user = Message(MessageId("q"), owner, RunId("r"), Message.USER_ROLE,
+        listOf(MessageBlock.Text("q", "question")), RunStatus.COMPLETED, createdAt = 12L)
+    val first = user.copy(id = MessageId("answer"), role = Message.ASSISTANT_ROLE,
+        blocks = emptyList(), status = RunStatus.RUNNING, createdAt = 13L)
+    fun reply(n: Int, suffix: String = "Aa"): Message {
+        val parts = listOf(MessageBlock.Text("body", "x".repeat(160000) + "中🙂" + suffix))
+        return first.copy(blocks = parts, historySegments = listOf(MessageHistorySegment(first.id, first.role,
+            parts, createdAt = first.createdAt, reportedReasoning = listOf(ReportedReasoning("r", "line-$n")))))
+    }
+    val counters = app.daiyu.android.diagnostics.CheckpointPressure()
+    val writer = app.daiyu.android.storage.CheckpointJsonWriter(
+        checkpointBuffers = app.daiyu.android.storage.RuntimeCheckpointReuse { counters })
+    SQLiteDatabase.create(null).use { db ->
+        db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,conversation_id TEXT," +
+            "run_id TEXT,role TEXT,blocks TEXT,status TEXT,error TEXT,protocol TEXT,history_segments TEXT,created_at INTEGER)")
+        db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY)")
+        db.execSQL("INSERT INTO conversations VALUES(?)", arrayOf(owner.value))
+        listOf(user, first).forEach { db.insertOrThrow("messages", null, ContextService.messageValues(it)) }
+        app.daiyu.android.storage.CommitMessageDecodeReuse().use { cache ->
+            cache.enablePacking(rotatingRows = true)
+            fun write(value: Message, commit: Boolean = true) {
+                db.beginTransaction()
+                try {
+                    store.writeRuntimeMessage(db, value, cache, writer, allowUnchanged = true)
+                    check(store.storedMessage(db, owner, first.id.value) == value)
+                    if (commit) db.setTransactionSuccessful()
+                } finally { db.endTransaction(); writer.releaseColumns() }
+                if (commit) cache.committed(first.id.value)
+            }
+            write(reply(0))
+            val fresh = counters.freshColumnBytes.get()
+            check(fresh >= 320000L)
+            for (i in 1..4) write(reply(i))
+            check(counters.freshColumnBytes.get() == fresh && counters.reusedColumnBytes.get() >= 640000L)
+            write(reply(5), commit = false)
+            db.beginTransaction()
+            try {
+                check(store.runtimeMessage(db, first, cache) == reply(4))
+                check(store.storedMessage(db, owner, first.id.value) == reply(4))
+            } finally { db.endTransaction() }
+            write(reply(6, "BB"))
+            db.execSQL("CREATE TRIGGER alter_body AFTER UPDATE OF history_segments ON messages BEGIN " +
+                "UPDATE messages SET blocks='not-json' WHERE id='answer'; END")
+            db.beginTransaction()
+            try {
+                val failed = runCatching {
+                    store.writeRuntimeMessage(db, reply(7, "BB"), cache, writer, allowUnchanged = true)
+                }.exceptionOrNull()
+                check(failed is Exception)
+                check(db.compileStatement("SELECT count(*) FROM messages WHERE blocks='not-json'").use { it.simpleQueryForLong() } == 1L)
+            } finally { db.endTransaction(); writer.releaseColumns() }
+            db.execSQL("DROP TRIGGER alter_body")
+            check(store.storedMessage(db, owner, first.id.value) == reply(6, "BB"))
+            write(reply(8, "BB"))
+        }
+    }
+    android.util.Log.i("DaiyuHistoryCheck", "history_only=4 reused=1 trigger=1 rollback=1")
+}

@@ -723,6 +723,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                     return 1
                                 }
                                 log("visit_low=${sample.getLong("min_bytes")}")
+                                // Cumulative counters at each boundary, including failed sweeps.
+                                log("input_total=${pressure.streamPieces.get()} direct_total=${pressure.streamDirect.get()} emit_total=${pressure.streamEmits.get()}")
+                                log("row_no_entry_total=${pressure.priorNoEntry.get()} row_bound_total=${pressure.compactBound.get()}")
+                                log("col_new_total=${pressure.freshColumnBytes.get()} col_reuse_total=${pressure.reusedColumnBytes.get()}")
+                                log("payload_new_total=${pressure.freshPayloadBytes.get()} payload_reuse_total=${pressure.reusedPayloadBytes.get()}")
                                 log("first_over_stage=${at(sample.getLong("first_over_ns"))}")
                                 log("peak_stage=${at(sample.getLong("max_ns"))}")
                                 RuntimeDiagnostics.checkpointPressure?.let { p ->

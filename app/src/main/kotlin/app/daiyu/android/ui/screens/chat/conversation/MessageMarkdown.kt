@@ -1217,7 +1217,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     checkNotNull(currentInk).pastTable(paintOffset, end)
                 }
             }
-        val windowed = fullyShown && (compact || pinned || spentPrefix || paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd)
+        val beforeBaseline = fullyShown && paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd
+        val windowed = fullyShown && (compact || pinned || spentPrefix || beforeBaseline)
         // Earlier cells may also window during a live reply. Only borrow geometry for
         // a static baseline using the same fully admitted native plain-cell path.
         val stableShort = windowed && table.rows.size in 3..127 && (compact || pinned) &&
@@ -1310,7 +1311,12 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                             firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
                             // Full spent plain cells use the same input as exactEdges, not a new
                             // partial word-wrap plan on remount. ClearanceText still owns paint.
-                            modifier = Modifier, restored = compact || pinned || spentPrefix, shortTrace = shortTrace)
+                            // A stop can synchronously mount every earlier row. Before the
+                            // immutable baseline a complete plain cell needs neither a
+                            // derived prefix nor an inline wrap plan. The row still reads
+                            // live visibility per cell; a retraction takes the partial path.
+                            modifier = Modifier, restored = compact || pinned || spentPrefix || beforeBaseline,
+                            shortTrace = shortTrace)
                     }
                 }
             } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {

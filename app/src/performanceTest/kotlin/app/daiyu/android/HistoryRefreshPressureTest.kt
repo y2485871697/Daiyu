@@ -88,6 +88,7 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
         check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
         check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
         verifyParallelStreamInput()
+        verifyHistoryOnlyRotation(target)
         verifyCheckpointPressure()
         verifyPagedRevision()
         verifyLargeSendRead(target)

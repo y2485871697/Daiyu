@@ -20,6 +20,8 @@ internal object RuntimeRowRead {
     // exact current SQL BLOB (including trigger effects) before using a local tree
     // as parser input. Unknown or different spellings follow the normal decoder.
     class Written(val writer: CheckpointJsonWriter) {
+        // Only a detached writer-owned body, never a cursor or caller's binding.
+        var detachedBody: ByteArray? = null
         var body: org.json.JSONArray? = null
         var history: org.json.JSONArray? = null
         fun verify(index: Int, bytes: ByteArray) {

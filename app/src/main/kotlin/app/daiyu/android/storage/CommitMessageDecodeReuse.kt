@@ -208,6 +208,21 @@ internal class CommitMessageDecodeReuse(
             }
         }
     }
+    // A history-only write previously allocated a fresh column on every delta,
+    // then lost private ownership for all subsequent deltas. Only detach a pair
+    // from the exact validated second read. Once removed, its old history is
+    // disposable; the untouched body is NOT lent to the writer. It remains a
+    // candidate for a fresh post-trigger comparison, not a proof.
+    internal fun detachHistory(prior: Message, writer: CheckpointJsonWriter): ByteArray? {
+        if (!packing || smallSlots <= maxEntries) return null
+        val index = entries.indexOfFirst { it.privatePair && it.message === prior && it.columns.messageId == prior.id.value }
+        if (index < 0) return null
+        val old = entries.removeAt(index).columns
+        characters -= old.characterCount
+        writer.lendHistory(checkNotNull(old.compactHistory))
+        return checkNotNull(old.compactBody)
+    }
+
     // Retire BOTH pieces of evidence after the second cursor has closed.
     // A failed verification never grants ownership of a caller's array.
     internal fun retirePair(id: String, writer: CheckpointJsonWriter, prior: Message? = null) {
@@ -836,8 +851,8 @@ internal class CommitMessageDecodeReuse(
         readRow(columns, null, null, decode, validate)
 
     // The database passes both closed UPDATE bindings only for its own post-write
-    // read. Cursor blobs, caller keys, a one-column rewrite or a SQL fallback
-    // must never give the writer a mutable alias to an existing proof.
+    // read, or one binding plus the detached, re-proven private body. Cursor
+    // blobs, caller keys and SQL fallbacks may never become mutable loans.
     internal fun readRow(columns: StoredMessageColumns, writtenBody: ByteArray?, writtenHistory: ByteArray?,
         decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed) { "Message decode context already closed" }

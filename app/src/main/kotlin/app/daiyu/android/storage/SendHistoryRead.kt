@@ -52,30 +52,38 @@ internal object SendHistoryRead {
         strict: Boolean, receipts: ScreenHistoryReceiptReuse, compareCold: ColdHistoryList.Comparison): Boolean {
         check(db.inTransaction())
         checkInterrupted()
-        fun matches(column: String, count: Int, compare: (Int, JsonReader) -> Boolean): Boolean =
+        // Reuse only an emptied builder across these columns. Both the pre- and
+        // post-insert passes must parse fresh SQL, including names, the end of
+        // every escaped token and the exact end of the document.
+        val scratch = HistoryStringReader.Scratch(windowColumn = true)
+        fun matches(column: String, count: Int, compare: (Int, JsonReader, (String) -> String) -> Boolean): Boolean =
             SQLiteText.withReader(db, "messages", column, "id", row.id.value) { source ->
-                val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
+                val input = HistoryStringReader(source, scratch)
+                val restore = input::restore
+                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
                 reader.beginArray()
                 var i = 0
                 while (reader.hasNext()) {
                     if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-                    if (i >= count || !compare(i++, reader)) return@withReader false
+                    if (i >= count || !compare(i++, reader, restore)) return@withReader false
                 }
                 reader.endArray()
-                i == count && reader.peek() == JsonToken.END_DOCUMENT
+                if (!(i == count && reader.peek() == JsonToken.END_DOCUMENT)) return@withReader false
+                input.finish()
+                true
             } == true
         val tools = HashSet<String>()
         if (strict && row.blocks.size > ArchiveCodec.MAX_BLOCKS) return false
-        if (!matches("blocks", row.blocks.size) { index, reader ->
-                val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
+        if (!matches("blocks", row.blocks.size) { index, reader, restore ->
+                val value = readJsonValue(reader, 0, Int.MAX_VALUE, restore) as? JSONObject ?: return@matches false
                 val block = if (strict) ArchiveCodec.decodeBlock(value, tools) else store.decodeStoredBlock(value)
                 compareCold.block(row.blocks, index, block)
             }) return false
-        if (!matches("protocol", row.protocolItems.size) { index, reader ->
-                reader.peek() == JsonToken.STRING && compareCold.item(row.protocolItems, index, reader.nextString())
+        if (!matches("protocol", row.protocolItems.size) { index, reader, restore ->
+                reader.peek() == JsonToken.STRING && compareCold.item(row.protocolItems, index, restore(reader.nextString()))
             }) return false
-        if (!matches("history_segments", row.historySegments.size) { index, reader ->
-                val value = readJsonValue(reader, 0, Int.MAX_VALUE) as? JSONObject ?: return@matches false
+        if (!matches("history_segments", row.historySegments.size) { index, reader, restore ->
+                val value = readJsonValue(reader, 0, Int.MAX_VALUE, restore) as? JSONObject ?: return@matches false
                 compareCold.segment(row.historySegments[index], MessageHistoryCodec.decodeSegment(value, receipts))
             }) return false
         MessageHistoryCodec.validate(row, receipts)

@@ -9,6 +9,7 @@ import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.MessageHistorySegment
 import app.daiyu.android.storage.CheckpointJsonWriter
 import app.daiyu.android.storage.SQLiteText
+import app.daiyu.android.storage.HistoryStringReader
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
@@ -22,6 +23,7 @@ internal class ContextMessageColumns(
     private val segments: List<MessageHistorySegment>,
     private val proof: Proof? = null,
     private val capture: HistoryReceiptEvidence.Capture? = null,
+    private val sendStrings: HistoryStringReader.Scratch? = null,
 ) {
     private fun cancelled() {
         signal?.throwIfCanceled()
@@ -168,11 +170,15 @@ internal class ContextMessageColumns(
         } == true
     }
 
-    private fun <T : Any> read(column: String, decode: (JsonReader) -> T): T = requireNotNull(
+    private fun <T : Any> read(column: String, decode: (JsonReader, ((String) -> String)?) -> T): T = requireNotNull(
         SQLiteText.withReader(db, "messages", column, "id", id, signal) { source ->
-            val reader = JsonReader(source).apply { strictness = Strictness.STRICT }
-            val value = decode(reader)
+            // Only a send-owned multi-segment read can borrow the decoder scratch.
+            // The two independent columns still supply every key and every value.
+            val input = sendStrings?.let { HistoryStringReader(source, it) }
+            val reader = JsonReader(input ?: source).apply { strictness = Strictness.STRICT }
+            val value = decode(reader, input?.let { it::restore })
             require(reader.peek() == JsonToken.END_DOCUMENT)
+            input?.finish()
             cancelled()
             value
         })
@@ -184,14 +190,14 @@ internal class ContextMessageColumns(
             .flatMap { it.protocolItems.asSequence() }.toList()
         if (candidate.any { it.length >= 64 * 1024 } && matches("protocol", JSONArray(candidate),
                 candidate.any { it.length >= SQLiteText.CHUNK_BYTES / 2 })) return candidate
-        return read("protocol") { reader ->
+        return read("protocol") { reader, restore ->
             val reuse = RowProtocolReuse(candidate)
             reader.beginArray()
             val items = buildList<String> {
                 while (reader.hasNext()) {
                     cancelled()
                     require(reader.peek() == JsonToken.STRING)
-                    val item = reader.nextString()
+                    val item = reader.nextString().let { restore?.invoke(it) ?: it }
                     add(reuse.select(size, item))
                 }
             }
@@ -217,7 +223,7 @@ internal class ContextMessageColumns(
                 else -> false
             } })) return ArchiveCodec.decodeBlocks(candidate)
         }
-        return read("blocks") { reader ->
+        return read("blocks") { reader, restore ->
             reader.beginArray()
             // Do not retain every JSON tree until the last value of a long row is read.
             // Validate both independent columns, including duplicate IDs across the entire
@@ -229,7 +235,7 @@ internal class ContextMessageColumns(
                 while (reader.hasNext()) {
                     cancelled()
                     require(size < ArchiveCodec.MAX_BLOCKS)
-                    val value = readJsonValue(reader, 0, Int.MAX_VALUE)
+                    val value = readJsonValue(reader, 0, Int.MAX_VALUE, restore)
                     require(value is org.json.JSONObject) { "消息块格式非法" }
                     val decoded = ArchiveCodec.decodeBlock(value, toolIds)
                     val candidate = if (candidates.hasNext()) candidates.next() else null

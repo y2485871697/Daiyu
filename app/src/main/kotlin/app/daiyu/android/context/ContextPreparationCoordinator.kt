@@ -6,6 +6,7 @@ import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.model.ProviderSnapshot
 import app.daiyu.android.domain.context.CompressionPolicy
+import app.daiyu.android.domain.context.ContextRevision
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code
@@ -206,9 +207,17 @@ private fun frozenProtocol(items: List<String>): List<String> =
 // even one wrapped with unmodifiableList, may still have a mutable backing.
 private class FrozenRows(source: List<Message>) : AbstractList<Message>(), java.util.RandomAccess {
     private val rows = source.map(::freezeRow)
+    // Only the privately owned, deep-frozen snapshot can carry its own revision.
+    // Never attach it to a conversation, a SQL row or a mutable caller list.
+    val sendRevision: String by lazy { ContextRevision.digest(this) }
     override val size get() = rows.size
     override fun get(index: Int) = rows[index]
 }
+
+// This compares two in-memory inputs only. The authoritative SQL comparison
+// is still mandatory, on both sides of the INSERT, including trigger effects.
+internal fun physicalSendRevision(rows: List<Message>): String =
+    if (rows is FrozenRows) rows.sendRevision else ContextRevision.digest(rows)
 
 internal fun freezeContextMessages(messages: List<Message>): List<Message> =
     if (messages is FrozenRows) messages else FrozenRows(messages)

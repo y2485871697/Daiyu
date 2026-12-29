@@ -46,6 +46,22 @@ internal fun verifyLargeSendRead(context: Context) {
             db.execSQL("UPDATE messages SET blocks=blocks||'  ',protocol=' '||protocol,history_segments=history_segments||' ' WHERE id='m'")
             check(!store.provenSendRow(db, owner, row, true, scratch))
             check(match() && match(strict = false))
+            // Force the independent multi-segment column readers with padding. The
+            // escaped body, final protocol token and segment must all be identical.
+            val input = app.daiyu.android.storage.HistoryStringReader.Scratch(
+                sendBudget = app.daiyu.android.storage.SendHistoryBudget({ false }))
+            val columns = ContextMessageColumns(db, id.value, null, row.historySegments, scratch,
+                sendStrings = input)
+            check(columns.protocol() == protocol && columns.blocks() == row.blocks)
+            try {
+                db.execSQL("UPDATE messages SET protocol=protocol||'[]' WHERE id='m'")
+                val accepted = try { match() } catch (_: java.io.IOException) { false }
+                    catch (_: IllegalArgumentException) { false }
+                check(!accepted)
+            } finally {
+                db.execSQL("UPDATE messages SET protocol=substr(protocol,1,length(protocol)-2) WHERE id='m'")
+            }
+            check(match())
             db.execSQL("CREATE TRIGGER mutate AFTER INSERT ON messages BEGIN UPDATE messages SET " +
                 "history_segments=replace(history_segments,'tail','sail') WHERE id='m'; END")
             val next = legacy.copy(id = MessageId("next"), blocks = listOf(tail))

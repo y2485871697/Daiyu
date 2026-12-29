@@ -442,6 +442,21 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         emit("reported_chat_windows=$reported")
     }
 
+    // Diagnostic only, after the listener drains. Keep all metrics paired with the
+    // same worst VSYNC. A component's maximum on another frame is not evidence.
+    fun wideFrame(from: Long, until: Long, log: (String) -> Unit): LongRange {
+        check(closed && !thread.isAlive)
+        val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        val rows = frames.slice(vsync, from, until)
+        val worst = rows.maxBy { it.values[total] }.values
+        val sorted = rows.map { it.values[total] }.sorted()
+        val start = worst[vsync]
+        log("at_us=${(start - from) / 1000} p95_us=${sorted[(sorted.size * 95 - 1) / 100] / 1000} " +
+            metrics.keys.take(total + 1).mapIndexed { i, key -> "${key.removeSuffix("_ns")}_us=${worst[i] / 1000}" }.joinToString(" "))
+        return start until (start + worst[total])
+    }
+
     fun editStats(from: Long, until: Long, log: (String) -> Unit) {
         check(closed && !thread.isAlive)
         val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)

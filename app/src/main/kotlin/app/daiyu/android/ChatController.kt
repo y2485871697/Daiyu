@@ -5755,7 +5755,13 @@ class ChatController internal constructor(private val application:Application,
                 app.daiyu.android.storage.SendHistoryRead.checkInterrupted()
                 heapWindow?.enter(SendHeapStep.VERIFY_REVISION)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
-                check(app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows) == preparedContext.expectedHistoryRevision) {
+                // Only a normal send can present the very same private immutable
+                // rows that were measured during preparation. Revisions keep their
+                // independent verification. Neither result authorizes the SQL write.
+                val actualRevision = if (actionRevision == null && physicalVideoHistory.rows === preparedContext.physicalHistory)
+                    app.daiyu.android.context.physicalSendRevision(physicalVideoHistory.rows)
+                else app.daiyu.android.domain.context.ContextRevision.digest(physicalVideoHistory.rows)
+                check(actualRevision == preparedContext.expectedHistoryRevision) {
                     "send_history_changed"
                 }
                 heapWindow?.enter(SendHeapStep.VERIFY_ROWS)

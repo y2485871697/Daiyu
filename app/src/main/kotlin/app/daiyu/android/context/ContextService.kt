@@ -202,7 +202,7 @@ class ContextService internal constructor(private val store: ConversationDatabas
             budget.checkSpace()
             send?.enter(SendStep.REVISION)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
-                ContextRevision.digest(originals)
+                physicalSendRevision(originals)
             } else null
             budget.checkSpace()
             send?.enter(SendStep.EFFECTIVE)

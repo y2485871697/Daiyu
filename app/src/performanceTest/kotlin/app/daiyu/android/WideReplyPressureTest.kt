@@ -95,8 +95,20 @@ private class WideSamples(private val tape: WideReply) : AutoCloseable {
     @Volatile var phase = 0
     @Volatile private var running = true
     private val counts = HashMap<String, Int>()
+    // Only this diagnostic run: match UI samples with the worst frame, rather
+    // than attributing any background work seen in the step to that frame.
+    private val uiSamples = ArrayList<Pair<Long, String>>()
+    fun worst(step: Int, span: LongRange) {
+        val selected = synchronized(uiSamples) { uiSamples.filter { it.first in span } }
+        wideLog("worst=$step ui_samples=${selected.size}")
+        // Samples 13, 15 and 17 are the worst frames inside steps 3, 5 and 7.
+        selected.groupingBy { it.second }.eachCount().forEach { (key, count) ->
+            wideLog("sample=${step + 10} $key count=$count")
+        }
+    }
     private fun sample(thread: Thread, slot: Int) {
         val at = phase
+        val timestamp = System.nanoTime()
         val stack = thread.stackTrace
         val frame = stack.firstOrNull { it.className.startsWith("app.daiyu.android.") &&
             it.fileName?.endsWith(".kt") == true && it.fileName != "WideReplyPressureTest.kt" }
@@ -112,6 +124,9 @@ private class WideSamples(private val tape: WideReply) : AutoCloseable {
         }
         val source = frame?.fileName?.substringBefore('.')?.takeIf { it.length <= 64 && it.all(Char::isLetterOrDigit) } ?: "Other"
         val key = "sample=$at worker=$slot top=$group site=$source line=${frame?.lineNumber ?: 0}"
+        if (slot == 0 && (at == 3 || at == 5 || at == 7)) synchronized(uiSamples) {
+            if (uiSamples.size < 2048) uiSamples.add(timestamp to key.substringAfter(' '))
+        }
         if (counts.size < 4096 || key in counts) counts[key] = (counts[key] ?: 0) + 1
     }
     private val thread = Thread({
@@ -149,10 +164,13 @@ private class WideSamples(private val tape: WideReply) : AutoCloseable {
 private class WideWork : VisitProbe {
     private val calls = AtomicLongArray(Work.entries.size)
     private val nanos = AtomicLongArray(Work.entries.size)
+    private val mainNanos = AtomicLongArray(Work.entries.size)
     override fun <T> during(kind: Work, block: () -> T): T {
         val begin = System.nanoTime()
         return try { block() } finally {
-            nanos.addAndGet(kind.ordinal, System.nanoTime() - begin)
+            val elapsed = System.nanoTime() - begin
+            nanos.addAndGet(kind.ordinal, elapsed)
+            if (Looper.myLooper() === Looper.getMainLooper()) mainNanos.addAndGet(kind.ordinal, elapsed)
             calls.incrementAndGet(kind.ordinal)
         }
     }
@@ -162,7 +180,8 @@ private class WideWork : VisitProbe {
         for (kind in Work.entries) {
             val n = calls.getAndSet(kind.ordinal, 0)
             val us = nanos.getAndSet(kind.ordinal, 0) / 1000
-            if (n != 0L || us != 0L) wideLog("work=$step kind=${kind.ordinal} n=$n us=$us")
+            val mainUs = mainNanos.getAndSet(kind.ordinal, 0) / 1000
+            if (n != 0L || us != 0L) wideLog("work=$step kind=${kind.ordinal} n=$n us=$us main_us=$mainUs")
         }
     }
 }
@@ -365,6 +384,11 @@ class WideReplyPressureTest : InstrumentationTestCase() {
             val n = frames.framesBetween(span.first, span.second)
             wideLog("frame_step=$id frames=$n")
             if (n > 0) frames.editStats(span.first, span.second) { wideLog("frame_step=$id $it") }
+            if (id == 3 || id == 5 || id == 7) {
+                check(n > 0)
+                val worst = frames.wideFrame(span.first, span.second) { wideLog("worst=$id $it") }
+                sources?.worst(id, worst)
+            }
         }
         wideLog("tape_complete=1 ticks=32 width=$width")
         check(evidence.getLong("wide_peak") in 1L..350L * 1024 * 1024)

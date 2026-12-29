@@ -166,6 +166,7 @@ class ChatApplication:Application() {
             controller.independentConfigurationChanging()
         }
         terminalProvider
+        app.daiyu.android.proxy.ProxyRuntime.restore(this)
         app.daiyu.android.spacemanagement.StorageCaches.restore(this)
     }
     override fun onTerminate() {

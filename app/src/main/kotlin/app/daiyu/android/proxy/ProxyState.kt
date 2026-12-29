@@ -42,6 +42,7 @@ internal data class ProxyState(
     val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
     val week: List<GatewayDay> = emptyList(),
     val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
+    val enabled: Boolean = running,
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
     val models get() = channels.filter { it.ready }.flatMap { it.models - it.closed }

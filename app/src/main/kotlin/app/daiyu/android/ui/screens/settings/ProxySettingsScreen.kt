@@ -65,7 +65,6 @@ private class Visit(val page: Panel, val id: String, initialQuery: String) {
 internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val state by ProxyRuntime.state.collectAsState()
-    LaunchedEffect(Unit) { ProxyRuntime.load(ctx) }
     ProxyPages(state, onBack, modifier) { op, value -> ProxyRuntime.action(ctx, op, value) }
 }
 
@@ -91,7 +90,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
     }
     fun act(name: String, value: String = "") { if (!s.busy) submit(name, value) }
     fun notify(message: String) = Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
-    fun refresh() { if (s.running) act("refresh") else notify(s.status) }
+    fun refresh() { if (s.enabled) act("refresh") else notify(s.status) }
     fun copyAddress() {
         runCatching { checkNotNull(ctx.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("反代", s.address)) }
             .onSuccess { notify("已复制接口地址") }.onFailure { edit = Edit.ADDRESS }
@@ -224,12 +223,12 @@ private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: 
 
 @Composable
 internal fun ProxyPowerRow(s: ProxyState, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().testTag("proxy-power").toggleable(value = s.running, role = Role.Switch, enabled = !s.busy,
+    Row(Modifier.fillMaxWidth().testTag("proxy-power").toggleable(value = s.enabled, role = Role.Switch, enabled = !s.busy,
         onValueChange = { toggle() }).heightIn(min = 68.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("反代总开关", fontSize = 17.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f).padding(end = 6.dp)) { ProxyStatus(s) }
-        SettingsSwitch(s.running, null, enabled = !s.busy, colors = settingsRowSwitchColors())
+        SettingsSwitch(s.enabled, null, enabled = !s.busy, colors = settingsRowSwitchColors())
     }
 }
 

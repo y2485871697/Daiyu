@@ -96,7 +96,15 @@ def prepare():
 
 # A model id can be shared by two regional channels. Apply the same per-channel
 # rule to directory publication, normal selection, affinity and failover.
-request_channel = contextvars.ContextVar('request_channel', default='')
+request_channel = contextvars.ContextVar('request_channel', default=None)
+
+
+def note_channel(doc):
+    # Updating a ContextVar binding inside a child task/worker does not flow
+    # back to the outer ASGI sender. Share only a request-local metadata cell.
+    cell = request_channel.get()
+    if cell is not None:
+        cell[0] = doc.channel_id
 
 
 class ModelPolicy:
@@ -117,10 +125,50 @@ class ModelPolicy:
                     seen.setdefault(row['id'], row)
         return list(seen.values())
 
+    def _chat_safe(self, doc, body):
+        # If all attempts fail, use the last account actually called, not a
+        # model prefix shared by multiple regions or an account never used.
+        note_channel(doc)
+        return super()._chat_safe(doc, body)
+
     def chat_failover(self, *args, **kwargs):
         doc, response = super().chat_failover(*args, **kwargs)
-        request_channel.set(doc.channel_id)
+        note_channel(doc)
         return doc, response
+
+
+def local_gateway(gateway, providers, key, record_response):
+    async def limited(scope, receive, send):
+        if scope['type'] != 'http':
+            return await gateway(scope, receive, send)
+        path = scope['path']
+        route = (scope['method'], path)
+        status = 404
+        if route in (('GET', '/v1/models'), ('POST', '/v1/chat/completions')):
+            auth = dict(scope['headers']).get(b'authorization', b'')
+            status = 0 if hmac.compare_digest(auth, b'Bearer ' + key.encode()) else 401
+        if status:
+            await send({'type': 'http.response.start', 'status': status, 'headers': []})
+            await send({'type': 'http.response.body', 'body': b''})
+            return
+        cell = ['']
+        token = request_channel.set(cell)
+        started = time.monotonic()
+        # Only bounded metadata is kept. Never store request or response content.
+        async def counted(event):
+            if event['type'] == 'http.response.start' and route[0] == 'POST':
+                mime = dict(event.get('headers', ())).get(b'content-type', b'')
+                elapsed = round((time.monotonic() - started) * 1000)
+                cid = cell[0]
+                code = event['status']
+                record_response(cid if cid in providers else '', mime.startswith(b'text/event-stream'), elapsed, code)
+            await send(event)
+        try:
+            await gateway(scope, receive, counted)
+        finally:
+            request_channel.reset(token)
+
+    return limited
 
 
 def serve():
@@ -253,36 +301,14 @@ def serve():
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
                     stream=week[-1]['stream'], tokens=day.get('prompt_tokens', 0)+day.get('completion_tokens', 0))
 
-    async def limited(scope, receive, send):
-        if scope['type'] != 'http':
-            return await gateway(scope, receive, send)
-        path = scope['path']
-        route = (scope['method'], path)
-        status = 404
-        if route in (('GET', '/v1/models'), ('POST', '/v1/chat/completions')):
-            auth = dict(scope['headers']).get(b'authorization', b'')
-            status = 0 if hmac.compare_digest(auth, b'Bearer ' + key.encode()) else 401
-        if status:
-            await send({'type': 'http.response.start', 'status': status, 'headers': []})
-            await send({'type': 'http.response.body', 'body': b''})
-            return
-        request_channel.set('')
-        started = time.monotonic()
-        # Only bounded metadata is kept. Never store request or response content.
-        async def counted(event):
-            if event['type'] == 'http.response.start' and route[0] == 'POST':
-                mime = dict(event.get('headers', ())).get(b'content-type', b'')
-                elapsed = round((time.monotonic() - started) * 1000)
-                cid = request_channel.get()
-                code = event['status']
-                if cid in providers:
-                    record_request(cid, mime.startswith(b'text/event-stream'), elapsed)
-                if trace:
-                    logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
-                                         channel=cid if cid in providers else '', code=code, ms=elapsed))
-            await send(event)
-        await gateway(scope, receive, counted)
+    def record_response(cid, streaming, elapsed, code):
+        if cid:
+            record_request(cid, streaming, elapsed)
+        if trace:
+            logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
+                                 channel=cid, code=code, ms=elapsed))
 
+    limited = local_gateway(gateway, providers, key, record_response)
     stage('bind')
     server = uvicorn.Server(uvicorn.Config(limited, log_level='critical', access_log=False,
                                           proxy_headers=False, ws='none', timeout_graceful_shutdown=3))

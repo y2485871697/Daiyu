@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Application lifetime, never restored as enabled. One writer for control traffic. */
+/** Application lifetime. Persist the switch preference, never the guest or its running state. */
 internal object ProxyRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
@@ -24,14 +24,33 @@ internal object ProxyRuntime {
     const val PACKAGES = "正在补齐 Python 和 venv…"
     private const val NEED = "需要 Linux 环境"
     private const val PREFS = "local_proxy"
+    private const val ENABLED = "enabled"
     private fun toast(context: Context, text: String) {
         scope.launch(Dispatchers.Main) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
     }
-    private fun port(app: Context) = app.getSharedPreferences(PREFS, 0).getInt("port", 8178)
-    fun load(context: Context) {
-        val app = context.applicationContext
-        scope.launch { lock.withLock { if (guest == null) current.update { it.copy(port = port(app)) } } }
+    private fun prefs(app: Context) = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun saveEnabled(app: Context, enabled: Boolean): Boolean {
+        val store = prefs(app)
+        if (store.edit().putBoolean(ENABLED, enabled).commit()) return true
+        // SharedPreferences updates its in-memory value even when commit fails.
+        store.edit().putBoolean(ENABLED, !enabled).commit()
+        return false
     }
+
+    fun restore(app: ChatApplication) {
+        current.update { it.copy(busy = true) }
+        scope.launch {
+            lock.withLock {
+                try {
+                    val store = prefs(app)
+                    val enabled = store.getBoolean(ENABLED, false)
+                    current.update { it.copy(port = store.getInt("port", 8178), enabled = enabled) }
+                    if (enabled) start(app, restoring = true)
+                } finally { current.update { it.copy(busy = false) } }
+            }
+        }
+    }
+
     fun action(context: Context, name: String, value: String = "") {
         val app = context.applicationContext as ChatApplication
         val before = current.value
@@ -41,12 +60,19 @@ internal object ProxyRuntime {
                 try {
                     val g = guest
                     when {
-                        name == "toggle" && before.running && g != null -> stop(g, "未开启")
-                        name == "toggle" && !before.running && g == null -> start(app)
+                        name == "toggle" && before.enabled -> {
+                            if (saveEnabled(app, false)) {
+                                current.update { it.copy(enabled = false) }
+                                if (g != null) stop(g, "未开启")
+                                else current.update { it.copy(status = "未开启") }
+                            } else toast(app, "保存反代开关失败")
+                        }
+                        name == "toggle" && g == null -> start(app, restoring = false)
+                        name == "refresh" && before.enabled && g == null -> start(app, restoring = true)
                         name == "port" && g == null -> {
                             val number = value.toIntOrNull()
                             if (number == null || number !in 1024..65535) toast(app, "端口范围为 1024–65535")
-                            else if (app.getSharedPreferences(PREFS, 0).edit().putInt("port", number).commit())
+                            else if (prefs(app).edit().putInt("port", number).commit())
                                 current.update { it.copy(port = number) }
                             else toast(app, "保存失败")
                         }
@@ -63,8 +89,8 @@ internal object ProxyRuntime {
         }
     }
 
-    private suspend fun start(app: ChatApplication) {
-        current.value = ProxyState(port = port(app), busy = true, status = "检查 Linux 环境…")
+    private suspend fun start(app: ChatApplication, restoring: Boolean) {
+        current.value = ProxyState(port = current.value.port, enabled = restoring, busy = true, status = "检查 Linux 环境…")
         var failure = NEED
         val g = ProxyGuest(app) { stage ->
             val labels = when (stage) {
@@ -90,11 +116,15 @@ internal object ProxyRuntime {
         guest = g
         try {
             g.start(current.value.port, scope)
-            val first = g.request("snapshot")
-            current.update { it.snapshot(first) }
+            val ready = current.value.snapshot(g.request("snapshot"))
+            if (!restoring && !saveEnabled(app, true)) {
+                failure = "保存反代开关失败"
+                error("proxy_preference_write")
+            }
+            current.value = ready.copy(enabled = true)
         } catch (_: Exception) {
             stop(g, failure)
-            toast(app, failure)
+            if (!restoring) toast(app, failure)
             return
         }
         scope.launch {
@@ -117,7 +147,7 @@ internal object ProxyRuntime {
         current.update { it.copy(busy = true, status = "正在关闭…") }
         g.drain()
         guest = null
-        current.value = ProxyState(port = current.value.port, status = status)
+        current.update { ProxyState(port = it.port, enabled = it.enabled, busy = it.busy, status = status) }
     }
 
     private suspend fun exchange(app: ChatApplication, g: ProxyGuest, action: String, value: String) {

@@ -1,5 +1,5 @@
 """CI: run the actual bundled guest on empty ephemeral HOME, without login."""
-import base64, gzip, json, os, socket, subprocess, sys, tempfile, urllib.request, urllib.error
+import asyncio, base64, gzip, json, os, socket, subprocess, sys, tempfile, urllib.request, urllib.error
 from pathlib import Path
 
 assets = Path('app/src/main/assets/proxy')
@@ -72,7 +72,8 @@ from types import SimpleNamespace
 old_argv = sys.argv
 try:
     sys.argv = ['gateway', '18178', '18179']
-    policy = runpy.run_path(str(assets / 'linux_gateway.py'))['ModelPolicy']
+    module = runpy.run_path(str(assets / 'linux_gateway.py'))
+    policy = module['ModelPolicy']
 finally:
     sys.argv = old_argv
 class TestPool:
@@ -88,6 +89,64 @@ filtered.closed = {'buddy': ['workbuddy:x']}
 assert not filtered._is_usable(docs[0], 'x') and filtered._is_usable(docs[1], 'x') and filtered.models()
 filtered.closed['workbuddy'] = ['workbuddy:x']
 assert not filtered.models() and filtered._is_usable(docs[0], '*')
+# Simulate only the upstream boundary; the bundled ASGI wrapper and routing hooks
+# are real. Cross a worker boundary before sending the response on the parent task.
+class TransportPool:
+    def _chat_safe(self, doc, body):
+        if body == 'fail':
+            raise ConnectionError('test transport')
+        return object()
+
+    def chat_failover(self, picks):
+        for doc, body in picks:
+            try:
+                return doc, self._chat_safe(doc, body)
+            except ConnectionError:
+                pass
+        raise ConnectionError('no response')
+
+class RoutedPool(policy, TransportPool):
+    pass
+
+async def check_attribution():
+    cases = {
+        'stream': ([(docs[0], 'ok')], True, 200),
+        'failover': ([(docs[0], 'fail'), (docs[1], 'ok')], False, 200),
+        'failed': ([(docs[1], 'fail'), (docs[0], 'fail')], False, 502),
+        'unrouted': ([], False, 503),
+    }
+    pool = RoutedPool()
+    events = []
+
+    async def asgi(scope, receive, send):
+        picks, streaming, code = cases[scope['fixture']]
+        try:
+            await asyncio.to_thread(pool.chat_failover, picks)
+            assert code == 200
+        except ConnectionError:
+            assert code != 200
+        mime = b'text/event-stream; charset=utf-8' if streaming else b'application/json'
+        await send({'type': 'http.response.start', 'status': code, 'headers': [(b'content-type', mime)]})
+        await send({'type': 'http.response.body', 'body': b''})
+
+    app = module['local_gateway'](asgi, {'buddy', 'workbuddy'}, 'test', lambda *args: events.append(args))
+
+    async def invoke(case, authorized=True):
+        async def send(_):
+            pass
+        headers = [(b'authorization', b'Bearer test')] if authorized else []
+        await app({'type': 'http', 'method': 'POST', 'path': '/v1/chat/completions',
+                   'headers': headers, 'fixture': case}, None, send)
+        assert module['request_channel'].get() is None
+
+    await asyncio.gather(*(invoke(c) for c in cases), invoke('stream', authorized=False))
+    assert sorted((cid, stream, code) for cid, stream, ms, code in events if ms >= 0) == sorted([
+        ('buddy', True, 200), ('workbuddy', False, 200), ('buddy', False, 502), ('', False, 503),
+    ]), events
+
+asyncio.run(check_attribution())
+print('request attribution: worker, concurrent channels, stream, failover, final error, unauthenticated', flush=True)
+
 with tempfile.TemporaryDirectory() as home, socket.socket() as server:
     server.bind(('127.0.0.1', 0))
     server.listen(1)

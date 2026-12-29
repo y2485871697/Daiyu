@@ -66,8 +66,9 @@ internal object WorkflowReplay {
         override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
             check(owner.owns(message))
             val ids = invocations.first().id.value.split('-')
-            check(invocations == batch(ids[1].toInt(), ids[2].toInt(), expanded))
             val stream = streamFor(ids[1].toInt())
+            stream.wide?.let { return it.execute(invocations, cancelled) }
+            check(invocations == batch(ids[1].toInt(), ids[2].toInt(), expanded))
             stream.phase = "dispatch"
             stream.dispatched.incrementAndGet()
             repeat(32) {
@@ -82,6 +83,7 @@ internal object WorkflowReplay {
     }
 
     class Stream(private val lane: Int, private val parts: List<String>, private val expanded: Boolean) {
+        @Volatile var wide: WideReply? = null
         private var round = 0
         private var start = 0L
         // Independent evidence, not a substitute for a visible step or glyph.
@@ -110,6 +112,7 @@ internal object WorkflowReplay {
             }
         }
         fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, cancelled: CountDownLatch, emitted: AtomicInteger) {
+            wide?.let { return it.next(outputs, sink, cancelled) }
             val tick = ControlledPerformanceModel.INTERVAL_MS
             fun waitTick() = cancelled.await(tick, TimeUnit.MILLISECONDS)
             if (round == 0) {

@@ -95,9 +95,17 @@ private class ChatPageVisit(val owner: Any?, var content: PageContent) {
     var ready by mutableStateOf(false)
     var placed by mutableStateOf(false)
 }
+// A layer can bridge a retained visit's lifecycle handoff, never authorize it.
+// The first live draw after resume always re-records the native content, even
+// for identical bounds. An initial (uncommitted) page must remain live too.
+internal fun keepWaitingChatLayer(committed: Boolean, previouslyPresented: Boolean,
+    presenting: Boolean, sameBounds: Boolean, sameIme: Boolean): Boolean =
+    committed && previouslyPresented && !presenting && sameBounds && sameIme
+
 private class PageFrame {
     var recorded = false
     var imeBottom = Int.MIN_VALUE
+    var presentedLayer = false
 
     // RECORD and DRAW sample independently. Reuse only the immutable numbers,
     // never the decision to record the layer or report a presented draw.
@@ -252,7 +260,12 @@ internal fun ChatPageHost(
                             val presenting = authorized && routeVisible && resumed && size.width > 0f && size.height > 0f
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
-                            if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
+                            val keepWaiting = requested && frame.recorded && !presenting &&
+                                keepWaitingChatLayer(visit === front, frame.presentedLayer, presenting,
+                                    layer.size.width == size.width.toInt() && layer.size.height == size.height.toInt(),
+                                    frame.imeBottom == imeBottom)
+                            if (!frame.recorded || routeVisible && (requested && !keepWaiting ||
+                                active && parentAuthorized && frame.imeBottom != imeBottom)) {
                                 val recordWork = timing?.begin(NavigationStage.RECORD)
                                 traceReturnPage("daiyu.chat.page-record") {
                                     val detail = if (NavigationFrameWork.capture == null) null else
@@ -266,6 +279,7 @@ internal fun ChatPageHost(
                                     BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_LAYER_RECORDED)
                                 }
                                 frame.recorded = true
+                                frame.presentedLayer = false
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
                                     frame.sample(drawFlags or 1024L, size.width.toInt(), size.height.toInt(),
@@ -274,6 +288,7 @@ internal fun ChatPageHost(
                             if (frame.recorded) {
                                 drawLayer(layer)
                                 if (presenting) {
+                                    frame.presentedLayer = true
                                     if (frameHost != null) BackPerformance.safely {
                                         BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_AUTHORIZED_DRAW)
                                     }

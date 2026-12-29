@@ -29,6 +29,18 @@ internal inline fun <T> heapSite(site: HeapSite, bytes: Int, field: Long = 0, wo
     try {
         val result = work()
         if (trace != null && result is ByteArray) observed = result.size
+        if (bytes >= 64 * 1024 || bytes == -1) {
+            val receiver = RuntimeDiagnostics.checkpointPressure?.visitProbe
+            if (receiver != null) {
+                val actual = when (result) {
+                    is ByteArray -> result.size
+                    is CharArray -> result.size * 2
+                    is java.nio.CharBuffer -> result.capacity() * 2
+                    else -> 0
+                }
+                if (actual >= 64 * 1024) receiver.buffer(site, actual)
+            }
+        }
         done = true
         return result
     } finally { trace?.endSite(start, site, observed, field, done) }
@@ -36,15 +48,26 @@ internal inline fun <T> heapSite(site: HeapSite, bytes: Int, field: Long = 0, wo
 
 // Used at batch boundaries only. Do not feed the runtime log or retain the failure.
 internal inline fun <T> heapHistoryPhase(stage: Stage, work: () -> T): T {
-    val trace = HeapPeaks.current ?: return work()
-    val token = trace.beginHistoryBatch(stage)
+    val trace = HeapPeaks.current
+    val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+    if (trace == null && probe == null) return work()
+    val task = if (probe == null) null else when (stage) {
+        Stage.HISTORY_BATCH_CONTENT -> CheckpointPressure.VisitProbe.Work.ARCHIVE_ROWS
+        Stage.HISTORY_BATCH_MARKDOWN -> CheckpointPressure.VisitProbe.Work.ARCHIVE_MARKDOWN
+        Stage.HISTORY_BATCH_LAYOUT -> CheckpointPressure.VisitProbe.Work.ARCHIVE_LAYOUT
+        Stage.HISTORY_BATCH_MEDIA -> CheckpointPressure.VisitProbe.Work.ARCHIVE_MEDIA
+        else -> null
+    }
+    val token = trace?.beginHistoryBatch(stage) ?: 0L
+    if (task != null) probe?.work(task, 1)
     var done = false
     try {
         val result = work()
         done = true
         return result
     } finally {
-        if (HeapPeaks.current === trace) trace.endHistoryBatch(token, stage, done)
+        if (task != null) probe?.work(task, -1)
+        if (trace != null && HeapPeaks.current === trace) trace.endHistoryBatch(token, stage, done)
     }
 }
 

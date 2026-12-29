@@ -1,10 +1,52 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.storage.ChatHistoryIndex
 import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingHistoryRefreshTest {
+    @Test fun nearPreviewsKeepPhysicalRowsAndRejectStaleOrPartialOwners() {
+        val id = ConversationId("archive")
+        fun row(n: Int) = ChatHistoryIndex.Row(n.toLong(), "r$n", "run$n", Message.USER_ROLE,
+            1L, emptyList(), "k$n", 2L)
+        val all = (1..5).map(::row)
+        fun page(rows: List<ChatHistoryIndex.Row>) = IndexedChatHistory.prepare(
+            ChatHistoryIndex(id, rows), rows.size, {}, load = { r ->
+                IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), r.seq)
+            }, previewOnly = true, detail = { _, _ -> error("stale callback") })
+        val recent = page(all.takeLast(2))
+        val middle = page(all.subList(1, 3))
+        val oldest = page(all.take(1))
+        val parts = arrayListOf(recent, middle, oldest)
+        fun join(rows: List<ChatHistoryIndex.Row>) = IndexedChatHistory.joinNear(ChatHistoryIndex(id, rows), parts, {}) { _, _ -> null }
+        val result = join(all)
+        assertTrue(result.preview)
+        assertEquals((1L..5L).toList(), all.indices.map { result.content(it)?.bytes })
+        assertSame(recent.content(1), result.content(4))
+        assertSame(middle.content(0), result.content(1))
+        assertTrue(runCatching { join(all.map { it.copy() }) }.isFailure)
+        assertTrue(runCatching { join(all.reversed()) }.isFailure)
+        parts.removeAt(1)
+        assertTrue(runCatching { join(all) }.isFailure)
+        assertSame(recent.content(1), result.content(4))
+    }
+
+    @Test fun nearOffersStayEagerAtTheTailAndBoundCumulativeWork() {
+        var published = 0
+        var visits = 0
+        var units = 0
+        for (n in 4..252 step 4) {
+            val due = IndexedChatHistory.offerNear(published, n, n == 252)
+            if (n <= 16) assertTrue(due)
+            if (due) { published = n; visits++; units += n }
+            assertTrue(n - published < 24)
+        }
+        assertEquals(252, published)
+        assertTrue(visits <= 17 && units < 2400)
+        assertTrue(IndexedChatHistory.offerNear(144, 145, true))
+    }
+
     private val owner = Message(MessageId("answer"), ConversationId("chat"), RunId("run"),
         Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
 

@@ -1,5 +1,6 @@
 package app.daiyu.android.diagnostics
 
+import app.daiyu.android.ui.screens.chat.conversation.keepWaitingChatLayer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -7,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationFrameBandTest {
+    @Test fun onlyAnAlreadyPresentedUnchangedVisitMayBridgeResume() {
+        assertTrue(keepWaitingChatLayer(true, true, false, true, true))
+        assertTrue(!keepWaitingChatLayer(false, true, false, true, true))
+        assertTrue(!keepWaitingChatLayer(true, false, false, true, true))
+        assertTrue(!keepWaitingChatLayer(true, true, true, true, true))
+        assertTrue(!keepWaitingChatLayer(true, true, false, false, true))
+        assertTrue(!keepWaitingChatLayer(true, true, false, true, false))
+    }
+
     @Test fun layerBucketsDistinguishAnExistingLayerFromAnAuthorizedFirstDraw() {
         val timing = NavigationFrameWork
         val kind = NavigationFrameWork.Phase.CHAT_REPEAT_VISIBLE

@@ -6786,13 +6786,33 @@ class MainActivity : ComponentActivity() {
         val archiveTrace = sidebarArchiveTrace.get()
         val zone = java.time.ZoneId.systemDefault()
         var near: IndexedChatHistory? = null
+        // Keep four-row transfer/transaction bounds. Between offers prepare only
+        // the new slice, not a fresh gallery, slot plan and vectors for the whole
+        // suffix on every pass. The final full-index comparison remains mandatory.
+        var physical: app.daiyu.android.storage.ChatHistoryIndex? = null
+        // One bounded sharing pool per worker build, rather than per SQL page.
+        // The returned rows and detail callbacks never retain this pool.
+        val sharedSources = ArchiveSources()
+        val parts = ArrayList<IndexedChatHistory>()
+        fun flushNear() {
+            if (parts.isEmpty()) return
+            val complete = checkNotNull(physical)
+            val checkActive = { HistoryReadStop.checkActive() }
+            val details = archiveDetails(complete, timestamps, zone, checkActive)
+            val joined = IndexedChatHistory.joinNear(complete, parts, checkActive, details::load)
+            parts.clear()
+            near = joined
+            app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, joined, complete.rows.size.toLong())
+            onPreview?.invoke(joined)
+        }
         if (onPreview != null && before != null) while (true) {
             HistoryReadStop.checkActive()
-            val suffix = near
-            val boundary = if (suffix == null) before else suffix.index.nearLowerBound ?: break
+            val suffix = physical
+            val boundary = if (suffix == null) before else suffix.nearLowerBound ?: break
             archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_SCAN, null)
             val prepared = try {
-                val ready = suffix?.index?.rows
+                val ready = suffix?.rows
                 val step = if (ready != null && ready.size >= 4 &&
                     (0 until 4).all { ready[it].segmentBytes in 0L..2L }) 24 else 4
                 val limit = ((ready?.size ?: 0) / 32).coerceAtLeast(step)
@@ -6816,13 +6836,23 @@ class MainActivity : ComponentActivity() {
                     }
                     HistoryReadStop.checkActive()
                     archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_INDEX_READY, slice.rows.size, if (suffix == null) transfer.timing else null)
-                    val combined = if (suffix == null) slice else suffix.index.prependNear(slice) ?: run {
+                    val combined = if (suffix == null) slice else suffix.prependNear(slice) ?: run {
                         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_DISCONTINUOUS, null)
                         return@let null
                     }
-                    prepareHistoryRows(combined, before, timestamps, zone, null, null, suffix, previewOnly = true, transfer = transfer).also {
-                        sample?.invoke("batch", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
+                    val prior = near
+                    val due = IndexedChatHistory.offerNear(prior?.index?.rows?.size ?: 0, combined.rows.size, combined.nearExhausted)
+                    val direct = due && parts.isEmpty()
+                    val pageResult = prepareHistoryRows(if (direct) combined else slice, before, timestamps,
+                        zone, null, null, if (direct) prior else null, previewOnly = true,
+                        transfer = transfer, sharing = sharedSources)
+                    physical = combined
+                    if (!direct) {
+                        if (parts.isEmpty()) parts.add(checkNotNull(prior))
+                        parts.add(pageResult)
                     }
+                    sample?.invoke("batch", (System.nanoTime() - started) / 1000, (android.os.Debug.threadCpuTimeNanos() - cpu) / 1000)
+                    pageResult
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (cancelled: android.os.OperationCanceledException) { throw cancelled }
@@ -6835,10 +6865,18 @@ class MainActivity : ComponentActivity() {
                 archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.NEAR_UNAVAILABLE, null)
                 break
             }
-            near = prepared
-            onPreview(prepared)
-            if (prepared.index.nearExhausted) break
+            val current = checkNotNull(physical)
+            if (parts.isEmpty()) {
+                near = prepared
+                onPreview(prepared)
+            } else if (IndexedChatHistory.offerNear(near?.index?.rows?.size ?: 0, current.rows.size, current.nearExhausted)) {
+                flushNear()
+            }
+            if (current.nearExhausted) break
         }
+        // A short final group, ambiguous older owner or read miss still leaves a
+        // contiguous validated prefix. Do not re-decode it in the full pass.
+        flushNear()
         val stats = if (tracing) app.daiyu.android.storage.IndexReadStats(timing = archiveTrace != null) else null
         val runtime = Runtime.getRuntime()
         fun used() = runtime.totalMemory() - runtime.freeMemory()
@@ -6851,14 +6889,30 @@ class MainActivity : ComponentActivity() {
         if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
             "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
-        return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near, beforeMedia = onPreview)
+        return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near,
+            beforeMedia = onPreview, sharing = sharedSources)
+    }
+
+    private fun archiveDetails(index: app.daiyu.android.storage.ChatHistoryIndex, timestamps: Boolean,
+        zone: java.time.ZoneId, checkActive: () -> Unit): ArchivedDetailBatch {
+        val database = controller.database
+        val id = index.conversation
+        return ArchivedDetailBatch { position, keys ->
+            try { runInterruptible(Dispatchers.IO) {
+                val row = index.rows[position]
+                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible emptyMap<String, WorkStepUi>()
+                val turns = mapArchivedDisplay(id, display, timestamps, zone, checkActive).first
+                turns.archivedToolDetails(keys)
+            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyMap() }
+        }
     }
 
     private fun prepareHistoryRows(index: app.daiyu.android.storage.ChatHistoryIndex, before: Long?, timestamps: Boolean,
         zone: java.time.ZoneId, onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?,
         near: IndexedChatHistory?, previewOnly: Boolean = false,
         transfer: app.daiyu.android.storage.NearDisplaySegments? = null,
-        beforeMedia: ((IndexedChatHistory) -> Unit)? = null): IndexedChatHistory {
+        beforeMedia: ((IndexedChatHistory) -> Unit)? = null, sharing: ArchiveSources): IndexedChatHistory {
         val database = controller.database
         val id = index.conversation
         val tracing = ChatGeometryTrace.active
@@ -6868,19 +6922,11 @@ class MainActivity : ComponentActivity() {
         val count = index.prefixSize(before)
         var computed = 0
         val pass = app.daiyu.android.storage.PreparedDisplayPass(index, variant, previous, transfer)
-        val details = ArchivedDetailBatch { position, keys ->
-            try { runInterruptible(Dispatchers.IO) {
-                val row = index.rows[position]
-                val display = database.indexedHistoryDisplay(index, row) ?: return@runInterruptible emptyMap<String, WorkStepUi>()
-                val turns = mapArchivedDisplay(id, display, timestamps, zone, checkActive).first
-                turns.archivedToolDetails(keys)
-            } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { emptyMap() }
-        }
+        val details = archiveDetails(index, timestamps, zone, checkActive)
         val work = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
         val archive = app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.ARCHIVE
         work?.work(archive, 1)
-        val sharing = ArchiveSources()
+        val sharedBefore = sharing.sharedChars
         fun readContent(row: app.daiyu.android.storage.ChatHistoryIndex.Row): IndexedChatHistory.Content {
             val started = System.nanoTime()
             val cpuStart = if (tracing) android.os.Debug.threadCpuTimeNanos() else 0L
@@ -6957,7 +7003,7 @@ class MainActivity : ComponentActivity() {
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX, result, count.toLong())
         if (tracing) ChatGeometryTrace.sample(if (previewOnly) "history_near_prepared" else "history_index_prepared",
-            "rows" to count, "source_bytes" to result.sourceBytes(), "shared_chars" to sharing.sharedChars,
+            "rows" to count, "source_bytes" to result.sourceBytes(), "shared_chars" to sharing.sharedChars - sharedBefore,
             "markdown_reused" to result.preparedDocumentCount() - computed, "markdown_built" to computed,
             "heap_after" to Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() },
             "display_exact" to pass.exactHits, "display_proven_bytes" to pass.provenBytes,

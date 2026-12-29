@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import android.os.Debug
+import app.daiyu.android.diagnostics.HeapSite
 import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe
 import app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
@@ -34,6 +35,7 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
     private val framePeaks = LongArray(frameStages.size)
     private var outsideFrames = 0L
     private val evidence = VisitEvidence()
+    private val toPeak = LongArray(HeapSite.values().size)
     private val pressure = checkNotNull(RuntimeDiagnostics.checkpointPressure)
     init { check(pressure.visitProbe == null); pressure.visitProbe = evidence }
 
@@ -61,13 +63,14 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
             "history_display_prepared" -> {
                 rows.incrementAndGet(); render.addAndGet(item.optLong("display_bytes")); observeHeap()
             }
-            "history_index_prepared" -> { built.addAndGet(item.optLong("markdown_built")); observeHeap() }
+            "history_near_prepared", "history_index_prepared" -> { built.addAndGet(item.optLong("markdown_built")); observeHeap() }
         }
     }
     fun begin() {
         stage = 1; peaks.fill(0L); maximum = 0L; peakSlot = 0; atPeak.fill(0)
         framePeaks.fill(0L); outsideFrames = 0L
         scans.set(0); rows.set(0); render.set(0); built.set(0); indexHeap.set(0)
+        toPeak.fill(0L)
         evidence.begin()
         start = counters()
     }
@@ -86,11 +89,16 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
             maximum = used
             peakSlot = slot
             evidence.capture(atPeak)
+            evidence.snapshotBuffers(toPeak)
         }
     }
     fun finish(log: (String) -> Unit) {
         val end = counters()
         evidence.finish(log)
+        for (site in HeapSite.values()) {
+            val size = toPeak[site.ordinal]
+            if (size > 0) log("to_peak_${site.name.lowercase(java.util.Locale.ROOT)}=$size")
+        }
         // Intersections with heap samples, not allocation ownership. Missing
         // intersections are absent; never replace a missing peak with zero.
         for (i in frameStages.indices) if (framePeaks[i] > 0)
@@ -166,6 +174,13 @@ private class VisitEvidence : VisitProbe {
     }
     private val kinds = Kind.values()
     private val buckets = Array(kinds.size) { Bucket() }
+    // Since the start of this visit, not retained bytes or ownership of a peak.
+    // Exclude reuse, range and nested work even when they return a byte array.
+    private val buffers = LongArray(HeapSite.values().size)
+    @Synchronized override fun buffer(site: HeapSite, bytes: Int) {
+        if (recording && site.name.startsWith("NEW_")) buffers[site.ordinal] += bytes.toLong()
+    }
+    @Synchronized fun snapshotBuffers(dest: LongArray) { buffers.copyInto(dest) }
     private val fields = longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     private val categories = listOf("other", "blocks", "protocol", "segments", "error", "checkpoint",
         "display", "video", "composer", "draft", "frame", "prepared")
@@ -174,6 +189,7 @@ private class VisitEvidence : VisitProbe {
     @Synchronized fun begin() {
         visit++
         fields.fill(0L)
+        buffers.fill(0L)
         segmentReads.fill(0L)
         indexSlabStarts = 0L
         indexSlabFields = 0L
@@ -208,6 +224,10 @@ private class VisitEvidence : VisitProbe {
         val lines = synchronized(this) {
             recording = false
             buildList<String> {
+                for (site in HeapSite.values()) {
+                    val bytes = buffers[site.ordinal]
+                    if (bytes > 0) add("visit_${site.name.lowercase(java.util.Locale.ROOT)}=$bytes")
+                }
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
                 add("index_slab_starts=$indexSlabStarts index_slab_field_bytes=$indexSlabFields")
                 for (i in segmentReads.indices) {

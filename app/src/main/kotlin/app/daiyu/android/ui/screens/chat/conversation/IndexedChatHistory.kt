@@ -209,6 +209,40 @@ class IndexedChatHistory private constructor(
 
         enum class BatchPhase { CONTENT, MARKDOWN, MEDIA }
 
+        // Keep the first screen and its immediate neighbours eager. Farther
+        // back, publish cumulative previews in strides, not once per SQL group.
+        // The limit is in rows, not time. Never postpone the last known page.
+        fun offerNear(published: Int, available: Int, exhausted: Boolean): Boolean =
+            exhausted || published < 16 || available - published >= (published / 2).coerceIn(8, 24)
+
+        // Pages are newest first. The worker already joined the physical
+        // boundaries with prependNear. Check every row *by identity* before
+        // transferring the immutable content, and rebuild slot ownership across
+        // the entire joined prefix. Never retain page callbacks or their indices.
+        fun joinNear(index: ChatHistoryIndex, pages: List<IndexedChatHistory>, checkActive: () -> Unit,
+            detail: suspend (Int, String) -> WorkStepUi?): IndexedChatHistory {
+            val rows = ArrayList<Content>(index.rows.size)
+            val documents = ArrayList<PreparedHistoryMarkdown?>(index.rows.size)
+            for (i in pages.indices.reversed()) {
+                checkActive()
+                val page = pages[i]
+                require(page.preview && page.index.conversation == index.conversation && page.layout == null &&
+                    page.galleryStart == 0 && page.prepared.size == page.index.rows.size)
+                for (j in page.prepared.indices) {
+                    require(index.rows.getOrNull(rows.size) === page.index.rows[j])
+                    rows.add(page.prepared[j])
+                    documents.add(page.markdown[j])
+                }
+            }
+            require(rows.size == index.rows.size)
+            val gallery = heapHistoryPhase(Stage.HISTORY_BATCH_LAYOUT) {
+                Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, 0, rows, checkActive))
+            }
+            checkActive()
+            return IndexedChatHistory(index, rows, documents, null, preview = true, gallery = gallery,
+                loadToolDetail = detail)
+        }
+
         fun prepare(index: ChatHistoryIndex, count: Int, checkActive: () -> Unit,
             load: (ChatHistoryIndex.Row) -> Content,
             prepareMarkdown: (Content) -> PreparedHistoryMarkdown? = { null },

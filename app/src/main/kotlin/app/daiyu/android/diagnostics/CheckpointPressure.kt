@@ -15,7 +15,8 @@ internal class CheckpointPressure {
         enum class Work { ARCHIVE, THUMB_WAIT, THUMB_LOAD, ARCHIVE_WAIT, RECENT_READ, GALLERY, CHECKPOINT, GALLERY_REUSE,
             COVER_DISK, COVER_SAVE, IMAGE_AUTH, IMAGE_BYTES, IMAGE_DECODE, VIDEO_OPEN, VIDEO_DECODE,
             FRAME_GENERAL, FRAME_QUESTION, FRAME_SNAPSHOT, FRAME_PARSE, FRAME_DECODE, DISPLAY_WAL, DISPLAY_TX, GALLERY_COLD,
-            INDEX_SCAN, OUTPUT_TIME, GALLERY_EMPTY, INITIAL_WINDOW, DISPLAY_WINDOW, BACKGROUND_TAIL, CHAT_DETAILS }
+            INDEX_SCAN, OUTPUT_TIME, GALLERY_EMPTY, INITIAL_WINDOW, DISPLAY_WINDOW, BACKGROUND_TAIL, CHAT_DETAILS,
+            ARCHIVE_ROWS, ARCHIVE_MARKDOWN, ARCHIVE_LAYOUT, ARCHIVE_MEDIA }
         fun <T> during(kind: Work, block: () -> T): T {
             work(kind, 1)
             return try { block() } finally { work(kind, -1) }
@@ -23,6 +24,8 @@ internal class CheckpointPressure {
         fun work(kind: Work, delta: Int) {}
         fun prepared(kind: Kind, value: Any, count: Long)
         fun field(category: Int, length: Long)
+        // Only completed, named buffers; the object and its contents never escape.
+        fun buffer(site: HeapSite, bytes: Int) {}
         // Raw statements bypass CursorFactory. Observe a successful partial read only;
         // the statement, its bytes, and the selected row never enter this callback.
         fun firstSlab(category: Int, count: Int, total: Int) {}

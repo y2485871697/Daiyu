@@ -105,7 +105,9 @@ internal class PreparedDisplayPass(val index: ChatHistoryIndex, val variant: Str
         val content = SQLiteText.readBoundUtf8(bytes, PreparedHistoryCodec::decode)
         decoded++
         decodedBytes += bytes.size
-        receipts.capture(row.seq, bytes) { encoder }
+        // The worker never publishes a preview's receipts. Don't compress a
+        // private cursor blob into a new, immediately discarded witness there.
+        if (transfer == null) receipts.capture(row.seq, bytes) { encoder }
         return content
     }
 }

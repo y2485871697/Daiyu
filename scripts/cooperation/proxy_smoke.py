@@ -6,6 +6,7 @@ assets = Path('app/src/main/assets/proxy')
 source = (assets / 'linux_gateway.py').read_text().replace('@DAIYU_LOCK@', (assets / 'requirements.lock').read_text())
 source = source.replace('@DAIYU_MUSL@', (assets / 'requirements-musl.lock').read_text())
 source = source.replace('# @DAIYU_CREDITS@', (assets / 'credits.py').read_text())
+source = source.replace('# @DAIYU_AUTH@', (assets / 'authorization.py').read_text())
 payload = base64.b64encode(gzip.compress(source.encode())).decode()
 bootstrap = f'import base64,gzip;exec(gzip.decompress(base64.b64decode("{payload}")))'
 def command(port):
@@ -89,7 +90,20 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 assert not data.get('error'), action
                 return data
             state = call('snapshot')
-            assert len(state['providers']) == 5 and not state['channels'] and state['days'] == [0]*7
+            assert not state['channels'] and state['days'] == [0]*7
+            registry, = Path(home).glob('.daiyu-proxy/runtime-*/wbspy/channels.py')
+            import runpy
+            channels = runpy.run_path(str(registry))['CHANNELS']
+            providers = state['providers']
+            assert len(channels) >= 14 and [p['id'] for p in providers] == list(channels)
+            for p in providers:
+                ch = channels[p['id']]
+                assert p['name'] == ch.name and p['chat'] == ('chat' in ch.capabilities)
+                assert p['method'] in ('browser', 'qr') and p['method'] in ch.method.split('+')
+            print('registry parity:', len(providers), 'providers;', sum(p['chat'] for p in providers), 'chat')
+            runtime = registry.parent.parent
+            subprocess.run([str(runtime / 'bin/python'), '-I', 'scripts/cooperation/proxy_authorization_check.py', str(runtime)],
+                           check=True, timeout=25, env={'HOME':home, 'PATH':os.environ['PATH']})
             cfg, = Path(home).rglob('.wbspy/config.json')
             gw = json.loads(cfg.read_text())['gateway']
             assert gw['enabled'] and gw['vision'] and not gw['aggregate'] and not gw['memory_inject'] and not gw['fallback_groups']

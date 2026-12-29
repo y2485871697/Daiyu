@@ -66,7 +66,7 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
         var interval by remember { mutableStateOf(auto.minutes.toString()) }
         var time by remember { mutableStateOf(auto.daily) }
         ChatSelectionSheet("托管节奏", onDismiss = { editing = false }, showCloseButton = false,
-            titleTextAlign = TextAlign.Start, titleFontSize = 20.sp, footer = {
+            titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
                 ProxyAction("保存", ready) {
                     val error = when {
                         daily && !Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(time) -> "请输入 00:00–23:59 的时间"

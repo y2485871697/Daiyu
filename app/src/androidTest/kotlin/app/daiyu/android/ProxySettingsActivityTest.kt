@@ -11,12 +11,42 @@ import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import java.io.File
 
 class ProxySettingsActivityTest : WiredActivityTestCase() {
-    private fun capture(name: String) {
+    private fun capture(name: String, sheet: Boolean = false) {
         ui.waitForIdle()
-        val image = ui.onRoot().captureToImage().asAndroidBitmap()
+        val image = (if (sheet) node("chat-selection-sheet") else ui.onRoot()).captureToImage().asAndroidBitmap()
         File(activity.filesDir, "proxy-$name.png").outputStream().use {
             check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
         }
+    }
+    fun testChannelPickerScrollsAndUsesIds() {
+        val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Raccoon", "CodeArts", "LobsterAI", "Qoder 国际版",
+            "Qoder 国内版", "TRAE", "Cline", "Loomy", "MiniMax Code", "ZCode", "豆包工作", "Gemini Code Assist")
+        val providers = names.mapIndexed { index, name ->
+            val qr = index in listOf(2, 9, 10, 11, 12)
+            val label = when (index) {
+                2, 9, 12 -> "扫码授权"
+                5, 6, 8, 10 -> "设备授权"
+                else -> "网页授权"
+            }
+            app.daiyu.android.proxy.ProxyProvider("test-$index", name, if (qr) "qr" else "browser", label,
+                index in listOf(0, 1, 5, 6, 8, 11), "credits")
+        }
+        val selected = mutableListOf<String>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyProviderSheet(providers, {}) { selected.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithText("添加渠道").assertIsDisplayed()
+        ui.onNodeWithText(names.first()).assertIsDisplayed()
+        capture("providers", true)
+        ui.onNodeWithText(names.last()).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("添加渠道").assertIsDisplayed()
+        capture("providers-tail", true)
+        node("settings-row:${names.last()}").performClick()
+        ui.runOnIdle { assertEquals(listOf("test-13"), selected) }
     }
     fun testPreparingDoesNotShowRunning() {
         val state = app.daiyu.android.proxy.ProxyState(busy = true, status = ProxyRuntime.PACKAGES)
@@ -56,6 +86,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         node("proxy-auto").assertIsOff()
         capture("credits")
         node("settings-row:托管节奏").performClick()
+        capture("schedule", true)
         ui.onNodeWithText("每日定点").performClick()
         node("credits-value").performTextReplacement("08:45")
         ui.onNodeWithText("保存").performClick()

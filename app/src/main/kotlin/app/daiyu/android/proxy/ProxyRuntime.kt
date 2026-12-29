@@ -128,7 +128,12 @@ internal object ProxyRuntime {
                 g.request("cancel")
                 current.update { it.copy(pending = null) }
             }
-            toast(app, if (action.startsWith("credits_")) "积分操作未完成，请检查账号和托管状态" else "网关操作失败")
+            toast(app, when {
+                action.startsWith("credits_") -> "积分操作未完成，请检查账号和托管状态"
+                action == "add" && value == "gemini" -> "请检查 Gemini 客户端配置和本机 8199 端口"
+                action == "add" -> "未能发起授权，请检查渠道服务和网络"
+                else -> "网关操作失败"
+            })
             return
         }
         val next = current.value.snapshot(data)
@@ -141,6 +146,14 @@ internal object ProxyRuntime {
                     .onSuccess { toast(app, "已复制访问密钥") }.onFailure { toast(app, "复制失败") }
             }
             "add" -> {
+                val provider = next.providers.first { it.id == value }
+                val hint = data.optString("hint")
+                if (!data.has("url")) {
+                    val qr = runCatching { decodeLoginImage(data) }.getOrNull()
+                    if (qr == null) { g.request("cancel"); toast(app, "无法显示授权二维码") }
+                    else current.update { it.copy(pending = ProxyLogin(provider.name, hint, qr)) }
+                    return
+                }
                 val uri = Uri.parse(data.getString("url"))
                 val opened = withContext(Dispatchers.Main) {
                     runCatching {
@@ -149,7 +162,7 @@ internal object ProxyRuntime {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.isSuccess
                 }
-                if (opened) current.update { it.copy(pending = value) }
+                if (opened) current.update { it.copy(pending = ProxyLogin(provider.name, hint, null)) }
                 else { g.request("cancel"); toast(app, "无法打开授权页") }
             }
             "cancel" -> current.update { it.copy(pending = null) }
@@ -162,4 +175,24 @@ internal object ProxyRuntime {
             }
         }
     }
+}
+
+private fun decodeLoginImage(data: org.json.JSONObject): android.graphics.Bitmap {
+    val matrix = data.optJSONArray("matrix")
+    if (matrix != null) {
+        val size = matrix.length()
+        require(size in 21..185)
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val row = matrix.getString(y)
+            require(row.length == size)
+            for (x in 0 until size) pixels[y * size + x] = if (row[x] == '1') -16777216 else -1
+        }
+        return android.graphics.Bitmap.createBitmap(pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+    val bytes = java.util.Base64.getDecoder().decode(data.getString("image"))
+    val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    require(options.outWidth in 1..1536 && options.outHeight in 1..1536)
+    return checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
 }

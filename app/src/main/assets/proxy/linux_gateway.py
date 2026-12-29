@@ -86,6 +86,9 @@ def prepare():
     os.execv(str(PYTHON), [str(PYTHON), '-I', '-c', sys.argv[3], str(PORT), str(CONTROL), sys.argv[3], 'serve'])
 
 
+# @DAIYU_AUTH@
+
+
 # @DAIYU_CREDITS@
 
 
@@ -100,8 +103,7 @@ def serve():
     from wbspy.pool import AccountPool
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
-    # Only interactive browser authorization. No local or cookie import methods.
-    providers = {CHANNELS[k].name: k for k in ('buddy', 'workbuddy', 'qodercn', 'qoder', 'cline')}
+    providers = [provider_info(channel) for channel in CHANNELS.values()]
     # Fixed local profile, independent of the Android master switch.
     cfg = load_config()
     cfg.setdefault('gateway', {}).update(enabled=True, aggregate=False, vision=True,
@@ -129,7 +131,7 @@ def serve():
     logs = collections.deque(maxlen=80)
     trace = load_config().get('daiyu_trace', False)
     cache = {}
-    pending = None
+    login = InteractiveLogin(sessions)
     counts_file = HOME / 'streams.json'
     metrics = json.loads(counts_file.read_text()) if counts_file.exists() else {}
 
@@ -173,7 +175,7 @@ def serve():
         stats = LEDGER.summary()
         day = stats.get(str(today), {})
         docs = load_accounts()
-        for name, cid in providers.items():
+        for cid, channel in CHANNELS.items():
             accounts = []
             for doc in docs:
                 if doc.channel_id != cid:
@@ -183,9 +185,9 @@ def serve():
                 accounts.append(dict(name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
-                rows.append(dict(name=name, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
+                rows.append(dict(id=cid, name=channel.name, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(automation=credits.snapshot(docs), providers=list(providers), channels=rows, trace=trace, logs=list(logs.copy()),
+        return dict(automation=credits.snapshot(docs), providers=providers, channels=rows, trace=trace, logs=list(logs.copy()),
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -258,21 +260,13 @@ def serve():
                 if op.startswith('credits_'):
                     credits.action(op, value)
                 elif op == 'add':
-                    if pending:
-                        raise ValueError('busy')
-                    auth = sessions.start(providers[value], 'browser', origin='http://127.0.0.1:%d' % PORT)
-                    if auth.get('kind') == 'manual' or not auth.get('auth_url', '').startswith('https://'):
-                        raise ValueError('authorization')
-                    result['url'] = auth['auth_url']
-                    pending = auth['ticket']
-                elif op == 'cancel' and pending:
-                    sessions.drop(pending)
-                    pending = None
-                elif op == 'poll' and pending:
-                    status = sessions.poll(pending)['status']
+                    result = login.start(CHANNELS[value])
+                elif op == 'cancel':
+                    login.close()
+                elif op == 'poll' and login.ticket:
+                    status = sessions.poll(login.ticket.id)['status']
                     if status in ('success', 'failed', 'expired'):
-                        sessions.drop(pending)
-                        pending = None
+                        login.close()
                         if status == 'success':
                             pool.refresh_documents(load_accounts())
                             pool.invalidate_model_cache()
@@ -291,7 +285,7 @@ def serve():
                     elif op == 'trace':
                         cfg['daiyu_trace'] = not trace
                     else:
-                        disabled = pool.disabled_channels() ^ {providers[value]}
+                        disabled = pool.disabled_channels() ^ {CHANNELS[value].id}
                         gw['disabled_channels'] = sorted(disabled)
                     save_config(cfg)
                     trace = cfg.get('daiyu_trace', False)
@@ -313,6 +307,7 @@ def serve():
             except Exception:
                 result = {'error': True}
             control.sendall(json.dumps(result, ensure_ascii=False).encode() + b'\n')
+    login.close()
     credits.stop.set()
     server.should_exit = True
     worker.join(5)

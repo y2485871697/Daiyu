@@ -36,7 +36,8 @@ internal object RuntimeDiagnostics {
         SPEECH_SYNTHESIS, MIMO_PREVIEW, VOICE_SEARCH, DICTATION_STARTUP, REPLY_HAPTIC, REPLY_WAIT_PROJECTION, REPLY_WAIT_REVEAL,
         REPLY_WAIT_DRAW, REPLY_PARSE, REPLY_PARSE_QUEUE, PROMPT_CACHE_WIRE, REPLY_WAIT_REASONING, REPLY_WAIT_ADMISSION, RUN_CLEANUP,
         TERMINAL_JOB_STOP, IMAGE_SEND_ROUTE, IMAGE_SEND_PREPARE, VIDEO_SEND_PREPARE, MIXED_SEND_PREPARE,
-        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_READ, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE, MEDIA_LOOKUP, APP_APK_DOWNLOAD, SCREEN_APK_DOWNLOAD }
+        MEDIA_SEND_HISTORY_READ, MEDIA_SEND_HISTORY_APPLY, IMAGE_SEND_UI, ATTACHMENT_ENTRY, HISTORY_SEARCH_READ, HISTORY_SEARCH_JUMP, DIAGNOSTIC_PICKER_IME, SCREEN_PIPELINE, MEDIA_LOOKUP, APP_APK_DOWNLOAD, SCREEN_APK_DOWNLOAD,
+        HISTORY_BATCH_CONTENT, HISTORY_BATCH_MARKDOWN, HISTORY_BATCH_LAYOUT, HISTORY_BATCH_MEDIA }
     enum class Code {
         APK_START, APK_PROGRESS, APK_PAUSE, APK_CLEAR, APK_VERIFY, APK_READY, APK_IO_ERROR, APK_REJECTED,
         HISTORY_PHYSICAL_UNITS, HISTORY_EFFECTIVE_UNITS, HISTORY_INDEX_UNITS, HISTORY_VERIFIED_BYTES,
@@ -331,6 +332,9 @@ internal object RuntimeDiagnostics {
                         .put("timeline", JSONArray().apply { incident.timeline.forEach { mark ->
                             put(JSONObject().put("event", mark.event.name).put("offset_ns", mark.offset).put("count", mark.count))
                         } })
+                        .put("handoff_offsets_ns", JSONObject().apply {
+                            incident.handoffOffsets.forEach { (event, offset) -> put(event.name, offset) }
+                        })
                         .put("compose_observed", incident.composeObserved).put("compose_limited", incident.composeLimited)
                         .put("compose_timing_semantics", "NESTED_ELAPSED_NOT_CPU")
                         .put("compositions", JSONArray().apply { incident.compositions.forEach { sample ->

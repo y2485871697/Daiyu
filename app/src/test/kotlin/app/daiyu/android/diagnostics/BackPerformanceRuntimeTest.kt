@@ -65,10 +65,12 @@ class BackPerformanceRuntimeTest {
             assertEquals(setOf("stage", "code", "time_ms", "kind", "end_reason", "commit_attempted",
                 "route_changed", "elapsed_ns", "frame_count", "slow_count", "max_ns", "min_budget_ns",
                 "max_budget_ns", "min_refresh_hz", "max_refresh_hz", "start_overlap_count", "start_overlap_slow_count", "phase_semantics", "phases", "worst_frames", "timeline", "timeline_dropped",
-                "capture_timings", "capture_timings_dropped", "capture_timing_semantics",
+                "capture_timings", "capture_timings_dropped", "capture_timing_semantics", "handoff_offsets_ns",
                 "compose_observed", "compose_limited", "compose_timing_semantics", "compositions"),
                 row.keys().asSequence().toSet())
             assertEquals("INCLUSIVE_NOT_ADDITIVE", row.getString("phase_semantics"))
+            assertEquals(setOf("COMMIT"), row.getJSONObject("handoff_offsets_ns").keys().asSequence().toSet())
+            assertEquals(0L, row.getJSONObject("handoff_offsets_ns").getLong("COMMIT"))
             val chatPhases = row.getJSONArray("phases")
             assertEquals(2, chatPhases.length())
             assertEquals(setOf("CHAT_REFRESH", "CHAT_PUBLISH"),

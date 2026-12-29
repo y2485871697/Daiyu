@@ -35,7 +35,8 @@ internal class BackPerformanceRecorder(
         ABANDON_ROUTE_CHANGED, ABANDON_CHECK_CANCELLED, OBSERVED_CAPTURE_IN_FLIGHT,
         PREVIEW_AFTER_RESUME, PREVIEW_READY, PREVIEW_TARGET_MISSING, PREVIEW_SOURCE_MISSING,
         PREVIEW_TARGET_STALE, PREVIEW_SOURCE_STALE, PREVIEW_CONTEXT_CHANGED,
-        COMMIT_PREVIEW_BLOCKED, COMMIT_TARGET_LOST, RETURN_SKIPPED, RETURN_DRAW, RETURN_MID_LAYER
+        COMMIT_PREVIEW_BLOCKED, COMMIT_TARGET_LOST, RETURN_SKIPPED, RETURN_DRAW, RETURN_MID_LAYER,
+        CHAT_FRONT_APPLIED, CHAT_LAYER_RECORDED, CHAT_AUTHORIZED_DRAW
     }
     enum class CaptureResult { COMPLETE, STORED, DISCARDED, CANCELLED, FAILED, IN_FLIGHT }
     data class Mark(val event: Event, val offset: Long, val count: Int)
@@ -60,7 +61,8 @@ internal class BackPerformanceRecorder(
         val timeline: List<Mark> = emptyList(), val timelineDropped: Int = 0,
         val captures: List<CaptureTiming> = emptyList(), val capturesDropped: Int = 0,
         val compositions: List<Composition> = emptyList(), val composeObserved: Boolean = false,
-        val composeLimited: Boolean = false, val startOverlap: Frame? = null)
+        val composeLimited: Boolean = false, val startOverlap: Frame? = null,
+        val handoffOffsets: Map<Event, Long> = emptyMap())
     private class Window(val owner: Any, val token: Token, val kind: Kind, val start: Long) {
         @Volatile var deadline = start + HARD_NS
         var commit = false
@@ -74,6 +76,11 @@ internal class BackPerformanceRecorder(
         val worst = arrayListOf<Frame>()
         val timeline = arrayListOf<Mark>()
         var timelineDropped = 0
+        val handoffOffsets = LongArray(handoffEvents.size) { -1L }
+        fun firstHandoff(event: Event, offset: Long) {
+            val i = handoffEvents.indexOf(event)
+            if (i >= 0 && handoffOffsets[i] < 0) handoffOffsets[i] = offset
+        }
         val captures = arrayListOf<CaptureTiming>()
         var capturesDropped = 0
         val compositions = arrayListOf<Composition>()
@@ -154,16 +161,37 @@ internal class BackPerformanceRecorder(
         checkpoint()
         valid()?.takeIf { it.token == source }?.let { markWindow(it, event, count) }
     }
+    // Chat callbacks come from the main window. A retained or outgoing page does not
+    // qualify before this window has committed and applied a new route. Observed
+    // draw is CPU-side; it is not a compositor delivery or animation-end receipt.
+    fun chatHandoff(host: Any, event: Event) {
+        if (active == null) return
+        when (event) {
+            Event.CHAT_FRONT_APPLIED, Event.CHAT_LAYER_RECORDED, Event.CHAT_AUTHORIZED_DRAW -> Unit
+            else -> return
+        }
+        synchronized(this) {
+            val window = valid() ?: return
+            if ((window.owner as? Owner)?.host !== host || !window.commit || !window.route) return
+            if (window.kind == Kind.ASSISTANT_PICKER || window.kind == Kind.MODEL_PICKER) return
+            val index = handoffEvents.indexOf(event)
+            if (window.handoffOffsets[index] >= 0) return
+            val now = clock()
+            if (now in window.start..<window.deadline) window.handoffOffsets[index] = now - window.start
+        }
+    }
     private fun markWindow(window: Window, event: Event, count: Int = 0) {
         if (event == Event.PREVIEW_TARGET_MISSING || event == Event.PREVIEW_SOURCE_MISSING ||
             event == Event.PREVIEW_TARGET_STALE || event == Event.PREVIEW_SOURCE_STALE ||
             event == Event.COMMIT_PREVIEW_BLOCKED || event == Event.COMMIT_TARGET_LOST ||
             event == Event.RETURN_SKIPPED) window.previewIssue = true
+        val offset = (clock() - window.start).coerceAtLeast(0)
+        window.firstHandoff(event, offset)
         if (window.timeline.size == MAX_TIMELINE) {
             window.timelineDropped = (window.timelineDropped + 1).coerceAtMost(MAX_COUNT)
             return
         }
-        window.timeline.add(Mark(event, (clock() - window.start).coerceAtLeast(0), count.coerceIn(0, MAX_COUNT)))
+        window.timeline.add(Mark(event, offset, count.coerceIn(0, MAX_COUNT)))
     }
     @Synchronized fun begin(name: String, source: Token? = token()): Sample? {
         checkpoint()
@@ -266,9 +294,17 @@ internal class BackPerformanceRecorder(
             window.timeline.toList(), window.timelineDropped, captures,
             (window.capturesDropped + (window.captures.size + pendingCaptures.size - MAX_CAPTURE_TIMINGS).coerceAtLeast(0))
                 .coerceAtMost(MAX_COUNT), window.compositions.toList(), window.composeObserved, window.composeLimited,
-            window.startOverlap))
+            window.startOverlap, buildMap {
+                handoffEvents.forEachIndexed { i, event ->
+                    val offset = window.handoffOffsets[i]
+                    if (offset >= 0) put(event, offset)
+                }
+            }))
     }
     companion object {
+        private val handoffEvents = arrayOf(Event.RELEASE, Event.PREDICTIVE_COMPLETE, Event.COMMIT, Event.ROUTE,
+            Event.MOTION_FIRST_TICK, Event.MOTION_ADOPTED, Event.RETURN_DRAW,
+            Event.CHAT_FRONT_APPLIED, Event.CHAT_LAYER_RECORDED, Event.CHAT_AUTHORIZED_DRAW)
         const val TAIL_NS = 750_000_000L
         const val HARD_NS = 4_000_000_000L
         const val SLOW_PHASE_NS = 16_000_000L

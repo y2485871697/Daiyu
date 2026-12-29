@@ -34,6 +34,20 @@ internal inline fun <T> heapSite(site: HeapSite, bytes: Int, field: Long = 0, wo
     } finally { trace?.endSite(start, site, observed, field, done) }
 }
 
+// Used at batch boundaries only. Do not feed the runtime log or retain the failure.
+internal inline fun <T> heapHistoryPhase(stage: Stage, work: () -> T): T {
+    val trace = HeapPeaks.current ?: return work()
+    val token = trace.beginHistoryBatch(stage)
+    var done = false
+    try {
+        val result = work()
+        done = true
+        return result
+    } finally {
+        if (HeapPeaks.current === trace) trace.endHistoryBatch(token, stage, done)
+    }
+}
+
 /** Numeric, epoch-local flight recorder. The busy runtime writer and rotating frame log
  * are not on the capture path. Only the sampler or an explicit export copies a report.
  * Separate event and ART rings keep a burst of short operations from hiding the GC tail. */
@@ -119,12 +133,30 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
         } catch (_: Throwable) { }
     }
 
+    @Synchronized fun beginHistoryBatch(stage: Stage): Long = try {
+        val key = stageKeys[stage.ordinal]
+        if (key < stageKeys[Stage.HISTORY_BATCH_CONTENT.ordinal]) 0L else {
+            // Negative ids are reserved for this recorder; normal runtime spans are positive.
+            val id = -(sequence + 1)
+            event(Kind.SPAN_BEGIN, key, id, -1, 0, anonymous = true)
+            id
+        }
+    } catch (_: Throwable) { 0L }
+
+    fun endHistoryBatch(token: Long, stage: Stage, done: Boolean) {
+        if (token >= 0) return
+        try {
+            event(if (done) Kind.SPAN_END else Kind.SPAN_FAILED,
+                stageKeys[stage.ordinal], token, -1, 0, anonymous = true)
+        } catch (_: Throwable) { }
+    }
+
     fun frameSample() {
         try { event(Kind.SLOW_FRAME_SAMPLE, -1, 0, -1, 0) } catch (_: Throwable) { }
     }
 
-    @Synchronized private fun event(kind: Kind, key: Int, id: Long, bytes: Long, field: Long): Long {
-        val thread = Thread.currentThread().id
+    @Synchronized private fun event(kind: Kind, key: Int, id: Long, bytes: Long, field: Long, anonymous: Boolean = false): Long {
+        val thread = if (anonymous) 0L else Thread.currentThread().id
         if (kind == Kind.SITE_DONE) completed(HeapSite.entries[key], bytes)
         if (kind == Kind.SITE_FAILED) volumes[5]++
         if (kind == Kind.MISSED_BEGIN) missed++
@@ -141,7 +173,7 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
         row[4] = kind.ordinal.toLong(); row[5] = key.toLong()
         row[6] = if (kind == Kind.SITE_BEGIN) seq else id
         row[7] = bytes; row[8] = safeSqlField(field)
-        row[9] = activeMask(); row[10] = origin(thread); row[11] = missed
+        row[9] = activeMask(); row[10] = if (anonymous) 0L else origin(thread); row[11] = missed
         if (events.append()) version++
         consider(now, heap, false)
         if (kind == Kind.SPAN_END || kind == Kind.SPAN_FAILED) {
@@ -258,7 +290,9 @@ internal class HeapPeakTrace(val epoch: Long, val processStart: Long, val limit:
             Stage.CHAT_RESTORE, Stage.CHAT_PRESENTATION, Stage.CHAT_CONTEXT_RECEIPT, Stage.TOOL_RECEIPT_PROJECTION,
             Stage.TOOL_EXECUTION, Stage.UI_PREPARE, Stage.UI_DISPATCH, Stage.UI_PUBLISH, Stage.MODEL_REQUEST,
             Stage.MODEL_EVENT, Stage.SUMMARY_SNAPSHOT, Stage.SUMMARY_COMMIT, Stage.REPLY_PARSE, Stage.IMAGE_SEND_PREPARE,
-            Stage.GUI_ENCODE, Stage.RUN_SLICE_FAILURE, Stage.VOICE_SEARCH)
+            Stage.GUI_ENCODE, Stage.RUN_SLICE_FAILURE, Stage.VOICE_SEARCH,
+            Stage.HISTORY_BATCH_CONTENT, Stage.HISTORY_BATCH_MARKDOWN,
+            Stage.HISTORY_BATCH_LAYOUT, Stage.HISTORY_BATCH_MEDIA)
         private val stageKeys = IntArray(Stage.entries.size) { tracked.indexOf(Stage.entries[it]) }
         fun heapUsed(): Long = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
     }

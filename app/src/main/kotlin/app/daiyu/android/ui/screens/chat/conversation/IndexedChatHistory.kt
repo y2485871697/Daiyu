@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.ImageChatHost
 import app.daiyu.android.MessageMediaVideoBinding
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
+import app.daiyu.android.diagnostics.heapHistoryPhase
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.storage.DisplayReceipts
 import app.daiyu.android.timeline.ChatTimelineEntry
@@ -235,43 +237,49 @@ class IndexedChatHistory private constructor(
                 val rows = ArrayList<Content>(capacity)
                 val markdown = ArrayList<PreparedHistoryMarkdown?>(capacity)
                 onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.CONTENT, size)
-                var oldPosition = 0
-                for (position in from until end) {
-                    checkActive()
-                    val row = index.rows[position]
-                    val current = load(row)
-                    // A removed/embedded user can shift every following position. Merge
-                    // ordered sequences, then prove both metadata and derived content.
-                    if (prior != null) {
-                        val old = prior.index.rows
-                        while (oldPosition < prior.prepared.size && old[oldPosition].seq < row.seq) oldPosition++
-                        if (oldPosition < prior.prepared.size && old[oldPosition] == row &&
-                            current == prior.prepared[oldPosition]) {
-                            rows.add(prior.prepared[oldPosition])
-                            markdown.add(prior.markdown[oldPosition])
-                            oldPosition++
-                            continue
+                heapHistoryPhase(Stage.HISTORY_BATCH_CONTENT) {
+                    var oldPosition = 0
+                    for (position in from until end) {
+                        checkActive()
+                        val row = index.rows[position]
+                        val current = load(row)
+                        // A removed/embedded user can shift every following position. Merge
+                        // ordered sequences, then prove both metadata and derived content.
+                        if (prior != null) {
+                            val old = prior.index.rows
+                            while (oldPosition < prior.prepared.size && old[oldPosition].seq < row.seq) oldPosition++
+                            if (oldPosition < prior.prepared.size && old[oldPosition] == row &&
+                                current == prior.prepared[oldPosition]) {
+                                rows.add(prior.prepared[oldPosition])
+                                markdown.add(prior.markdown[oldPosition])
+                                oldPosition++
+                                continue
+                            }
                         }
+                        rows.add(current)
+                        markdown.add(null)
                     }
-                    rows.add(current)
-                    markdown.add(null)
                 }
                 checkActive()
                 onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.MARKDOWN, size)
-                for (i in 0 until size) {
-                    checkActive()
-                    if (markdown[i] == null) markdown[i] = prepareMarkdown(rows[i])
-                }
-                if (near != null) {
-                    for (i in near.prepared.indices) {
-                        rows.add(near.prepared[i])
-                        markdown.add(near.markdown[i])
+                heapHistoryPhase(Stage.HISTORY_BATCH_MARKDOWN) {
+                    for (i in 0 until size) {
+                        checkActive()
+                        if (markdown[i] == null) markdown[i] = prepareMarkdown(rows[i])
+                    }
+                    if (near != null) {
+                        for (i in near.prepared.indices) {
+                            rows.add(near.prepared[i])
+                            markdown.add(near.markdown[i])
+                        }
                     }
                 }
                 // The gallery and the row payloads are complete without a thumbnail.
                 // Never wait for a file, controller lock or codec to extend a preview.
                 // Its visible rows can still use the normal owner-checked image loader.
-                val gallery = Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
+                val gallery = heapHistoryPhase(Stage.HISTORY_BATCH_LAYOUT) {
+                    Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
+                }
                 checkActive()
                 if (from > 0) {
                     val slice = ChatHistoryIndex(index.conversation, index.rows.subList(from, index.rows.size))
@@ -287,7 +295,7 @@ class IndexedChatHistory private constructor(
                 if (size > 0) beforeMedia?.invoke(readable())
                 checkActive()
                 onBatchPhase?.invoke(false, near != null, BatchPhase.MEDIA, rows.size)
-                val media = prepareMedia(rows)
+                val media = heapHistoryPhase(Stage.HISTORY_BATCH_MEDIA) { prepareMedia(rows) }
                 checkActive()
                 return IndexedChatHistory(index, rows, markdown, media, preview = false,
                     gallery = gallery, displayReceipts = displayReceipts, loadToolDetail = detail)

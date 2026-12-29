@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
 import app.daiyu.android.diagnostics.BackPerformance
+import app.daiyu.android.diagnostics.BackPerformanceRecorder.Event as BackEvent
 import app.daiyu.android.diagnostics.synchronousTrace
 import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationObserver
@@ -145,7 +146,8 @@ internal fun ChatPageHost(
     val density = LocalDensity.current
     val active = LocalPageContentActive.current
     val parentInputOwned = LocalPageInputOwned.current
-    val timing = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(androidx.compose.ui.platform.LocalView.current.context)?.navigationWork
+    val frameHost = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(androidx.compose.ui.platform.LocalView.current.context)
+    val timing = frameHost?.navigationWork
     val parentAuthorized = LocalChatPresentationActive.current
     val rootToken = remember { Any() }
     var committed by remember { mutableStateOf<ChatPageVisit?>(null) }
@@ -175,7 +177,11 @@ internal fun ChatPageHost(
         wanted.content = bound
         // Persist only after successful apply. An abandoned composition cannot evict the old visit.
         if (direct) committed = wanted
-        if (front === wanted && active && parentAuthorized) ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
+        if (front === wanted && active && parentAuthorized) {
+            if (routeVisible && frameHost != null && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED))
+                BackPerformance.safely { BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_FRONT_APPLIED) }
+            ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
+        }
     }
     // A retained front is already committed. Cover/resume changes its gates,
     // not its identity; only a first mount or an actual switch needs a handoff.
@@ -241,6 +247,7 @@ internal fun ChatPageHost(
                         val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
                         val drawFlags = presentationFlags or (if (resumed) 512L else 0L)
                         if (drawn) {
+                            val presenting = authorized && routeVisible && resumed && size.width > 0f && size.height > 0f
                             val imeBottom = motionInsets.getBottom(density)
                             // Retain the old page, not a frozen keyboard position during its handoff.
                             if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
@@ -249,6 +256,9 @@ internal fun ChatPageHost(
                                     layer.record { this@drawWithContent.drawContent() }
                                 }
                                 recordWork?.finish()
+                                if (presenting && frameHost != null) BackPerformance.safely {
+                                    BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_LAYER_RECORDED)
+                                }
                                 frame.recorded = true
                                 frame.imeBottom = imeBottom
                                 presentationTrace.record(ChatPresentationPhase.RECORD,
@@ -257,7 +267,10 @@ internal fun ChatPageHost(
                             }
                             if (frame.recorded) {
                                 drawLayer(layer)
-                                if (authorized && routeVisible && resumed && size.width > 0f && size.height > 0f) {
+                                if (presenting) {
+                                    if (frameHost != null) BackPerformance.safely {
+                                        BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_AUTHORIZED_DRAW)
+                                    }
                                     onPresentedDraw?.invoke()
                                 }
                                 ChatPageHostProbe.observer?.onDraw?.invoke(visit.owner, rootToken, visit)

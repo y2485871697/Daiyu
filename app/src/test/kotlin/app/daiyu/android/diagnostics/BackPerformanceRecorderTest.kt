@@ -15,6 +15,48 @@ class BackPerformanceRecorderTest {
             recorder.frame(vsync, duration, 16_666_667L, 60f, LongArray(20) { it.toLong() })
         fun end() = recorder.end(BackPerformanceRecorder.End.PAUSED)
     }
+    @Test fun firstHandoffStampsSurviveTimelineSaturationAndRejectOtherWindows() {
+        val f = Fixture()
+        val host = Any()
+        val owner = BackPerformanceRecorder.Owner(host) { _, _ -> }
+        val recorder = f.recorder
+        val token = recorder.start(owner, BackPerformanceRecorder.Kind.CUSTOM_SWIPE)
+        val event = BackPerformanceRecorder.Event.CHAT_AUTHORIZED_DRAW
+        recorder.chatHandoff(host, event)
+        repeat(BackPerformanceRecorder.MAX_TIMELINE) {
+            recorder.mark(BackPerformanceRecorder.Event.PREVIEW_READY, token)
+        }
+        f.now += 10
+        recorder.mark(BackPerformanceRecorder.Event.RELEASE, token)
+        recorder.commit(owner)
+        recorder.chatHandoff(host, event)
+        f.now += 10
+        recorder.route(owner)
+        recorder.chatHandoff(Any(), event)
+        recorder.chatHandoff(host, BackPerformanceRecorder.Event.CHAT_FRONT_APPLIED)
+        f.now += 10
+        recorder.chatHandoff(host, BackPerformanceRecorder.Event.CHAT_LAYER_RECORDED)
+        f.now += 10
+        recorder.chatHandoff(host, event)
+        f.now += 10
+        recorder.chatHandoff(host, event)
+        recorder.mark(BackPerformanceRecorder.Event.RETURN_DRAW, token)
+        f.frame(); f.end()
+        val row = f.rows.single()
+        assertTrue(row.timelineDropped > 0)
+        assertEquals(10L, row.handoffOffsets[BackPerformanceRecorder.Event.RELEASE])
+        assertEquals(20L, row.handoffOffsets[BackPerformanceRecorder.Event.CHAT_FRONT_APPLIED])
+        assertEquals(30L, row.handoffOffsets[BackPerformanceRecorder.Event.CHAT_LAYER_RECORDED])
+        assertEquals(40L, row.handoffOffsets[event])
+        assertEquals(50L, row.handoffOffsets[BackPerformanceRecorder.Event.RETURN_DRAW])
+        recorder.start(owner, BackPerformanceRecorder.Kind.CUSTOM_SWIPE)
+        recorder.commit(owner); recorder.route(owner)
+        f.now += BackPerformanceRecorder.TAIL_NS
+        recorder.chatHandoff(host, event)
+        f.frame(); f.end()
+        assertFalse(f.rows.last().handoffOffsets.containsKey(event))
+    }
+
     @Test fun fastWindowsAreNotSavedAndSlowFramesAreBounded() {
         val f = Fixture(); f.start(); repeat(100) { f.frame(1) }; f.end()
         assertTrue(f.rows.isEmpty())

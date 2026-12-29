@@ -57,6 +57,32 @@ class RuntimeDiagnosticsTest {
         assertEquals(later.seq, trace.report()!!.windows[1].seq)
     }
 
+    @Test fun historyBatchPhasesOnlyReportAnonymousOverlapAndCloseOnFailure() {
+        val trace = HeapPeakTrace(1, 17, 1L shl 42)
+        val counters = LongArray(6)
+        val stages = listOf(RuntimeDiagnostics.Stage.HISTORY_BATCH_CONTENT, RuntimeDiagnostics.Stage.HISTORY_BATCH_MARKDOWN,
+            RuntimeDiagnostics.Stage.HISTORY_BATCH_LAYOUT, RuntimeDiagnostics.Stage.HISTORY_BATCH_MEDIA)
+        stages.forEachIndexed { i, stage ->
+            val token = trace.beginHistoryBatch(stage)
+            assertTrue(token < 0)
+            trace.sample(i * 10L, i * 10L + 1L, trace.limit + i, -1, counters)
+            trace.endHistoryBatch(token, stage, done = i != stages.lastIndex)
+        }
+        trace.sample(40, 41, 0, -1, counters)
+        val report = checkNotNull(trace.report())
+        val window = report.windows[0]
+        val samples = window.samples.toList().chunked(HeapPeakTrace.SAMPLE_WIDTH)
+        val keys = report.json().getJSONArray("stage_keys_and_bits")
+        val bits = (0 until keys.length()).filter { bit -> keys.getString(bit) in stages.map { it.name } }
+        assertEquals(stages.size, bits.size)
+        assertEquals(bits.map { 1L shl it } + 0L, samples.map { it[5] })
+        val events = window.events.toList().chunked(HeapPeakTrace.EVENT_WIDTH)
+        assertEquals(8, events.size)
+        assertTrue(events.all { it[3] == 0L && it[7] == -1L && it[8] == 0L && it[10] == 0L })
+        assertEquals(HeapPeakTrace.Kind.SPAN_FAILED.ordinal.toLong(), events.last()[4])
+        assertEquals(events[6][6], events[7][6])
+    }
+
     @Test fun numericSiteTotalsOutliveEventsWithoutDoubleCountingLogicalWorkOrReuse() {
         val trace = HeapPeakTrace(1, 17, 1L shl 42)
         val counts = LongArray(6)

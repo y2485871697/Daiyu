@@ -204,7 +204,7 @@ internal fun ProxyAccounts(c: ProxyChannel?, details: (ProxyInfo) -> Unit) {
                 val balance = if (a.status == "待授权" && a.credits == "—") "待授权" else a.credits
                 Row(Modifier.fillMaxWidth().testTag("proxy-account:${a.name}").spaceTap {
                     details(ProxyInfo("账号信息", "", listOf("渠道" to c.name, "账号" to a.name, "标识" to a.identity,
-                        "剩余$unit" to balance, "已用$unit" to "—", "总额度" to "—", "状态" to a.status)))
+                        "剩余$unit" to balance, "已用$unit" to "—", "状态" to a.status)))
                 }.padding(horizontal = 15.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.background(c.provider.tone().color.copy(.09f), RoundedCornerShape(14.dp)).padding(10.dp)) {
                         ProxyIcon(ProxyArt.account, c.provider.tone())

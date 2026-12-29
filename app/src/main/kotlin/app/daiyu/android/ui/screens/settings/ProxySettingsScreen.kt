@@ -246,15 +246,13 @@ internal fun ProxyStatus(s: ProxyState) {
 private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, copy: () -> Unit) {
     val accent = tint
     val today = s.days.lastOrNull()
-    val purple = ProxyTone.Button.color
-    val mint = ProxyTone.Mint.color
-    val fraction = if (today != null && today > 0) (s.stream.toFloat() / today).coerceIn(0f, 1f) else 0f
     Column {
         SettingsCard {
             ProxyPowerRow(s, toggle)
             Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(1.dp).background(tint.copy(.15f)))
-            Column(Modifier.fillMaxWidth().spaceTap { open(Panel.USAGE) }.padding(horizontal = 18.dp)) {
-                Row(Modifier.heightIn(min = 126.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 126.dp).spaceTap { open(Panel.USAGE) },
+                    verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("今日请求", color = muted, fontSize = 14.sp)
@@ -278,14 +276,7 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
                         drawCircle(Color.White, 4.dp.toPx(), center)
                     }
                 }
-                Spacer(Modifier.height(5.dp))
-                Box(Modifier.fillMaxWidth().height(12.dp).background(if ((today ?: 0L) > 0) mint else accent.copy(.14f), RoundedCornerShape(6.dp))) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(purple, RoundedCornerShape(6.dp)))
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Legend(purple, "流式", today?.let { s.stream })
-                    Legend(mint, "非流式", today?.let { (it - s.stream).coerceAtLeast(0) })
-                }
+                ProxyCreditsOverview(s.channels)
             }
             ProxyAddress(s.address, copy)
         }
@@ -309,15 +300,6 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
             ProxyLink(Panel.LOGS, ProxyArt.log, ProxyTone.Blue, if (!s.running) "—" else if (s.trace) "记录中" else "已暂停", open)
             ProxyLink(Panel.HEALTH, ProxyArt.pulse, ProxyTone.Pink, if (s.running) "${s.channels.count { it.needsAttention }} 项待处理" else "—", open)
         }
-    }
-}
-
-@Composable
-private fun Legend(dot: Color, label: String, count: Long?) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).background(dot, RoundedCornerShape(4.dp)))
-        Text("  $label  ", color = muted, fontSize = 13.sp)
-        Text(count?.let { "%,d".format(it) } ?: "—", fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 

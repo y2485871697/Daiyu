@@ -89,7 +89,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libpulse0
           adb start-server
-      - name: 反代逐级导航、弹窗、空态与全局主题截图
+      - name: 反代逐级导航、弹窗、空态、主题与积分图表截图
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -145,8 +145,10 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-clear.png > proxy-clear.png
             adb exec-out run-as app.daiyu.android cat files/proxy-events-empty.png > proxy-events-empty.png
             adb exec-out run-as app.daiyu.android cat files/proxy-login.png > proxy-login.png
-            grep -F 'OK (9 tests)' proxy-test.txt
-            python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)>=39 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
+            adb exec-out run-as app.daiyu.android cat files/proxy-credits-overview.png > proxy-credits-overview.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-credits-tooltip.png > proxy-credits-tooltip.png
+            grep -F 'OK (10 tests)' proxy-test.txt
+            python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)==42 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

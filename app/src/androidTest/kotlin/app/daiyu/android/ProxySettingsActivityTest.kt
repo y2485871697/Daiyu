@@ -153,12 +153,20 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     // Controlled renderer data only: never installs accounts or starts an authorization flow.
     private fun fixture(
         running: Boolean = true,
+        withCreditChart: Boolean = false,
         appearance: () -> AppearanceSettings = { AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT) },
     ): MutableList<Pair<String, String>> {
         val provider = ProxyProvider("buddy", "WorkBuddy 国内版", "browser", "网页授权", "credits")
         val other = ProxyProvider("qodercn", "Qoder 国内版", "device", "设备授权", "credits")
-        val channels = listOf(ProxyChannel(provider, true, listOf(ProxyAccount("测试账号", "可用", "526", "••••7231")),
-            listOf("workbuddy:alpha", "workbuddy:beta"), setOf("workbuddy:beta")), ProxyChannel(other, true, emptyList(), emptyList()))
+        val primary = ProxyChannel(provider, true, listOf(ProxyAccount("测试账号", "可用", "526", "••••7231")),
+            listOf("workbuddy:alpha", "workbuddy:beta"), setOf("workbuddy:beta"))
+        val secondary = ProxyChannel(other, true, emptyList(), emptyList())
+        val channels = if (withCreditChart) listOf(
+            primary.copy(accounts = listOf(ProxyAccount("A", "可用", "200.25"), ProxyAccount("B", "可用", "99.75"))),
+            secondary.copy(accounts = listOf(ProxyAccount("C", "可用", "100"), ProxyAccount("D", "可用", "—"))),
+            ProxyChannel(other.copy(id = "qoder", name = "Qoder 国际版"), true, listOf(ProxyAccount("E", "待授权", "—")), emptyList()),
+            ProxyChannel(other.copy(id = "cline", name = "Cline", unit = "dollars"), true, listOf(ProxyAccount("F", "可用", "9000")), emptyList()),
+        ) else listOf(primary, secondary)
         val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, 8L)
         val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
             providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L, trace = true,
@@ -215,6 +223,8 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         node("proxy-add").assertIsDisplayed()
         capture("accounts")
         node("proxy-account:测试账号").performClick()
+        ui.onNode(hasText("剩余积分") and hasAnyAncestor(hasTestTag("chat-selection-sheet"))).assertIsDisplayed()
+        ui.onNodeWithText("总额度").assertDoesNotExist()
         capture("account", true)
         closeOverlay()
         previousPage()
@@ -235,6 +245,43 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         previousPage()
         awaitUniqueTag("page:渠道详情")
     }
+    fun testHomeCreditsBreakdown() {
+        fixture(withCreditChart = true)
+        ui.onNodeWithText("今日请求").assertIsDisplayed()
+        ui.onNodeWithText("流式").assertDoesNotExist()
+        ui.onNodeWithText("非流式").assertDoesNotExist()
+        ui.onNodeWithText("已知总积分").assertIsDisplayed()
+        node("proxy-credit-total").assertTextEquals("400")
+        node("proxy-credit:qoder").assertDoesNotExist()
+        node("proxy-credit:cline").assertDoesNotExist()
+        val first = node("proxy-credit:buddy").assertIsDisplayed()
+        val second = node("proxy-credit:qodercn").assertIsDisplayed()
+        val firstWidth = first.fetchSemanticsNode().boundsInRoot.width
+        val secondWidth = second.fetchSemanticsNode().boundsInRoot.width
+        assertEquals("Chart width follows the 3:1 balance ratio", secondWidth * 3, firstWidth, 4f)
+        capture("credits-overview")
+        first.performTouchInput { longClick() }
+        node("proxy-credit-tooltip").assertIsDisplayed()
+        ui.onNodeWithText("WorkBuddy 国内版").assertIsDisplayed()
+        ui.onNodeWithText("300 积分").assertIsDisplayed()
+        ui.onNodeWithText("已知积分占比").assertIsDisplayed()
+        ui.onNodeWithText("75%").assertIsDisplayed()
+        val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        File(activity.filesDir, "proxy-credits-tooltip.png").outputStream().use {
+            check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        androidx.test.espresso.Espresso.pressBack()
+        node("proxy-credit-tooltip").assertDoesNotExist()
+        second.performTouchInput { longClick() }
+        ui.onNodeWithText("Qoder 国内版").assertIsDisplayed()
+        ui.onNodeWithText("100 积分").assertIsDisplayed()
+        ui.onNodeWithText("25%").assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        node("proxy-credit-tooltip").assertDoesNotExist()
+        ui.onNodeWithText("今日请求").performTouchInput { click() }
+        awaitUniqueTag("page:用量统计")
+    }
+
     fun testNestedUsageAndDiagnostics() {
         fixture()
         follow("用量统计")
@@ -278,6 +325,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     }
     fun testAccessAndEmptyPages() {
         fixture(false)
+        node("proxy-credit-total").assertTextEquals("—")
         follow("接入设置")
         assertNoPreviewControls()
         capture("access")

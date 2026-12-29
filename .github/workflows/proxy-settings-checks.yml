@@ -89,7 +89,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libpulse0
           adb start-server
-      - name: 反代入口、无环境及用量空态
+      - name: 反代逐级导航、弹窗与空态截图
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -104,19 +104,10 @@ jobs:
           script: |
             adb install app/build/outputs/apk/debug/*.apk
             adb install -t app/build/outputs/apk/androidTest/debug/*.apk
-            timeout 180 adb shell am instrument -w -e class app.daiyu.android.ProxySettingsActivityTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee proxy-test.txt
-            adb exec-out run-as app.daiyu.android cat files/proxy-home.png > proxy-home.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-missing.png > proxy-missing.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-usage.png > proxy-usage.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-credits.png > proxy-credits.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-preparing.png > proxy-preparing.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-before-back.png > proxy-before-back.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-after-back.png > proxy-after-back.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-system-back.png > proxy-system-back.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-schedule.png > proxy-schedule.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-providers.png > proxy-providers.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-providers-tail.png > proxy-providers-tail.png
-            grep -F 'OK (4 tests)' proxy-test.txt
+            timeout 360 adb shell am instrument -w -e class app.daiyu.android.ProxySettingsActivityTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee proxy-test.txt
+            adb exec-out run-as app.daiyu.android sh -c '"cd files && tar -cf - proxy-*.png"' | tar -xf -
+            grep -F 'OK (8 tests)' proxy-test.txt
+            python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)>=35 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

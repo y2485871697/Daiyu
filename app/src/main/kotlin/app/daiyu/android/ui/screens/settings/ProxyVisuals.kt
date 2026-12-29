@@ -26,6 +26,8 @@ internal object ProxyArt {
     private fun icon(name: String, path: String) = ImageVector.Builder("proxy-$name", 24.dp, 24.dp, 24f, 24f)
         .addPath(PathParser().parsePathString(path).toNodes(), fill = null, stroke = SolidColor(Color.Black),
             strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
+    val moon = icon("moon", "M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z")
+    val gateway = icon("gateway", "M3 6h16l-4-4m4 4-4 4M21 18H5l4-4m-4 4 4 4")
     val channel = icon("channel", "M9 4H5a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h4Zm12 9h-6v7h4a2 2 0 0 0 2-2zM9 7.5h6a3 3 0 0 1 3 3V13m-3 4H9a3 3 0 0 1-3-3v-3")
     val model = icon("model", "m12 2 10 5-10 5L2 7zm-10 10 10 5 10-5M2 17l10 5 10-5")
     val route = icon("route", "M5 9V4m0 0L2 7m3-3 3 3M5 9v6a4 4 0 0 0 8 0V9a3 3 0 1 1 6 0v11m0 0-3-3m3 3 3-3")
@@ -68,7 +70,7 @@ internal fun ProxyAddress(address: String, copy: () -> Unit) {
     val shape = RoundedCornerShape(15.dp)
     Row(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 17.dp)
         .background(ink.copy(.075f), shape).border(1.dp, ink.copy(.15f), shape).spaceTap { copy() }
-        .heightIn(min = 50.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         DaiyuIcon(ProxyArt.plug, null, tint = ink, size = 20.dp)
         Text(address, Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 14.sp, color = ink)
         DaiyuIcon(ProxyArt.copy, "复制本机接口地址", tint = ink, size = 19.dp)
@@ -81,11 +83,11 @@ internal fun ProxyProviderSheet(providers: List<ProxyProvider>, dismiss: () -> U
         titleTextAlign = TextAlign.Center, titleFontSize = 20.sp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             if (providers.isEmpty()) SettingsRow("暂无可添加渠道")
-            providers.forEachIndexed { i, p ->
-                val tone = listOf(ProxyTone.Teal, ProxyTone.Blue, ProxyTone.Gold, ProxyTone.Pink, ProxyTone.Violet)[i % 5]
+            providers.forEach { p ->
+                val tone = p.tone()
                 SettingsRow(p.name, if (p.method.isBlank()) null else ({ add(p.id) }),
                     leading = { DaiyuIcon(ProxyArt.channel, null, tint = tone.color, size = 22.dp) },
-                    trailing = { ProxyBadge(p.label, ProxyTone.Violet) })
+                    trailing = { ProxyBadge(p.label, ProxyTone.Violet); ProxyArrow() })
             }
         }
     }
@@ -105,14 +107,5 @@ internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, cancel: () -> Uni
 
 @Composable
 internal fun ProxyTotals(vararg values: Pair<String, String>) {
-    SettingsCard {
-        Row(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
-            values.forEach { (value, label) ->
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(value, fontSize = 20.sp)
-                    Text(label, Modifier.padding(top = 5.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
-                }
-            }
-        }
-    }
+    SettingsCard { ProxyTiles(*values) }
 }

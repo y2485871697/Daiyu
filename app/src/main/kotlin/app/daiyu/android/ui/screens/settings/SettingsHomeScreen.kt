@@ -123,6 +123,12 @@ private fun SettingsHomeCard(id: String, first: Boolean = true, last: Boolean = 
 @Composable
 private fun SettingsHomeRow(entry: SettingsEntry, diagnostics: State<SettingsDiagnosticsUi>,
     release: SettingsReleaseUi, onClick: () -> Unit) {
+    if (entry.id == "proxy") {
+        val proxy by app.daiyu.android.proxy.ProxyRuntime.state.collectAsState()
+        SettingsRow(entry.title, onClick, "本机转发与模型管理", leading = { ProxyIcon(ProxyArt.gateway, ProxyTone.Violet) },
+            trailing = { ProxyStatus(proxy); ProxyArrow() })
+        return
+    }
     if (entry.id == "updates") {
         val download by ReleaseDownloads.state.collectAsState()
         val summary = when (download?.stage) {

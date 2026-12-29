@@ -66,6 +66,28 @@ if len(sys.argv) == 2:
     sys.exit(0)
 
 command(65535)
+# Offline policy check with two regional channels offering the same route.
+import runpy
+from types import SimpleNamespace
+old_argv = sys.argv
+try:
+    sys.argv = ['gateway', '18178', '18179']
+    policy = runpy.run_path(str(assets / 'linux_gateway.py'))['ModelPolicy']
+finally:
+    sys.argv = old_argv
+class TestPool:
+    def disabled_channels(self): return set()
+    def _route_id(self, doc, model): return 'workbuddy:' + model
+    def _models_by_account_raw(self): return [(d, [{'id': 'workbuddy:x'}]) for d in docs]
+    def _is_usable(self, *args, **kwargs): return True
+class Filtered(policy, TestPool):
+    pass
+docs = [SimpleNamespace(channel_id=c) for c in ('buddy', 'workbuddy')]
+filtered = Filtered()
+filtered.closed = {'buddy': ['workbuddy:x']}
+assert not filtered._is_usable(docs[0], 'x') and filtered._is_usable(docs[1], 'x') and filtered.models()
+filtered.closed['workbuddy'] = ['workbuddy:x']
+assert not filtered.models() and filtered._is_usable(docs[0], '*')
 with tempfile.TemporaryDirectory() as home, socket.socket() as server:
     server.bind(('127.0.0.1', 0))
     server.listen(1)
@@ -124,7 +146,8 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 assert json.loads(stream.readline())['error']
             assert call('strategy','优先级')['strategy'] == '优先级'
             assert call('threshold','24')['threshold'] == 24
-            assert call('floor','6')['floor'] == 6
+            assert call('floor','6.25')['floor'] == 6.25
+            assert len(state['week']) == 7 and not any(d['channels'] for d in state['week'])
             assert call('trace')['trace'] and call('clear')['logs'] == []
             for path, code in [('/api/accounts',404),('/v1/models',401)]:
                 try:

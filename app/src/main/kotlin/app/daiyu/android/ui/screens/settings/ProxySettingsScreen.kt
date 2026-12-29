@@ -10,7 +10,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -41,242 +40,195 @@ import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.app.LocalAppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import org.json.JSONArray
+
 private enum class Panel(val title: String) {
     HOME("反代"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
     CREDITS("积分自动化"), POLICY("分配策略"), ACCESS("接入设置"), USAGE("用量统计"), LOGS("运行日志"), HEALTH("连接诊断")
 }
-private enum class Edit(val title: String, val op: String) {
-    ADD("添加渠道", "add"), PORT("监听端口", "port"), FLOOR("停用阈值", "floor"), THRESHOLD("降级阈值", "threshold")
+private enum class Edit(val title: String, val op: String = "") {
+    ADD("添加渠道"), PORT("监听端口", "port"), FLOOR("停用阈值", "floor"), THRESHOLD("降级阈值", "threshold"),
+    SCOPE("仅本机访问"), DOCS("接口说明"), CLEAR("清空运行日志？"), ADDRESS("本机接口地址")
 }
-private val tint: Color @Composable get() = if (LocalAppearanceDark.current) Color(0xFFC6B7D5) else Color(0xFF756980)
+private val tint: Color @Composable get() = ProxyTone.Violet.color
 private val muted: Color @Composable get() = MiuixTheme.colorScheme.onSurfaceVariantSummary
 
-private fun Context.copyProxyText(value: String) {
-    runCatching { checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("反代", value)) }
-        .also { Toast.makeText(this, if (it.isSuccess) "已复制" else "复制失败", Toast.LENGTH_SHORT).show() }
+// A separate frame per visit: diagnostics, usage and channels can all lead to the same detail page.
+private class Visit(val page: Panel, val id: String, initialQuery: String) {
+    var query by mutableStateOf(initialQuery)
+    var filter by mutableIntStateOf(0)
+    var day by mutableIntStateOf(6)
+    var position = 0 to 0
 }
 
 @Composable
 internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    val s by ProxyRuntime.state.collectAsState()
+    val state by ProxyRuntime.state.collectAsState()
     LaunchedEffect(Unit) { ProxyRuntime.load(ctx) }
-    // Freeze the route for this composition, including the deferred LazyColumn content.
-    var destination by remember { mutableStateOf(Panel.HOME) }
-    val page = destination
-    val positions = remember { mutableMapOf<Panel, Pair<Int, Int>>() }
-    val list = remember(page) {
-        val (index, offset) = positions[page] ?: (0 to 0)
-        LazyListState(index, offset)
-    }
-    // Snapshot before navigation, not on disposal after the child has been measured.
-    val open: (Panel) -> Unit = { next ->
-        positions[page] = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-        destination = next
-    }
+    ProxyPages(state, onBack, modifier) { op, value -> ProxyRuntime.action(ctx, op, value) }
+}
+
+@Composable
+internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = Modifier, submit: (String, String) -> Unit) {
+    val ctx = LocalContext.current
+    val stack = remember { mutableStateListOf(Visit(Panel.HOME, "", "")) }
+    val visit = stack.last()
+    val page = visit.page
+    val list = remember(visit) { LazyListState(visit.position.first, visit.position.second) }
+    val channel = s.channels.find { it.provider.id == visit.id }
     var edit by remember { mutableStateOf<Edit?>(null) }
-    var selected by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    val channel = s.channels.find { it.provider.id == selected }
-    var fromDetail by remember { mutableStateOf(false) }
-    val parent = when (page) {
-        Panel.MODELS, Panel.HEALTH -> if (fromDetail) Panel.DETAIL else Panel.HOME
-        Panel.ACCOUNTS -> Panel.DETAIL
-        Panel.DETAIL -> Panel.CHANNELS
-        Panel.HOME -> null
-        else -> Panel.HOME
+    var info by remember { mutableStateOf<ProxyInfo?>(null) }
+    var darkOverride by remember { mutableStateOf<Boolean?>(null) }
+    val dark = darkOverride ?: LocalAppearanceDark.current
+    val theme = LocalAppearanceSettings.current.copy(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT)
+    val switchTheme = { darkOverride = !dark }
+    fun open(next: Panel, id: String = "", query: String = "") {
+        if (stack.last() !== visit) return
+        visit.position = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        stack.add(Visit(next, id, query))
     }
-    val back: () -> Unit = { if (parent == null) onBack() else destination = parent }
-    fun act(name: String, value: String = "") = ProxyRuntime.action(ctx, name, value)
+    val back: () -> Unit = {
+        if (stack.last() === visit) {
+            if (stack.size == 1) onBack() else stack.removeAt(stack.lastIndex)
+        }
+    }
+    fun act(name: String, value: String = "") { if (!s.busy) submit(name, value) }
     fun notify(message: String) = Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+    fun refresh() { if (s.running) act("refresh") else notify(s.status) }
+    fun copyAddress() {
+        runCatching { checkNotNull(ctx.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("反代", s.address)) }
+            .onSuccess { notify("已复制接口地址") }.onFailure { edit = Edit.ADDRESS }
+    }
+    fun port() { if (s.running) notify("请先关闭反代") else if (!s.busy) edit = Edit.PORT }
     fun add() {
         when {
             !s.running -> notify("请先开启反代")
             s.pending != null -> notify("已有授权进行中")
             page == Panel.CHANNELS -> edit = Edit.ADD
-            else -> act("add", selected)
+            channel != null -> act("add", visit.id)
         }
     }
-    val title = when (page) {
-        Panel.ACCOUNTS -> "账号池 · ${channel?.name.orEmpty()}"
-        Panel.DETAIL -> page.title
-        else -> page.title
-    }
-    PageBackStack(page.takeUnless { it == Panel.HOME }, parent?.takeUnless { it == Panel.HOME }) {
-        if (parent != null) PageBackHandler(onBack = back)
-        WithoutPressRipple {
-            key(page) {
-                SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
-                    if (page in listOf(Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL)) {
-                        Box(Modifier.size(48.dp).testTag("proxy-add").spaceTap(!s.busy) { add() }, contentAlignment = Alignment.Center) {
-                            DaiyuIcon(DaiyuIcons.Add, if (page == Panel.CHANNELS) "添加渠道" else "添加账号", tint = tint, size = 23.dp)
+    val title = if (page == Panel.ACCOUNTS && channel != null) "账号池 · ${channel.name}" else page.title
+    AgentAppTheme(theme, applyInterfaceScale = false) {
+        PageBackStack(visit.takeUnless { page == Panel.HOME }, stack.getOrNull(stack.size - 2)?.takeUnless { it.page == Panel.HOME }) {
+            if (page != Panel.HOME) PageBackHandler(onBack = back)
+            WithoutPressRipple {
+                key(visit) {
+                    SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
+                        when (page) {
+                            Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL -> ProxyToolbarIcon(DaiyuIcons.Add,
+                                if (page == Panel.CHANNELS) "添加渠道" else "添加账号", "proxy-add", !s.busy, ::add)
+                            Panel.HOME, Panel.HEALTH -> ProxyToolbarIcon(ProxyArt.refresh, "刷新", "proxy-refresh", !s.busy, ::refresh)
+                            else -> ProxyToolbarIcon(ProxyArt.moon, "切换明暗模式", "proxy-theme", true, switchTheme)
                         }
-                    } else if (s.running) {
-                        Box(Modifier.size(48.dp).spaceTap(!s.busy) { act("refresh") }, contentAlignment = Alignment.Center) {
-                            DaiyuIcon(DaiyuIcons.Refresh, "刷新", tint = tint, size = 21.dp)
-                        }
-                    }
-                }) {
-                    when (page) {
-                        Panel.HOME -> item(key = "proxy-home") {
-                            ProxyHome(s, { act("toggle") }, { fromDetail = false; query = ""; open(it) }, { ctx.copyProxyText(s.address) })
-                        }
-                        Panel.CHANNELS -> item {
-                            Column {
-                                if (s.running) {
-                                    ProxyTotals("${s.channels.count { it.ready }}" to "可用渠道", "${s.models.size}" to "开放模型",
-                                        "${s.channels.count { it.status == "待授权" }}" to "待配置")
-                                    SettingsSectionTitle("已添加渠道")
+                    }) {
+                        when (page) {
+                            Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) }
+                            Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
+                            Panel.DETAIL -> item {
+                                ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
+                                    { if (channel?.enabled == true) open(Panel.MODELS, query = channel.name) else notify("请先启用此渠道") },
+                                    { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) })
+                            }
+                            Panel.ACCOUNTS -> item { ProxyAccounts(channel) { info = it } }
+                            Panel.MODELS -> {
+                                val catalog = s.channels.filter { it.ready }.flatMap { c -> c.models.map { c to it } }
+                                val rows = catalog.filter { (c, model) ->
+                                    "${c.name} $model".contains(visit.query.trim(), true) &&
+                                        (visit.filter == 0 || (visit.filter == 2) == (model in c.closed))
                                 }
-                                SettingsCard {
-                                    if (s.channels.isEmpty()) SettingsRow(if (s.running) "暂无渠道" else "反代未开启")
-                                    s.channels.forEach { ch ->
-                                        SettingsRow(ch.name, { selected = ch.provider.id; open(Panel.DETAIL) },
-                                            "${ch.accounts.size} 个账号 · ${ch.models.size} 个模型",
-                                            leading = { DaiyuIcon(ProxyArt.channel, null, tint = ProxyTone.Teal.color, size = 22.dp) },
-                                            trailing = { ProxyBadge(ch.status, if (ch.ready) ProxyTone.Green else ProxyTone.Violet) })
+                                item {
+                                    Column {
+                                        SettingsSearch(visit.query, { visit.query = it }, "搜索模型或渠道", "proxy-search")
+                                        ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it }
+                                        ProxyHeading("模型列表", "${rows.size} 个")
+                                    }
+                                }
+                                if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
+                                items(rows.size) { index ->
+                                    val (c, model) = rows[index]
+                                    ProxyListCell(index, rows.size) {
+                                        SettingsSwitchRow(model, model !in c.closed, !s.busy, "proxy-model:${c.provider.id}:$model",
+                                            summary = c.name, leading = { ProxyIcon(ProxyArt.model, c.provider.tone()) }) { on ->
+                                            act("model", JSONArray().put(c.provider.id).put(model).put(on).toString())
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Panel.DETAIL -> item {
-                            Column {
-                                SettingsCard {
-                                    if (channel == null) SettingsRow("暂无渠道数据") else SettingsRow(channel.name,
-                                        leading = { DaiyuIcon(ProxyArt.channel, null, tint = ProxyTone.Teal.color, size = 22.dp) },
-                                        trailing = { ProxyBadge(channel.status, if (channel.ready) ProxyTone.Green else ProxyTone.Violet) })
-                                }
-                                if (channel != null) {
-                                    SettingsSectionTitle("渠道设置")
-                                    SettingsCard {
-                                        SettingsSwitchRow("启用渠道", channel.enabled, !s.busy) { act("channel", selected) }
-                                        SettingsRow("管理模型", { query = channel.name; fromDetail = true; open(Panel.MODELS) },
-                                            trailing = { Text("${channel.models.size} 个", color = muted) })
-                                        SettingsRow("账号池", { open(Panel.ACCOUNTS) }, "查看账号、积分与可用状态",
-                                            trailing = { Text("${channel.accounts.size} 个账号", color = muted) })
-                                        SettingsRow("连接诊断", { fromDetail = true; open(Panel.HEALTH) })
-                                    }
-                                }
+                            Panel.CREDITS -> item { ProxyCreditsPanel(s.automation, s.busy, submit) }
+                            Panel.POLICY -> item {
+                                ProxyPolicy(s, { act("strategy", it) }, { edit = Edit.FLOOR }, { edit = Edit.THRESHOLD })
+                            }
+                            Panel.ACCESS -> item {
+                                ProxyAccess(s, ::copyAddress, ::port, { edit = Edit.SCOPE }, { edit = Edit.DOCS }, { act("trace") })
+                            }
+                            Panel.USAGE -> item { ProxyUsage(s, visit.day, { visit.day = it }) { open(Panel.DETAIL, it) } }
+                            Panel.LOGS -> item { ProxyLogs(s, visit.filter, { visit.filter = it }, { edit = Edit.CLEAR }) { info = it } }
+                            Panel.HEALTH -> item {
+                                ProxyHealth(s, ::refresh, { edit = Edit.SCOPE }, ::port, { open(Panel.CHANNELS) }) { open(Panel.DETAIL, it) }
                             }
                         }
-                        Panel.ACCOUNTS -> item {
-                            Column {
-                                val accounts = channel?.accounts.orEmpty()
-                                if (accounts.isNotEmpty()) {
-                                    ProxyTotals("${accounts.size}" to "账号数量", "${accounts.count { it.status == "可用" }}" to "可用账号")
-                                    SettingsSectionTitle("账号列表")
-                                }
-                                SettingsCard {
-                                    if (accounts.isEmpty()) SettingsRow("该渠道还没有账号", summary = "点右上角加号添加账号")
-                                    val unit = when (channel?.provider?.unit) { "tokens" -> "Token"; "dollars" -> "美元"; else -> "积分" }
-                                    accounts.forEach { a -> SettingsRow(a.name, summary = a.status,
-                                        leading = { DaiyuIcon(ProxyArt.account, null, tint = ProxyTone.Blue.color, size = 22.dp) },
-                                        trailing = { Text(if (a.credits == "—") "—" else "${a.credits} $unit", color = tint, fontSize = 14.sp) }) }
-                                }
-                            }
-                        }
-                        Panel.MODELS -> {
-                            item { SettingsSearch(query, { query = it }, "搜索模型或渠道", "proxy-search") }
-                            val rows = s.channels.flatMap { c -> c.models.map { c to it } }
-                                .filter { (c, model) -> "${c.name} $model".contains(query.trim(), true) }
-                            if (rows.isEmpty()) item { SettingsCard { SettingsRow(if (query.isBlank()) "请先启用一个可用渠道" else "没有符合条件的模型") } }
-                            items(rows) { (c, model) -> SettingsCard { SettingsRow(model, { ctx.copyProxyText(model) },
-                                c.name + if (c.enabled) "" else " · 已停用", showChevron = false) } }
-                        }
-                        Panel.CREDITS -> item { ProxyCreditsPanel(s.automation, s.busy) { op, value -> act(op, value) } }
-                        Panel.POLICY -> item {
-                            if (!s.running) SettingsCard { SettingsRow("反代未开启") } else Column {
-                                SettingsCard {
-                                    listOf("均衡分配", "优先级", "顺序轮换").forEachIndexed { i, policy ->
-                                        val description = listOf("优先使用近期负载较低的可用账号", "按账号优先级选择，余额偏低时切换", "在可用账号间依次分配请求")[i]
-                                        SettingsRow(policy, { act("strategy", policy) }, description,
-                                            leading = { DaiyuIcon(listOf(ProxyArt.channel, ProxyArt.route, ProxyArt.refresh)[i], null,
-                                                tint = listOf(ProxyTone.Teal, ProxyTone.Violet, ProxyTone.Blue)[i].color, size = 22.dp) },
-                                            trailing = { if (s.strategy == policy) DaiyuIcon(ProxyArt.check, "已选", tint = tint, size = 20.dp) })
-                                    }
-                                }
-                                SettingsSectionTitle("额度控制")
-                                SettingsCard {
-                                    SettingsRow("停用阈值", { edit = Edit.FLOOR }, trailing = { Text("${s.floor} 积分", color = tint) })
-                                    if (s.strategy == "优先级") SettingsRow("降级阈值", { edit = Edit.THRESHOLD },
-                                        trailing = { Text(if (s.threshold == 0) "已关闭" else "${s.threshold} 积分", color = tint) })
-                                }
-                            }
-                        }
-                        Panel.ACCESS -> item {
-                            Column {
-                                SettingsCard {
-                                    SettingsRow("接口地址", trailing = { ProxyStatus(s) })
-                                    ProxyAddress(s.address) { ctx.copyProxyText(s.address) }
-                                }
-                                SettingsSectionTitle("网络与安全")
-                                SettingsCard {
-                                    SettingsRow("监听端口", { if (s.running) notify("请先关闭反代") else edit = Edit.PORT },
-                                        leading = { DaiyuIcon(ProxyArt.gear, null, tint = ProxyTone.Blue.color, size = 22.dp) },
-                                        trailing = { Text(s.port.toString(), color = tint) })
-                                    SettingsRow("访问范围", leading = { DaiyuIcon(ProxyArt.lock, null, tint = ProxyTone.Teal.color, size = 22.dp) },
-                                        trailing = { Text("仅本机", color = muted) })
-                                    SettingsRow("访问密钥", { act("key") }, trailing = { Text("复制", color = tint) })
-                                    SettingsRow("接口说明", summary = "GET /v1/models\nPOST /v1/chat/completions")
-                                }
-                                SettingsSectionTitle("日志")
-                                SettingsCard {
-                                    SettingsSwitchRow("记录运行日志", s.trace, s.running && !s.busy, summary = "仅记录时间、状态和耗时") { act("trace") }
-                                }
-                            }
-                        }
-                        Panel.USAGE -> item { ProxyUsage(s) }
-                        Panel.LOGS -> {
-                            item { SettingsCard {
-                                SettingsSwitchRow("记录运行日志", s.trace, s.running && !s.busy) { act("trace") }
-                                if (s.logs.isNotEmpty()) SettingsRow("清空记录", { act("clear") }) else SettingsRow("暂无运行日志")
-                            } }
-                            items(s.logs) { line -> SettingsCard { SettingsRow(line) } }
-                        }
-                        Panel.HEALTH -> item { SettingsCard {
-                            SettingsRow("本机网关", summary = s.status)
-                            SettingsRow("监听地址", summary = s.address)
-                            if (s.running) {
-                                SettingsRow("控制连接", summary = "已连接")
-                                if (s.channels.isEmpty()) SettingsRow("暂无已授权渠道")
-                                s.channels.forEach { ch -> SettingsRow(ch.name, summary = when {
-                                    !ch.enabled -> "已停用"
-                                    ch.models.isEmpty() -> "未获取到模型"
-                                    else -> "已获取 ${ch.models.size} 个模型"
-                                }) }
-                            }
-                        } }
+                        item { ProxyFooter(dark, switchTheme) }
                     }
                 }
             }
         }
-    }
-    s.pending?.let { login -> ProxyLoginSheet(login, s.busy) { act("cancel") } }
-    if (edit == Edit.ADD) {
-        ProxyProviderSheet(s.providers, { edit = null }) { id -> edit = null; act("add", id) }
-    } else edit?.let { e ->
-        var number by remember(e) { mutableStateOf(when (e) {
-            Edit.PORT -> s.port; Edit.FLOOR -> s.floor; else -> s.threshold
-        }.toString()) }
-        ChatSelectionSheet(e.title, onDismiss = { edit = null }, showCloseButton = false,
-            titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
-                ProxyAction("保存", !s.busy) {
-                    val range = if (e == Edit.PORT) 1024..65535 else 0..99999999
-                    if ((number.toIntOrNull() ?: -1) !in range) notify("请输入 ${range.first}–${range.last} 的整数")
-                    else { edit = null; act(e.op, number) }
+        val dismiss = { edit = null }
+        s.pending?.let { login -> ProxyLoginSheet(login, s.busy) { act("cancel") } }
+        info?.let { ProxyInfoSheet(it) { info = null } }
+        edit?.let { e ->
+            when (e) {
+                Edit.ADD -> ProxyProviderSheet(s.providers, dismiss) { id -> dismiss(); act("add", id) }
+                Edit.SCOPE -> ProxyInfoSheet(ProxyInfo(e.title, "监听地址为 127.0.0.1，仅供本机应用访问；不开放局域网和公网。"), dismiss)
+                Edit.DOCS -> ProxyInfoSheet(ProxyInfo(e.title, "在客户端填入接口地址和访问密钥，选择 Chat Completions 兼容模式。",
+                    listOf("GET" to "/v1/models", "POST" to "/v1/chat/completions")), dismiss,
+                    if (s.running) "复制访问密钥" else null, !s.busy) { act("key") }
+                Edit.CLEAR -> ProxyInfoSheet(ProxyInfo(e.title, "清空运行日志，不会更改用量统计或渠道配置。"), dismiss,
+                    "确认清空", s.running && !s.busy) { dismiss(); act("clear") }
+                Edit.ADDRESS -> ChatSelectionSheet(e.title, onDismiss = dismiss, showCloseButton = false,
+                    titleTextAlign = TextAlign.Center, titleFontSize = 20.sp) {
+                    SelectionContainer { Text("长按下方地址复制\n${s.address}", Modifier.padding(18.dp)) }
                 }
-            }) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                Text(when (e) {
-                    Edit.PORT -> "使用 1024 至 65535 的整数。修改后请重新复制接口地址。"
-                    Edit.FLOOR -> "余额小于或等于此值时视为耗尽。"
-                    else -> "仅优先级模式有效。余额低于此值时优先切换，填 0 关闭。"
-                }, Modifier.padding(12.dp), color = muted, fontSize = 14.sp)
-                BasicTextField(number, { if (it.length <= 8 && it.all(Char::isDigit)) number = it },
-                    modifier = Modifier.managedInput().fillMaxWidth().background(tint.copy(.09f), RoundedCornerShape(16.dp)).padding(18.dp),
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface))
+                else -> ProxyNumberSheet(e, s, dismiss) { dismiss(); act(e.op, it) }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: (String) -> Unit) {
+    val port = e == Edit.PORT
+    var number by remember(e) { mutableStateOf(when (e) {
+        Edit.PORT -> s.port.toString(); Edit.FLOOR -> s.floor; else -> s.threshold
+    }) }
+    var error by remember(e) { mutableStateOf("") }
+    ChatSelectionSheet(e.title, onDismiss = dismiss, showCloseButton = false,
+        titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
+            ProxyAction("保存", !s.busy && (port != s.running)) {
+                when {
+                    port && (!number.matches(Regex("[0-9]{4,5}")) || (number.toIntOrNull() ?: 0) !in 1024..65535) -> error = "请输入 1024 至 65535 之间的整数"
+                    !port && !number.matches(Regex("[0-9]+([.][0-9]{1,2})?")) -> error = "请填写非负数，最多两位小数"
+                    else -> save(number)
+                }
+            }
+        }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
+            Text(when (e) {
+                Edit.PORT -> "使用 1024 至 65535 的整数。修改后请重新复制接口地址。"
+                Edit.FLOOR -> "余额小于或等于此值时视为耗尽。"
+                else -> "仅优先级模式有效。余额低于此值时优先切换，填 0 关闭。"
+            }, color = muted, fontSize = 14.sp)
+            Text(if (port) "端口号" else "积分", Modifier.padding(vertical = 10.dp), color = tint, fontSize = 13.sp)
+            BasicTextField(number, { if (it.length <= 10) { number = it; error = "" } },
+                modifier = Modifier.testTag("proxy-number").managedInput().fillMaxWidth().background(tint.copy(.09f), RoundedCornerShape(16.dp)).padding(18.dp),
+                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = if (port) KeyboardType.Number else KeyboardType.Decimal),
+                textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface))
+            if (error.isNotEmpty()) Text(error, Modifier.padding(top = 8.dp), color = ProxyTone.Pink.color, fontSize = 13.sp)
         }
     }
 }
@@ -293,7 +245,7 @@ internal fun ProxyPowerRow(s: ProxyState, toggle: () -> Unit) {
 }
 
 @Composable
-private fun ProxyStatus(s: ProxyState) {
+internal fun ProxyStatus(s: ProxyState) {
     when {
         s.busy || !s.running -> ProxyBadge(if (s.status == "未开启") "已关闭" else s.status, ProxyTone.Violet)
         s.models.isEmpty() -> ProxyBadge("暂无模型", ProxyTone.Gold)
@@ -311,8 +263,9 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
     Column {
         SettingsCard {
             ProxyPowerRow(s, toggle)
+            Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(1.dp).background(tint.copy(.15f)))
             Column(Modifier.fillMaxWidth().spaceTap { open(Panel.USAGE) }.padding(horizontal = 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.heightIn(min = 126.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("今日请求", color = muted, fontSize = 14.sp)
@@ -320,7 +273,7 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
                             DaiyuIcon(ProxyArt.info, null, tint = muted, size = 15.dp)
                         }
                         Row(verticalAlignment = Alignment.Bottom) {
-                            Text(today?.let { "%,d".format(it) } ?: "—", fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
+                            Text(today?.let { "%,d".format(it) } ?: "—", fontSize = 38.sp, fontWeight = FontWeight.SemiBold)
                             if (today != null) Text("次", Modifier.padding(6.dp), color = muted, fontSize = 14.sp)
                         }
                     }
@@ -336,8 +289,8 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
                         drawCircle(Color.White, 4.dp.toPx(), center)
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Box(Modifier.fillMaxWidth().height(8.dp).background(if ((today ?: 0L) > 0) mint else accent.copy(.14f), RoundedCornerShape(6.dp))) {
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(12.dp).background(if ((today ?: 0L) > 0) mint else accent.copy(.14f), RoundedCornerShape(6.dp))) {
                     Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(purple, RoundedCornerShape(6.dp)))
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -363,9 +316,9 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
         }
         SettingsSectionTitle("数据与诊断")
         SettingsCard {
-            ProxyLink(Panel.USAGE, ProxyArt.chart, ProxyTone.Teal, if (s.running) "${s.tokens} Token" else "—", open)
-            ProxyLink(Panel.LOGS, ProxyArt.log, ProxyTone.Blue, if (s.trace) "记录中" else "已暂停", open)
-            ProxyLink(Panel.HEALTH, ProxyArt.pulse, ProxyTone.Pink, if (s.running) "${s.channels.count { it.status == "待授权" }} 项待处理" else "—", open)
+            ProxyLink(Panel.USAGE, ProxyArt.chart, ProxyTone.Teal, if (s.running) "${compactCount(s.tokens)} Token" else "—", open)
+            ProxyLink(Panel.LOGS, ProxyArt.log, ProxyTone.Blue, if (!s.running) "—" else if (s.trace) "记录中" else "已暂停", open)
+            ProxyLink(Panel.HEALTH, ProxyArt.pulse, ProxyTone.Pink, if (s.running) "${s.channels.count { it.needsAttention }} 项待处理" else "—", open)
         }
     }
 }
@@ -385,24 +338,4 @@ private fun ProxyLink(panel: Panel, icon: ImageVector, tone: ProxyTone, value: S
         Text(value, Modifier.widthIn(max = 92.dp), color = muted, fontSize = 13.sp)
         DaiyuIcon(DaiyuIcons.ChevronRight, null, tint = muted, size = 18.dp)
     })
-}
-
-@Composable
-private fun ProxyUsage(s: ProxyState) {
-    var index by remember { mutableIntStateOf(6) }
-    SettingsCard {
-        if (s.days.none { it > 0 }) SettingsRow("暂无用量数据") else {
-            SettingsRow(if (index == 6) "今天" else "${6 - index} 天前", trailing = { Text("${s.days[index]} 次", color = tint) })
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.Bottom) {
-                s.days.forEachIndexed { day, count ->
-                    Column(Modifier.weight(1f).spaceTap { index = day }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.width(18.dp).height((124f * count / s.days.max()).dp)
-                            .background(tint.copy(if (day == index) 1f else .28f), RoundedCornerShape(9.dp)))
-                        Text(if (day == 6) "今天" else "-${6 - day}", Modifier.padding(vertical = 8.dp), color = muted, fontSize = 12.sp)
-                    }
-                }
-            }
-            SettingsRow("今日 Token", trailing = { Text(s.tokens.toString(), color = tint) })
-        }
-    }
 }

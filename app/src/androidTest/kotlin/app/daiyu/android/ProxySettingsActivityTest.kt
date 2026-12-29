@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
-import app.daiyu.android.proxy.ProxyRuntime
+import app.daiyu.android.proxy.*
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import java.io.File
@@ -128,5 +128,125 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         awaitUniqueTag("page:用量统计")
         androidx.test.espresso.Espresso.pressBack()
         assertRestored("system-back")
+    }
+
+    // Controlled renderer data only: never installs accounts or starts an authorization flow.
+    private fun fixture(running: Boolean = true): MutableList<Pair<String, String>> {
+        val provider = ProxyProvider("buddy", "WorkBuddy 国内版", "browser", "网页授权", "credits")
+        val other = ProxyProvider("qodercn", "Qoder 国内版", "device", "设备授权", "credits")
+        val channels = listOf(ProxyChannel(provider, true, listOf(ProxyAccount("测试账号", "可用", "526", "••••7231")),
+            listOf("workbuddy:alpha", "workbuddy:beta"), setOf("workbuddy:beta")), ProxyChannel(other, true, emptyList(), emptyList()))
+        val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, 8L)
+        val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
+            providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L, trace = true,
+            week = days.map { GatewayDay(it / 2, it * 100, mapOf("buddy" to it), mapOf("buddy" to 325L)) },
+            strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
+                GatewayLog("09:03:21", "本机网关", 503, 52)))
+        val commands = mutableListOf<Pair<String, String>>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
+                }
+            }
+        }
+        awaitUniqueTag("page:反代")
+        return commands
+    }
+    private fun follow(name: String, from: String = "反代") {
+        reveal("settings-row:$name", from).performClick()
+        ui.waitForIdle()
+    }
+    private fun previousPage() {
+        ui.onNodeWithContentDescription(activity.getString(R.string.action_back)).performClick()
+        ui.waitForIdle()
+    }
+    private fun closeOverlay() {
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitForIdle()
+        node("chat-selection-sheet").assertDoesNotExist()
+    }
+    fun testNestedChannelsAndModels() {
+        val commands = fixture()
+        capture("populated")
+        follow("渠道管理")
+        capture("channels")
+        follow("WorkBuddy 国内版", "渠道管理")
+        capture("detail")
+        follow("账号池", "渠道详情")
+        capture("accounts")
+        node("proxy-account:测试账号").performClick()
+        capture("account", true)
+        closeOverlay()
+        previousPage()
+        follow("管理模型", "渠道详情")
+        capture("models")
+        node("proxy-model:buddy:workbuddy:alpha").assertIsOn()
+        ui.onNodeWithText("已关闭").performClick()
+        node("proxy-model:buddy:workbuddy:alpha").assertDoesNotExist()
+        capture("closed")
+        node("proxy-model:buddy:workbuddy:beta").assertIsOff().performClick()
+        ui.runOnIdle { assertEquals(listOf("model" to "[\"buddy\",\"workbuddy:beta\",true]"), commands) }
+        node("proxy-theme").performClick()
+        capture("models-dark")
+        previousPage()
+        awaitUniqueTag("page:渠道详情")
+    }
+    fun testNestedUsageAndDiagnostics() {
+        fixture()
+        follow("用量统计")
+        capture("week")
+        node("proxy-day:5").performClick()
+        ui.onNodeWithText("500").assertIsDisplayed()
+        capture("yesterday")
+        follow("WorkBuddy 国内版", "用量统计")
+        follow("连接诊断", "渠道详情")
+        capture("health")
+        follow("Qoder 国内版", "连接诊断")
+        capture("pending")
+        follow("账号池", "渠道详情")
+        capture("accounts-empty")
+        repeat(4) { previousPage() }
+        node("proxy-day:5").assertIsSelected()
+    }
+    fun testPolicyAndLogs() {
+        val commands = fixture()
+        follow("分配策略")
+        capture("policy")
+        follow("停用阈值", "分配策略")
+        capture("floor", true)
+        node("proxy-number").performTextReplacement("9.75")
+        ui.onNodeWithText("保存").performClick()
+        follow("降级阈值", "分配策略")
+        capture("lower", true)
+        closeOverlay()
+        previousPage()
+        follow("运行日志")
+        capture("events")
+        node("proxy-tab:2").performClick()
+        node("proxy-log:0").performClick()
+        capture("event", true)
+        closeOverlay()
+        ui.onNodeWithText("清空记录").performClick()
+        capture("clear", true)
+        ui.runOnIdle { assertEquals(listOf("floor" to "9.75"), commands) }
+        ui.onNodeWithText("确认清空").performClick()
+        ui.runOnIdle { assertEquals("clear", commands.last().first) }
+    }
+    fun testAccessAndEmptyPages() {
+        fixture(false)
+        follow("接入设置")
+        capture("access")
+        for ((title, name) in listOf("访问范围" to "scope", "接口说明" to "docs", "监听端口" to "port")) {
+            follow(title, "接入设置")
+            capture(name, true)
+            closeOverlay()
+        }
+        previousPage()
+        for ((title, name) in listOf("渠道管理" to "channels-empty", "模型管理" to "models-empty", "运行日志" to "events-empty", "连接诊断" to "health-off")) {
+            follow(title)
+            capture(name)
+            previousPage()
+        }
     }
 }

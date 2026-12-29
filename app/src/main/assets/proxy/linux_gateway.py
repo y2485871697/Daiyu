@@ -1,5 +1,7 @@
 """Daiyu Linux guest. No web admin, snapshot import, desktop or shared home."""
 import collections
+import contextvars
+import re
 import datetime
 import hashlib
 import hmac
@@ -92,6 +94,35 @@ def prepare():
 # @DAIYU_CREDITS@
 
 
+# A model id can be shared by two regional channels. Apply the same per-channel
+# rule to directory publication, normal selection, affinity and failover.
+request_channel = contextvars.ContextVar('request_channel', default='')
+
+
+class ModelPolicy:
+    closed = {}
+
+    def _is_usable(self, doc, model, now=None, lane=None):
+        if model != '*' and self._route_id(doc, model) in self.closed.get(doc.channel_id, ()):
+            return False
+        return super()._is_usable(doc, model, now, lane=lane)
+
+    def models(self):
+        seen = {}
+        for doc, rows in self._models_by_account_raw():
+            if doc.channel_id in self.disabled_channels():
+                continue
+            for row in rows:
+                if row['id'] not in self.closed.get(doc.channel_id, ()):
+                    seen.setdefault(row['id'], row)
+        return list(seen.values())
+
+    def chat_failover(self, *args, **kwargs):
+        doc, response = super().chat_failover(*args, **kwargs)
+        request_channel.set(doc.channel_id)
+        return doc, response
+
+
 def serve():
     os.environ['HOME'] = str(HOME)
     os.chdir(HOME)
@@ -115,7 +146,10 @@ def serve():
     auto.setdefault('daily_at', '09:00')
     save_config(cfg)
     credits = Credits()
-    pool = AccountPool(load_accounts())
+    class LocalPool(ModelPolicy, AccountPool):
+        pass
+    pool = LocalPool(load_accounts())
+    pool.closed = cfg.get('daiyu_closed', {})
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
     if not keyfile.exists():
@@ -135,17 +169,29 @@ def serve():
     counts_file = HOME / 'streams.json'
     metrics = json.loads(counts_file.read_text()) if counts_file.exists() else {}
 
-    def record_stream():
+    usage_lock = threading.Lock()
+
+    def record_request(cid, streaming, latency):
         today = str(datetime.date.today())
-        metrics[today] = metrics.get(today, 0) + 1
-        while len(metrics) > 7:
-            del metrics[min(metrics)]
-        temp = counts_file.with_suffix('.tmp')
-        try:
-            temp.write_text(json.dumps(metrics))
-            temp.replace(counts_file)
-        except OSError:
-            pass
+        with usage_lock:
+            # Older profiles stored only the number of streams per date.
+            old = metrics.get(today, 0)
+            entry = old if isinstance(old, dict) else {'streams': old, 'channels': {}}
+            entry['streams'] += int(streaming)
+            if cid in providers:
+                totals = entry['channels'].setdefault(cid, [0, 0])
+                totals[0] += 1
+                totals[1] += latency
+            metrics[today] = entry
+            while len(metrics) > 7:
+                del metrics[min(metrics)]
+            temp = counts_file.with_suffix('.tmp')
+            try:
+                temp.write_text(json.dumps(metrics))
+                temp.replace(counts_file)
+            except OSError:
+                pass
+
     catalog_busy = threading.Lock()
 
     def update_catalog():
@@ -176,6 +222,17 @@ def serve():
         today = datetime.date.today()
         stats = LEDGER.summary()
         day = stats.get(str(today), {})
+        week = []
+        with usage_lock:
+            for i in range(6, -1, -1):
+                date = str(today - datetime.timedelta(days=i))
+                detail = metrics.get(date, 0)
+                stat = stats.get(date, {})
+                streams = detail if isinstance(detail, int) else detail['streams']
+                totals = {} if isinstance(detail, int) else detail['channels']
+                week.append(dict(stream=streams, tokens=stat.get('prompt_tokens', 0) + stat.get('completion_tokens', 0),
+                                 channels={k: v[0] for k, v in totals.items() if k in providers},
+                                 latency={k: round(v[1]/v[0]) for k, v in totals.items() if k in providers and v[0]}))
         docs = load_accounts()
         for cid in providers:
             accounts = []
@@ -184,16 +241,17 @@ def serve():
                     continue
                 rec = balances.get(doc.uid) or {}
                 credit = rec.get('total') if isinstance(rec, dict) else None
-                accounts.append(dict(name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
+                identity = '••••' + str(doc.uid)[-4:] if len(str(doc.uid)) > 6 else '—'
+                accounts.append(dict(identity=identity, name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
-                rows.append(dict(id=cid, enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
+                rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, trace=trace, logs=list(logs.copy()),
+        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, trace=trace, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
-                    stream=metrics.get(str(today), 0), tokens=day.get('prompt_tokens', 0)+day.get('completion_tokens', 0))
+                    stream=week[-1]['stream'], tokens=day.get('prompt_tokens', 0)+day.get('completion_tokens', 0))
 
     async def limited(scope, receive, send):
         if scope['type'] != 'http':
@@ -208,16 +266,20 @@ def serve():
             await send({'type': 'http.response.start', 'status': status, 'headers': []})
             await send({'type': 'http.response.body', 'body': b''})
             return
+        request_channel.set('')
         started = time.monotonic()
         # Only bounded metadata is kept. Never store request or response content.
         async def counted(event):
             if event['type'] == 'http.response.start' and route[0] == 'POST':
                 mime = dict(event.get('headers', ())).get(b'content-type', b'')
-                if mime.startswith(b'text/event-stream'):
-                    record_stream()
+                elapsed = round((time.monotonic() - started) * 1000)
+                cid = request_channel.get()
+                code = event['status']
+                if cid in providers:
+                    record_request(cid, mime.startswith(b'text/event-stream'), elapsed)
                 if trace:
-                    logs.appendleft('%s · HTTP %d · %d ms' % (time.strftime('%H:%M:%S'), event['status'],
-                                                            (time.monotonic()-started)*1000))
+                    logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
+                                         channel=cid if cid in providers else '', code=code, ms=elapsed))
             await send(event)
         await gateway(scope, receive, counted)
 
@@ -275,10 +337,30 @@ def serve():
                             gateway.state.model_cached_at = 0.0
                             refresh()
                     result['authorization'] = status
-                elif op == 'floor':
-                    pool.set_credits_floor(int(value))
-                elif op == 'threshold' and pool._distribution() == 'priority':
-                    pool.set_priority_threshold(int(value))
+                elif op == 'model':
+                    cid, mid, opened = json.loads(value)
+                    if (cid not in providers or mid not in cache.get('models', {}).get(cid, set())
+                            or not isinstance(opened, bool)):
+                        raise ValueError('model')
+                    disabled = set(pool.closed.get(cid, []))
+                    if opened:
+                        disabled.discard(mid)
+                    else:
+                        disabled.add(mid)
+                    cfg = load_config()
+                    cfg['daiyu_closed'] = {**pool.closed, cid: sorted(disabled)}
+                    save_config(cfg)
+                    pool.closed = cfg['daiyu_closed']
+                    gateway.state.model_cached_at = 0.0
+                elif op in ('floor', 'threshold'):
+                    if len(value) > 10 or not re.fullmatch(r'[0-9]+(?:\.[0-9]{1,2})?', value):
+                        raise ValueError('amount')
+                    if op == 'floor':
+                        pool.set_credits_floor(float(value))
+                    elif pool._distribution() == 'priority':
+                        pool.set_priority_threshold(float(value))
+                    else:
+                        raise ValueError('strategy')
                 elif op in ('strategy', 'channel', 'trace'):
                     cfg = load_config()
                     gw = cfg.setdefault('gateway', {})

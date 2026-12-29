@@ -2,10 +2,11 @@ package app.daiyu.android.proxy
 
 import org.json.JSONObject
 
-internal data class ProxyAccount(val name: String, val status: String, val credits: String)
+internal data class ProxyAccount(val name: String, val status: String, val credits: String, val identity: String = "—")
 internal data class ProxyProvider(val id: String, val name: String, val method: String, val label: String, val unit: String)
 internal class ProxyLogin(val name: String, val hint: String)
-internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boolean, val accounts: List<ProxyAccount>, val models: List<String>) {
+internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boolean, val accounts: List<ProxyAccount>, val models: List<String>,
+    val closed: Set<String> = emptySet()) {
     val name get() = provider.name
     val ready get() = enabled && accounts.any { it.status == "可用" } && models.isNotEmpty()
     val status get() = when {
@@ -29,16 +30,21 @@ internal data class CreditStatus(
         else -> "托管中"
     }
 }
+internal data class GatewayLog(val time: String, val source: String, val code: Int, val ms: Long) {
+    val success get() = code in 200..299
+}
+internal data class GatewayDay(val stream: Long, val tokens: Long, val channels: Map<String, Long>, val latency: Map<String, Long>)
 internal data class ProxyState(
     val automation: CreditStatus? = null,
     val running: Boolean = false, val busy: Boolean = false, val status: String = "未开启",
     val port: Int = 8178, val providers: List<ProxyProvider> = emptyList(), val channels: List<ProxyChannel> = emptyList(),
     val strategy: String = "—", val trace: Boolean = false, val days: List<Long> = emptyList(),
-    val tokens: Long = 0, val stream: Long = 0, val logs: List<String> = emptyList(),
-    val floor: Int = 0, val threshold: Int = 0, val pending: ProxyLogin? = null,
+    val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
+    val week: List<GatewayDay> = emptyList(),
+    val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
-    val models get() = channels.filter { it.ready }.flatMap { it.models }.distinct()
+    val models get() = channels.filter { it.ready }.flatMap { it.models - it.closed }
     fun snapshot(json: JSONObject): ProxyState {
         fun JSONObject.strings(key: String) = getJSONArray(key).let { array -> List(array.length()) { array.getString(it) } }
         val catalog = json.getJSONArray("providers")
@@ -51,6 +57,12 @@ internal data class ProxyState(
         val rows = json.getJSONArray("channels")
         val daily = json.getJSONArray("days")
         require(daily.length() == 7)
+        fun JSONObject.counts(key: String) = getJSONObject(key).let { map ->
+            map.keys().asSequence().associateWith { map.getLong(it) }
+        }
+        val week = json.getJSONArray("week")
+        require(week.length() == 7)
+        val events = json.getJSONArray("logs")
         val auto = json.getJSONObject("automation")
         val history = auto.getJSONArray("history")
         val credit = CreditStatus(auto.getBoolean("enabled"), auto.getBoolean("alive"), auto.getBoolean("running"),
@@ -65,10 +77,18 @@ internal data class ProxyState(
                 val accounts = row.getJSONArray("accounts")
                 ProxyChannel(byId.getValue(row.getString("id")), row.getBoolean("enabled"), List(accounts.length()) {
                     val a = accounts.getJSONObject(it)
-                    ProxyAccount(a.getString("name"), a.getString("status"), a.getString("credits"))
-                }, row.strings("models"))
+                    ProxyAccount(a.getString("name"), a.getString("status"), a.getString("credits"), a.getString("identity"))
+                }, row.strings("models"), row.strings("closed").toSet())
             }, strategy = json.getString("strategy"), trace = json.getBoolean("trace"),
-            days = List(7) { daily.getLong(it) }, logs = json.strings("logs"), tokens = json.getLong("tokens"),
-            stream = json.getLong("stream"), floor = json.getInt("floor"), threshold = json.getInt("threshold"))
+            days = List(7) { daily.getLong(it) },
+            logs = List(events.length()) {
+                val event = events.getJSONObject(it)
+                GatewayLog(event.getString("time"), byId[event.getString("channel")]?.name ?: "本机网关",
+                    event.getInt("code"), event.getLong("ms"))
+            }, week = List(7) {
+                val d = week.getJSONObject(it)
+                GatewayDay(d.getLong("stream"), d.getLong("tokens"), d.counts("channels"), d.counts("latency"))
+            }, tokens = json.getLong("tokens"),
+            stream = json.getLong("stream"), floor = json.getString("floor").removeSuffix(".0"), threshold = json.getString("threshold").removeSuffix(".0"))
     }
 }

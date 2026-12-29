@@ -211,7 +211,6 @@ def serve():
             and not gateway.state.gw_aggregate):
         raise RuntimeError('profile')
     logs = collections.deque(maxlen=80)
-    trace = load_config().get('daiyu_trace', False)
     cache = {}
     login = InteractiveLogin(sessions)
     counts_file = HOME / 'streams.json'
@@ -295,7 +294,7 @@ def serve():
             if accounts:
                 rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, trace=trace, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
+        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -304,9 +303,8 @@ def serve():
     def record_response(cid, streaming, elapsed, code):
         if cid:
             record_request(cid, streaming, elapsed)
-        if trace:
-            logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
-                                 channel=cid, code=code, ms=elapsed))
+        logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
+                             channel=cid, code=code, ms=elapsed))
 
     limited = local_gateway(gateway, providers, key, record_response)
     stage('bind')
@@ -387,18 +385,15 @@ def serve():
                         pool.set_priority_threshold(float(value))
                     else:
                         raise ValueError('strategy')
-                elif op in ('strategy', 'channel', 'trace'):
+                elif op in ('strategy', 'channel'):
                     cfg = load_config()
                     gw = cfg.setdefault('gateway', {})
                     if op == 'strategy':
                         gw['distribution'] = POLICIES[value]
-                    elif op == 'trace':
-                        cfg['daiyu_trace'] = not trace
                     else:
                         disabled = pool.disabled_channels() ^ {providers[value]['id']}
                         gw['disabled_channels'] = sorted(disabled)
                     save_config(cfg)
-                    trace = cfg.get('daiyu_trace', False)
                     pool.invalidate_model_cache()
                     gateway.state.model_cached_at = 0.0
                     if op == 'channel':

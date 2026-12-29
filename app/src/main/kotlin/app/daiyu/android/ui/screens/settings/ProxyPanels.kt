@@ -180,7 +180,7 @@ internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, lo
         }
         SettingsSectionTitle("渠道设置")
         SettingsCard {
-            SettingsSwitchRow("启用渠道", c.enabled, !s.busy, leading = { ProxyIcon(ProxyArt.gateway, ProxyTone.Teal) }) { toggle() }
+            SettingsSwitchRow("启用渠道", c.enabled, busy = s.busy, leading = { ProxyIcon(ProxyArt.gateway, ProxyTone.Teal) }) { toggle() }
             if (c.accounts.none { it.status == "可用" }) Link("登录账号", ProxyArt.lock, ProxyTone.Gold, "立即登录", click = login)
             else Link("管理模型", ProxyArt.model, ProxyTone.Blue, "${c.models.size} 个", click = models)
             Link("账号池", ProxyArt.account, ProxyTone.Blue, "${c.accounts.size} 个账号", "查看账号、积分与可用状态", accounts)
@@ -249,7 +249,7 @@ internal fun ProxyPolicy(s: ProxyState, choose: (String) -> Unit, floor: () -> U
 }
 
 @Composable
-internal fun ProxyAccess(s: ProxyState, copy: () -> Unit, port: () -> Unit, scope: () -> Unit, docs: () -> Unit, trace: () -> Unit) {
+internal fun ProxyAccess(s: ProxyState, copy: () -> Unit, port: () -> Unit, scope: () -> Unit, docs: () -> Unit) {
     Column {
         SettingsCard {
             SettingsRow("接口地址", trailing = { ProxyStatus(s) })
@@ -270,8 +270,8 @@ internal fun ProxyAccess(s: ProxyState, copy: () -> Unit, port: () -> Unit, scop
         }
         SettingsSectionTitle("日志")
         SettingsCard {
-            SettingsSwitchRow("记录运行日志", s.trace, s.running && !s.busy, summary = "仅记录时间、渠道、状态和耗时",
-                leading = { ProxyIcon(ProxyArt.log, ProxyTone.Blue) }) { trace() }
+            SettingsRow("运行日志", summary = "反代运行时始终记录时间、渠道、状态和耗时，最多保留 80 条。",
+                leading = { ProxyIcon(ProxyArt.log, ProxyTone.Blue) })
         }
     }
 }

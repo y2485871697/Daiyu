@@ -207,14 +207,37 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert call('threshold','24')['threshold'] == 24
             assert call('floor','6.25')['floor'] == 6.25
             assert len(state['week']) == 7 and not any(d['channels'] for d in state['week'])
-            assert call('trace')['trace'] and call('clear')['logs'] == []
+            # Even a legacy disabled preference cannot pause the bounded metadata log.
+            old = json.loads(cfg.read_text())
+            old['daiyu_trace'] = False
+            cfg.write_text(json.dumps(old))
+            assert 'trace' not in call('strategy', '优先级')
+            sock.sendall(b'{"action":"trace"}\n')
+            assert json.loads(stream.readline())['error']
+            local_key = call('key')['key']
+            assert len(local_key) == 64
+            def check_log():
+                # Invalid fixture, no accounts and no upstream traffic.
+                request = urllib.request.Request('http://127.0.0.1:18178/v1/chat/completions', data=b'{}',
+                    headers={'Authorization': 'Bearer ' + local_key, 'Content-Type': 'application/json'})
+                try:
+                    urllib.request.urlopen(request, timeout=5)
+                    raise AssertionError('unexpected success')
+                except urllib.error.HTTPError as error:
+                    code = error.code
+                entry, = call('snapshot')['logs']
+                assert set(entry) == {'date', 'time', 'channel', 'code', 'ms'}
+                assert entry['code'] == code and entry['ms'] >= 0 and not entry['channel']
+            check_log()
+            assert call('clear')['logs'] == []
+            check_log()
             for path, code in [('/api/accounts',404),('/v1/models',401)]:
                 try:
                     urllib.request.urlopen('http://127.0.0.1:18178'+path,timeout=5)
                     raise AssertionError(path)
                 except urllib.error.HTTPError as error:
                     assert error.code == code
-            assert len(call('key')['key']) == 64 and call('ping')['ok']
+            assert call('ping')['ok']
         assert proc.wait(timeout=12) == 0
     finally:
         if proc.poll() is None:

@@ -9,9 +9,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,15 +66,29 @@ internal fun ProxyBadge(label: String, tone: ProxyTone) {
 }
 
 @Composable
-internal fun ProxyAddress(address: String, copy: () -> Unit) {
+internal fun ProxyAddress(address: String, copy: () -> Unit, copyKey: (() -> Unit)? = null,
+    running: Boolean = false, busy: Boolean = false) {
     val ink = ProxyTone.Violet.color
     val shape = RoundedCornerShape(15.dp)
-    Row(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 17.dp)
-        .background(ink.copy(.075f), shape).border(1.dp, ink.copy(.15f), shape).spaceTap { copy() }
-        .heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        DaiyuIcon(ProxyArt.plug, null, tint = ink, size = 20.dp)
-        Text(address, Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 14.sp, color = ink)
-        DaiyuIcon(ProxyArt.copy, "复制本机接口地址", tint = ink, size = 19.dp)
+    Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 17.dp)
+        .clip(shape).background(ink.copy(.075f)).border(1.dp, ink.copy(.15f), shape)) {
+        Row(Modifier.fillMaxWidth().spaceTap(action = copy).heightIn(min = 52.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            DaiyuIcon(ProxyArt.plug, null, tint = ink, size = 20.dp)
+            Text(address, Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 14.sp, color = ink)
+            DaiyuIcon(ProxyArt.copy, "复制本机接口地址", tint = ink, size = 19.dp)
+        }
+        if (copyKey != null) {
+            Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(ink.copy(.13f)))
+            // Only the explicit copy action requests the secret. No key in Compose state or semantics.
+            Row(Modifier.fillMaxWidth().testTag("proxy-copy-key").spaceTap(running && !busy, copyKey)
+                .heightIn(min = 52.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                DaiyuIcon(ProxyArt.lock, null, tint = ink, size = 20.dp)
+                Text("访问密钥", Modifier.padding(horizontal = 10.dp), fontSize = 14.sp, color = ink)
+                Text(if (running) "••••••••" else "开启后可复制", Modifier.weight(1f), fontSize = 13.sp, color = ink)
+                DaiyuIcon(ProxyArt.copy, "复制访问密钥", tint = if (running) ink else ink.copy(.38f), size = 19.dp)
+            }
+        }
     }
 }
 

@@ -118,7 +118,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                     }
                 }) {
                     when (page) {
-                        Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) }
+                        Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) { act("key") } }
                         Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
                         Panel.DETAIL -> item {
                             ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
@@ -140,10 +140,10 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                                 }
                             }
                             if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
-                            items(rows.size) { index ->
+                            items(rows.size, key = { i -> "model:${rows[i].first.provider.id}:${rows[i].second}" }) { index ->
                                 val (c, model) = rows[index]
                                 ProxyListCell(index, rows.size) {
-                                    SettingsSwitchRow(model, model !in c.closed, !s.busy, "proxy-model:${c.provider.id}:$model",
+                                    SettingsSwitchRow(model, model !in c.closed, tag = "proxy-model:${c.provider.id}:$model", busy = s.busy,
                                         summary = c.name, leading = { ProxyIcon(ProxyArt.model, c.provider.tone()) }) { on ->
                                         act("model", JSONArray().put(c.provider.id).put(model).put(on).toString())
                                     }
@@ -155,7 +155,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                             ProxyPolicy(s, { act("strategy", it) }, { edit = Edit.FLOOR }, { edit = Edit.THRESHOLD })
                         }
                         Panel.ACCESS -> item {
-                            ProxyAccess(s, ::copyAddress, ::port, { edit = Edit.SCOPE }, { edit = Edit.DOCS }, { act("trace") })
+                            ProxyAccess(s, ::copyAddress, ::port, { edit = Edit.SCOPE }, { edit = Edit.DOCS })
                         }
                         Panel.USAGE -> item { ProxyUsage(s, visit.day, { visit.day = it }) { open(Panel.DETAIL, it) } }
                         Panel.LOGS -> item { ProxyLogs(s, visit.filter, { visit.filter = it }, { edit = Edit.CLEAR }) { info = it } }
@@ -228,21 +228,22 @@ internal fun ProxyPowerRow(s: ProxyState, toggle: () -> Unit) {
         Text("反代总开关", fontSize = 17.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f).padding(end = 6.dp)) { ProxyStatus(s) }
-        SettingsSwitch(s.enabled, null, enabled = !s.busy, colors = settingsRowSwitchColors())
+        // The row blocks input while saving; the passive track keeps its confirmed colors.
+        SettingsSwitch(s.enabled, null, colors = settingsRowSwitchColors())
     }
 }
 
 @Composable
 internal fun ProxyStatus(s: ProxyState) {
     when {
-        s.busy || !s.running -> ProxyBadge(if (s.status == "未开启") "已关闭" else s.status, ProxyTone.Violet)
+        !s.running || s.status != "运行中" -> ProxyBadge(if (s.status == "未开启") "已关闭" else s.status, ProxyTone.Violet)
         s.models.isEmpty() -> ProxyBadge("暂无模型", ProxyTone.Gold)
         else -> ProxyBadge(s.status, ProxyTone.Green)
     }
 }
 
 @Composable
-private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, copy: () -> Unit) {
+private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, copy: () -> Unit, copyKey: () -> Unit) {
     val accent = tint
     val today = s.days.lastOrNull()
     Column {
@@ -277,7 +278,7 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
                 }
                 ProxyCreditsOverview(s.channels)
             }
-            ProxyAddress(s.address, copy)
+            ProxyAddress(s.address, copy, copyKey, s.running, s.busy)
         }
         Row(Modifier.fillMaxWidth().padding(end = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
             SettingsSectionTitle("服务管理")
@@ -296,7 +297,7 @@ private fun ProxyHome(s: ProxyState, toggle: () -> Unit, open: (Panel) -> Unit, 
         SettingsSectionTitle("数据与诊断")
         SettingsCard {
             ProxyLink(Panel.USAGE, ProxyArt.chart, ProxyTone.Teal, if (s.running) "${compactCount(s.tokens)} Token" else "—", open)
-            ProxyLink(Panel.LOGS, ProxyArt.log, ProxyTone.Blue, if (!s.running) "—" else if (s.trace) "记录中" else "已暂停", open)
+            ProxyLink(Panel.LOGS, ProxyArt.log, ProxyTone.Blue, if (s.running) "记录中" else "—", open)
             ProxyLink(Panel.HEALTH, ProxyArt.pulse, ProxyTone.Pink, if (s.running) "${s.channels.count { it.needsAttention }} 项待处理" else "—", open)
         }
     }

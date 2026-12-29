@@ -30,7 +30,7 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
     val accent = DaiyuPalette.switchTrack
     Column(Modifier.fillMaxWidth().testTag("proxy-credits")) {
         SettingsCard {
-            SettingsSwitchRow("自动签到", auto?.enabled == true, ready, "proxy-auto",
+            SettingsSwitchRow("自动签到", auto?.enabled == true, auto != null, "proxy-auto", busy = !ready,
                 summary = auto?.status ?: "反代未开启") { submit("credits_enabled", it.toString()) }
             SettingsRow("WorkBuddy 国内版", summary = "签到 · 猫猫旅行 · 成长任务",
                 trailing = { Text(auto?.let { "${it.count} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })

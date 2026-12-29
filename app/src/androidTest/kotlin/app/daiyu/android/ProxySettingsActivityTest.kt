@@ -154,6 +154,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     private fun fixture(
         running: Boolean = true,
         withCreditChart: Boolean = false,
+        busy: () -> Boolean = { false },
         appearance: () -> AppearanceSettings = { AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT) },
     ): MutableList<Pair<String, String>> {
         val provider = ProxyProvider("buddy", "WorkBuddy 国内版", "browser", "网页授权", "credits")
@@ -169,7 +170,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ) else listOf(primary, secondary)
         val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, 8L)
         val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
-            providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L, trace = true,
+            providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L,
             week = days.map { GatewayDay(it / 2, it * 100, mapOf("buddy" to it), mapOf("buddy" to 325L)) },
             strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
                 GatewayLog("09:03:21", "本机网关", 503, 52)))
@@ -177,7 +178,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         mainThread {
             activity.setContent {
                 AgentAppTheme(appearance(), true) {
-                    app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
+                    app.daiyu.android.ui.screens.settings.ProxyPages(state.copy(busy = busy()), {}) { op, value -> commands.add(op to value) }
                 }
             }
         }
@@ -207,6 +208,44 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         }
         ui.onNodeWithText("停止等待").assertIsDisplayed()
         capture("login", true)
+    }
+    fun testCopyKeyAndBusySwitchColors() {
+        val saving = mutableStateOf(false)
+        val commands = fixture(busy = { saving.value })
+        val key = node("proxy-copy-key").assertIsDisplayed().assertIsEnabled()
+        ui.onNodeWithText("••••••••").assertIsDisplayed()
+        key.performClick()
+        ui.runOnIdle { assertEquals(listOf("key" to ""), commands) }
+        fun track(tag: String): Bitmap {
+            ui.waitForIdle()
+            val row = node(tag).captureToImage().asAndroidBitmap()
+            val x = row.width * 3 / 4
+            return Bitmap.createBitmap(row, x, 0, row.width - x, row.height)
+        }
+        val power = track("proxy-power")
+        ui.runOnIdle { saving.value = true }
+        key.assertIsNotEnabled()
+        node("proxy-power").assertIsNotEnabled().assertIsOn()
+        assertTrue("Power track must not dim while busy", power.sameAs(track("proxy-power")))
+        ui.runOnIdle { saving.value = false }
+        follow("模型管理")
+        val on = "proxy-model:buddy:workbuddy:alpha"
+        val off = "proxy-model:buddy:workbuddy:beta"
+        val beforeOn = track(on)
+        val beforeOff = track(off)
+        node(off).performClick()
+        ui.runOnIdle { saving.value = true }
+        node(on).assertIsOn().assertIsNotEnabled()
+        node(off).assertIsOff().assertIsNotEnabled()
+        assertTrue("Other switches must not dim", beforeOn.sameAs(track(on)))
+        assertTrue("Tapped switch must not dim", beforeOff.sameAs(track(off)))
+        capture("models-saving")
+        ui.runOnIdle { saving.value = false }
+        node(on).assertIsEnabled().assertIsOn()
+        node(off).assertIsEnabled().assertIsOff()
+        assertTrue(beforeOn.sameAs(track(on)))
+        assertTrue(beforeOff.sameAs(track(off)))
+        ui.runOnIdle { assertEquals(listOf("key", "model"), commands.map { it.first }) }
     }
     fun testNestedChannelsAndModels() {
         val appearance = mutableStateOf(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT))
@@ -329,6 +368,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     }
     fun testAccessAndEmptyPages() {
         fixture(false)
+        node("proxy-copy-key").assertIsNotEnabled()
         node("proxy-credit-total").assertTextEquals("—")
         follow("接入设置")
         assertNoPreviewControls()
@@ -339,6 +379,9 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             closeOverlay()
         }
         node("page:接入设置").performScrollToKey("bottom_spacer")
+        ui.onNodeWithText("反代运行时始终记录", substring = true).assertIsDisplayed()
+        node("settings-switch:记录运行日志").assertDoesNotExist()
+        capture("access-logs")
         assertNoPreviewControls()
         previousPage()
         for ((title, name) in listOf("渠道管理" to "channels-empty", "模型管理" to "models-empty", "运行日志" to "events-empty", "连接诊断" to "health-off")) {

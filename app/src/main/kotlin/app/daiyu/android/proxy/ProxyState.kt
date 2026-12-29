@@ -38,7 +38,7 @@ internal data class ProxyState(
     val automation: CreditStatus? = null,
     val running: Boolean = false, val busy: Boolean = false, val status: String = "未开启",
     val port: Int = 8178, val providers: List<ProxyProvider> = emptyList(), val channels: List<ProxyChannel> = emptyList(),
-    val strategy: String = "—", val trace: Boolean = false, val days: List<Long> = emptyList(),
+    val strategy: String = "—", val days: List<Long> = emptyList(),
     val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
     val week: List<GatewayDay> = emptyList(),
     val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
@@ -80,7 +80,7 @@ internal data class ProxyState(
                     val a = accounts.getJSONObject(it)
                     ProxyAccount(a.getString("name"), a.getString("status"), a.getString("credits"), a.getString("identity"))
                 }, row.strings("models"), row.strings("closed").toSet())
-            }, strategy = json.getString("strategy"), trace = json.getBoolean("trace"),
+            }, strategy = json.getString("strategy"),
             days = List(7) { daily.getLong(it) },
             logs = List(events.length()) {
                 val event = events.getJSONObject(it)

@@ -244,7 +244,15 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         for name in ('LocalReplyPlayback', 'LocalReplyCursorDetached', 'LocalStreamingTextClearance',
                      'LocalChatBottomFollowIntent'):
             self.assertIn(f'val {name} = compositionLocalOf', listing + reply)
-        baseline = listing.split('val initialQuestionContent =', 1)[1].split('val unboundedTail', 1)[0]
+        # The tail viewport is prepared before question seeding on a restored page.
+        # End at the applied-row commit, not at the next unrelated message renderer.
+        start = listing.index('val initialQuestionContent =')
+        end = listing.index('DisposableEffect(rowBasis, workflowAdmissions)', start)
+        baseline = listing[start:end]
+        self.assertIn('if (initialQuestionContent) DisposableEffect(turnSnapshot, rowStructure)', baseline)
+        self.assertIn('state.seedQuestions(turn)', baseline)
+        self.assertLess(baseline.index('state.registerExistingQuestion(step)'),
+                        baseline.index('questionsSeeded[0] = true'))
         self.assertNotIn('workflowContent()', baseline)
         self.assertIn('val questionsSeeded = remember(turnSnapshot)', baseline)
         self.assertIn('if (!questionsSeeded[0])', baseline)

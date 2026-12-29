@@ -24,11 +24,20 @@ internal object ScreenToolImageInput {
         val width: Int, val height: Int, val label: String)
 
     data class Projection(val request: JSONObject,
-        val screenDecision: Code? = null, private val screenTrace: RuntimeDiagnostics.ScreenTrace? = null) {
-        fun bodySent() = RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_BODY_SENT, screenTrace)
-        fun response(status: Int) = RuntimeDiagnostics.screenTrace(
-            if (status in 200..299) Code.SCREEN_IMAGE_HTTP_OK else Code.SCREEN_IMAGE_HTTP_REJECTED,
-            screenTrace, count = status)
+        val screenDecision: Code? = null, private val screenTrace: RuntimeDiagnostics.ScreenTrace? = null,
+        private val fileTrace: RuntimeDiagnostics.ScreenTrace? = null) {
+        fun bodySent() {
+            RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_BODY_SENT, screenTrace)
+            RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_BODY_SENT, fileTrace)
+        }
+        fun response(status: Int) {
+            RuntimeDiagnostics.screenTrace(
+                if (status in 200..299) Code.SCREEN_IMAGE_HTTP_OK else Code.SCREEN_IMAGE_HTTP_REJECTED,
+                screenTrace, count = status)
+            RuntimeDiagnostics.screenTrace(
+                if (status in 200..299) Code.FILE_IMAGE_HTTP_OK else Code.FILE_IMAGE_HTTP_REJECTED,
+                fileTrace, count = status)
+        }
     }
 
     fun project(request: JSONObject, sourceRows: JSONArray, settings: ModelSettings, capability: Boolean?,
@@ -73,6 +82,14 @@ internal object ScreenToolImageInput {
             metadata += Metadata(location, value)
             latest = location
         }
+        if (RuntimeDiagnostics.enabled && !pendingCallIds.isNullOrEmpty()) {
+            val missing = sources.count { source ->
+                source.id in pendingCallIds && source.call.name == "read_image" &&
+                    source.output.contains("\"image_asset\"") && fileMetadata.none { it.location.receipt == source }
+            }
+            if (missing > 0) RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_UNMATCHED,
+                RuntimeDiagnostics.nextScreenTrace(), count = missing)
+        }
         if (metadata.isEmpty() && fileMetadata.isEmpty()) {
             if (!pendingCallIds.isNullOrEmpty() && sources.any { it.id in pendingCallIds && it.call.name == "screen" &&
                     (it.output.contains("\"image_asset\"") || it.output.contains("\"data_base64\"")) }) {
@@ -110,6 +127,19 @@ internal object ScreenToolImageInput {
             pendingCallIds != null && location.receipt.id in pendingCallIds &&
                 (location.row + 1 until rows.length()).all { isResultRow(rows.getJSONObject(it), protocol) }
         }
+        // A request can contain both screen and file pixels. Never give omitted frames send markers.
+        // Report stale results only at the result tail, not on every later turn in a long conversation.
+        val fileTrace = if (RuntimeDiagnostics.enabled && pendingCallIds != null && fileMetadata.isNotEmpty()) {
+            val pendingCount = fileMetadata.count { it.location.receipt.id in pendingCallIds }
+            val blocked = pendingCount - fileCandidates.size
+            if (blocked > 0) RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_NON_RESULT_TAIL,
+                RuntimeDiagnostics.nextScreenTrace(), count = blocked)
+            if (pendingCount == 0 && (fileMetadata.last().location.row + 1 until rows.length()).all {
+                    rows.optJSONObject(it)?.let { row -> isResultRow(row, protocol) } == true
+                }) RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_NOT_PENDING, RuntimeDiagnostics.nextScreenTrace())
+            if (fileCandidates.isEmpty()) null else RuntimeDiagnostics.nextScreenTrace()
+        } else null
+        RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_SELECTED, fileTrace, count = fileCandidates.size)
         require(fileCandidates.map { it.receipt.id }.distinct().size == fileCandidates.size) { "重复的文件图片调用身份" }
         if (fileCandidates.isNotEmpty()) ImageInputEncoder().checkMetadataLimits(
             existingImageBytes + listOfNotNull(selected?.second?.bytes?.size) + fileCandidates.map {
@@ -124,9 +154,14 @@ internal object ScreenToolImageInput {
                 app.daiyu.android.media.ImageAttachmentFailure.CANCELLED)
             val image = NativeFileImage.parse("read_image", location.receipt.call.arguments, location.receipt.output) { receipt ->
                 readAsset?.invoke(location.receipt.id, receipt)
-            } ?: throw IllegalStateException("文件图片读取失败，请重新调用 read_image")
+            } ?: run {
+                RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_ASSET_FAILED, fileTrace)
+                throw IllegalStateException("文件图片读取失败，请重新调用 read_image")
+            }
             images += Image(location, image.bytes, image.width, image.height, image.inputLabel(location.receipt.id))
         }
+        if (fileTrace != null) RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_ASSETS_READ, fileTrace,
+            count = fileCandidates.size, size = images.sumOf { if (it.location.receipt.call.name == "read_image") it.bytes.size.toLong() else 0L })
         images.sortWith(compareBy<Image>({ it.location.row }, { it.location.part }))
         val imageBlocks = if (images.isEmpty()) emptyList() else {
             require(protocol in setOf(ProviderProtocol.RESPONSES, ProviderProtocol.MESSAGES, ProviderProtocol.CHAT_COMPLETIONS)) {
@@ -204,7 +239,8 @@ internal object ScreenToolImageInput {
         val attachedTrace = if (selected == null) null else trace
         if (selected != null) RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_PROJECTED, attachedTrace,
             size = selected.second.bytes.size.toLong())
-        return Projection(projected, decision, attachedTrace)
+        RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_PROJECTED, fileTrace, count = fileCandidates.size)
+        return Projection(projected, decision, attachedTrace, fileTrace)
     }
 
     // A large result already exists in the independently decoded tool block. Only

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import app.daiyu.android.gui.GuiScreenToolFactory
 import app.daiyu.android.gui.GuiScreenshot
 import app.daiyu.android.media.ScreenToolImageStore
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.*
@@ -919,6 +920,63 @@ class ScreenToolImageInputTest {
             assertFalse(persisted.contains(Base64.getEncoder().encodeToString(bytes)))
             session.cancel()
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun fileDiagnosticsSeparateDeliveryFromOmittedFramesAndNeverLogPrivateFields() {
+        val root = java.nio.file.Files.createTempDirectory("file-projection").toFile()
+        val previous = RuntimeDiagnostics.enabled
+        RuntimeDiagnostics.install(java.io.File(RuntimeEnvironment.getApplication().cacheDir, "file-projection-trace"))
+        RuntimeDiagnostics.clear()
+        RuntimeDiagnostics.enabled = true
+        try {
+            val store = ScreenToolImageStore(root)
+            val bytes = png()
+            val output = store.fileReceipt("private-conversation", "private-run", "private-call", bytes)
+            val args = """{"path":"/tmp/private-frame.png"}"""
+            val frame = history(output, "read_image", args, "private-call")
+            val protocol = ProviderProtocol.RESPONSES
+            val source = rows(protocol, listOf(frame))
+            var reads = 0
+            fun project(request: JSONObject = body(protocol, source), pending: Set<String> = setOf("private-call"),
+                        run: String = "private-run") = ScreenToolImageInput.prepare(request, source,
+                settings(protocol), true, emptyList(), { false }, { id, receipt ->
+                    reads++; store.read("private-conversation", id, receipt, run)
+                }, pending)
+            val current = project()
+            assertEquals(1, imageCount(current.request))
+            current.bodySent(); current.response(200)
+            val old = project(pending = emptySet())
+            assertTrue(old.request.toString().contains("consumed_read_image"))
+            val tail = body(protocol, JSONArray(source.toString()))
+            tail.getJSONArray("input").put(JSONObject().put("role", "user").put("content", "later"))
+            val unmatched = body(protocol, JSONArray(source.toString()))
+            unmatched.getJSONArray("input").getJSONObject(source.length() - 1).put("output", "changed")
+            for (omitted in listOf(old, project(tail), project(unmatched))) {
+                assertEquals(0, imageCount(omitted.request))
+                omitted.bodySent(); omitted.response(400)
+            }
+            assertEquals(1, reads)
+            assertThrows(IllegalStateException::class.java) { project(run = "wrong-run") }
+            val rejected = project()
+            rejected.bodySent(); rejected.response(413)
+            assertEquals(3, reads)
+            val events = RuntimeDiagnostics.export()
+            val file = (0 until events.length()).map { events.getJSONObject(it) }
+                .filter { it.getString("code").startsWith("FILE_IMAGE_") }
+            val sent = listOf("SELECTED", "ASSETS_READ", "PROJECTED", "BODY_SENT")
+            assertEquals(sent + listOf("HTTP_OK", "NOT_PENDING", "NON_RESULT_TAIL", "UNMATCHED",
+                "SELECTED", "ASSET_FAILED") + sent + "HTTP_REJECTED",
+                file.map { it.getString("code").removePrefix("FILE_IMAGE_") })
+            assertEquals(1, file.take(5).map { it.getLong("span") }.distinct().size)
+            assertEquals(413, file.last().getInt("revision_or_count"))
+            val log = file.joinToString()
+            assertFalse(log.contains("private-"))
+            assertFalse(log.contains(JSONObject(output).getJSONObject("image_asset").getString("id")))
+            assertFalse(log.contains(Base64.getEncoder().encodeToString(bytes)))
+        } finally {
+            RuntimeDiagnostics.clear(); RuntimeDiagnostics.enabled = previous
+            root.deleteRecursively()
+        }
     }
 
     @Test fun pendingFileImageBatchKeepsEveryFrameButUnknownAndNonPendingCallsGetNoPixels() {

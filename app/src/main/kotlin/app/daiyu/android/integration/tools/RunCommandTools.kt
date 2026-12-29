@@ -2,6 +2,7 @@ package app.daiyu.android.integration.tools
 
 import android.content.Context
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.diagnostics.RuntimeDiagnostics.Code as TraceCode
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
@@ -341,14 +342,34 @@ internal class RunCommandTools(
             require(path.startsWith("/tmp/") && path.endsWith(".png") && '\u0000' !in path &&
                 path.removePrefix("/tmp/").split('/').all { it.isNotEmpty() && it != "." && it != ".." })
             return PreparedTool.contextual(admit = ::denied, execute = { call ->
-                if (call.cancelled()) ExecutionReceipt.NotExecuted("image_read_cancelled")
-                else try {
-                    val png = readLinuxTmpPng(call, path)
-                    if (call.cancelled() || denied(call) != null) ExecutionReceipt.NotExecuted("image_read_cancelled")
-                    else ExecutionReceipt.Confirmed(checkNotNull(imageReceipt)(call, png))
+                val trace = RuntimeDiagnostics.nextScreenTrace()
+                var outcome = TraceCode.FILE_IMAGE_CANCELLED
+                var bytes = -1L
+                try {
+                    if (call.cancelled()) ExecutionReceipt.NotExecuted("image_read_cancelled")
+                    else {
+                        outcome = TraceCode.FILE_IMAGE_SOURCE_FAILED
+                        val png = readLinuxTmpPng(call, path)
+                        bytes = png.size.toLong()
+                        if (call.cancelled() || denied(call) != null) {
+                            outcome = TraceCode.FILE_IMAGE_CANCELLED
+                            ExecutionReceipt.NotExecuted("image_read_cancelled")
+                        } else {
+                            outcome = TraceCode.FILE_IMAGE_RECEIPT_FAILED
+                            ExecutionReceipt.Confirmed(checkNotNull(imageReceipt)(call, png)).also {
+                                outcome = TraceCode.FILE_IMAGE_READY
+                            }
+                        }
+                    }
                 } catch (failure: LinuxTmpPngReadException) {
+                    if (failure.reason == "linux_tmp_png_too_large") outcome = TraceCode.FILE_IMAGE_TOO_LARGE
                     ExecutionReceipt.Confirmed(JSONObject().put("ok", false).put("error", failure.reason)
                         .put("message", failure.guidance).toString(), isError = true)
+                } catch (failure: java.util.concurrent.CancellationException) {
+                    outcome = TraceCode.FILE_IMAGE_CANCELLED
+                    throw failure
+                } finally {
+                    RuntimeDiagnostics.screenTrace(outcome, trace, size = bytes)
                 }
             })
         }

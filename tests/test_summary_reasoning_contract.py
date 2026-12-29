@@ -63,7 +63,12 @@ class SummaryReasoningContract(unittest.TestCase):
         catch = catch[:catch.index("} finally {")]
         self.assertIn("failedRuntime.beginCompaction(compactionBoundary)", catch)
         self.assertIn("failedRuntime.failed(error)", catch)
-        self.assertIn("outputs = emptyList()", catch)
+        clear = code.split("fun clearOutputs(boundary: FileImageBatchBoundary) {", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("\n            outputs = emptyList()\n            outputsOffered = false", clear)
+        cleanup = "clearOutputs(FileImageBatchBoundary.COMPACTION_FAILED)"
+        self.assertEqual(1, catch.count(cleanup))
+        self.assertLess(catch.index("failedRuntime.failed(error)"), catch.index(cleanup))
+        self.assertLess(catch.index(cleanup), catch.index("throw CompactionFailure(failure)"))
         self.assertIn("throw CompactionFailure(failure)", catch)
         self.assertNotIn("reopenAfterCompaction = true", catch)
         self.assertNotIn("return false", catch)

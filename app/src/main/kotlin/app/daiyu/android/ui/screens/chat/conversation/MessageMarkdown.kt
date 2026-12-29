@@ -572,6 +572,15 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     // Both outcomes would pass exactly this input to BasicText, including spans
                     // and links. Do not reuse the old layout or grant any paint from equality.
                     if (fallback == latestCandidateText) return@derivedStateOf latestCandidateText
+                    // A silent fill can reveal later paragraphs at the same time as it
+                    // extends this one. The previous location belongs to the short version;
+                    // measuring the old prefix beside the new paragraphs leaves a hole.
+                    // Prepare only a spent append strictly behind both cursors. The normal
+                    // placement, clipping and native draw checks below still own admission.
+                    if (ink != null && inkControl?.stopped != true && paintOffset != null &&
+                        !ink.detached && latestCandidateText.length > fallback.length &&
+                        ink.pastSpentRange(inkOffset, latestCandidateText.length) &&
+                        latestCandidateText.text.startsWith(fallback.text)) return@derivedStateOf latestCandidateText
                     // The old leaf's height is not the space available after placement.
                     // For a plain, scheduled terminal batch, prepare BasicText in the
                     // same pass as its candidate. Placement still selects the prefix;

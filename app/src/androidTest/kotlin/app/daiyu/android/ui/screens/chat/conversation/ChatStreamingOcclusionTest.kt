@@ -1517,13 +1517,18 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
 
             需要我展开讲某一个，或者换成英文/其他语言的资料吗？
         """.trimIndent()
-        // A single 240-grapheme/s ink clock must still be unfinished at the resume boundary.
+        // Keep the entire two-copy terminal receipt, in addition to the live prefix.
         verifyTerminalPacedText("", "$full\n\n$full", withTools = true,
             resumeAtFrame = resumeAtFrame, slowReceipts = slowReceipts)
     }
 
-    private fun verifyTerminalPacedText(seed: String, full: String, withTools: Boolean = false,
+    private fun verifyTerminalPacedText(seed: String, answer: String, withTools: Boolean = false,
         resumeAtFrame: Int? = null, slowReceipts: Boolean = true) {
+        // A sealed answer has a 200 ms drain, not several seconds of typing. Exercise
+        // a genuine stream across frame 180, then interrupt the sealed batch too.
+        val live = if (resumeAtFrame == null) "" else "逐步接收新的内容，每次从已经显示的位置继续。".repeat(12)
+        val lead = if (live.isEmpty()) "" else "$live\n\n"
+        val full = lead + answer
         val preface = "我用浏览器帮你搜一下。"
         val expectedSeed = if (withTools) "" else markdownBlocksDisplayText(defaultMarkdownParser(seed))
         val expectedFull = markdownBlocksDisplayText(defaultMarkdownParser(full))
@@ -1696,11 +1701,90 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         var resumed = false
         val gapProblems = mutableListOf<String>()
         var firstGapFrame: Int? = null
+        fun returnToPage(prefix: String) {
+            assertTrue("Resume must preserve a nonempty, unfinished answer prefix",
+                prefix.isNotEmpty() && prefix != expectedFull && expectedFull.startsWith(prefix))
+            assertTrue("Resume must interrupt active typing", typingPending())
+            ui.runOnUiThread {
+                registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+                contentActive = false
+            }
+            frame()
+            ui.runOnUiThread {
+                registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+                contentActive = true
+            }
+        }
         ui.mainClock.autoAdvance = false
         try {
+            if (resumeAtFrame != null) {
+                check(withTools && seed.isEmpty() && slowReceipts)
+                var sent = 0
+                var atReturn = 0
+                // A small real backlog keeps the character clock busy without turning
+                // the entire stream into a single catch-up batch. No cursor injection.
+                for (index in 0 until live.length * 8) {
+                    if (index == resumeAtFrame) {
+                        atReturn = previousText.length
+                        assertTrue(atReturn in 1 until live.length)
+                        returnToPage(previousText)
+                        resumed = true
+                    }
+                    if (sent < live.length && (sent < 2 || sent - previousText.length <= 4)) {
+                        sent = if (sent == 0) 1 else minOf(previousText.length + 9, live.length)
+                        val chunk = live.take(sent)
+                        for (parser in listOf(defaultMarkdownParser, streamingMarkdownParser)) {
+                            markdownProjectionCache.put(MarkdownProjection(listOf(chunk), mapOf(chunk to parser(chunk)), parser))
+                        }
+                        ui.runOnUiThread { turn = turnFor(chunk, complete = false) }
+                    }
+                    frame()
+                    val layouts = textLayouts()
+                    val shown = displayed(layouts)
+                    val pending = typingPending()
+                    if (pending) pendingFrames++
+                    val detail = "frame=$index sent=$sent old=${previousText.length} shown=${shown.length}"
+                    assertTrue(detail, live.take(sent).startsWith(shown) && shown.startsWith(previousText))
+                    if (shown.isEmpty()) { assertTrue(detail, index < 90); continue }
+                    if (ready.get() && pending) sawReadyWhileTyping = true
+                    if (shown.length > previousText.length) growthFrames++
+                    val height = layouts.sumOf { it.second.size.height }
+                    if (height > previousHeight) heightGrowth++
+                    val bottom = layouts.mapNotNull { (node, result) -> paintedBottom(node, result) }.maxOrNull()
+                    if (bottom != null) {
+                        val composer = ui.onNodeWithTag("paced-composer").fetchSemanticsNode().boundsInRoot.top
+                        val gap = (composer - bottom) / density
+                        if (gap < ChatTailClearance.value - 2f / density || gap > ChatTailClearance.value + 26f) {
+                            if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts)
+                        }
+                    }
+                    if (shown.length >= capturedLength + 30 || index == resumeAtFrame) {
+                        val sample = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
+                        val next = pixels(layouts, sample)
+                        if (index == resumeAtFrame) saveDiagnostic(sample, "live-return", detail)
+                        if (shown.length >= capturedLength + 30) {
+                            assertFalse(detail, previousPixels.contentEquals(next))
+                            previousPixels = next
+                            capturedLength = shown.length
+                            paintedGrowth++
+                        }
+                    }
+                    previousHeight = height
+                    previousText = shown
+                    if (shown == live) break
+                }
+                assertTrue("Live growth before and after resume: seen=${previousText.length} return=$atReturn " +
+                    "pending=$pendingFrames growth=$growthFrames viewport=${geometry()}",
+                    resumed && previousText == live && previousText.length > atReturn && pendingFrames > 120 && growthFrames > 120)
+            }
             if (slowReceipts) {
-                val primer = full.take(seed.length + 1)
+                val primer = full.take(lead.length + seed.length + 1)
                 val expectedPrimer = markdownBlocksDisplayText(defaultMarkdownParser(primer))
+                if (resumeAtFrame != null) for (parser in listOf(defaultMarkdownParser, streamingMarkdownParser)) {
+                    for (source in listOf(primer, full)) {
+                        markdownProjectionCache.put(MarkdownProjection(listOf(source), mapOf(source to parser(source)), parser))
+                    }
+                }
                 ui.runOnUiThread { turn = turnFor(primer, complete = withTools, forceLive = true) }
                 var primerSettled = false
                 for (index in 0 until 90) {
@@ -1713,7 +1797,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 assertTrue("Prime the real raw receipt rate before the slow terminal batch", primerSettled)
                 ui.mainClock.advanceTimeBy(4_000)
                 ui.waitForIdle()
-                assertEquals("An idle interval cannot fabricate new input", expectedPrimer, displayed(textLayouts()))
+                assertTrue("An idle interval cannot fabricate new input", expectedPrimer == displayed(textLayouts()))
+                if (resumeAtFrame != null) previousText = expectedPrimer
                 if (withTools) ui.onNode(
                     hasContentDescription("复制回答") and hasAnyAncestor(hasTestTag("chat-turn:paced-tail")),
                 ).assertExists()
@@ -1721,24 +1806,19 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             ui.runOnUiThread {
                 turn = turnFor(full, complete = true)
             }
+            var terminalResumed = false
             val terminalFrames = maxOf(640, (expectedFull.length - expectedSeed.length) * 2 + 180)
             val finalSamples = java.util.ArrayDeque<String>()
             for (index in 0 until terminalFrames) {
-                if (index == resumeAtFrame) {
+                // Interrupt the actual terminal revision at its first pending sample,
+                // before the monotonic drain deadline. Do not lengthen that deadline.
+                if (resumeAtFrame != null && index == 1) {
                     val prefix = displayed(textLayouts())
-                    assertTrue("Resume must preserve a nonempty, unfinished answer prefix",
-                        prefix.isNotEmpty() && prefix != expectedFull && expectedFull.startsWith(prefix))
-                    assertTrue("Resume must interrupt active terminal typing", typingPending())
-                    ui.runOnUiThread {
-                        registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
-                        contentActive = false
-                    }
-                    frame()
-                    ui.runOnUiThread {
-                        registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
-                        contentActive = true
-                    }
-                    resumed = true
+                    assertTrue("A second return must interrupt the terminal update",
+                        turn.status == RunStatus.COMPLETED && prefix.startsWith(previousText))
+                    returnToPage(prefix)
+                    previousText = prefix
+                    terminalResumed = true
                 }
                 frame()
                 val sampleClock = ui.mainClock.currentTime
@@ -1756,8 +1836,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 val height = layouts.sumOf { it.second.size.height }
                 val appendOnly = expectedFull.startsWith(displayed) && displayed.startsWith(previousText)
                 if (!appendOnly) saveDiagnostic(sampleImage, "prefix-$index",
-                    frameDiagnostic(index, Float.NaN, layouts) + "\nprevious=<$previousText> current=<$displayed>")
-                assertTrue("Revealed text must remain an append-only prefix: frame=$index previous=<$previousText> current=<$displayed> " +
+                    frameDiagnostic(index, Float.NaN, layouts) + " previous=${previousText.length} current=${displayed.length}")
+                assertTrue("Revealed text must remain an append-only prefix: frame=$index previous=${previousText.length} current=${displayed.length} " +
                     "samples=$finalSamples", appendOnly)
                 if (displayed.isEmpty()) {
                     assertTrue("A completed tool answer must begin drawing without a long admission stall: ${geometry()}", index < 90)
@@ -1793,7 +1873,15 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 previousText = displayed
                 previousHeight = height
-                if (settled) { finished = true; break }
+                if (settled) {
+                    if (resumeAtFrame != null) {
+                        saveDiagnostic(sampleImage, "terminal-return", frameDiagnostic(index, gap, layouts) +
+                            " pending=$pendingFrames growth=$growthFrames painted=$paintedGrowth resumed=$resumed terminalResumed=$terminalResumed")
+                        pixels(layouts, sampleImage)
+                    }
+                    finished = true
+                    break
+                }
             }
             assertTrue("Exercise a formatted, ready page while the real answer is still typing", sawReadyWhileTyping)
             if (slowReceipts) {
@@ -1810,10 +1898,10 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             }
             assertTrue("Wrap across several real text lines", heightGrowth >= 5)
             assertTrue("Check actual painted growth repeatedly", paintedGrowth >= 5)
-            assertTrue("Exercise the requested foreground recovery", resumeAtFrame == null || resumed)
+            assertTrue("Exercise both foreground recoveries", resumeAtFrame == null || resumed && terminalResumed)
             assertTrue("Finish within the same visit without remounting: budget=$terminalFrames\n" +
                 finalSamples.joinToString("\n") + "\n" + paintDump("paced-tail"), finished)
-            assertEquals(expectedFull, displayed(textLayouts()))
+            assertTrue("Every native paragraph must contain the final answer", expectedFull == displayed(textLayouts()))
             assertTrue("Every measured endpoint must retain the original composer gap; samples=" +
                 gapProblems.joinToString(" ; "), gapProblems.isEmpty())
         } finally { ui.mainClock.autoAdvance = true }

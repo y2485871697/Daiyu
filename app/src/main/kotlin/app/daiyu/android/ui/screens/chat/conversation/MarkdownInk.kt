@@ -99,7 +99,11 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     // Re-entering an appended part may reuse the original cursor with an older
     // baseline. Require BOTH the layout and the already spent feedback range to
     // be strictly past this table. This is never evidence of a native draw.
-    fun pastTable(start: Int, length: Int): Boolean {
+    fun pastTable(start: Int, length: Int) = pastSpentRange(start, length)
+
+    // A batched restore may cross multiple native paragraphs in one frame. This
+    // licenses preparing the earlier leaf, not publishing or drawing it.
+    fun pastSpentRange(start: Int, length: Int): Boolean {
         val end = start.toLong() + length
         return start >= 0 && length > 0 && end < tickFrontier && end.toDouble() < layoutPosition
     }

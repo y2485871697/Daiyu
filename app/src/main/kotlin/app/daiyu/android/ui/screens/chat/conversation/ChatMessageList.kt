@@ -454,6 +454,15 @@ internal class StreamingTextClearance {
         return availableHeight(table) <= rowTop.toFloat()
     }
 
+    // Detachment removes the editor fence, not the physical list clip. This
+    // is NOT an admission test. Only a fully spent, detached prefix can use
+    // this extent, and it must still hold its publication until remounted.
+    fun detachedList(list: LayoutCoordinates): Boolean {
+        val placed = viewportGeometry ?: return false
+        return positioned && geometry == null && placed.list === list && list.isAttached &&
+            placed.viewport?.isAttached == true && list.size.height > 0 && placed.listHeight == list.size.height
+    }
+
     fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int): Boolean {
         if (!positioned || height <= 0) return false
         val current = viewportGeometry ?: return false

@@ -54,7 +54,10 @@ def bounded(path):
 markers = ('WARNING: linker:', 'WARNING:', 'AndroidJUnitRunner', 'Time:', '.', 'OK (', expected_class + ':')
 known_reason = ('original_controller_not_ready', 'visual_controller_not_ready',
                 'guarded_leaf_has_paint_debt', 'released_leaf_owes_actual_draw',
-                'visual_activity_not_destroyed')
+                'visual_activity_not_destroyed', 'table_full', 'table_short', 'table_partial', 'table_return',
+                'detached_prefix_deferred', 'detached_early_mount', 'detached_early_receipt',
+                'detached_prefix_drawn', 'detached_prefix_parked_again', 'foreground_restores_offscreen_rows',
+                'foreground_native_draw', 'detached_pause_native', 'detached_resume_deferred', 'detached_resume_drawn')
 def shape(text):
     lines = []
     for i, line in enumerate(text.split('\n'), 1):

@@ -70,6 +70,22 @@ class ScrollTextTimingTest {
         assertArrayEquals(longArrayOf(9, 63, 9, 27), clock.snapshot().copyOfRange(0, 4))
     }
 
+    @Test fun detachedSuffixNeverCountsAsNativeRowOrPaint() {
+        val clock = ScrollTextTiming.RowClock()
+        for (kind in ScrollTextTiming.Admission.entries) {
+            clock.begin(kind, ScrollTextTiming.RowBand.BELOW)
+            clock.first(4L); clock.end(5L)
+        }
+        clock.begin(ScrollTextTiming.Admission.CONTINUED, ScrollTextTiming.RowBand.VISIBLE)
+        clock.end(6L)
+        val native = clock.snapshot()
+        val before = clock.belowWindow()
+        clock.detachedSuffix(5); clock.detachedSuffix(3)
+        assertArrayEquals(longArrayOf(1, 0, 0), before)
+        assertArrayEquals(longArrayOf(1, 2, 8), clock.belowWindow())
+        assertArrayEquals(native, clock.snapshot())
+    }
+
     @Test fun clipsTimedWorkToFrameAndReportsLostPrefix() {
         val times = ScrollTextTiming()
         times.add(ScrollTextTiming.Part.CANDIDATE, 10, 30)

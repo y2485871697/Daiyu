@@ -15,32 +15,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import app.daiyu.android.data.model.AppearanceSettings
-import app.daiyu.android.data.model.AppearanceThemeMode
-import app.daiyu.android.ui.app.AgentAppTheme
-import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownInk
-import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownTableViewport
-import app.daiyu.android.ui.screens.chat.conversation.MarkdownInk
-import app.daiyu.android.ui.screens.chat.conversation.MarkdownTableViewport
-import app.daiyu.android.ui.screens.chat.conversation.ParsedMessageMarkdown
-import app.daiyu.android.ui.screens.chat.conversation.markdownBlocksDisplayText
-import app.daiyu.android.ui.screens.chat.conversation.markdownTableCellOffsets
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.data.model.AppearanceSettings
+import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.screens.chat.conversation.ClearanceText
+import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownInk
 import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownPaintPublication
+import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownTableViewport
+import app.daiyu.android.ui.screens.chat.conversation.LocalReplyCursorDetached
+import app.daiyu.android.ui.screens.chat.conversation.LocalReplyPlayback
 import app.daiyu.android.ui.screens.chat.conversation.LocalStreamingTextClearance
+import app.daiyu.android.ui.screens.chat.conversation.MarkdownInk
 import app.daiyu.android.ui.screens.chat.conversation.MarkdownPaintPublication
+import app.daiyu.android.ui.screens.chat.conversation.MarkdownTableViewport
+import app.daiyu.android.ui.screens.chat.conversation.ParsedMessageMarkdown
+import app.daiyu.android.ui.screens.chat.conversation.ReplyPlayback
+import app.daiyu.android.ui.screens.chat.conversation.ReplyPresentationControl
 import app.daiyu.android.ui.screens.chat.conversation.StreamingTextClearance
+import app.daiyu.android.ui.screens.chat.conversation.markdownBlocksDisplayText
+import app.daiyu.android.ui.screens.chat.conversation.markdownTableCellOffsets
 import java.io.File
 import java.util.UUID
 
@@ -103,11 +111,26 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         val source = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n以上为本次进度。"
         val blocks = MarkdownParser.parse(source)
         val table = blocks.first() as MarkdownBlock.Table
-        val last = markdownTableCellOffsets(table).last().last()
+        val cellStarts = markdownTableCellOffsets(table)
+        val last = cellStarts.last().last()
         val full = markdownBlocksDisplayText(blocks).length
         val frontier = mutableIntStateOf(full)
         val ink = MarkdownInk(full)
         val tableView = MarkdownTableViewport { null }
+        // A second mount uses the same table, with its actual body offset
+        // strictly behind both cursors. No other leaf can hold this debt.
+        val detachedCase = mutableStateOf(false)
+        val parked = mutableStateOf(true)
+        val owner = MarkdownInk(full).apply { detached = true }
+        val detachedPublication = MarkdownPaintPublication().apply { active = true }
+        val detachedGuard = StreamingTextClearance()
+        val playback = ReplyPlayback(ReplyPresentationControl("table", initiallyLive = true), runtimePaused = false)
+        var list: LayoutCoordinates? = null
+        val detachedView = MarkdownTableViewport { list }
+        val tableSource = source.substringBefore("\n\n")
+        val tableBlocks = listOf(table)
+        val clock = ScrollTextTiming.RowClock()
+        val timing = ScrollTextTiming().also { it.rowClock = clock }
         var painted = -1
         var measured = 0
         main {
@@ -130,7 +153,25 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 // restore its last row without replacing its selection owner.
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
                     Box(Modifier.fillMaxSize().padding(start = 36.dp, end = 36.dp, top = 208.dp)) {
-                        CompositionLocalProvider(LocalMarkdownTableViewport provides tableView, LocalMarkdownInk provides ink) {
+                        if (detachedCase.value) {
+                            CompositionLocalProvider(LocalMarkdownTableViewport provides detachedView,
+                                LocalReplyCursorDetached provides true, LocalReplyPlayback provides playback,
+                                LocalStreamingTextClearance provides detachedGuard,
+                                LocalMarkdownPaintPublication provides detachedPublication, LocalMarkdownInk provides owner) {
+                                Layout(content = { Box { ParsedMessageMarkdown(tableSource, tableBlocks) } },
+                                    modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().height(232.dp)
+                                        .clipToBounds().onPlaced {
+                                            list = it
+                                            detachedGuard.update(it, it, 0, 0, it.size.height,
+                                                protect = false, clampToViewport = true)
+                                        }) { items, constraints ->
+                                    val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                                    layout(child.width, constraints.maxHeight) {
+                                        child.placeRelative(0, if (parked.value) constraints.maxHeight + 180.dp.roundToPx() else 0)
+                                    }
+                                }
+                            }
+                        } else CompositionLocalProvider(LocalMarkdownTableViewport provides tableView, LocalMarkdownInk provides ink) {
                             Layout(content = { Box { ParsedMessageMarkdown(source, blocks, visibility = frontier) } },
                                 modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().drawWithContent {
                                     drawContent()
@@ -169,6 +210,48 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         await("table_partial") { painted == last + 1 && measured > shortHeight }
         main { frontier.intValue = full }
         await("table_return") { painted == full && measured == originalHeight && publication.ready && activity.hasWindowFocus() }
+        ScrollTextTiming.beginReplay(timing)
+        try {
+            main { detachedCase.value = true }
+            await("detached_prefix_deferred") { clock.belowWindow()[2] >= 4 && !detachedPublication.ready }
+            main {
+                check(clock.snapshot()[0] == 0L && !owner.hasPaintedGlyph) { "detached_early_mount" }
+                check(owner.diagnosticDrawCursor < 0.0) { "detached_early_receipt" }
+                parked.value = false
+            }
+            await("detached_prefix_drawn") {
+                // All eight cells in this fixture contain two glyphs. A header-only
+                // draw or a placement without text cannot satisfy this assertion.
+                clock.snapshot()[0] == 4L && detachedPublication.ready && owner.hasPaintedGlyph &&
+                    cellStarts.all { row -> row.all { owner.paintedLength(it) == 2 } }
+            }
+            val cuts = main { clock.belowWindow()[1].also { parked.value = true } }
+            await("detached_prefix_parked_again") { clock.belowWindow()[1] > cuts && !detachedPublication.ready }
+            // No resizing or scroll. Handing the same cursor back to the
+            // foreground must unpark even while the editor fence is absent.
+            main { owner.detached = false }
+            await("foreground_restores_offscreen_rows") {
+                clock.snapshot()[ScrollTextTiming.Admission.RETURNED.ordinal * 4] >= 4L
+            }
+            main { parked.value = false }
+            await("foreground_native_draw") {
+                detachedPublication.ready && publication.ready && activity.hasWindowFocus()
+            }
+            // Pause must use eager native measurement even if the same cursor
+            // is returned to the detached lane below the clip.
+            val pausedBefore = main {
+                val before = timing.tableWorkSnapshot()[5 + 7]
+                playback.control.pause(true)
+                owner.detached = true
+                parked.value = true
+                before
+            }
+            await("detached_pause_native") { timing.tableWorkSnapshot()[5 + 7] > pausedBefore }
+            val pausedCuts = main { clock.belowWindow()[1].also { playback.control.pause(false) } }
+            await("detached_resume_deferred") { clock.belowWindow()[1] > pausedCuts && !detachedPublication.ready }
+            main { parked.value = false }
+            await("detached_resume_drawn") { detachedPublication.ready && activity.hasWindowFocus() }
+        } finally { ScrollTextTiming.endReplay(timing) }
         instrumentation.waitForIdleSync()
         val original = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {

@@ -71,6 +71,9 @@ internal class ScrollTextTiming {
     class RowClock {
         private val cells = LongArray(Admission.entries.size * 4)
         private val initial = LongArray(RowBand.entries.size * 2)
+        // Per placement, never unique rows or draw receipts: continued
+        // native rows below the buffer vs suffixes left to the detached lane.
+        private val below = LongArray(3)
         private var band = RowBand.UNKNOWN
         private var threadId = -1L
         private var slot = 0
@@ -87,6 +90,7 @@ internal class ScrollTextTiming {
         }
         @Synchronized fun end(elapsed: Long) {
             threadId = -1L
+            if (band == RowBand.BELOW && slot == Admission.CONTINUED.ordinal * 4) below[0]++
             cells[slot]++
             cells[slot + 1] += elapsed
             cells[slot + 2] += calls
@@ -98,6 +102,8 @@ internal class ScrollTextTiming {
         }
         @Synchronized fun snapshot() = cells.copyOf()
         @Synchronized fun initialBands() = initial.copyOf()
+        @Synchronized fun detachedSuffix(rows: Int) { below[1]++; below[2] += rows.toLong() }
+        @Synchronized fun belowWindow() = below.copyOf()
     }
     @Volatile var rowClock: RowClock? = null
 

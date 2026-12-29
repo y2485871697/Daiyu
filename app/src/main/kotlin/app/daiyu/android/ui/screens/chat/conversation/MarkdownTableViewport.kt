@@ -300,8 +300,8 @@ internal inline fun clearedTablePrefix(edges: IntArray, top: Float, height: Int,
     return if (i > 0 && clears(edges[i])) i else 0
 }
 
-// All omitted cells below the clearance fence would own a pending publication.
-// Keep a single blocker for that suffix, distinct from every real native leaf.
+// Keep one blocker for the omitted suffix, distinct from every real native
+// leaf. Detachment is not a draw and cannot discharge outstanding ink.
 // The next placement registers returning leaves before retiring the blocker.
 private class DeferredTableRows(private val publication: MarkdownPaintPublication) {
     fun pending(value: Boolean) = publication.setPending(this, value)
@@ -313,7 +313,8 @@ private class DeferredTableRows(private val publication: MarkdownPaintPublicatio
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
     offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
-    playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, content: @Composable (Int) -> Unit,
+    playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
+    content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
@@ -330,6 +331,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         LocalMarkdownPaintPublication.current else null
     val deferred = if (publication != null) remember(publication, guard) { DeferredTableRows(publication) } else null
     if (deferred != null) DisposableEffect(deferred) { onDispose { deferred.pending(false) } }
+    // Both the route and the actual cursor must be detached. Merely turning
+    // off follow, losing coordinates, or a gap during handoff is not enough.
+    val detachedInk = if (deferred != null && playback != null && paintOffset >= 0 &&
+        LocalReplyCursorDetached.current) LocalMarkdownInk.current else null
+    val spent = if (detachedInk != null) remember(detachedInk, paintOffset, end) {
+        derivedStateOf { detachedInk.detached && detachedInk.pastTable(paintOffset, end) }
+    } else null
     val clock = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
         ScrollTextTiming.replay?.rowClock else null
     val visits = if (clock != null && count <= 32768) remember(clock, boundaries) {
@@ -463,15 +471,24 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     // native call still owns acknowledgement, never this layout.
                     if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&
                         (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
-                    // The row and all subsequent rows are outside the physical list
-                    // plus its return buffer. A lost guard, selection, retraction,
-                    // pause or unknown geometry always takes the native path.
+                    // Same physical cutoff for both routes. Keep the original
+                    // zero-available-height proof for the protected route. With
+                    // no fence, only the detached owner of a strictly earlier
+                    // prefix can defer; the live endpoint must remain native.
                     if (deferred != null && guard != null && attached && y.isFinite() &&
-                        y >= height.toFloat() + margin && guard.protectsBelow(checkNotNull(list), checkNotNull(here), edges[i])) {
-                        deferred.pending(true)
-                        heldBelow = true
-                        shortTrace?.short(ShortEvent.DEFERRED, count - i)
-                        break
+                        y >= height.toFloat() + margin) {
+                        val host = checkNotNull(list)
+                        val fenced = guard.protectsBelow(host, checkNotNull(here), edges[i])
+                        val detached = !fenced && spent?.value == true && playback != null &&
+                            !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                            !selection.value && guard.detachedList(host)
+                        if (fenced || detached) {
+                            deferred.pending(true)
+                            heldBelow = true
+                            shortTrace?.short(ShortEvent.DEFERRED, count - i)
+                            if (detached) clock?.detachedSuffix(count - i)
+                            break
+                        }
                     }
                     if (visits != null) clock?.begin(visits.admit(i), ScrollTextTiming.rowBand(y, h, height, margin))
                     val rowStart = if (visits != null) System.nanoTime() else 0L

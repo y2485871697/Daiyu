@@ -418,6 +418,9 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 val travel = (kotlin.math.abs(row.getDouble("screens")) * 1000.0).toLong()
                 log("chat_travel=$travel chat_flicks=${row.getInt("fast_count")} chat_dispatched=${row.getInt("fast_dispatch_count")}")
             }
+            if (row.optBoolean("work_owned")) row.optJSONArray("below_row_work")?.let { below ->
+                log("chat_continued_below=${below.getLong(0)} chat_detached_cuts=${below.getLong(1)} chat_detached_rows=${below.getLong(2)}")
+            }
             if (row.optBoolean("work_owned")) row.optJSONArray("initial_row_bands")?.let { bands ->
                 for (area in app.daiyu.android.diagnostics.ScrollTextTiming.RowBand.entries) {
                     val prefix = "chat_band_${area.name.lowercase(java.util.Locale.ROOT)}"

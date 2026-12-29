@@ -25,7 +25,7 @@ class ShortGeometryContract(unittest.TestCase):
                       'paintOffset.toLong() + end <= it.baselineEnd', 'it.staticBaseline(it.baselineEnd, null)',
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
-        self.assertIn('guard, playback, pinned, stableShort)', self.message)
+        self.assertIn('guard, playback, pinned, stableShort, paintOffset)', self.message)
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -78,13 +78,29 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('val spentPrefix = fullyShown && guard != null && table.rows.size in 3..127', self.message)
         self.assertIn('restored = compact || pinned || spentPrefix', self.message)
         for token in ('count in 4..128 && !pinEndpoint && guard != null', 'onDispose { deferred.pending(false) }',
-                      'y >= height.toFloat() + margin && guard.protectsBelow(', 'deferred.pending(true)',
+                      'y >= height.toFloat() + margin', 'val fenced = guard.protectsBelow(', 'deferred.pending(true)',
                       'if (!heldBelow) deferred?.pending(false)', 'if (!lookaheadPass) deferred?.pending(false)'):
             self.assertIn(token, self.viewport)
         self.assertLess(self.viewport.index('row.placeRelative(0, edges[i])', self.viewport.index('var heldBelow = false')),
                         self.viewport.index('if (!heldBelow) deferred?.pending(false)'))
         for token in ('acknowledgeDraw(', 'paintPosition(', 'reportDraw(', 'baselineDraw('):
             self.assertNotIn(token, self.viewport)
+
+    def test_detached_cut_requires_live_owner_and_keeps_the_paint_debt(self):
+        cut = self.viewport.split('val detachedInk =', 1)[1].split('if (!heldBelow)', 1)[0]
+        for token in ('deferred != null && playback != null && paintOffset >= 0',
+                      'LocalReplyCursorDetached.current', 'detachedInk.detached && detachedInk.pastTable(paintOffset, end)',
+                      'val detached = !fenced && spent?.value == true', '!playback.paused && !playback.control.stopped',
+                      '!playback.control.finished', '!selection.value && guard.detachedList(host)'):
+            self.assertIn(token, cut)
+        gate = cut.split('if (fenced || detached) {', 1)[1].split('break', 1)[0]
+        self.assertIn('deferred.pending(true)', gate)
+        self.assertIn('heldBelow = true', gate)
+        self.assertNotIn('pending(false)', gate)
+        guard = (UI / 'ChatMessageList.kt').read_text().split('fun detachedList(', 1)[1].split('fun whollyAboveViewport', 1)[0]
+        self.assertIn('positioned && geometry == null && placed.list === list && list.isAttached', guard)
+        self.assertIn('placed.viewport?.isAttached == true', guard)
+        self.assertIn('placed.listHeight == list.size.height', guard)
 
     def test_separate_measurement_and_check_groups(self):
         timing = (MAIN / 'diagnostics/ScrollTextTiming.kt').read_text()

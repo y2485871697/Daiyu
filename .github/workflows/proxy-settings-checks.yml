@@ -105,7 +105,46 @@ jobs:
             adb install app/build/outputs/apk/debug/*.apk
             adb install -t app/build/outputs/apk/androidTest/debug/*.apk
             timeout 360 adb shell am instrument -w -e class app.daiyu.android.ProxySettingsActivityTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee proxy-test.txt
-            adb exec-out run-as app.daiyu.android sh -c '"cd files && tar -cf - proxy-*.png"' | tar -xf -
+            adb exec-out run-as app.daiyu.android cat files/proxy-settings.png > proxy-settings.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-home.png > proxy-home.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-missing.png > proxy-missing.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-preparing.png > proxy-preparing.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-populated.png > proxy-populated.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-before-back.png > proxy-before-back.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-after-back.png > proxy-after-back.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-system-back.png > proxy-system-back.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-usage.png > proxy-usage.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-channels.png > proxy-channels.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-providers.png > proxy-providers.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-providers-tail.png > proxy-providers-tail.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-detail.png > proxy-detail.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-accounts.png > proxy-accounts.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-account.png > proxy-account.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-pending.png > proxy-pending.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-accounts-empty.png > proxy-accounts-empty.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-models.png > proxy-models.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-closed.png > proxy-closed.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-models-dark.png > proxy-models-dark.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-models-empty.png > proxy-models-empty.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-policy.png > proxy-policy.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-floor.png > proxy-floor.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-lower.png > proxy-lower.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-channels-empty.png > proxy-channels-empty.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-access.png > proxy-access.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-scope.png > proxy-scope.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-docs.png > proxy-docs.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-port.png > proxy-port.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-health.png > proxy-health.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-health-off.png > proxy-health-off.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-credits.png > proxy-credits.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-schedule.png > proxy-schedule.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-week.png > proxy-week.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-yesterday.png > proxy-yesterday.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-events.png > proxy-events.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-event.png > proxy-event.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-clear.png > proxy-clear.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-events-empty.png > proxy-events-empty.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-login.png > proxy-login.png
             grep -F 'OK (9 tests)' proxy-test.txt
             python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)>=39 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.os.SystemClock
 import android.view.MotionEvent
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.domain.Conversation
@@ -114,8 +115,11 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     init {
-        if (frameWork != null) checkNotNull(timing).frameWorkTap = frameWork
         if (timing != null) ScrollTextTiming.beginReplay(timing)
+        if (frameWork != null) {
+            NavigationFrameWork.attach(frameWork)
+            checkNotNull(timing).frameWorkTap = frameWork
+        }
         if (rich) {
             ChatGeometryTrace.replayNavReady = { readyPage = it }
             ChatGeometryTrace.replayIconEntry = { iconEntry = it }
@@ -139,6 +143,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     override fun close() {
         if (frameWork != null) main {
             checkNotNull(timing).frameWorkTap = null
+            NavigationFrameWork.detach(frameWork)
             frameWork.finish()
         }
         if (timing != null) ScrollTextTiming.endReplay(timing)

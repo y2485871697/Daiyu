@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalUriHandler
@@ -174,6 +175,50 @@ class MessageMarkdownTest : WiredActivityTestCase() {
                 val after = split.plan(whole, first.length, ::measure)
                 assertEquals(whole.text, after.text)
                 assertEquals(measure(before).getBoundingBox(i), measure(after).getBoundingBox(i))
+            }
+        }
+    }
+
+    fun testShortTableWrapDoesNotAllocatePrivateMeasurersUntilNeeded() {
+        show {
+            val resolver = LocalFontFamilyResolver.current
+            val shared = rememberTextMeasurer(cacheSize = 32)
+            val density = Density(density = 1.8f, fontScale = 1.25f)
+            val direction = LayoutDirection.Rtl
+            SideEffect {
+                val style = TextStyle(fontSize = 16.sp, lineHeight = 26.sp)
+                val narrow = Constraints(maxWidth = 91)
+                val cell = AnnotatedString("some words العربية 中文 and e\u0301")
+                val planned = StreamingWordWrap()
+                fun native(text: AnnotatedString) = shared.measure(text, style, constraints = narrow,
+                    density = density, layoutDirection = direction, fontFamilyResolver = resolver, skipCache = true)
+                val expected = planned.plan(cell, 0, ::native)
+                val cells = List(24) { MarkdownInlineWrapProbe(resolver, density, direction) }
+                val plans = cells.map { probe ->
+                    StreamingWordWrap().also { fast ->
+                        assertEquals(expected, fast.plan(cell, 0) { probe.measure(it, cell, shared, style, narrow) })
+                        assertEquals(planned.lineBreaks, fast.lineBreaks)
+                    }
+                }
+                assertEquals("shared-only plans must not allocate a private cache", 0, cells.count { it.hasPrivateMeasurer })
+                assertTrue(planned.lineBreaks.isNotEmpty())
+                val append = AnnotatedString(cell.text + " tail")
+                val painted = cell.length
+                val expectedAppend = planned.plan(append, painted, ::native)
+                val caller = cells.first()
+                assertEquals(expectedAppend, plans.first().plan(append, painted) {
+                    caller.measure(it, append, shared, style, narrow)
+                })
+                assertEquals(planned.lineBreaks, plans.first().lineBreaks)
+                assertEquals("only the now-locked cell needs a private cache", 1, cells.count { it.hasPrivateMeasurer })
+                val rich = AnnotatedString.Builder("styled cell").apply {
+                    addStyle(SpanStyle(fontWeight = FontWeight.Bold), 0, 6)
+                }.toAnnotatedString()
+                val reference = native(rich)
+                val actual = cells.last().measure(rich, rich, shared, style, narrow)
+                assertTrue(cells.last().hasPrivateMeasurer)
+                assertEquals(reference.size, actual.size)
+                assertEquals(reference.layoutInput, actual.layoutInput)
             }
         }
     }

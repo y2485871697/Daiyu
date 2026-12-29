@@ -3,6 +3,7 @@ package app.daiyu.android
 import android.os.Looper
 import app.daiyu.android.diagnostics.FrameUiRange
 import app.daiyu.android.diagnostics.FrameWorkSpans
+import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import org.json.JSONArray
@@ -10,19 +11,22 @@ import org.json.JSONObject
 import java.util.Locale
 
 /** Explicit generated fixture only. Nothing from this buffer enters private/acceptance logs. */
-internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
+internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap, NavigationFrameWork.Capture {
     private val uiThread = Looper.getMainLooper().thread
     private val parts = ScrollTextTiming.Part.entries
     private val paths = ScrollTextTiming.MeasurePath.entries
     private val changes = ScrollTextTiming.InputChange.entries
     private val rows = ScrollTextTiming.RowKind.entries
     private val drawOffset = parts.size + paths.size * changes.size * rows.size
+    private val navigationOffset = drawOffset + ScrollDrawTiming.Kind.entries.size
+    // Additive kinds; the v2 [starts, inclusive_ns] and gap contract is unchanged.
     private val labels = buildList {
         parts.forEach { add(it.name.lowercase(Locale.ROOT)) }
         for (path in paths) for (change in changes) for (row in rows) {
             add("measure_${path.label}_${change.label}_${row.label}")
         }
         ScrollDrawTiming.Kind.entries.forEach { add("draw_${it.name.lowercase(Locale.ROOT)}") }
+        NavigationFrameWork.Phase.entries.forEach { add(it.label) }
     }
     private val history = FrameWorkSpans(labels.size, gapCapacity = 16)
     private val started = System.nanoTime()
@@ -38,6 +42,10 @@ internal class GeneratedMotionWork : ScrollTextTiming.FrameWorkTap {
 
     override fun draw(kind: ScrollDrawTiming.Kind, start: Long, end: Long) {
         if (Thread.currentThread() === uiThread) history.add(drawOffset + kind.ordinal, start, end)
+    }
+
+    override fun record(phase: NavigationFrameWork.Phase, start: Long, end: Long) {
+        if (Thread.currentThread() === uiThread) history.add(navigationOffset + phase.ordinal, start, end)
     }
 
     fun pauseWorkflow() { check(Thread.currentThread() === uiThread); history.pause(System.nanoTime()) }

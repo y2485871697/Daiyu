@@ -39,6 +39,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.WiredActivityTestCase
+import app.daiyu.android.diagnostics.NavigationFrameWork
+import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
 import app.daiyu.android.awaitControl
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -546,6 +548,54 @@ class PageRetainedContentActivityTest : WiredActivityTestCase() {
         awaitVisualIdle()
         node("first-guide").assertDoesNotExist()
         awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
+    }
+
+    fun testNavigationWorkSeparatesEntryAndRealSwipeReturn() {
+        val drawingWasEnabled = HardwareRendererCompat.isDrawingEnabled()
+        if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(true)
+        val phases = mutableSetOf<NavigationPhase>()
+        val capture = NavigationFrameWork.Capture { phase, start, end ->
+            check(end > start)
+            phases.add(phase)
+        }
+        try {
+            enterWiredChat()
+            mainThread { NavigationFrameWork.attach(capture) }
+            openSettings()
+            captureScreenNode(ui.onNodeWithTag("page-back-surface"))
+            mainThread {
+                assertTrue("entry route change was not observed: $phases", NavigationPhase.ROUTE_CHANGE in phases)
+                assertTrue("entry visual handoff was not observed: $phases", NavigationPhase.TRANSITION_SETUP in phases)
+                assertFalse("entry cannot be a return draw: $phases", NavigationPhase.RETURN_PREVIEW_DRAW in phases)
+                phases.clear()
+            }
+            ui.mainClock.autoAdvance = false
+            val host = ui.onNodeWithTag("page-back-host")
+            host.performTouchInput {
+                down(Offset(width * .05f, height * .5f))
+                moveTo(Offset(width * .8f, height * .5f), 180)
+            }
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("page-back-target").assertExists()
+            captureScreenNode(host, advanceAnimationClock = false)
+            host.performTouchInput { up() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals("chat", invokeHost(activity, "getRetainedPage"))
+            ui.onNodeWithTag("page-back-departure").assertExists()
+            captureScreenNode(host, advanceAnimationClock = false)
+            mainThread {
+                for (phase in listOf(NavigationPhase.ROUTE_CHANGE, NavigationPhase.TRANSITION_SETUP,
+                    NavigationPhase.CHAT_LAYER_RECORD, NavigationPhase.RETURN_PREVIEW_DRAW)) {
+                    assertTrue("expected $phase on a committed return; observed $phases", phase in phases)
+                }
+                assertFalse("return cannot be an entry draw: $phases", NavigationPhase.ENTRY_PREVIEW_DRAW in phases)
+            }
+            assertEquals(0, fixture.opens.get())
+        } finally {
+            instrumentation.runOnMainSync { NavigationFrameWork.detach(capture) }
+            ui.mainClock.autoAdvance = true
+            if (!drawingWasEnabled) HardwareRendererCompat.setDrawingEnabled(false)
+        }
     }
 
     fun testRealChatReturnFirstDrawerSwipeAndControlsWorkBeforeMotionIdle() {

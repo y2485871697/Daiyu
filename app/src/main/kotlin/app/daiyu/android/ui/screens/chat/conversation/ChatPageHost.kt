@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.NavigationFrameWork
+import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -253,7 +255,9 @@ internal fun ChatPageHost(
                             if (!frame.recorded || routeVisible && (requested || active && parentAuthorized && frame.imeBottom != imeBottom)) {
                                 val recordWork = timing?.begin(NavigationStage.RECORD)
                                 traceReturnPage("daiyu.chat.page-record") {
-                                    layer.record { this@drawWithContent.drawContent() }
+                                    NavigationFrameWork.timed(NavigationPhase.CHAT_LAYER_RECORD) {
+                                        layer.record { this@drawWithContent.drawContent() }
+                                    }
                                 }
                                 recordWork?.finish()
                                 if (presenting && frameHost != null) BackPerformance.safely {

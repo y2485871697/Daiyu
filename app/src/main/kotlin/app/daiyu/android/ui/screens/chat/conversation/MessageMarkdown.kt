@@ -864,15 +864,41 @@ private fun MarkdownInlineText(
     } else MarkdownInlinePrefix(body, visibility, visibleCharacters, paintOffset, modifier, style)
 }
 
+// One fallback per mounted leaf, not per probe. A later lock, suffix or rich
+// input can need it even if the same leaf first used only the shared cache.
+internal class MarkdownInlineWrapProbe(
+    private val resolver: FontFamily.Resolver,
+    private val density: androidx.compose.ui.unit.Density,
+    private val direction: LayoutDirection,
+) {
+    private var privateMeasurer: TextMeasurer? = null
+    val hasPrivateMeasurer: Boolean get() = privateMeasurer != null
+
+    fun measure(input: AnnotatedString, body: AnnotatedString, probes: TextMeasurer?, style: TextStyle,
+        constraints: Constraints): TextLayoutResult {
+        if (probes != null && input === body && input.length in 1..96 && input.spanStyles.isEmpty() &&
+            input.paragraphStyles.isEmpty() && input.getLinkAnnotations(0, input.length).isEmpty()) {
+            return probes.measure(input, style, constraints = constraints, density = density,
+                layoutDirection = direction, fontFamilyResolver = resolver)
+        }
+        val local = privateMeasurer ?: TextMeasurer(resolver, density, direction, cacheSize = 1).also { privateMeasurer = it }
+        return local.measure(input, style, constraints = constraints)
+    }
+}
+
 @Composable
 private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
     visibleCharacters: Int, paintOffset: Int, style: TextStyle, tableCell: Boolean) {
-    val measurer = rememberTextMeasurer(cacheSize = 1)
     val probes = if (tableCell) LocalTableWrapProbes.current else null
     val resolver = LocalFontFamilyResolver.current
     val direction = LocalLayoutDirection.current
     val density = LocalDensity.current
-    val plan = remember(ink, width, style, direction, density.density, density.fontScale, measurer) { StreamingWordWrap() }
+    // Leave the non-table path and its native cache unchanged.
+    val tableProbe = if (tableCell) remember(resolver, density, direction) {
+        MarkdownInlineWrapProbe(resolver, density, direction)
+    } else null
+    val measurer = if (tableCell) null else rememberTextMeasurer(cacheSize = 1)
+    val plan = remember(ink, width, style, direction, density.density, density.fontScale, tableProbe ?: measurer) { StreamingWordWrap() }
     val planned = remember(plan, body, probes) {
         ScrollTextTiming.timed(Part.WORD_WRAP) {
             val replay = ScrollTextTiming.replay
@@ -880,14 +906,9 @@ private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedS
             var measures = 0
             var lines = 0
             val output = plan.plan(body, kotlin.math.ceil(ink.paintPositionForWrap(paintOffset)).toInt()) {
-                // Never share the locked cuts/suffix of a particular cell, rich text,
-                // or a probe under different local font/density/direction settings.
-                val shared = probes != null && it === body && it.length in 1..96 &&
-                    it.spanStyles.isEmpty() && it.paragraphStyles.isEmpty() && it.getLinkAnnotations(0, it.length).isEmpty()
-                val result = if (shared) checkNotNull(probes).measure(it, style,
-                    constraints = Constraints(maxWidth = width), density = density, layoutDirection = direction,
-                    fontFamilyResolver = resolver)
-                else measurer.measure(it, style, constraints = Constraints(maxWidth = width))
+                val constraints = Constraints(maxWidth = width)
+                val result = if (tableProbe != null) tableProbe.measure(it, body, probes, style, constraints)
+                    else checkNotNull(measurer).measure(it, style, constraints = constraints)
                 if (replay != null) { measures++; lines = result.lineCount }
                 result
             }

@@ -1,6 +1,8 @@
 package app.daiyu.android.ui.navigation
 
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.NavigationFrameWork
+import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
 import android.os.Build
 import app.daiyu.android.diagnostics.synchronousTrace
 import app.daiyu.android.diagnostics.BackPerformance
@@ -528,8 +530,9 @@ internal fun PageBackGestureHost(
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val departure = remember(layers, visualRouteKey) {
         val transitionWork = diagnosticFrameHost?.navigationWork?.begin(NavigationStage.TRANSITION)
-        layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)
-            .also { transitionWork?.finish() }
+        NavigationFrameWork.timed(NavigationPhase.TRANSITION_SETUP) {
+            layers.transition(visualRouteKey, visualBackTargetKey, animateEnter = animateBackEnabled && resumed, size = viewport, contentKey = contentKey)
+        }.also { transitionWork?.finish() }
     }
     val frame = remember(layers, visualRouteKey) {
         layers.frame(visualRouteKey, sourceKey = if (visualRouteKey == routeKey) contentKey else visualRouteKey, contentKey = contentKey)
@@ -845,7 +848,7 @@ internal fun PageBackGestureHost(
                     alpha = 1f - 0.1f * exit.value
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }.drawBehind {
-                    drawPreview(departure.frame)
+                    drawPreview(departure.frame, NavigationPhase.ENTRY_PREVIEW_DRAW)
                 }.testTag("page-enter-previous"))
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     alpha = 0.5f * exit.value
@@ -973,7 +976,7 @@ internal fun PageBackGestureHost(
                 departure.recordIntermediateLayer(value)
             }.then(if (departure.direction > 0f) Modifier.absoluteSquircleClip(topLeft = cornerRadius, topRight = 0.dp, bottomRight = 0.dp, bottomLeft = cornerRadius)
                 else Modifier.absoluteSquircleClip(topLeft = 0.dp, topRight = cornerRadius, bottomRight = cornerRadius, bottomLeft = 0.dp)).drawBehind {
-                if (drawPreview(departure.frame)) departure.recordReturnDraw()
+                if (drawPreview(departure.frame, NavigationPhase.RETURN_PREVIEW_DRAW)) departure.recordReturnDraw()
             }.testTag("page-back-departure").pointerInput(departure) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false).consume()
@@ -987,10 +990,11 @@ internal fun PageBackGestureHost(
     }
 }
 
-private fun DrawScope.drawPreview(frame: PageBackPreviewLayers.Frame): Boolean {
-    val image = frame.image
-    if (image != null) drawImage(image)
-    return image != null
+private fun DrawScope.drawPreview(frame: PageBackPreviewLayers.Frame, phase: NavigationPhase? = null): Boolean {
+    val image = frame.image ?: return false
+    if (phase == null) drawImage(image)
+    else NavigationFrameWork.timed(phase) { drawImage(image) }
+    return true
 }
 
 private object RetainedRootSurface

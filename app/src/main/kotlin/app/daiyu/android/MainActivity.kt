@@ -1,6 +1,8 @@
 package app.daiyu.android
 
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
+import app.daiyu.android.diagnostics.NavigationFrameWork
+import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.DeleteStep
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.messageDelete
 import app.daiyu.android.ui.screens.chat.conversation.retainedChatActionRoute
@@ -1638,7 +1640,7 @@ class MainActivity : ComponentActivity() {
         get() = retainedPageState
         set(value) {
             val routeWork = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork?.begin(NavigationStage.ROUTE)
-            app.daiyu.android.diagnostics.synchronousTrace("daiyu.back.route-change") {
+            app.daiyu.android.diagnostics.synchronousTrace("daiyu.back.route-change") { NavigationFrameWork.timed(NavigationPhase.ROUTE_CHANGE) {
             if (value != "chat") chatReturnRefresh = null
             if (value != "chat") chatActivityReturns.clear()
             if (value != retainedPageState) {
@@ -1724,7 +1726,7 @@ class MainActivity : ComponentActivity() {
                 chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, true)
             refreshFloatingCall()
             syncHaptics()
-            }
+            } }
             routeWork?.finish()
         }
     private var paneState by mutableStateOf(ConversationPaneUiState(emptyList(), null, "", conversationsLoaded = false))

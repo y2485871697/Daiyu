@@ -1,5 +1,7 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.TextSendTiming
+import app.daiyu.android.diagnostics.TextSendTiming.Point as TextPoint
 import app.daiyu.android.storage.inlineVideoInputs
 import app.daiyu.android.storage.rebindVideoBlocks
 import android.content.ContentValues
@@ -188,12 +190,15 @@ class ContextService internal constructor(private val store: ConversationDatabas
         require(pending.all { it.conversationId == id }) { "待发送消息不属于当前会话" }
         val (before, revision) = RuntimeDiagnostics.measure(Stage.CONTEXT_READ) { transactions.run { db ->
             val send = RuntimeDiagnostics.checkpointPressure?.sendWindow
+            val textTiming = TextSendTiming.current()
+            textTiming?.reached(TextPoint.READ_TRANSACTION)
             send?.enter(SendStep.READ)
             send?.reads?.incrementAndGet()
             send?.sample()
             val budget = SendHistoryBudget(cancelled)
             val decoded = ContextHistoryRows(db, id, send = send, sendBudget = budget).all()
             budget.checkSpace()
+            textTiming?.rowsReady(decoded.size)
             send?.enter(SendStep.FREEZE)
             // Share the same deeply immutable rows with physical video verification
             // and the runner when there is no archive. A changed tail is frozen separately.
@@ -201,12 +206,17 @@ class ContextService internal constructor(private val store: ConversationDatabas
             captureOriginals(originals)
             budget.checkSpace()
             send?.enter(SendStep.REVISION)
+            textTiming?.reached(TextPoint.FROZEN)
             val revision = if (includeRevision) RuntimeDiagnostics.measure(Stage.CONTEXT_REVISION) {
                 physicalSendRevision(originals)
             } else null
             budget.checkSpace()
             send?.enter(SendStep.EFFECTIVE)
-            effective(db, id, originals, activeOnly = true).also { budget.checkSpace() } to revision
+            textTiming?.reached(TextPoint.REVISION_READY)
+            effective(db, id, originals, activeOnly = true).also {
+                budget.checkSpace()
+                textTiming?.reached(TextPoint.EFFECTIVE_READY)
+            } to revision
         } }
         checkCancellation(cancelled)
         // Only runtime usage or an actual overflow can trigger automatic compaction.

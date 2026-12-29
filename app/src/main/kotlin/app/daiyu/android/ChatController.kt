@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.TextSendTiming
+import app.daiyu.android.diagnostics.TextSendTiming.Point as TextPoint
 import app.daiyu.android.diagnostics.VideoChatTrace
 import app.daiyu.android.diagnostics.VideoChatTrace.Step as VideoStep
 
@@ -3252,6 +3254,7 @@ class ChatController internal constructor(private val application:Application,
      * The host must persist text before admission and freeze that revision until completion. */
     internal fun sendText(conversation: Conversation?, editorGeneration: Long, draftRevision: Long,
         text: String, ticket: TextSendTicket = TextSendTicket(), voiceConversation: Boolean = false, complete: (TextSendResult) -> Unit): Boolean {
+        val textTiming = if (voiceConversation) null else TextSendTiming.begin()
         val owner = TextSendOwner(conversation?.id, editorGeneration, draftRevision)
         val retry: MemoryRecovery?
         val token = synchronized(this) {
@@ -3274,28 +3277,40 @@ class ChatController internal constructor(private val application:Application,
                 if (!voiceConversation) it.videoEditor = ControllerVideoEditor(conversation?.id?.value, editorGeneration, draftRevision, text, true)
             }
         }
+        textTiming?.reached(TextPoint.RESERVED)
         try { executor.execute {
             if (!voiceConversation) traceComposer(owner.conversationId, ComposerStep.SEND_WORKER)
-            val saved = try {
-                if (voiceConversation) {
-                    val target = checkNotNull(conversation)
-                    check(!preparationCancelled(token))
-                    database.draft(target.id, text)
+            textTiming?.enter()
+            val result = try {
+                val saved = try {
+                    if (voiceConversation) {
+                        val target = checkNotNull(conversation)
+                        check(!preparationCancelled(token))
+                        database.draft(target.id, text)
+                    }
+                    if (retry != null && (preparationCancelled(token) || !finishMemoryRecovery(retry))) {
+                        token.localSendError = retry.shown.error
+                        null
+                    } else {
+                        val withChildren = !voiceConversation && conversationChildrenEnabled(conversation)
+                        textTiming?.reached(TextPoint.PREPARE)
+                        sendPrepared(token,conversation,text,withChildren=withChildren,expectedDraftText=text,voiceConversation=voiceConversation)
+                    }
+                } catch (_: Exception) { null }
+                when {
+                    saved != null -> TextSendResult.Accepted(owner,saved,token.admittedVoiceOwner,token.admittedUserId)
+                    token.persistenceUnconfirmed -> TextSendResult.Unknown(owner)
+                    else -> TextSendResult.Rejected(owner)
                 }
-                if (retry != null && (preparationCancelled(token) || !finishMemoryRecovery(retry))) {
-                    token.localSendError = retry.shown.error
-                    null
-                } else {
-                    val withChildren = !voiceConversation && conversationChildrenEnabled(conversation)
-                    sendPrepared(token,conversation,text,withChildren=withChildren,expectedDraftText=text,voiceConversation=voiceConversation)
-                }
+            } catch (failure: Throwable) {
+                textTiming?.finish(TextSendTiming.Outcome.ABORTED)
+                throw failure
             }
-                catch (_: Exception) { null }
-            val result = when {
-                saved != null -> TextSendResult.Accepted(owner,saved,token.admittedVoiceOwner,token.admittedUserId)
-                token.persistenceUnconfirmed -> TextSendResult.Unknown(owner)
-                else -> TextSendResult.Rejected(owner)
-            }
+            textTiming?.finish(when (result) {
+                is TextSendResult.Accepted -> TextSendTiming.Outcome.ACCEPTED
+                is TextSendResult.Rejected -> TextSendTiming.Outcome.REJECTED
+                is TextSendResult.Unknown -> TextSendTiming.Outcome.UNKNOWN
+            })
             if (!voiceConversation) traceComposer(owner.conversationId, when (result) {
                 is TextSendResult.Accepted -> ComposerStep.SEND_ACCEPTED
                 is TextSendResult.Rejected -> ComposerStep.SEND_REJECTED
@@ -4617,6 +4632,8 @@ class ChatController internal constructor(private val application:Application,
         // before draft/history/model preparation or SQLite acceptance. No preference reload here.
         if (gui != null && (!screenControl.enabled(conversation?.id?.value) ||
                 gui.taskSurface.ready(TaskSurface.FOREGROUND) == null)) return null
+        val textTiming = TextSendTiming.current()
+        textTiming?.reached(TextPoint.PRESENTATION_READY)
         imageSendTimings?.reached(ImageSendMilestone.ADMISSION_END)
         // Independent platform capability and destination consents are frozen once for this run.
         // The exact policy and selection below reach the same catalog/resource owner and drain.
@@ -4630,6 +4647,7 @@ class ChatController internal constructor(private val application:Application,
                     "SELECT draft FROM conversations WHERE id=?", arrayOf(conversation.id.value)
                 ).use { check(it.moveToFirst()); it.getString(0) }
         } catch (_:Exception) { return null }
+        textTiming?.reached(TextPoint.DRAFT_READY)
         val workspace = try { freezeWorkspace(token, conversation?.id) } catch (failure: Exception) {
             localProblem("会话工作区不可用（${failure.message}）")
             notifyChanged(); return null
@@ -4738,6 +4756,7 @@ class ChatController internal constructor(private val application:Application,
         if (conversation == null) try { reasoningPreference.retainAccepted(conversationId.value, reasoningIntent) }
         catch (_: Exception) { localProblem("会话思考偏好保存未确认");notifyChanged();return null }
         imageSendTimings?.reached(ImageSendMilestone.SETTINGS_END)
+        textTiming?.reached(TextPoint.SETTINGS_READY)
         // One acceptance candidate, including its media reconstruction and all run owners.
         // This value must not change during preflight, streaming, or receipt reconciliation.
         val acceptedAt = System.currentTimeMillis()
@@ -4749,6 +4768,7 @@ class ChatController internal constructor(private val application:Application,
         if (actionRevision != null) user = if (reuseStoredUser) actionRevision.user else actionRevision.user.copy(runId = run)
         val assistant=Message(mcpPreparation?.assistantMessageId ?: gui?.assistantId ?: terminalJobPreparation?.identity?.assistantMessageId ?: terminalRun?.preview?.identity?.assistantMessageId ?: videoAttempt?.assistantId ?: generation?.identity?.assistantMessageId ?: browserPreparation?.identity?.assistantMessageId ?: imageAttempt?.assistantId ?: MessageId(UUID.randomUUID().toString()),conversationId,run,"assistant",emptyList(),RunStatus.RUNNING,createdAt=acceptedAt)
         imageSendTimings?.reached(ImageSendMilestone.ATTACHMENTS_READY)
+        textTiming?.reached(TextPoint.CONTEXT_START)
         val editedUserPreflight = actionRevision?.originalUser?.takeIf { !reuseStoredUser && it.id == user.id }
             ?.let { EditedUserPreflight(it, user) }
         val heapWindow = RuntimeDiagnostics.checkpointPressure?.sendWindow
@@ -4795,6 +4815,7 @@ class ChatController internal constructor(private val application:Application,
         }
         if(preparationCancelled(token)) return null
         imageSendTimings?.reached(ImageSendMilestone.CONTEXT_READY)
+        textTiming?.reached(TextPoint.CONTEXT_READY)
         heapWindow?.enter(SendHeapStep.MEDIA)
         val physicalVideoHistory = try {
             if (actionRevision == null) ControllerVideoHistorySnapshot(conversationId, conversation != null,
@@ -4986,6 +5007,7 @@ class ChatController internal constructor(private val application:Application,
         var auxiliaryPort: ControllerAuxiliaryVision? = null
         val acceptedTitle = java.util.concurrent.atomic.AtomicReference<String?>()
         heapWindow?.enter(SendHeapStep.REFERENCES)
+        textTiming?.reached(TextPoint.REFERENCES_START)
         val messageReferences = app.daiyu.android.references.MessageReferenceReader.forRun(conversationId,
             if (reuseStoredUser) retainedVideoHistory.rows else retainedVideoHistory.rows + user) {
             ContextService.read(database.readableDatabase, conversationId)
@@ -5020,6 +5042,7 @@ class ChatController internal constructor(private val application:Application,
         }
         val liveAssistant = LiveAssistant(assistantContext, assistantStore.forConversation(conversationId), assistantAssets, voiceConversation)
         val mainSessionContext = screenSessionContext(conversationId, run.value).copy(messageReferences = messageReferences,
+            textSendWire = textTiming?.wire,
             assistantPrompt = { liveAssistant.current.systemPrompt }, directMedia = directMedia,
             approvedVideoAccepted = if (nativeVideo == null) null else {
                 val ids = submittedUser.blocks.videoAssets().mapTo(mutableSetOf()) { it.id }
@@ -5168,6 +5191,7 @@ class ChatController internal constructor(private val application:Application,
         }
         heapWindow?.enter(SendHeapStep.TOOLS)
         imageSendTimings?.reached(ImageSendMilestone.MODEL_READY)
+        textTiming?.reached(TextPoint.MODEL_READY)
         if(preparationCancelled(token)) { auxiliaryPort?.close(); return null }
         // The observer must be OUTSIDE the fully assembled video/image/auxiliary port. It is
         // diagnostic only: no open/resume/repost or tool replay; only approved background sessions resume.
@@ -5656,6 +5680,7 @@ class ChatController internal constructor(private val application:Application,
             localProblem("运行准备失败");notifyChanged();return null
         }
         imageSendTimings?.reached(ImageSendMilestone.RESOURCES_READY)
+        textTiming?.reached(TextPoint.RESOURCES_READY)
         val (owned, tools) = prepared
         if (childPreparation != null && !runCatching { childPreparation.isCurrent() }.getOrDefault(false)) {
             imageSendTimings?.blocked(ImageAcceptanceBlock.CHILD_CONFIGURATION_STALE)
@@ -5712,6 +5737,7 @@ class ChatController internal constructor(private val application:Application,
         if (!mayCommit) { auxiliaryPort?.close(); closeUnacceptedTools(token, tools, conversation?.id, conversationId); return null }
         heapWindow?.enter(SendHeapStep.ADMIT)
         imageSendTimings?.reached(ImageSendMilestone.ACCEPTANCE_START)
+        textTiming?.reached(TextPoint.ACCEPTANCE_START)
         var databaseSendEntered=false
         val saved=try {
             checkNotNull(token.summaryPreparation).seal()
@@ -5740,6 +5766,7 @@ class ChatController internal constructor(private val application:Application,
             } else {
             val commit: () -> Conversation? = {
                 try { DatabaseTransactions { database.writableDatabase }.run { db ->
+                textTiming?.reached(TextPoint.WRITE_TRANSACTION)
                 val ownerExists=db.rawQuery("SELECT 1 FROM conversations WHERE id=?",
                     arrayOf(conversationId.value)).use {it.moveToFirst()}
                 check(ownerExists == (conversation != null)) { "send_owner_changed" }
@@ -5754,6 +5781,7 @@ class ChatController internal constructor(private val application:Application,
                 check(sameDraft) { "send_draft_changed" }
                 app.daiyu.android.storage.SendHistoryRead.checkInterrupted()
                 heapWindow?.enter(SendHeapStep.VERIFY_REVISION)
+                textTiming?.reached(TextPoint.VERIFY_START)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_START)
                 // Only a normal send can present the very same private immutable
                 // rows that were measured during preparation. Revisions keep their
@@ -5765,8 +5793,10 @@ class ChatController internal constructor(private val application:Application,
                     "send_history_changed"
                 }
                 heapWindow?.enter(SendHeapStep.VERIFY_ROWS)
+                textTiming?.reached(TextPoint.VERIFY_ROWS)
                 ControllerVideoHistory(database).assertCurrent(db, physicalVideoHistory, strictBlocks = true)
                 heapWindow?.enter(SendHeapStep.INSERT)
+                textTiming?.reached(TextPoint.INSERT_START)
                 imageSendTimings?.reached(ImageSendMilestone.HISTORY_VERIFY_END)
                 databaseSendEntered=true
                 if (actionRevision != null && !reuseStoredUser) messageActionStore.commitRevision(db, actionRevision)
@@ -5810,6 +5840,7 @@ class ChatController internal constructor(private val application:Application,
         }
         heapWindow?.enter(SendHeapStep.COMMITTED)
         imageSendTimings?.reached(ImageSendMilestone.COMMITTED)
+        textTiming?.reached(TextPoint.COMMITTED)
         // database.send returns only after its real two-row transaction receipt succeeds.
         if (conversation == null) {
             screenControl.acceptDraft(saved.id.value)
@@ -5925,6 +5956,7 @@ class ChatController internal constructor(private val application:Application,
             try {database.save(assistant.copy(status=RunStatus.INTERRUPTED))} catch (_:Exception) { }
         }
         imageSendTimings?.reached(ImageSendMilestone.RUN_INSTALL_END)
+        textTiming?.reached(TextPoint.INSTALL_END)
         return saved
         } finally {
             pendingBindingStore?.releaseRunBindings(assistant)

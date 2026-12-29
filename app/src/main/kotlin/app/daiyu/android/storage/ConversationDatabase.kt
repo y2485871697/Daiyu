@@ -1011,6 +1011,7 @@ class ConversationDatabase internal constructor(context: Context, private val af
                 RuntimeDiagnostics.checkpointPressure?.sendWindow?.rowMatched()
             }
             val complete = !cursor.moveToNext()
+            if (complete) app.daiyu.android.diagnostics.TextSendTiming.current()?.verifiedBytes(verifiedBytes)
             if (complete) RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.CONTEXT_READ,
                 RuntimeDiagnostics.Code.HISTORY_VERIFIED_BYTES, size = verifiedBytes, count = expected.size.toLong())
             complete

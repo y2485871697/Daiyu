@@ -591,11 +591,16 @@ internal object RuntimeDiagnostics {
     }
 
     inline fun <T> measure(stage: Stage, revision: Long = -1, size: Long = -1, work: () -> T): T {
+        val timing = if (stage == Stage.SQL_TEXT_LARGE_READ && revision == 3L && size >= 0) TextSendTiming.current() else null
+        val startedNs = if (timing == null) 0L else System.nanoTime()
         val span = begin(stage, revision, size)
         var failure: Throwable? = null
         try { return work() }
         catch (caught: Throwable) { failure = caught; throw caught }
-        finally { try { span.end(failure) } catch (_: Throwable) { } }
+        finally {
+            try { timing?.largeHistory(size, System.nanoTime() - startedNs) } catch (_: Throwable) { }
+            try { span.end(failure) } catch (_: Throwable) { }
+        }
     }
 
     inline fun <T> measureImageSendPreparation(revision: Long, size: Long, work: (ImageSendTimings?) -> T): T {
@@ -1495,6 +1500,7 @@ internal object RuntimeDiagnostics {
             val file = File(root, name)
             if (file.isFile && file.length() <= 128 * 1024) {
                 val limit = when (name) {
+                    TEXT_SEND_WIRE -> 24
                     CONVERSATION_DELETE_TIMINGS -> 32
                     MIMO_PREVIEWS -> MIMO_PREVIEW_LIMIT
                     SCREEN_EVENTS -> SCREEN_EVENT_LIMIT
@@ -1549,6 +1555,10 @@ internal object RuntimeDiagnostics {
     private const val RUN_SLICE_FAILURES = "run-slice-failures.jsonl"
     private const val SEND_CONTEXT_CANCELLATIONS = "send-context-cancellations.jsonl"
     private const val UI_OPERATION_FAILURES = "ui-operation-failures.jsonl"
+    private const val TEXT_SEND_WIRE = "text-send-wire.jsonl"
+    internal fun retainTextWire(epoch: Long, row: JSONObject) = retainAttempt(TEXT_SEND_WIRE, 24, epoch, row)
+    private const val TEXT_SEND_TIMINGS = "text-send-timings.jsonl"
+    internal fun retainTextSend(epoch: Long, row: JSONObject) = retainAttempt(TEXT_SEND_TIMINGS, 8, epoch, row)
     private const val IMAGE_SEND_TIMINGS = "image-send-timings.jsonl"
     private const val WORKFLOW_TOOL_STATUS = "workflow-tool-status.jsonl"
     private const val WORKFLOW_TOOL_STATUS_LIMIT = 32
@@ -1575,7 +1585,7 @@ internal object RuntimeDiagnostics {
     private const val TOOL_CARD_HAPTICS = "tool-card-haptics.jsonl"
     private val toolCardHapticCodes = setOf(Code.TOOL_CARD_ARRIVAL, Code.TOOL_CARD_DRAW, Code.TOOL_CARD_MOTOR,
         Code.TOOL_CARD_PAINT_ACCEPTED, Code.TOOL_CARD_PAINT_REJECTED, Code.TOOL_CARD_MOTOR_SKIPPED, Code.TOOL_CARD_MOTOR_REJECTED)
-    private val retainedTraceFiles = listOf(ARCHIVE_TOOL_FAILURES, ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS,
+    private val retainedTraceFiles = listOf(ARCHIVE_TOOL_FAILURES, ST_BALANCE_FILE, SCREEN_EVENTS, PROTOCOL_FAILURES, TLS_FAILURES, RUN_SLICE_FAILURES, SEND_CONTEXT_CANCELLATIONS, IMAGE_SEND_TIMINGS, TEXT_SEND_TIMINGS, TEXT_SEND_WIRE,
         CHILD_PREVIEWS, WORKFLOW_GEOMETRY, WORKFLOW_TOOL_STATUS, CHAT_RECOVERY, BACK_GESTURES, CONVERSATION_DELETE_FAILURES, CONVERSATION_DELETE_TIMINGS, RUN_CLEANUP_FAILURES, TOOL_CARD_HAPTICS,
         COMPOSER_ADMISSIONS, ATTACHMENT_ENTRIES, HISTORY_SEARCH_JUMPS, DIAGNOSTIC_PICKER_IME, UI_OPERATION_FAILURES, MIMO_PREVIEWS, MEDIA_LOOKUP_FAILURES, MEDIA_LOOKUP_EVIDENCE)
     internal const val FILE_BYTES = 512 * 1024

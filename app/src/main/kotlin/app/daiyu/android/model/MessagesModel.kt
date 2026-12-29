@@ -195,14 +195,17 @@ class MessagesModel internal constructor(
                 trace.phase = ModelTransportPhase.SENDING
                 trace.videoChat?.inspect(request)
                 trace.postBodyBytes = requestBytes.size
+                val firstPost = sessionContext?.textSendWire?.claim()
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {
                     screenInput.bodySent()
                     cacheTrace.sent()
+                    firstPost?.sent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                 }
+                firstPost?.headers()
                 cacheTrace.status(status)
                 screenInput.response(status)
                 trace.headersReceived(status); trace.responseHeaders(conn)

@@ -241,15 +241,18 @@ class NativeCompletionModel internal constructor(
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(settings.protocol, request)
                 trace.videoChat?.inspect(request)
                 trace.postBodyBytes = bytes.size
+                val firstPost = sessionContext?.textSendWire?.claim()
                 conn.send(bytes.size.toLong()) { bytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {
                     screenInput.bodySent()
+                    firstPost?.sent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                     progress?.mark(Point.SENT)
                     voiceSearch?.sent()
                 }
+                firstPost?.headers()
                 progress?.mark(Point.HEADERS)
                 screenInput.response(status)
                 trace.headersReceived(status); trace.responseHeaders(conn)

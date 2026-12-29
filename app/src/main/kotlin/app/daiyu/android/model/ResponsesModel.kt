@@ -606,6 +606,7 @@ class ResponsesModel internal constructor(
                 if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
                 trace.videoChat?.inspect(wireRequest)
                 trace.postBodyBytes = requestBytes.size
+                val firstPost = sessionContext?.textSendWire?.claim()
                 conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
                 checkCancelled()
                 val status = conn.responseCode {
@@ -614,10 +615,12 @@ class ResponsesModel internal constructor(
                         if (originals.hasAudio) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
                         if (originals.responseVideos.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_VIDEO_REFERENCED)
                     }
+                    firstPost?.sent()
                     ChildModelPostObservation.sent()
                     trace.phase = ModelTransportPhase.WAITING_HEADERS
                     voiceSearch?.sent()
                 }
+                firstPost?.headers()
                 screenInput.response(status)
                 trace.headersReceived(status); trace.responseHeaders(conn)
                 checkCancelled()

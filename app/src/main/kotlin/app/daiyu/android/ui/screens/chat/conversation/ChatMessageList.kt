@@ -338,7 +338,10 @@ private class FollowResumeGate {
 
 // No row reference: the visit survives text/height changes, not a different
 // viewport, a new request, a touch or a return to the same reply.
-private class FollowVisit(val epoch: Long, val gesture: Long)
+private class FollowVisit(val epoch: Long, val gesture: Long) {
+    // Only the layout installed by a committed stop -> resume handoff, never the row or text.
+    var receivedLayout: WorkflowVisualScope.ReopenedLayout? = null
+}
 
 private class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
@@ -1367,6 +1370,21 @@ private fun ChatMessageListContent(
             SideEffect { scope.retainReplyControl(playback.control) }
         }
     }
+    val rowViewports = remember(rowStructure) {
+        appliedRows.prepareViewports(windowRows) { turn ->
+            // A restored reader has one saved list anchor, not a second inner scroll position.
+            val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
+            StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
+        }
+    }
+    val unboundedTail = remember { StreamingTailViewport(false) }
+    val nestedTail = rowViewports[tailOwner] ?: unboundedTail
+    // The outer tail may be a notice or pending user while playback still owns
+    // an earlier reply. A prepend changes the index but not this motion phase.
+    val currentFollowVisit by rememberUpdatedState(remember(currentTailKey, tailOwner, nestedTail,
+        turns.lastOrNull()?.ownerMessageId, scrollRequest?.serial, resumeFollowEpoch, touchEpoch) {
+        FollowVisit(resumeFollowEpoch, touchEpoch)
+    })
     val reopenedSnapshot = reopenedRunningReply?.takeIf { historyReady && it.listKey == tailAssistant?.listKey }
     val reopenedControl = replyPlayback?.control
     val restoreOnEntry = reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot) &&
@@ -1382,12 +1400,13 @@ private fun ChatMessageListContent(
                 val part = if (reconnects.isEmpty()) null else reconnectTailPart(reopenedSnapshot, reconnects)
                 val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
                 val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
+                control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
                 // A retained child can miss both lifecycle edges. Arm only the
                 // existing follower, never reclaim a reader or start a second visit.
                 if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
+                    currentFollowVisit.receivedLayout = control.workflowScope.reopenedLayout(row)
                     resumeFollowPending = true
                 }
-                control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
                 interlude = ReopenedInterlude.capture(row, snapshot)
                 reopenBaselineApplied = true
                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
@@ -1461,13 +1480,6 @@ private fun ChatMessageListContent(
     }
     val workflowTailOwner = if (tailHasWork) tailAssistant?.listKey else null
     val currentWorkflowTailOwner by rememberUpdatedState(workflowTailOwner)
-    val rowViewports = remember(rowStructure) {
-        appliedRows.prepareViewports(windowRows) { turn ->
-            // A restored reader has one saved list anchor, not a second inner scroll position.
-            val restoringAnchor = viewportRestore != null && scrollRequest?.serial != consumedScrollSerial
-            StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)
-        }
-    }
     // Long-lived callbacks read the current membership, not the map from their
     // launch frame. A discarded composition cannot insert into the applied map.
     val nestedStates by remember { mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy()) }
@@ -1490,6 +1502,15 @@ private fun ChatMessageListContent(
         val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&
             !tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && tail.workProcess?.running != false
         return if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)
+    }
+    val currentPlayback by rememberUpdatedState(replyPlayback)
+    fun ownsReceivedLayout(visit: FollowVisit, tail: ChatTurnUi.Assistant?): Boolean {
+        val received = visit.receivedLayout ?: return false
+        val playback = currentPlayback ?: return false
+        return resumeFollowPending && tail != null && tail.listKey == currentTailKey &&
+            tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
+            !playback.paused && !playback.control.stopped && !playback.control.finished &&
+            currentLiveScope?.reopenedLayout(currentLivePart ?: tail.listKey) === received
     }
     fun revealSettled(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.revealedFor(turn) == true
     val initialQuestionContent = initialPositionPending || resumeFollowPending || !pageActive || !scrollResumed ||
@@ -1518,8 +1539,6 @@ private fun ChatMessageListContent(
         appliedRows.commit(rowBasis, rowViewports, workflowAdmissions)
         onDispose { }
     }
-    val unboundedTail = remember { StreamingTailViewport(false) }
-    val nestedTail = rowViewports[tailOwner] ?: unboundedTail
     val currentNestedTail by rememberUpdatedState(nestedTail)
     val detachedBody = remember(listState, tailOwner, nestedTail) { derivedStateOf {
         if (followBottom || !presentationActive || !pageActive || !scrollResumed || initialPositionPending || currentRetainingRows) false
@@ -1651,12 +1670,6 @@ private fun ChatMessageListContent(
     val assistantOwnerKey by rememberUpdatedState(tailOwner)
     val turnKeys = windowRows.keys
     val clearanceLayout = remember(listState) { FollowClearanceLayout() }
-    // The outer tail may be a notice or pending user while playback still owns
-    // an earlier reply. A prepend changes the index but not this motion phase.
-    val currentFollowVisit by rememberUpdatedState(remember(currentTailKey, tailOwner, nestedTail,
-        turns.lastOrNull()?.ownerMessageId, scrollRequest?.serial, resumeFollowEpoch, touchEpoch) {
-        FollowVisit(resumeFollowEpoch, touchEpoch)
-    })
     fun traceSendScroll(phase: String, velocity: Float? = null, consumed: Float? = null) {
         if (!sendScroll.active()) return
         androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
@@ -2040,10 +2053,13 @@ private fun ChatMessageListContent(
                     "reason" to reason, "epoch" to resumeFollowEpoch, "first_index" to listState.firstVisibleItemIndex,
                     "row" to ChatGeometryTrace.replayOwnerId(measured?.key as? String),
                     "tail_measured_px" to measured?.size, "tail_content_px" to currentNestedTail.contentHeight,
+                    "received_layout" to ownsReceivedLayout(currentFollowVisit, currentTurns.lastOrNull() as? ChatTurnUi.Assistant),
+                    "paced_following" to currentNestedTail.textClearance.pacedFollowing,
                     "resume_sections_laid_out" to currentTurns.lastOrNull()?.let { it as? ChatTurnUi.Assistant }?.let(::resumeSectionsLaidOut),
                     "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))
             }
         }
+        currentFollowVisit.receivedLayout = null
         resumeFollowPending = false
     }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {
@@ -2083,6 +2099,8 @@ private fun ChatMessageListContent(
                 return
             }
             val viewportCorrection = clearanceLayout.viewportLoss.pendingPx > 0f
+            // Don't spend the return on an intermediate section. Physical viewport loss is separate.
+            if (!viewportCorrection && ownsReceivedLayout(visit, activeTail)) return
             val sameFrameReasoning = currentTailKey == assistantOwnerKey && currentReasoningDocumentOwner == currentTailKey
             if (sameFrameReasoning && nestedTail.followCatchup) return
             // Body text follows the frame budget even when its extent crosses the viewport.
@@ -3035,9 +3053,11 @@ private fun ChatMessageListContent(
                     return@collect
                 }
                 // Reveal may be waiting for this very movement to clear its next line.
-                // Overflow present before the first presented draw is placement, not live growth.
+                // A typing owner can straddle the stop. The matching, measured return belongs to
+                // placement once; don't clear typing or change the speed of the next live step.
                 val alignment = sidebarLandingOwnsFollow() ||
-                    resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing
+                    resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing ||
+                    ownsReceivedLayout(visit, tail) && visit.receivedLayout?.placementPending == false
                 val documentOverflow = tail?.listKey == currentTailKey && tail?.isStreaming == true &&
                     currentPacedDocumentOwner != currentTailKey &&
                     (tail.hasBodyTextActions() && tail.workProcess?.running != true || tail.hasLiveWorkflowReasoning()) &&

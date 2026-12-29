@@ -150,6 +150,143 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
         }
     }
 
+    fun testPacedActivityReturnPlacesNinetyStepsOnceThenFollowsLive() {
+        val conversation = "paced-stop"
+        val key = "paced-reply"
+        val returns = ChatActivityReturns()
+        val control = ReplyPresentationControl(key, initiallyLive = true)
+        val retention = ChatReplyPresentationRetention().apply { retain(conversation, key, control) }
+        fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("card-$n", "核对记录 $n", "", WorkStepState.OK))
+        fun pair(n: Int) = listOf(MessageContentUi.Reasoning(ReportedReasoning("part-$n", "已核对第 $n 组。")), tool(n))
+        // Two sections as in the return trace: 28 tools + 11 thoughts, prose, 27 tools + 24 thoughts.
+        // Between text streams there is no document-overflow snap to conceal a paced follower.
+        val history = List(32) { ChatTurnUi.User("prior-$it", "核对第 $it 批记录。") }
+        val received = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, isStreaming = false,
+            content = (1..17).map(::tool) + (18..28).flatMap(::pair) +
+                MessageContentUi.Text("between", "已核对第一批记录。".repeat(12)) +
+                (29..31).map(::tool) + (32..55).flatMap(::pair))
+        val initial = received.copy(content = received.content.dropLast(34))
+        var page by mutableStateOf(ChatScreenState("核对进度", conversationKey = conversation,
+            turns = history + initial, contentRevision = 1L, scrollRequest = ChatScrollRequest(1),
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = key)))
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        val feedback = CopyOnWriteArrayList<String>()
+        val actions = ChatScreenActions(onVisibleToolCard = { _, id -> feedback += id; true })
+        val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/paced-return")
+        check(folder.isDirectory || folder.mkdirs())
+        val rows = CopyOnWriteArrayList<JSONObject>()
+        val watched = setOf("workflow_reopen_snapshot", "workflow_reopen_section", "workflow_node_animation_start",
+            "reply_activity_return", "resume_follow_end", "follow", "restore", "reply_presentation_state")
+        val lease = ChatGeometryTrace.observe { if (it.optString("event") in watched) rows += it }
+        fun events(name: String) = rows.filter { it.optString("event") == name }
+        fun moves() = events("follow").filter { it.getDouble("consumed") > 0.0 }
+        fun frames(count: Int) = repeat(count) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        fun awaitStep(n: Int, limit: Int = 80) {
+            repeat(limit) {
+                frames(1)
+                if (ui.onNodeWithTag("tool-step:card-$n").isDisplayed()) return
+            }
+            throw ComposeTimeoutException("Missing step $n: ${rows.takeLast(5)}")
+        }
+        fun capture(name: String) {
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            File(folder, "$name.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        var clearance: StreamingTextClearance? = null
+        val typing = Any()
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalDensity provides Density(1f)) {
+                            PageRetainedContent(true, true) { _ ->
+                                val bound = page
+                                Box(Modifier.size(360.dp, 680.dp)) {
+                                    ChatPageHost(owner = conversation) { _, ready ->
+                                        DaiyuChatScreen(bound, actions, onPresentationReady = ready,
+                                            presentationRetention = retention, activityReturns = returns,
+                                            turnExtras = {
+                                                val current = LocalStreamingTextClearance.current
+                                                androidx.compose.runtime.SideEffect { clearance = current }
+                                            })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            awaitStep(38)
+            frames(6)
+            capture("01-before")
+            rows.clear()
+            feedback.clear()
+            mainThread {
+                // Hold the same registration as a still-painting ink across stop, independent
+                // of emulator font speed. Do not drive scrolling or fake layout receipts.
+                checkNotNull(clearance).setTypingPending(typing, true)
+                owner.registry.currentState = Lifecycle.State.CREATED
+                returns.stop(page)
+                page = page.copy(turns = history + received, contentRevision = 2L)
+                returns.resumed(page)
+                page = page.copy(contentRevision = 3L)
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            awaitStep(55, 24)
+            frames(6)
+            capture("02-received")
+            val snapshot = events("workflow_reopen_snapshot").single()
+            assertEquals(90, snapshot.getInt("steps"))
+            assertEquals(listOf(39, 51), events("workflow_reopen_section").map { it.getInt("admitted_entries") })
+            val end = events("resume_follow_end").single()
+            assertTrue(end.toString(), end.getBoolean("received_layout") && end.getBoolean("paced_following"))
+            assertTrue(end.toString(), end.getBoolean("resume_sections_laid_out"))
+            assertEquals(end.toString(), end.getInt("tail_measured_px"), end.getInt("tail_content_px"))
+            assertEquals("alignment_scroll", end.getString("reason"))
+            assertEquals(moves().toString(), 1, moves().size)
+            val move = moves().single()
+            assertTrue(move.toString(), move.getBoolean("alignment") && !move.getBoolean("overflow"))
+            assertTrue(move.toString(), move.getDouble("distance") > 680.0)
+            assertEquals(move.getDouble("distance"), move.getDouble("delta"), 0.0)
+            assertEquals(move.getDouble("distance"), move.getDouble("consumed"), 1.0)
+            assertTrue(feedback.toString(), feedback.isEmpty())
+            assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
+            mainThread {
+                val current = checkNotNull(clearance)
+                assertTrue(current.typingPending)
+                current.setTypingPending(typing, false)
+            }
+            frames(4)
+            mainThread {
+                page = page.copy(turns = history + received.copy(content = received.content + tool(56)), contentRevision = 4L)
+            }
+            awaitStep(56)
+            for (frame in 1..80) { frames(1); if (feedback.isNotEmpty()) break }
+            frames(6)
+            capture("03-live")
+            assertEquals(listOf(tool(56).step.toolCallId), feedback.toList())
+            assertEquals(1, events("workflow_reopen_snapshot").size)
+            assertEquals(1, events("resume_follow_end").size)
+            val live = moves().drop(1)
+            assertTrue(live.toString(), live.isNotEmpty() && live.none { it.getBoolean("alignment") } &&
+                live.any { it.getDouble("delta") < it.getDouble("distance") })
+        } finally {
+            lease.close()
+            ui.mainClock.autoAdvance = true
+            File(folder, "movement.jsonl").writeText(rows.joinToString("\n"))
+        }
+    }
+
     fun testReturnEvidenceSurvivesFrameRotationAndResetsOnClear() {
         val dir = java.nio.file.Files.createTempDirectory(activity.cacheDir.toPath(), "return-log").toFile()
         val log = FramePerformanceLog(dir, 2048L)

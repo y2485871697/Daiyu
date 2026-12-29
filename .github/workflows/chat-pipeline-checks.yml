@@ -197,6 +197,7 @@ jobs:
           expected.update('CommitMessageDecodeReuseTest PhysicalSendRevisionTest ToolRichDetailsTest'.split())
           required_methods = {
               'PhysicalSendRevisionTest': ('onlyOwnedRowsRetainTheMeasuredRevision',
+                                           'escapedRunsMatchStrictReaderAcrossSlabBoundaries',
                                            'columnScratchPreservesQuotedKeysValuesAndStrictEnd'),
               'ToolRichDetailsTest': ('largeTerminalEnvelopeDoesNotExpandTechnicalJsonButKeepsStdout',
                                       'privacyWithheldNeverKeepsUnauthorizedDataInAnyDisclosure'),
@@ -311,6 +312,7 @@ jobs:
                       assert methods['terminalHandoffDropsOnlyTheControllerReferenceAfterAnExactForegroundDraw'] == 1, (name, methods)
                       assert methods['committedColdHistoryRetiresOnlyItsUnpausedPredecessorAndNeverClaimsADraw'] == 1, (name, methods)
                   if name == 'ToolPresentationCacheTest':
+                      assert methods['coveredTailPreservesLiveStepsWithoutPreparingForegroundDocuments'] == 1, (name, methods)
                       assert methods['streamingMountPrunesOnlyRemovedIdentitiesEvenWithEqualCopiesAndAnAliasedPrefix'] == 1, (name, methods)
                       assert methods['streamPrefixHashCollisionCannotPreserveAnUnrelatedLruSource'] == 1, (name, methods)
                       assert methods['workerSeedDoesNotPublishAnUnpreparedSlotBackToItsHost'] == 1, (name, methods)

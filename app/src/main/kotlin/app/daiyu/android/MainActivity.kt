@@ -4212,6 +4212,9 @@ class MainActivity : ComponentActivity() {
     private fun backgroundCursor(renderedConversation: String?, renderedEditorGeneration: Long): BackgroundCursor {
         // Hidden stream notifications intentionally defer the expensive page refresh.
         // Project just the selected live reply, once per revision, not once per tick.
+        // A covered cursor advances text and workflow order. It never displays,
+        // copies or publishes a detail card. Keep its headers out of the page cache.
+        val playback by lazy(LazyThreadSafetyMode.NONE) { ChatTurnMapper.BackgroundTail() }
         var cachedRevision = -1L
         var cachedMessage: Message? = null
         var cachedTail: ChatTurnUi.Assistant? = null
@@ -4226,8 +4229,7 @@ class MainActivity : ComponentActivity() {
             if (active == null || active.status != RunStatus.RUNNING) return shownTail.takeIf { it.status == RunStatus.COMPLETED }
             if (active.id.value != shownTail.ownerMessageId) return null
             if (cachedRevision != revision || active !== cachedMessage) {
-                cachedTail = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(listOf(active)), active)
-                    .lastOrNull() as? ChatTurnUi.Assistant
+                cachedTail = playback.project(active)
                 cachedMessage = active
                 cachedRevision = revision
             }

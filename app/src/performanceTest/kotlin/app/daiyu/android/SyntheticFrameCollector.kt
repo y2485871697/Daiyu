@@ -292,7 +292,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     }
     // Private fixture only. Compute after listener drain, including the frame straddling UP.
     // Report whole-window costs, not attribution to any particular composable.
-    fun reportNavigation(intervals: org.json.JSONArray, emit: (String) -> Unit) {
+    fun reportNavigation(intervals: org.json.JSONArray, emit: (String) -> Unit, sites: PrivateFrameSites? = null) {
         var reported = 0
         check(closed && !thread.isAlive)
         val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
@@ -378,13 +378,16 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             // Do not fragment one interval over dozens of independently droppable records.
             check(line.length <= 3600)
             emit(line.append(" nav_end=").append(i).toString())
+            if (sites != null) window.maxByOrNull { it.values[total] }?.let { peak ->
+                sites.report(10 + phase, i, peak.values[vsync], peak.values[total], emit)
+            }
         }
         emit("reported_nav_windows=$reported")
     }
 
     // Never export private frame pages, labels, owners or absolute times. These are
     // interval observations (including settling), not touch-to-display latency.
-    fun reportChatWindows(intervals: org.json.JSONArray, emit: (String) -> Unit) {
+    fun reportChatWindows(intervals: org.json.JSONArray, emit: (String) -> Unit, sites: PrivateFrameSites? = null) {
         var reported = 0
         check(closed && !thread.isAlive)
         val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
@@ -438,6 +441,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             }
             check(line.length <= 3600)
             emit(line.append(" chat_end=").append(i).toString())
+            sites?.report(phase, i, peak.values[vsync], peak.values[total], emit)
         }
         emit("reported_chat_windows=$reported")
     }

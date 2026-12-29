@@ -47,6 +47,35 @@ class PhysicalSendRevisionTest {
         change { values.clear() }
     }
 
+    @Test fun escapedRunsMatchStrictReaderAcrossSlabBoundaries() {
+        val unit = "\\\"\\\\\\/\\b\\f\\n\\r\\t中😃"
+        for (scratch in listOf(HistoryStringReader.Scratch(windowColumn = true),
+            HistoryStringReader.Scratch(sendBudget = SendHistoryBudget({ false })), HistoryStringReader.Scratch())) {
+            fun decode(raw: String): List<String> {
+                val input = HistoryStringReader(raw.reader(), scratch)
+                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+                reader.beginArray()
+                val values = buildList { while (reader.hasNext()) add(input.restore(reader.nextString())) }
+                reader.endArray()
+                require(reader.peek() == JsonToken.END_DOCUMENT)
+                input.finish()
+                return values
+            }
+            for (offset in 0..3) {
+                val token = "a".repeat(8188 + offset) + unit.repeat(1600) + "\\u5c3e\\\"end"
+                val plain = "a".repeat(8188 + offset) + "\"\\/\b\u000c\n\r\t中😃".repeat(1600) + "尾\"end"
+                val raw = "[\"$token\",\"x\",\"$token\"]"
+                assertEquals(listOf(plain, "x", plain), decode(raw))
+            }
+            val dense = unit.repeat(2500)
+            for (tail in listOf("\\", "\\q\"]", "\\u001\"]", "\u0001\"]", "\"]{}")) {
+                try { decode("[\"$dense$tail"); fail("expected strict rejection") }
+                catch (_: java.io.IOException) { } catch (_: IllegalArgumentException) { }
+                assertEquals(listOf("ok"), decode("[\"ok\"]"))
+            }
+        }
+    }
+
     @Test fun columnScratchPreservesQuotedKeysValuesAndStrictEnd() {
         for (scratch in listOf(HistoryStringReader.Scratch(windowColumn = true),
             HistoryStringReader.Scratch(sendBudget = SendHistoryBudget({ false })))) {

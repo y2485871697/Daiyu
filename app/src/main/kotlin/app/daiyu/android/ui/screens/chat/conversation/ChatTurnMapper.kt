@@ -341,6 +341,25 @@ object ChatTurnMapper {
         }
     }
 
+    /** One per covered visit, consumed only by BackgroundReplyBody. The ordinary mapper
+     * still orders every segment, resolves pending jobs and derives live visibility.
+     * Only the unrendered disclosure documents and detail sections are omitted.
+     * Mount by block identity for the current reply; no off-window source LRU, no
+     * adoption by the foreground cache and no sharing of execution state. */
+    internal class BackgroundTail {
+        private val headers = ToolPresentationCache(ToolCardPresentations::presentArchiveHeader, maxEntries = 0)
+
+        fun project(active: Message): ChatTurnUi.Assistant? {
+            headers.scope(active.conversationId.value)
+            val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+            return if (probe == null) tail(active) else probe.during(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.BACKGROUND_TAIL) { tail(active) }
+        }
+
+        private fun tail(active: Message): ChatTurnUi.Assistant? =
+            withStreamingOwner(map(listOf(active), presentations = headers), active).lastOrNull() as? ChatTurnUi.Assistant
+    }
+
     /** Resolve all exact source occurrences for non-destructive whole-reply copy. */
     fun sourceMessages(turn: ChatTurnUi, messages: List<Message>): List<Message> {
         val keys = (turn as? ChatTurnUi.Assistant)?.sourceListKeys?.takeIf { it.isNotEmpty() }

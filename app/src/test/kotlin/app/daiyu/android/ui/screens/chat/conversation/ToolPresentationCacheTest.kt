@@ -16,6 +16,39 @@ class ToolPresentationCacheTest {
     private fun message(vararg blocks: MessageBlock) = Message(MessageId("m"), ConversationId("c"), RunId("r"),
         Message.ASSISTANT_ROLE, blocks.toList(), RunStatus.COMPLETED)
 
+    @Test fun coveredTailPreservesLiveStepsWithoutPreparingForegroundDocuments() {
+        val cursor = ChatTurnMapper.BackgroundTail()
+        val visible = ToolPresentationCache()
+        val payload = "line-".repeat(12_000) + "END"
+        fun terminal(id: String, output: String?) = MessageBlock.Tool(
+            ToolInvocation(ToolCallId(id), "terminal_exec", """{"environment":"linux","command":"echo ok"}"""),
+            output?.let { """{"ok":true,"environment":"linux","state":"exited","execution":"executed","exit_code":0,"stdout":"$it"}""" })
+        val first = terminal("one", payload)
+        val waiting = terminal("two", null)
+        val settled = terminal("two", "after")
+        val lead = MessageBlock.Text("before", "准备")
+        fun steps(value: ChatTurnUi.Assistant) = requireNotNull(value.workProcess).segments.flatMap { it.steps }
+        for ((index, second) in listOf(waiting, settled, settled, waiting).withIndex()) {
+            val row = message(lead, first, MessageBlock.Text("between", "继续"), second,
+                MessageBlock.Text("after", "回答$index")).copy(status = RunStatus.RUNNING)
+            val covered = requireNotNull(cursor.project(row))
+            val cards = ChatTurnMapper.map(listOf(row), presentations = visible)
+            val shown = ChatTurnMapper.withStreamingOwner(cards, row).single() as ChatTurnUi.Assistant
+            assertTrue(covered.isStreaming)
+            assertEquals(shown.listKey, covered.listKey)
+            assertEquals(shown.finalText, covered.finalText)
+            assertEquals(shown.leadingContent, covered.leadingContent)
+            assertEquals(shown.finalContent, covered.finalContent)
+            assertEquals(shown.content.map { it.javaClass }, covered.content.map { it.javaClass })
+            fun stripped(turn: ChatTurnUi.Assistant) = steps(turn).map { it.copy(sections = emptyList(), categoryDetails = null) }
+            assertEquals(stripped(shown), stripped(covered))
+            assertEquals(steps(shown).map { it.isVisibleInWorkflow }, steps(covered).map { it.isVisibleInWorkflow })
+            assertTrue(steps(covered).all { it.sections.isEmpty() && it.categoryDetails?.rich?.documents.isNullOrEmpty() })
+            val rich = requireNotNull(steps(shown).first { it.id == "one" }.categoryDetails).rich
+            assertTrue(rich.documents.any { it.text == payload })
+        }
+    }
+
     @Test fun streamingUpdatesReuseHistoricalLargeToolsButReceiptsStayLive() {
         var builds = 0
         val cache = ToolPresentationCache({ name, args, result -> builds++; ToolCardPresentations.presentForChat(name, args, result) })

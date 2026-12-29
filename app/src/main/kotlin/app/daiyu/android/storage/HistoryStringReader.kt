@@ -195,28 +195,46 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         while (text.length < limit && fill()) {
             val start = at
             val stop = at + minOf(end - at, limit - text.length)
-            while (at < stop) {
-                val c = input[at]
+            // The prefix before the first escape is already contiguous. After it,
+            // compact only consumed units into this reader's private input slab.
+            // In particular, the unread quote, control or non-simple escape must
+            // reach Gson unchanged. Never slide the slab before copying this run.
+            var read = start
+            while (read < stop) {
+                val c = input[read]
                 if (c == '"' || c == '\\' || c < ' ') break
-                at++
+                read++
             }
-            if (at > start) {
-                if (scratch.sendBudget == null && scratch.checkpoint == null &&
+            var write = read
+            while (read < stop) {
+                val c = input[read]
+                if (c == '"' || c < ' ') break
+                if (c == '\\') {
+                    if (read + 1 == end) break
+                    val decoded = simple(input[read + 1]) ?: break
+                    input[write++] = decoded
+                    read += 2
+                } else {
+                    input[write++] = c
+                    read++
+                }
+            }
+            at = read
+            val count = write - start
+            if (count > 0) {
+                if (!scratch.windowColumn && scratch.sendBudget == null && scratch.checkpoint == null &&
                     text.length >= 256 * 1024 && text.capacity() < 1536 * 1024) {
                     heapSite(HeapSite.WORK_HISTORY_CAPACITY, 2 * 1536 * 1024) { text.ensureCapacity(1536 * 1024) }
                 }
-                if (at - start > text.capacity() - text.length)
-                    scratch.sendBudget?.checkSpace()
-                text.append(input, start, at - start)
+                if (count > text.capacity() - text.length) scratch.sendBudget?.checkSpace()
+                text.append(input, start, count)
             }
-            if (at == stop) continue
-            if (input[at] != '\\') break
-            if (at + 1 == end) extend()
+            if (at >= stop) continue
+            if (input[at] != '\\' || at + 1 < end) break
+            // A trailing backslash alone is not a decoded unit. Preserve it at
+            // the front of the next slab, or hand it to Gson if already at EOF.
+            extend()
             if (at + 1 == end) break
-            val decoded = simple(input[at + 1]) ?: break
-            if (text.length == text.capacity()) scratch.sendBudget?.checkSpace()
-            text.append(decoded)
-            at += 2
         }
     }
 

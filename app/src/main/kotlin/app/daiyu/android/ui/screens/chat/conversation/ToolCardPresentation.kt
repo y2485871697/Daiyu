@@ -48,8 +48,13 @@ internal object ToolCardPresentations {
         presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result))
 
     /** Chat does not display the technical documents; do not build or cache their JSON copies. */
-    internal fun presentForChat(toolName: String, arguments: String, result: String?): Presentation =
-        presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result), includeTechnical = false)
+    internal fun presentForChat(toolName: String, arguments: String, result: String?): Presentation {
+        fun card() = presentParsed(toolName, arguments, result, ToolPresentationJson(arguments),
+            ToolPresentationJson(result), includeTechnical = false)
+        val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
+        return if (probe == null) card() else probe.during(
+            app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.CHAT_DETAILS) { card() }
+    }
 
     internal fun presentArchiveHeader(toolName: String, arguments: String, result: String?): Presentation =
         presentParsed(toolName, arguments, result, ToolPresentationJson(arguments), ToolPresentationJson(result),

@@ -683,12 +683,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                     var paint: WorkflowPaintProbe? = null
                     var motion: ComplexMotionReplay? = null
                     var visitStats: PrivateVisitStats? = null
+                    var sites: PrivateFrameSites? = null
+                    val visitMaxima = LongArray(order.size)
                     try {
                         val initial = sessions.map { checkNotNull(it.stream).completed.get() }
                         val probe = main { WorkflowPaintProbe(chats, sessions, true) }.also { paint = it }
                         val driver = ComplexMotionReplay(activity, instrumentation, collector, true, probe, true).also { motion = it }
                         collector.scenario("private_cards")
                         val stats = PrivateVisitStats(live::sampleBoundary).also { visitStats = it; live.privateProfile = it; driver.privateProfile = it }
+                        if (singleSweep) sites = PrivateFrameSites(stats)
                         val startNs = System.nanoTime()
                         val peaks = org.json.JSONArray()
                         for ((i, lane) in order.withIndex()) {
@@ -701,6 +704,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                                 stats.finish(::log)
                                 logPublishedSizes(chats.mapNotNull { ctl.activeFor(it.id) }, main { activity.presentationCharges() }, ::log)
                                 peaks.put(sample)
+                                visitMaxima[i] = sample.getLong("max_ns")
                                 visitPeak = maxOf(visitPeak, sample.getLong("max_bytes"))
                                 log("interaction_peak=$visitPeak")
                                 // Correlation with existing timestamps only. 0 = not over,
@@ -765,15 +769,20 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         else plan.verify(probe.rows, driver.popupRows, peaks)
                     } finally {
                         live.privateProfile = null
-                        visitStats?.close()
+                        try { sites?.close() } finally { visitStats?.close() }
                         paint?.let { main { it.close() } }; motion?.close(); collector.close()
                         log("collector_overflow=${collector.overflow}")
                         log("collector_drop=${collector.droppedReports}")
                         log("collector_frames=${collector.frameCount}")
                         collectorOK = collectorOK && collector.overflow == 0L && collector.droppedReports == 0L
                         motion?.let { driver ->
-                            collector.reportChatWindows(driver.intervals, ::log)
-                            collector.reportNavigation(driver.intervals, ::log)
+                            sites?.summary(::log)
+                            collector.reportChatWindows(driver.intervals, ::log, sites)
+                            collector.reportNavigation(driver.intervals, ::log, sites)
+                            for (i in 0 until visitMaxima.size) if (visitMaxima[i] != 0L) {
+                                // Near the visit peak, not necessarily in a frame.
+                                sites?.report(20, i, visitMaxima[i] - 64_000_000L, 128_000_000L, ::log)
+                            }
                             val popups = driver.popupRows
                             for (i in 0 until popups.length()) {
                                 val popup = popups.getJSONObject(i)

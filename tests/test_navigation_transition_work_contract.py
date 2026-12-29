@@ -51,9 +51,12 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_private_navigation_measures_both_drags_and_frames_crossing_up(self):
         perf = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
         motion = (perf / 'ComplexMotionReplay.kt').read_text()
-        sample = motion.split('if ((control && kind == "release") || kind == "child_swipe") {', 1)[1].split('if (control)', 1)[0]
-        self.assertIn('check(gestureStart in start until releaseNs && releaseNs <= returned)', sample)
-        self.assertIn('row.put("drag_ns", gestureStart).put("release_ns", releaseNs)', sample)
+        self.assertIn('val release = kind == "release" || kind == "child_swipe"', motion)
+        sample = motion.split('// substitute the driver', 1)[1].split('if (control) {', 1)[0]
+        self.assertIn('val observed = gestureStart in start until releaseNs && releaseNs <= returned', sample)
+        self.assertIn('if (control || child) check(observed)', sample)
+        self.assertIn('if (observed) row.put("drag_ns", gestureStart).put("release_ns", releaseNs)', sample)
+        self.assertIn('else row.put("release_evidence_missing", true)', sample)
         collector = (perf / 'SyntheticFrameCollector.kt').read_text()
         measure = collector.split('fun reportNavigation(', 1)[1].split('fun editStats(', 1)[0]
         self.assertIn('val down = if (phase == 1) from else row.getLong("drag_ns")', measure)
@@ -65,6 +68,23 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('val crossing = window.filter { it.values[vsync] < from }', measure)
         for metric in ('nav_drag_frames', 'nav_drag_peak_us', 'nav_cross_frames', 'nav_cross_slow', 'nav_cross_peak_us'):
             self.assertIn(metric, measure)
+
+    def test_generated_frame_work_is_opt_in_and_only_joined_after_drain(self):
+        perf = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
+        storage = (perf / 'StorageSessionPressureTest.kt').read_text()
+        guard = storage.split('val frameWork =', 1)[1].split('val handset =', 1)[0]
+        self.assertIn('args.getString("dbFrameWork") ?: "false"', guard)
+        self.assertIn('rich && motion && lanes == 5 && seconds == 120 && plan == null', guard)
+        self.assertIn('args.getString("privateChatDigest") == null', guard)
+        report = storage.split('try { liveHeap?.end(sendEvidence, "live") }', 1)[1].split('markFlow("before_drain")', 1)[0]
+        self.assertLess(report.index('frames?.close()'), report.index('replay?.frameWorkEvidence()'))
+        collector = (perf / 'SyntheticFrameCollector.kt').read_text().split('fun generatedMotionWork(', 1)[1].split('fun scenario(', 1)[0]
+        self.assertIn('check(closed && !thread.isAlive)', collector)
+        self.assertIn('FrameMetrics.INTENDED_VSYNC_TIMESTAMP', collector)
+        self.assertIn('row.getLong("release_ns")', collector)
+        self.assertIn('row.optBoolean("release_evidence_missing")', collector)
+        self.assertNotIn('returned_ns', collector)
+        self.assertNotIn('frame.label', collector)
 
     def test_up_waits_for_next_frame_without_queued_start(self):
         host = (APP / 'navigation/PageBackGestures.kt').read_text()

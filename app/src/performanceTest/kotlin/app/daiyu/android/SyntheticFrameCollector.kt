@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.FrameMetrics
 import android.view.Window
+import app.daiyu.android.diagnostics.FrameUiRange
 import app.daiyu.android.diagnostics.NavigationFrameBand
 import org.json.JSONArray
 import org.json.JSONObject
@@ -136,6 +137,19 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 output.newLine()
             }
         }
+        fun slowest(vsync: Int, total: Int, inBand: (Long, Long) -> Boolean): Int {
+            var largest = 32_000_000L
+            var result = -1
+            for (i in 0 until size) {
+                val duration = value(i, total)
+                if (duration > largest && inBand(value(i, vsync), duration)) {
+                    largest = duration
+                    result = i
+                }
+            }
+            return result
+        }
+
         // Only selected navigation or popup intervals need materialized samples.
         operator fun get(index: Int): Frame {
             val page = pages[index / 512]
@@ -496,6 +510,55 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")
         return synchronized(lock) { frames.countBetween(index, startNs, endNs) }
     }
+    // Read only after drain. Preserve the raw row index, and keep phase overlap
+    // separate from the UI portion of the same frame. Callback labels do not bind it.
+    fun generatedMotionWork(intervals: JSONArray, work: GeneratedMotionWork): JSONObject {
+        check(closed && !thread.isAlive)
+        val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        fun metric(frame: Frame, id: Int) = frame.values[ids.indexOf(id)]
+        val rows = JSONArray()
+        for (i in 0 until intervals.length()) {
+            val row = intervals.getJSONObject(i)
+            val kind = row.getString("kind")
+            val start = row.getLong("start_ns")
+            val end = row.getLong("end_ns")
+            fun record(band: String, boundary: Long, inBand: (Long, Long) -> Boolean) {
+                val index = frames.slowest(vsync, total, inBand)
+                if (index < 0) return
+                val frame = frames[index]
+                val t = frame.values[vsync]
+                val range = FrameUiRange.fromMetrics(t, frame.values[total],
+                    metric(frame, FrameMetrics.UNKNOWN_DELAY_DURATION), metric(frame, FrameMetrics.INPUT_HANDLING_DURATION),
+                    metric(frame, FrameMetrics.ANIMATION_DURATION), metric(frame, FrameMetrics.LAYOUT_MEASURE_DURATION),
+                    metric(frame, FrameMetrics.DRAW_DURATION))
+                rows.put(JSONObject().put("frame_index", index).put("motion_index", i)
+                    .put("band", band).put("starts_before_boundary", t < boundary)
+                    .apply { work.append(this, range) })
+            }
+            when (kind) {
+                "release", "child_swipe" -> {
+                    if (row.optBoolean("release_evidence_missing")) continue
+                    val down = row.getLong("drag_ns")
+                    val release = row.getLong("release_ns")
+                    record("drag", release) { t, d ->
+                        NavigationFrameBand.of(t, d, down, release, end) == NavigationFrameBand.DRAG
+                    }
+                    record("crosses_release", release) { t, d ->
+                        t < release && NavigationFrameBand.of(t, d, down, release, end) == NavigationFrameBand.ACTION
+                    }
+                    record("after_release", release) { t, _ -> t in release until end }
+                }
+                "settings_enter", "child_enter" -> record("entry", start) { t, d ->
+                    NavigationFrameBand.of(t, d, start, start, end) == NavigationFrameBand.ACTION
+                }
+                "drawer_enter", "drawer_exit", "switch_draw", "long_older", "long_newer" ->
+                    record("window", start) { t, _ -> t in start until end }
+            }
+        }
+        return work.header().put("peaks", rows)
+    }
+
     fun scenario(value: String) { check(!closed); label.set(value) }
     override fun close() {
         if (closed) return

@@ -23,7 +23,9 @@ internal class ScrollDrawTiming {
     }
 
     @Synchronized fun add(kind: Kind, start: Long, end: Long) {
-        ScrollTextTiming.replay?.draws?.completed(kind, end - start)
+        val owner = ScrollTextTiming.replay
+        owner?.draws?.completed(kind, end - start)
+        owner?.frameWorkTap?.draw(kind, start, end)
         if (size == starts.size) evictedEnd = ends[next] else size++
         starts[next] = start
         ends[next] = end

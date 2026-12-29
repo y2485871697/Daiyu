@@ -174,6 +174,11 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         val seconds = (args.getString("dbSeconds") ?: "120").toInt()
         require(seconds in 120..1800)
         val plan = MixedVisitPlan.select(args.getString("dbVisitProfile"), lanes, sendPressure, seconds)
+        val frameWork = (args.getString("dbFrameWork") ?: "false").toBooleanStrict()
+        // The bounded extra buffer is for fault isolation, never a private replay
+        // or an acceptance heap measurement.
+        require(!frameWork || (rich && motion && lanes == 5 && seconds == 120 && plan == null &&
+            args.getString("privateChatDigest") == null))
         val handset = args.getString("privateHandsetStage")
         if (handset != null) require(handset == "once_v1" && args.getString("privateChatDigest") != null)
         args.getString("privateChatDigest")?.let { hash ->
@@ -284,7 +289,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val before = frames?.frameCount ?: 0
                 frames?.scenario("db_switch")
                 if (workflow) sample(if (expanded) "workflow_expanded_v1" else "workflow_v2", lanes)
-                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation, checkNotNull(frames), rich, probe, expanded) else null
+                val motionRun = if (motion) ComplexMotionReplay(checkNotNull(activity), instrumentation,
+                    checkNotNull(frames), rich, probe, expanded, collectFrameWork = frameWork) else null
                 replay = motionRun
                 if (rich) sample("rich_v1", lanes)
                 markFlow("entered")
@@ -396,6 +402,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                         .put("original_flow", flow).put("archive_load", archiveLoad)
                         .put("boundaries", boundaryRows).put("popups", replay?.popupRows)
                         .put("rich", rich).put("motion", replay?.intervals)
+                        .put("slow_frame_work", replay?.frameWorkEvidence())
                         .put("visit_plan", plan?.evidence()?.put("heap", visitHeap))
                         .put("deltas", org.json.JSONArray(sessions.map { it.emitted.get() })), emptyList())
             }

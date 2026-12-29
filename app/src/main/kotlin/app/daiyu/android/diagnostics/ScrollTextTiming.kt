@@ -44,6 +44,14 @@ internal class ScrollTextTiming {
     }
     var measureTap: MeasureTap? = null
 
+    // Opt-in, generated-history replay only. Unlike the live rings, this sink
+    // follows the replay owner even while a window owns the active clock.
+    interface FrameWorkTap {
+        fun text(part: Part, start: Long, end: Long, path: MeasurePath?, change: InputChange?, row: RowKind)
+        fun draw(kind: ScrollDrawTiming.Kind, start: Long, end: Long)
+    }
+    @Volatile var frameWorkTap: FrameWorkTap? = null
+
     // Only the isolated replay owns these buckets. An observation is scoped to
     // this mounted table and input. A different table (even with identical text)
     // does not inherit a visit. No content, identifiers or UI objects are stored.
@@ -209,6 +217,7 @@ internal class ScrollTextTiming {
         origin: Origin? = null) {
         val owner = replay
         owner?.completed(part, path, inputChange, end - start)
+        owner?.frameWorkTap?.text(part, start, end, path, inputChange, origin?.kind ?: RowKind.OTHER)
         if (part == Part.MEASURE && inputChange == InputChange.FIRST_LAYOUT) owner?.rowClock?.first(end - start)
         if (part == Part.MEASURE && path != null && inputChange != null) {
             owner?.measureTap?.record(start, end, path, inputChange, origin?.kind ?: RowKind.OTHER,

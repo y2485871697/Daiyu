@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal class ComplexMotionReplay(private val host: MainActivity, private val driver: Instrumentation,
     private val collector: SyntheticFrameCollector, private val rich: Boolean,
     private val workflow: WorkflowPaintProbe? = null,
-    private val expanded: Boolean = false) : AutoCloseable {
+    private val expanded: Boolean = false, private val collectFrameWork: Boolean = false) : AutoCloseable {
     private fun <T> main(block: () -> T) = syntheticMain(driver, block)
     private fun method(name: String, vararg types: Class<*>) = MainActivity::class.java
         .getDeclaredMethod(name, *types).apply { isAccessible = true }
@@ -71,6 +71,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private val dispatchTimes = mutableListOf<Long>()
     private val queueDelays = mutableListOf<Long>()
     @Volatile private var settingsReady = false
+    @Volatile private var settingsReadyNs = 0L
     @Volatile private var readyPage = 0
     @Volatile private var iconEntry: (() -> Unit)? = null
     private var childSource = 0
@@ -97,6 +98,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     // Keep the original frame stream and deadlines. Measure the same inclusive text,
     // draw and table slices in the default rich cloud run as in the expanded run.
     private val timing = if (rich) ScrollTextTiming() else null
+    private val frameWork = if (collectFrameWork) GeneratedMotionWork() else null
     private val textNames = ScrollTextTiming.Part.entries.map { it.name } +
         ScrollTextTiming.MeasurePath.entries.map { it.label } + ScrollTextTiming.InputChange.entries.map { it.label }
     private val drawNames = ScrollDrawTiming.Kind.entries.map { it.name }
@@ -112,11 +114,15 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
     }
     init {
+        if (frameWork != null) checkNotNull(timing).frameWorkTap = frameWork
         if (timing != null) ScrollTextTiming.beginReplay(timing)
         if (rich) {
             ChatGeometryTrace.replayNavReady = { readyPage = it }
             ChatGeometryTrace.replayIconEntry = { iconEntry = it }
-            ChatGeometryTrace.replaySettingsReady = { settingsReady = it }
+            ChatGeometryTrace.replaySettingsReady = { ready ->
+                if (collectFrameWork && ready && !settingsReady) settingsReadyNs = System.nanoTime()
+                settingsReady = ready
+            }
             ChatGeometryTrace.replayScroll = { y, fromFinger ->
                 distance.addAndGet((y * 1000).toLong())
                 if (!fromFinger) inertia.addAndGet((y * 1000).toLong())
@@ -128,7 +134,13 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             }
         }
     }
+    fun frameWorkEvidence(): JSONObject? = frameWork?.let { collector.generatedMotionWork(intervals, it) }
+
     override fun close() {
+        if (frameWork != null) main {
+            checkNotNull(timing).frameWorkTap = null
+            frameWork.finish()
+        }
         if (timing != null) ScrollTextTiming.endReplay(timing)
         if (rich) {
             WorkflowReplay.navigationDelta = null
@@ -201,10 +213,13 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         }
         val child = kind == "child_enter" || kind == "child_swipe"
         val control = privateProfile != null && (kind == "settings_enter" || kind == "release")
-        if (child || control) {
-            if (child) await("child_source_not_ready") { readyPage == childSource }
+        val release = kind == "release" || kind == "child_swipe"
+        if (release) {
             gestureStart = 0L
             releaseNs = 0L
+        }
+        if (child || control) {
+            if (child) await("child_source_not_ready") { readyPage == childSource }
             outputWindow = null
             WorkflowReplay.navigationDelta = { lane -> outputWindow?.delta(lane) }
         }
@@ -300,9 +315,17 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             row.put("completed_text", workDelta(textNames, checkNotNull(textStart), checkNotNull(textEnd)))
             row.put("completed_draw", workDelta(drawNames, checkNotNull(drawStart), checkNotNull(drawEnd)))
         }
-        if ((control && kind == "release") || kind == "child_swipe") {
-            check(gestureStart in start until releaseNs && releaseNs <= returned)
-            row.put("drag_ns", gestureStart).put("release_ns", releaseNs)
+        if (collectFrameWork && kind == "settings_enter") {
+            val ready = settingsReadyNs
+            if (ready in start until end) row.put("settings_ready_ns", ready)
+        }
+        // The generated replay uses the very same gesture observer. Do not
+        // substitute the driver's return (which includes queue drain) for release.
+        if (release) {
+            val observed = gestureStart in start until releaseNs && releaseNs <= returned
+            if (control || child) check(observed)
+            if (observed) row.put("drag_ns", gestureStart).put("release_ns", releaseNs)
+            else row.put("release_evidence_missing", true)
         }
         if (control) {
             val window = checkNotNull(outputWindow)

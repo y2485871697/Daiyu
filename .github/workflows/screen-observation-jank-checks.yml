@@ -91,7 +91,9 @@ jobs:
                           'test_stream_refresh_cost_contract.py', 'test_media_presentation_handoff_contract.py',
                           'test_chat_menu_scroll_isolation_contract.py', 'test_context_route_lifecycle_contract.py',
                           'test_markdown_typing_contract.py', 'test_reasoning_stream_cost_contract.py',
-                          'test_message_generation_actions_contract.py', 'test_compression_presentation_resume_contract.py')
+                          'test_message_generation_actions_contract.py', 'test_compression_presentation_resume_contract.py',
+                          'test_navigation_transition_work_contract.NavigationTransitionWorkContract.test_private_navigation_measures_both_drags_and_frames_crossing_up',
+                          'test_navigation_transition_work_contract.NavigationTransitionWorkContract.test_generated_frame_work_is_opt_in_and_only_joined_after_drain')
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'interaction-readiness':
               patterns = ('test_bottom_sheet_dismiss_motion_contract.py', 'test_sheet_selection_exit_contract.py',
                           'test_dialog_motion_contract.py', 'test_page_enter_contract.py',
@@ -158,6 +160,7 @@ jobs:
                      app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealTest
                      app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCacheTest
                      app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefreshTest
+                     app.daiyu.android.diagnostics.NavigationFrameBandTest
                      app.daiyu.android.VideoChatHostTest app.daiyu.android.VideoHostDraftStoreTest)
           fi
           if [[ $SCREEN_JANK_CHECK_SCOPE == interaction-readiness ]]; then
@@ -195,7 +198,8 @@ jobs:
                           'RootExitConfirmationTest', 'PageBackMotionTest', 'ChatGptSpeedSelectionTest', 'MessageActionRenderedRevisionTest', 'CompletedVisibleTurnsTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'navigation-motion':
               expected = {'PageBackMotionTest', 'FramePerformanceLogTest', 'ChatMenuIsolationCompositionTest', 'MarkdownRevealTest',
-                          'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'VideoChatHostTest', 'VideoHostDraftStoreTest'}
+                          'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'NavigationFrameBandTest',
+                          'VideoChatHostTest', 'VideoHostDraftStoreTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'interaction-readiness':
               expected = {'DialogMotionSpecTest', 'BottomSheetActionTest', 'PageBackMotionTest'}
           suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]

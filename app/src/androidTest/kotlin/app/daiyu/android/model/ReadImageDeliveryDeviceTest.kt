@@ -105,6 +105,36 @@ class ReadImageDeliveryDeviceTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun finalWireEvidenceRequiresAnExactImageBesideEachUniqueToolLabel() {
+        val first = "frame-one"
+        val second = "frame-two"
+        fun wirePart(protocol: ProviderProtocol, payload: String): JSONObject = when (protocol) {
+            ProviderProtocol.RESPONSES -> JSONObject().put("type", "input_image")
+                .put("image_url", "data:image/png;base64,$payload")
+            ProviderProtocol.CHAT_COMPLETIONS -> JSONObject().put("type", "image_url")
+                .put("image_url", JSONObject().put("url", "data:image/png;base64,$payload"))
+            ProviderProtocol.MESSAGES -> JSONObject().put("type", "image").put("source", JSONObject()
+                .put("type", "base64").put("media_type", "image/png").put("data", payload))
+            else -> error("Unexpected test protocol")
+        }
+        for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS, ProviderProtocol.MESSAGES)) {
+            val toolImage1 = wirePart(protocol, "AA==")
+            val toolImage2 = wirePart(protocol, "AQ==")
+            val evidence = FileImageWireEvidence.capture(protocol, listOf(first to toolImage1, second to toolImage2))
+            fun text(label: String) = JSONObject().put("text", label)
+                .put("type", if (protocol == ProviderProtocol.RESPONSES) "input_text" else "text")
+            fun request(vararg parts: JSONObject) = JSONObject().put(
+                if (protocol == ProviderProtocol.RESPONSES) "input" else "messages", JSONArray().put(
+                    JSONObject().put("role", "user").put("content", JSONArray(parts.toList()))))
+            assertEquals(0, evidence.missingFrom(request(text(first), toolImage1, text(second), toolImage2)))
+            assertEquals(1, evidence.missingFrom(request(text(first), text(second), toolImage2)))
+            assertEquals(2, evidence.missingFrom(request(text(first), toolImage2, text(second), toolImage1)))
+            assertEquals(1, evidence.missingFrom(request(text(first), toolImage1, text(first), toolImage1,
+                text(second), toolImage2)))
+            assertEquals(2, evidence.missingFrom(JSONObject()))
+        }
+    }
+
     private fun images(body: JSONObject): List<String> = buildList {
         val rows = body.getJSONArray("input")
         for (i in 0 until rows.length()) {

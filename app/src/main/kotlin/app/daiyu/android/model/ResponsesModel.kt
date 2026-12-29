@@ -487,6 +487,7 @@ class ResponsesModel internal constructor(
                 }
                 if (originals != null && originals.hostedMedia.isNotEmpty()) mediaFiles.resolveMedia(wireRequest, originals)
                 val uploaded = if (backgroundResume == null) imageFiles.resolve(wireRequest, imagePlan) else emptySet()
+                screenInput.inspectFileWire(wireRequest)
                 ImageRequestPreflight.prepare(wireRequest, settings, imagePlan, cancelled::get, videoPlan, uploaded,
                     quoted = quotedStreams, direct = inline)
             } catch (failure: Exception) {

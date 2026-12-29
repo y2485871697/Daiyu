@@ -160,6 +160,7 @@ class MessagesModel internal constructor(
             val sessionHeaders = SessionGateway.headers(endpoint, sessionContext, settings.requestOptions.sessionGateway)
             request = DaiyuPromptCaching.apply(request, settings.requestOptions.promptCacheRetention)
             sessionContext?.mediaSend?.apply(settings, request)
+            screenInput.inspectFileWire(request)
             val requestBytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
             var deliveryFailure: Exception? = null
             val eventBuffer = StreamEventBuffer({ event ->

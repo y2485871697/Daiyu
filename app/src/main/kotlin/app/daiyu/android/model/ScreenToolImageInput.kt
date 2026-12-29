@@ -25,7 +25,16 @@ internal object ScreenToolImageInput {
 
     data class Projection(val request: JSONObject,
         val screenDecision: Code? = null, private val screenTrace: RuntimeDiagnostics.ScreenTrace? = null,
-        private val fileTrace: RuntimeDiagnostics.ScreenTrace? = null) {
+        private val fileTrace: RuntimeDiagnostics.ScreenTrace? = null,
+        private val expectedFileImages: FileImageWireEvidence? = null) {
+        fun inspectFileWire(finalRequest: JSONObject) {
+            val evidence = expectedFileImages ?: return
+            val missing = evidence.missingFrom(finalRequest)
+            RuntimeDiagnostics.screenTrace(
+                if (missing == 0) Code.FILE_IMAGE_WIRE_VERIFIED else Code.FILE_IMAGE_WIRE_MISMATCH,
+                fileTrace, count = if (missing == 0) evidence.size else missing)
+        }
+
         fun bodySent() {
             RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_BODY_SENT, screenTrace)
             RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_BODY_SENT, fileTrace)
@@ -240,7 +249,10 @@ internal object ScreenToolImageInput {
         if (selected != null) RuntimeDiagnostics.screenTrace(Code.SCREEN_IMAGE_PROJECTED, attachedTrace,
             size = selected.second.bytes.size.toLong())
         RuntimeDiagnostics.screenTrace(Code.FILE_IMAGE_PROJECTED, fileTrace, count = fileCandidates.size)
-        return Projection(projected, decision, attachedTrace, fileTrace)
+        val expectedFileImages = if (fileTrace == null) null else FileImageWireEvidence.capture(protocol,
+            images.zip(imageBlocks).filter { (image, _) -> image.location.receipt.call.name == "read_image" }
+                .map { (image, block) -> image.label to block })
+        return Projection(projected, decision, attachedTrace, fileTrace, expectedFileImages)
     }
 
     // A large result already exists in the independently decoded tool block. Only

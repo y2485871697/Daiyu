@@ -186,6 +186,7 @@ class NativeCompletionModel internal constructor(
                         quoted = quotedStreams, direct = inline).use { }
                     mediaFiles.resolve(request, originals)
                 }
+                screenInput.inspectFileWire(request)
                 ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get,
                     quoted = quotedStreams, direct = inline)
             } catch (failure: Exception) {

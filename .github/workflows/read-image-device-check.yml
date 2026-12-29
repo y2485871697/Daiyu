@@ -77,9 +77,8 @@ jobs:
           script: |
             adb install app/build/outputs/apk/debug/*.apk
             adb install -t app/build/outputs/apk/androidTest/debug/*.apk
-            set -eo pipefail
-            timeout 240 adb shell am instrument -w -e class app.daiyu.android.model.ReadImageDeliveryDeviceTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee read-image-test.txt
-            grep -F 'OK (1 test)' read-image-test.txt
+            bash -o pipefail -c 'timeout 240 adb shell am instrument -w -e class app.daiyu.android.model.ReadImageDeliveryDeviceTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee read-image-test.txt'
+            grep -F 'OK (2 tests)' read-image-test.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

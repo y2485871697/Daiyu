@@ -184,7 +184,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
         self.assertIn("report = { publication?.setPending(owner, !it) }", markdown)
         dispose = markdown.split("DisposableEffect(clearance, publication, owner) { onDispose {", 1)[1].split("} }", 1)[0]
-        self.assertIn("clearance.prepareLine(owner, 0)", dispose)
+        self.assertIn("owner.update(0)", dispose)
         self.assertIn("publication?.setPending(owner, false)", dispose)
         device = DEVICE.read_text().split("fun testUnpaintedLeafAboveViewportReleasesOnlyItsPendingReceipt()", 1)[1]
         device = device.split("fun testProtectedCodeViewport", 1)[0]

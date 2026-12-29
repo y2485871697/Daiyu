@@ -605,7 +605,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             }
         }
         val candidateText = if (playback?.paused == true) displayedText else text
-        val owner = remember(frame) { Any() }
+        val owner = remember(frame) { StreamingTextClearance.LineReservation(clearance) }
         fun published(available: Float? = null): Boolean = latestCandidateText.isEmpty() ||
             frame.paintedHere && frame.drawn?.let { actual ->
                 actual.layoutInput.text == latestCandidateText && frame.layout?.let { actual.canPaintPrefixOf(it) } == true &&
@@ -616,15 +616,18 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             } == true
         fun prepareNextLine() {
             if (playback?.paused == true) return
-            if (frame.nextAdvance <= 0) { clearance.prepareLine(owner, 0); return }
+            if (frame.nextAdvance <= 0) { owner.update(0); return }
             val candidate = frame.layout
             val drawn = frame.drawn?.takeIf {
                 candidate != null && it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty()
             }
             // Finish the current native line before reserving the following one.
-            val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)
-            clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,
-                clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }))
+            if (candidate == null || drawn == null || inkHeight(candidate) > inkHeight(drawn)) {
+                owner.update(0)
+                return
+            }
+            owner.update(markdownLineSpace(frame.nextAdvance,
+                clearance.bodyEndInLeaf(frame.coordinates), inkHeight(drawn).toFloat()))
         }
         fun placed(coordinates: LayoutCoordinates) {
             frame.coordinates = coordinates
@@ -654,7 +657,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         ))
         SideEffect { publication?.setPending(owner, !published()) }
         DisposableEffect(clearance, publication, owner) { onDispose {
-            clearance.prepareLine(owner, 0)
+            owner.update(0)
             publication?.setPending(owner, false)
         } }
         nativeInput = displayedText
@@ -687,11 +690,14 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }
             }
             frame.nextAdvance = future?.let { (inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0) } ?: 0
-            val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }
-                ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }
-            if (playback?.paused != true &&
-                (frame.nextAdvance == 0 || drawn == null || inkHeight(candidate) > inkHeight(drawn)))
-                clearance.prepareLine(owner, 0)
+            if (playback?.paused != true) {
+                if (frame.nextAdvance == 0) owner.update(0)
+                else {
+                    val drawn = Snapshot.withoutReadObservation { frame.drawn }
+                        ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }
+                    if (drawn == null || inkHeight(candidate) > inkHeight(drawn)) owner.update(0)
+                }
+            }
             layout(constraints.constrainWidth(maxOf(candidate.size.width, committed.width)),
                 constraints.constrainHeight(if (ink == null) maxOf(candidate.size.height, committed.height) else inkHeight(candidate))) {
                 androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {

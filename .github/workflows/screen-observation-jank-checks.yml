@@ -89,6 +89,7 @@ jobs:
               patterns = ('test_page_back_gesture_contract.py', 'test_page_back_repeat_contract.py',
                           'test_sidebar_switch_diagnostics_contract.py',
                           'test_markdown_body_visibility_contract.py', 'test_workflow_visibility_funnel.py',
+                          'test_streaming_occlusion_contract.py',
                           'test_page_enter_contract.py', 'test_page_frame_logging_contract.py',
                           'test_stream_refresh_cost_contract.py', 'test_media_presentation_handoff_contract.py',
                           'test_chat_menu_scroll_isolation_contract.py', 'test_context_route_lifecycle_contract.py',
@@ -162,6 +163,7 @@ jobs:
                      app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest
                      app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealTest
                      app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealHapticsTest
+                     app.daiyu.android.ui.screens.chat.conversation.MarkdownPreparationCompositionTest
                      app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCacheTest
                      app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefreshTest
                      app.daiyu.android.diagnostics.NavigationFrameBandTest
@@ -202,7 +204,7 @@ jobs:
                           'RootExitConfirmationTest', 'PageBackMotionTest', 'ChatGptSpeedSelectionTest', 'MessageActionRenderedRevisionTest', 'CompletedVisibleTurnsTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'navigation-motion':
               expected = {'PageBackMotionTest', 'FramePerformanceLogTest', 'ChatMenuIsolationCompositionTest', 'MarkdownRevealTest',
-                          'MarkdownRevealHapticsTest',
+                          'MarkdownRevealHapticsTest', 'MarkdownPreparationCompositionTest',
                           'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'NavigationFrameBandTest',
                           'VideoChatHostTest', 'VideoHostDraftStoreTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'interaction-readiness':

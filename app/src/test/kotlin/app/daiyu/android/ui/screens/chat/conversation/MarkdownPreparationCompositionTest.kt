@@ -70,6 +70,30 @@ class MarkdownPreparationCompositionTest {
             clearance.reservedHeight(83, 120, true))
     }
 
+    @Test fun leafReservationRetiresOnlyItsOwnSpaceEvenAfterAnAbandonedUpdate() {
+        val clearance = StreamingTextClearance()
+        val completed = StreamingTextClearance.LineReservation(clearance)
+        val streaming = StreamingTextClearance.LineReservation(clearance)
+        streaming.update(18)
+        repeat(10) { completed.update(0) }
+        assertEquals(18, clearance.reservedHeight(57, 120, true))
+        completed.update(26)
+        val abandoned = Snapshot.takeMutableSnapshot()
+        try {
+            abandoned.enter {
+                completed.update(0)
+                assertEquals(18, clearance.reservedHeight(57, 120, true))
+            }
+        } finally { abandoned.dispose() }
+        assertEquals(26, clearance.reservedHeight(57, 120, true))
+        completed.update(0)
+        assertEquals(18, clearance.reservedHeight(57, 120, true))
+        streaming.update(0)
+        assertEquals(0, clearance.reservedHeight(57, 120, true))
+        streaming.update(26)
+        assertEquals(26, clearance.reservedHeight(57, 120, true))
+    }
+
     @Test fun nextLineSpaceConsumesBodyGrowthAndExistingTrailingSpace() {
         val clearance = StreamingTextClearance()
         val owner = Any()

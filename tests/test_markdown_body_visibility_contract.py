@@ -136,7 +136,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
             'previous.layoutInput != candidate.layoutInput || previous.size != candidate.size) '
             'frame.layout = candidate frame.measureConstraints = textConstraints',
             ' '.join(measure.split()))
-        self.assertIn('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', measure)
+        self.assertIn('val drawn = Snapshot.withoutReadObservation { frame.drawn }', measure)
         draw = leaf.split('}.onGloballyPositioned(::placed).drawWithContent {', 1)[1]
         self.assertIn('drawMarkdownInk(actual, ink, inkOffset, inkControl?.stopped == true, drawCursor,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)\n                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {\n                    frame.drawn = actual\n                    prepareNextLine()', draw)
         self.assertIn('inkHeight(actual) <= available + .01f', draw)
@@ -251,7 +251,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('nextLineText?.takeIf { followIntent.value && playback?.paused != true }?.let', measure)
         self.assertIn('} ?: 0', measure.split('frame.nextAdvance = future?.let', 1)[1])
         self.assertIn('frame.nextAdvance == 0', measure)
-        self.assertIn('clearance.prepareLine(owner, 0)', measure)
+        self.assertIn('if (frame.nextAdvance == 0) owner.update(0)', measure)
+        self.assertLess(measure.index('if (frame.nextAdvance == 0) owner.update(0)'),
+                        measure.index('it.canPaintPrefixOf(candidate)'))
 
     def test_next_received_line_is_only_a_space_hint_not_native_or_paint_input(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
@@ -260,7 +262,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                       'nativeInput = displayedText',
                       'frame.layout = candidate', 'ScrollTextTiming.timed(Part.NEXT_LINE) { lineMeasurer.measureMarkdownNextLine(candidate, it) }',
                       '(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)',
-                      'if (playback?.paused != true &&', 'clearance.prepareLine(owner, 0)',
+                      'if (playback?.paused != true) {', 'owner.update(0)',
                       'nativeInput = displayedText\n        nativeModifier = modifier.layout',
                       'inkHeight(actual) <= available + .01f',
                       'actual.layoutInput.text == latestCandidateText'):
@@ -273,7 +275,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('BasicText(nextLineText', clearance)
         self.assertNotIn('getLineBottom(', clearance.split('internal fun TextLayoutResult.markdownPrefixHeight', 1)[0])
         self.assertIn('hasMoreText -> layout.markdownPrefixHeight()', clearance)
-        future = clearance.split('val future = nextLineText?', 1)[1].split('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }', 1)[0]
+        future = clearance.split('val future = nextLineText?', 1)[1].split('val drawn = Snapshot.withoutReadObservation { frame.drawn }', 1)[0]
         self.assertIn('lineMeasurer.measureMarkdownNextLine(candidate, it)', future)
         self.assertIn('(inkHeight(it) - inkHeight(candidate)).coerceAtLeast(0)', future)
         helper = ui.split('internal fun TextMeasurer.measureMarkdownNextLine(', 1)[1].split('internal fun markdownLineSpace(', 1)[0]
@@ -301,16 +303,17 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertLess(future.index('followIntent.value'), future.index('val lineMeasurer = measurements.nextLine()'))
         self.assertNotIn('rememberTextMeasurer(', clearance)
         self.assertNotIn('val bottomPadding =', clearance)
-        self.assertIn('val drawn = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { frame.drawn }\n                ?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }', clearance)
+        self.assertIn('val drawn = Snapshot.withoutReadObservation { frame.drawn }', clearance)
+        self.assertIn('?.takeIf { it.canPaintPrefixOf(candidate) && it.layoutInput.text.isNotEmpty() }', clearance)
         self.assertIn('frame.nextAdvance = future?.let {', clearance)
-        self.assertIn('(frame.nextAdvance == 0 || drawn == null || inkHeight(candidate) > inkHeight(drawn))', clearance)
+        self.assertIn('if (drawn == null || inkHeight(candidate) > inkHeight(drawn)) owner.update(0)', clearance)
         self.assertIn('fun prepareNextLine()', clearance)
-        self.assertIn('clearance.bodyEndInLeaf(frame.coordinates), drawn?.let { inkHeight(it).toFloat() }', clearance)
         prepare = clearance.split('fun prepareNextLine()', 1)[1].split('fun placed(', 1)[0]
         self.assertIn('if (playback?.paused == true) return', prepare)
         self.assertIn('it.canPaintPrefixOf(candidate)', prepare)
-        self.assertIn('val growthPending = candidate != null && drawn != null && inkHeight(candidate) > inkHeight(drawn)', prepare)
-        self.assertIn('clearance.prepareLine(owner, if (growthPending) 0 else markdownLineSpace(frame.nextAdvance,', prepare)
+        self.assertIn('if (candidate == null || drawn == null || inkHeight(candidate) > inkHeight(drawn))', prepare)
+        self.assertIn('owner.update(markdownLineSpace(frame.nextAdvance,', prepare)
+        self.assertIn('clearance.bodyEndInLeaf(frame.coordinates), inkHeight(drawn).toFloat()', prepare)
         self.assertNotIn('candidate.layoutInput.text != drawn.layoutInput.text', prepare)
         display = clearance.split('val displayedText by remember(', 1)[1].split('val candidateText =', 1)[0]
         self.assertIn('if (available == Float.POSITIVE_INFINITY) latestCandidateText', display)

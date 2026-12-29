@@ -381,7 +381,12 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         ui.waitUntil(5_000) { !publication.ready }
         mainThread { origin = 0.dp }
         ui.waitUntil(5_000) { publication.ready }
-        ui.onNodeWithTag("above-prefix-text").assertTextEquals(text)
+        val leaf = ui.onNodeWithTag("above-prefix-text").assertTextEquals(text)
+        val image = leaf.captureToImage()
+        val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
+        java.io.File(directory, "clearance-restored-leaf.png").outputStream().use {
+            check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
     }
 
     fun testProtectedCodeViewportKeepsInkAndPublishesAfterReturningToTop() {

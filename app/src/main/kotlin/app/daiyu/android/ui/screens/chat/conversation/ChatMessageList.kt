@@ -376,8 +376,25 @@ internal class StreamingTextClearance {
     private val typingOwners = mutableStateMapOf<Any, Unit>()
     private val lineSpace = mutableStateMapOf<Any, Int>()
 
+    // Completed leaves have never offered future line space. Their measure,
+    // placement and draw can skip the shared snapshot map entirely.
+    class LineReservation(private val clearance: StreamingTextClearance) {
+        private var offered = false
+
+        fun update(extraHeight: Int) {
+            // This is only a monotonic hint. The map, not this hint, determines
+            // the current reservation (including after an abandoned snapshot).
+            if (extraHeight > 0) offered = true
+            if (offered) clearance.prepareLine(this, extraHeight)
+        }
+    }
+
     fun prepareLine(owner: Any, extraHeight: Int) {
-        if (extraHeight > 0) lineSpace[owner] = extraHeight else lineSpace.remove(owner)
+        Snapshot.withoutReadObservation {
+            val next = extraHeight.takeIf { it > 0 }
+            if (lineSpace[owner] == next) return@withoutReadObservation
+            if (next != null) lineSpace[owner] = next else lineSpace.remove(owner)
+        }
     }
 
     fun reservedHeight(contentHeight: Int, viewportHeight: Int, following: Boolean): Int {

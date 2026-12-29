@@ -7,8 +7,8 @@ import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -59,10 +59,19 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
     val ctx = LocalContext.current
     val s by ProxyRuntime.state.collectAsState()
     LaunchedEffect(Unit) { ProxyRuntime.load(ctx) }
-    // Keep parent offsets outside key(page); a short child must never clamp its parent's list.
-    val homeList = rememberLazyListState()
-    val channelList = rememberLazyListState()
-    var page by remember { mutableStateOf(Panel.HOME) }
+    // Freeze the route for this composition, including the deferred LazyColumn content.
+    var destination by remember { mutableStateOf(Panel.HOME) }
+    val page = destination
+    val positions = remember { mutableMapOf<Panel, Pair<Int, Int>>() }
+    val list = remember(page) {
+        val (index, offset) = positions[page] ?: (0 to 0)
+        LazyListState(index, offset)
+    }
+    // Snapshot before navigation, not on disposal after the child has been measured.
+    val open: (Panel) -> Unit = { next ->
+        positions[page] = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        destination = next
+    }
     var edit by remember { mutableStateOf<Edit?>(null) }
     var selected by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -73,7 +82,7 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
         Panel.HOME -> null
         else -> Panel.HOME
     }
-    val back: () -> Unit = { if (parent == null) onBack() else page = parent }
+    val back: () -> Unit = { if (parent == null) onBack() else destination = parent }
     fun act(name: String, value: String = "") = ProxyRuntime.action(ctx, name, value)
     fun notify(message: String) = Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
     fun add() {
@@ -93,11 +102,6 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
         if (parent != null) PageBackHandler(onBack = back)
         WithoutPressRipple {
             key(page) {
-                val list = when (page) {
-                    Panel.HOME -> homeList
-                    Panel.CHANNELS -> channelList
-                    else -> rememberLazyListState()
-                }
                 SettingsScaffoldPage(title, back, modifier, listState = list, actions = {
                     if (page in listOf(Panel.CHANNELS, Panel.ACCOUNTS, Panel.DETAIL)) {
                         Box(Modifier.size(48.dp).testTag("proxy-add").spaceTap(!s.busy) { add() }, contentAlignment = Alignment.Center) {
@@ -112,13 +116,13 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                     if (s.pending != null) item { SettingsCard { SettingsRow("${s.pending} · 等待授权", { act("cancel") }, trailing = { Text("停止等待", color = tint) }) } }
                     when (page) {
                         Panel.HOME -> item(key = "proxy-home") {
-                            ProxyHome(s, { act("toggle") }, { page = it }, { ctx.copyProxyText(s.address) })
+                            ProxyHome(s, { act("toggle") }, open, { ctx.copyProxyText(s.address) })
                         }
                         Panel.CHANNELS -> item {
                             SettingsCard {
                                 if (s.channels.isEmpty()) SettingsRow(if (s.running) "暂无渠道" else "反代未开启")
                                 s.channels.forEach { ch ->
-                                    SettingsRow(ch.name, { selected = ch.name; page = Panel.DETAIL },
+                                    SettingsRow(ch.name, { selected = ch.name; open(Panel.DETAIL) },
                                         "${ch.accounts.size} 个账号 · ${ch.models.size} 个模型", trailing = { Text(if (ch.enabled) "已启用" else "已停用", color = tint) })
                                 }
                             }
@@ -127,8 +131,8 @@ internal fun ProxySettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifi
                             SettingsCard {
                                 if (channel == null) SettingsRow("暂无渠道数据") else {
                                     SettingsSwitchRow("启用渠道", channel.enabled, !s.busy) { act("channel", selected) }
-                                    SettingsRow("账号池", { page = Panel.ACCOUNTS }, "${channel.accounts.size} 个账号")
-                                    SettingsRow("模型目录", { query = selected; page = Panel.MODELS }, "${channel.models.size} 个模型")
+                                    SettingsRow("账号池", { open(Panel.ACCOUNTS) }, "${channel.accounts.size} 个账号")
+                                    SettingsRow("模型目录", { query = selected; open(Panel.MODELS) }, "${channel.models.size} 个模型")
                                 }
                             }
                         }

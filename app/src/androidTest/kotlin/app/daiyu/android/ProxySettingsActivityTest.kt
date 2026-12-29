@@ -90,18 +90,18 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("请求次数").assertDoesNotExist()
         capture("usage")
         ui.onNodeWithContentDescription(activity.getString(R.string.action_back)).performClick()
-        fun assertRestored() {
+        fun assertRestored(name: String) {
             awaitUniqueTag("page:反代")
             ui.waitForIdle()
+            capture(name)
             // Do not reveal/scroll on return: measure the real first visible position.
-            assertEquals(offset, scroll(), 1f)
-            assertEquals(top, usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+            assertEquals("$name: scroll", offset, scroll(), 1f)
+            assertEquals("$name: usage Y", top, usage.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
         }
-        assertRestored()
-        capture("after-back")
+        assertRestored("after-back")
         usage.performClick()
         awaitUniqueTag("page:用量统计")
         androidx.test.espresso.Espresso.pressBack()
-        assertRestored()
+        assertRestored("system-back")
     }
 }

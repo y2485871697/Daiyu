@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.timeline.ChatTimelineEntry
@@ -83,9 +84,14 @@ internal class ArchiveTurnSlots private constructor(
             return ArchiveTurnSlots(starts, owners, slices)
         }
 
-        // A failed request is still a failure. Only isolate complete display owners;
-        // never infer that an individual tool succeeded, or transfer an active wait.
-        private fun WorkStepUi.stillActive() = awaitingDispatch || awaitingExecutionTarget ||
+        // A saved stop can retain an undispatched receipt. That is display evidence,
+        // not an active dispatch or a confirmation that the tool ran.
+        private fun WorkStepUi.savedUndispatchedStop() =
+            state == WorkStepState.UNKNOWN && activity == ToolActivityUi.STOPPED ||
+                state == WorkStepState.NOT_EXECUTED && activity == ToolActivityUi.NOT_EXECUTED
+
+        private fun WorkStepUi.stillActive(stopped: Boolean) =
+            (awaitingDispatch && !(stopped && savedUndispatchedStop())) || awaitingExecutionTarget ||
             waitStartedAtNanos != null || liveWaitElapsedMillis != null ||
             state == WorkStepState.PENDING || state == WorkStepState.AWAITING_EXIT || when (activity) {
                 ToolActivityUi.SUCCESS, ToolActivityUi.OUTPUT_READ, ToolActivityUi.FAILED,
@@ -94,20 +100,22 @@ internal class ArchiveTurnSlots private constructor(
                 else -> true
             }
 
-        private fun MessageContentUi.liveSource() = when (this) {
+        private fun MessageContentUi.liveSource(stopped: Boolean) = when (this) {
             is MessageContentUi.Reasoning -> reported.activeSinceNanos != null || markdownWindow?.streaming == true
             is MessageContentUi.Text -> markdownWindow?.streaming == true
-            is MessageContentUi.Tool -> step.stillActive()
+            is MessageContentUi.Tool -> step.stillActive(stopped)
             else -> false
         }
 
-        private fun ChatTurnUi.Assistant.inactiveFailure(): Boolean =
+        // Never infer success, strip a receipt or transfer an active wait.
+        private fun ChatTurnUi.Assistant.inactiveTerminal(stopped: Boolean): Boolean =
             reportedReasoning.none { it.activeSinceNanos != null } &&
-                content.none { it.liveSource() } && leadingContent.none { it.liveSource() } &&
-                finalContent.none { it.liveSource() } && reconnectSource?.content?.any { it.liveSource() } != true &&
+                content.none { it.liveSource(stopped) } && leadingContent.none { it.liveSource(stopped) } &&
+                finalContent.none { it.liveSource(stopped) } &&
+                reconnectSource?.content?.any { it.liveSource(stopped) } != true &&
                 workProcess?.segments?.none { segment ->
                     segment.reasoning?.activeSinceNanos != null || segment.reasoningWindow?.streaming == true ||
-                        segment.narrationWindow?.streaming == true || segment.steps.any { it.stillActive() }
+                        segment.narrationWindow?.streaming == true || segment.steps.any { it.stillActive(stopped) }
                 } != false
 
         private fun eligible(index: ChatHistoryIndex, row: ChatHistoryIndex.Row,
@@ -117,8 +125,27 @@ internal class ArchiveTurnSlots private constructor(
                 content.videos.isNotEmpty() || !candidate(content)) return false
             // The mapper projects the same physical status onto all assistant
             // occurrences. A failed reconnect may own the notice instead of error.
-            val failed = turns.any { it is ChatTurnUi.Assistant && it.status == RunStatus.FAILED }
-            if (failed && row.role != app.daiyu.android.domain.Message.ASSISTANT_ROLE) return false
+            val terminal = turns.firstNotNullOfOrNull { turn ->
+                (turn as? ChatTurnUi.Assistant)?.status?.takeIf { it == RunStatus.FAILED || it == RunStatus.STOPPED }
+            }
+            if (terminal != null && row.role != Message.ASSISTANT_ROLE) return false
+            val stopped = terminal == RunStatus.STOPPED
+            if (stopped) {
+                // withStoppedOwners supplies exactly one divider, at the last physical
+                // occurrence (which can be the last source of an already joined reply).
+                // Do not guess a position, or make another divider for a slice.
+                val last = turns.last()
+                val anchor = (last as? ChatTurnUi.Assistant)?.actionKey ?: last.listKey
+                var found = false
+                for (entry in content.timeline) {
+                    checkActive()
+                    if (entry is ChatTimelineEntry.Stopped) {
+                        if (found || entry.anchor.listKey != anchor) return false
+                        found = true
+                    }
+                }
+                if (!found) return false
+            }
             val ordinals = HashMap<String, Int>()
             var next = 0
             for (turn in turns) {
@@ -132,8 +159,8 @@ internal class ArchiveTurnSlots private constructor(
                         if (turn.stopRequested || turn.isStreaming || turn.cleanupUnconfirmed ||
                             turn.workProcess?.running == true || turn.workProcess?.controlActivity != null ||
                             turn.content.any { it.isInlineMedia() }) return false
-                        if (failed) {
-                            if (turn.status != RunStatus.FAILED || !turn.inactiveFailure()) return false
+                        if (terminal != null) {
+                            if (turn.status != terminal || stopped && turn.error != null || !turn.inactiveTerminal(stopped)) return false
                         } else if (turn.status != RunStatus.COMPLETED || turn.error != null) return false
                     }
                 }

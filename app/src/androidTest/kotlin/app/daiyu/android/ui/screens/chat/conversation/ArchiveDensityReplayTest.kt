@@ -80,7 +80,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
 
     // Independent fixtures, not a replay of a user's conversation. Reuse one
     // immutable publication for the unsliced control and the lazy list.
-    private fun workflowPublication(positioned: Boolean, failed: Boolean): IndexedChatHistory {
+    private fun workflowPublication(positioned: Boolean, failed: Boolean, stopped: Boolean = false): IndexedChatHistory {
         val count = if (positioned) 12 else if (failed) 9 else 5
         val examples = checkNotNull(publication(seal = positioned).content(0)).turns
         val original = TimelineAnchor("archive", "run", "answer", 0)
@@ -96,23 +96,36 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 val example = examples[i] as ChatTurnUi.Assistant
                 // For the 9-turn case, keep 8 x 3 + 2 tool groups. The final
                 // section alone owns the error. A failed reconnect owns its own notice.
-                val sample = if (!failed) example else example.copy(status = RunStatus.FAILED,
-                    content = if (!positioned && i == count - 1) example.content.dropLast(6) else example.content,
-                    error = if (!positioned && i == count - 1) "synthetic failure" else null)
+                val sample = when {
+                    stopped -> example.copy(status = RunStatus.STOPPED, content = if (i != count - 1) example.content
+                        else example.content + MessageContentUi.Tool(WorkStepUi("undispatched", "查询", "已停止",
+                            WorkStepState.UNKNOWN, activity = ToolActivityUi.STOPPED, awaitingDispatch = true)))
+                    failed -> example.copy(status = RunStatus.FAILED,
+                        content = if (!positioned && i == count - 1) example.content.dropLast(6) else example.content,
+                        error = if (!positioned && i == count - 1) "synthetic failure" else null)
+                    else -> example
+                }
                 val source = if (!positioned) null else ReconnectSourceUi(anchor, offset, sample.content)
                 if (positioned && (i == 0 || i == count / 2 + 1)) {
                     // The second offset belongs to a later occurrence of the same reply,
                     // not the one named in the anchor. It must not also get a footer.
+                    val hiddenStop = stopped && i > 0
                     events.add(ChatTimelineEntry.Reconnect("notice-$i", original, i.toLong(),
-                        if (failed && i > 0) "failed" else "succeeded", 1,
-                        "network", 1, "model", ReconnectPosition(offset + 5)))
+                        if (hiddenStop) "stopped" else if (failed && i > 0) "failed" else "succeeded", 1,
+                        "network", 1, "model", ReconnectPosition(offset + 5), noticeVisible = !hiddenStop))
                 }
                 offset += sample.content.sumOf { if (it is MessageContentUi.Text) it.text.length.toLong() else 1L }
+                val joinedTail = stopped && i == count - 1
+                val tailAnchor = if (joinedTail) original.copy(segment = ordinal++) else anchor
+                if (joinedTail) events.add(ChatTimelineEntry.Stopped("saved-stop", tailAnchor, i.toLong()))
                 sample.copy(id = "answer", listKey = anchor.listKey, ownerMessageId = "answer",
-                    segmentIndex = anchor.segment, reconnectSource = source)
+                    segmentIndex = anchor.segment, reconnectSource = source,
+                    sourceListKeys = if (joinedTail) listOf(anchor.listKey, tailAnchor.listKey) else emptyList(),
+                    sourceSegmentIndices = if (joinedTail) listOf(anchor.segment, tailAnchor.segment) else emptyList())
             }
         }
-        val row = ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 1L, turns.map { it.id }, original.listKey)
+        val segments = turns.map { it.id }.let { if (stopped) it + "answer" else it }
+        val row = ChatHistoryIndex.Row(1L, "answer", "run", "assistant", 1L, segments, original.listKey)
         return IndexedChatHistory.prepare(ChatHistoryIndex(ConversationId("archive"), listOf(row)), 1, {}, load = {
             IndexedChatHistory.Content(turns, events, emptyMap(), emptyList(), 2048L)
         }, prepareMarkdown = { PreparedHistoryMarkdown(it.turns) {} }, detail = { _, _ -> error("unexpected detail") })
@@ -233,8 +246,44 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
 
     fun testFailedWorkflowAndReconnectGranularity() = compareGranularity(workflowBundles = true, failed = true)
 
-    private fun compareGranularity(workflowBundles: Boolean, failed: Boolean = false) {
-        val group = if (failed) "failed-granularity" else if (workflowBundles) "workflow-granularity" else "dense-granularity"
+    fun testStoppedWorkflowKeepsItsFooterAndPositionedReconnect() = compareGranularity(workflowBundles = true, stopped = true)
+
+    private fun checkSavedStopSlots(whole: IndexedChatHistory, split: IndexedChatHistory, center: Int) {
+        val physical = checkNotNull(whole.content(0))
+        val tail = checkNotNull(split.content(physical.turns.lastIndex))
+        val reply = tail.turns.single() as ChatTurnUi.Assistant
+        val stop = physical.timeline.filterIsInstance<ChatTimelineEntry.Stopped>().single()
+        assertEquals(reply.actionKey, stop.anchor.listKey)
+        assertTrue(reply.listKey != reply.actionKey)
+        assertEquals(physical.turns.lastIndex, split.target(ChatScrollRequest(1, listKey = reply.actionKey), physical.turns.size))
+        assertTrue((0 until physical.turns.lastIndex).none { i ->
+            checkNotNull(split.content(i)).timeline.any { it is ChatTimelineEntry.Stopped }
+        })
+        assertSame(stop, tail.timeline.single())
+        val cut = physical.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>().single { !it.noticeVisible }
+        val cutSlot = checkNotNull(split.content(center + 1))
+        assertSame(cut, cutSlot.timeline.single())
+        assertEquals(setOf(cut.id), reconnectParts(cutSlot.turns.single() as ChatTurnUi.Assistant, listOf(cut)).placedIds)
+        assertEquals(setOf(cut.id), reconnectPartsForTurns(physical.turns, listOf(cut)).values.flatMap { it.placedIds }.toSet())
+
+        fun keepsWhole(content: IndexedChatHistory.Content) =
+            assertNull(ArchiveTurnSlots.prepare(whole.index, 0, listOf(content), {}))
+        keepsWhole(physical.copy(timeline = physical.timeline + stop.copy(id = "duplicate-stop")))
+        val earlier = physical.timeline.filterIsInstance<ChatTimelineEntry.Reconnect>().first().anchor
+        keepsWhole(physical.copy(timeline = physical.timeline.dropLast(1) + stop.copy(anchor = earlier)))
+        keepsWhole(physical.copy(turns = physical.turns.dropLast(1) + reply.copy(cleanupUnconfirmed = true)))
+        val held = (reply.content.last() as MessageContentUi.Tool).step.copy(awaitingExecutionTarget = true)
+        keepsWhole(physical.copy(turns = physical.turns.dropLast(1) +
+            reply.copy(content = reply.content.dropLast(1) + MessageContentUi.Tool(held))))
+    }
+
+    private fun compareGranularity(workflowBundles: Boolean, failed: Boolean = false, stopped: Boolean = false) {
+        val group = when {
+            stopped -> "stopped-granularity"
+            failed -> "failed-granularity"
+            workflowBundles -> "workflow-granularity"
+            else -> "dense-granularity"
+        }
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/$group")
         check(dir.mkdirs() || dir.isDirectory)
         val csv = File(dir, "cost.csv")
@@ -286,8 +335,9 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     }
                 }
             }
-            for (seal in listOf(true, false)) {
-                val whole = if (workflowBundles) workflowPublication(positioned = seal, failed = failed) else publication(seal, mapped = true)
+            for (seal in if (stopped) listOf(true) else listOf(true, false)) {
+                val whole = if (workflowBundles) workflowPublication(positioned = seal, failed = failed, stopped = stopped)
+                    else publication(seal, mapped = true)
                 val split = whole.listView(touchExploration = false)
                 assertSame(whole, whole.listView(touchExploration = true))
                 val total = if (!workflowBundles) 23 else if (seal) 12 else if (failed) 9 else 5
@@ -297,6 +347,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                 check(source.size == total && source.indices.all {
                     checkNotNull(split.content(it)).turns.single() === source[it] && split.markdown(it) === whole.markdown(0)
                 })
+                if (stopped) checkSavedStopSlots(whole, split, center)
                 val refs = mutableMapOf<String, Bitmap>()
                 var middle = 0
                 fun sample(byTurn: Boolean, phase: String, target: String, cold: Boolean = false, remount: Boolean = false) {
@@ -346,6 +397,10 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                         val key = workflowSectionKey(last.listKey, last.workflowContent().presentationSections().lastIndex)
                         ui.onAllNodesWithTag("timeline:request-error:$key", useUnmergedTree = true).assertCountEquals(1)
                     }
+                    if (stopped && phase == "bottom") {
+                        ui.onAllNodesWithTag("timeline:saved-stop", useUnmergedTree = true).assertCountEquals(1)
+                        ui.onAllNodesWithTag("timeline:notice-${center + 1}", useUnmergedTree = true).assertCountEquals(0)
+                    }
                     if (failed && seal && phase == "start" && !byTurn) {
                         ui.onAllNodesWithTag("timeline:notice-${center + 1}", useUnmergedTree = true).assertCountEquals(1)
                     }
@@ -380,7 +435,7 @@ class ArchiveDensityReplayTest : WiredActivityTestCase() {
                     sample(byTurn, "reverse", "middle")
                     sample(byTurn, "remount", "top", remount = true)
                 }
-                repeat(4) { round ->
+                repeat(if (stopped) 1 else 4) { round ->
                     for (byTurn in listOf(round % 2 == 1, round % 2 == 0)) {
                         sample(byTurn, "cold-$round", "top", cold = true)
                     }

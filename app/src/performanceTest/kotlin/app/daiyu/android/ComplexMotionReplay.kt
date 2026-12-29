@@ -34,6 +34,10 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     private var previous: Pair<Int, Int>? = null
     val intervals = JSONArray()
     internal var privateProfile: PrivateVisitStats? = null
+        set(value) {
+            field = value
+            timing?.rowClock = if (value != null) ScrollTextTiming.RowClock() else null
+        }
     val popupRows = JSONArray()
     // Main-thread, last drawn chat bounds. Never log touch coordinates or inspect text.
     private var historyTop = Float.NaN
@@ -173,6 +177,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         distance.set(0L); inertia.set(0L); released = null; strokes = 0; elapsed = 0L; times.clear(); dispatchTimes.clear(); queueDelays.clear()
         laneDowns = 0; shiftedDowns = 0
         val owned = timing != null && ScrollTextTiming.replay === timing
+        val rowClock = timing?.rowClock
+        val rowStart = rowClock?.snapshot()
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
         val shortStart = timing?.shortGeometrySnapshot()
@@ -220,6 +226,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val shortEnd = timing?.shortGeometrySnapshot()
         val wrapEnd = timing?.wrapSnapshot()
         val costEnd = timing?.tableClockSnapshot()
+        val rowEnd = rowClock?.snapshot()
         val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
@@ -263,6 +270,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 costs.put(phase.name, values)
             }
             row.put("table_clock", costs)
+            if (rowStart != null && rowEnd != null) {
+                row.put("native_row_work", JSONArray(List(rowStart.size) { i -> rowEnd[i] - rowStart[i] }))
+            }
             val tableDelta = JSONArray()
             val decisions = JSONArray()
             for (i in checkNotNull(tableStart).indices) {

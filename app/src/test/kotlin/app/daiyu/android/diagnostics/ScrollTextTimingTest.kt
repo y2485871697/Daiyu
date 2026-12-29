@@ -6,6 +6,32 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ScrollTextTimingTest {
+    @Test fun tableReentryRequiresAnOmittedPassAndMeasuredFirstLayoutIsIndependent() {
+        val visits = ScrollTextTiming.RowVisits(3)
+        val clock = ScrollTextTiming.RowClock()
+        val times = ScrollTextTiming().also { it.rowClock = clock }
+        ScrollTextTiming.beginReplay(times)
+        try {
+            fun leaf() = times.add(ScrollTextTiming.Part.MEASURE, 10L, 16L,
+                ScrollTextTiming.MeasurePath.CLEARANCE, inputChange = ScrollTextTiming.InputChange.FIRST_LAYOUT)
+            visits.next()
+            clock.begin(visits.admit(0)); leaf(); clock.end(11)
+            clock.begin(visits.admit(2)); clock.end(13)
+            visits.next()
+            clock.begin(visits.admit(2)); clock.end(17)
+            visits.next()
+            clock.begin(visits.admit(0)); leaf(); leaf(); clock.end(24)
+            clock.begin(visits.admit(1)); clock.end(19)
+            leaf() // Not a table row.
+            assertArrayEquals(longArrayOf(3, 43, 1, 6, 1, 17, 0, 0, 1, 24, 2, 12), clock.snapshot())
+            visits.next(); visits.next()
+            clock.begin(visits.admit(0)); clock.end(10)
+            assertArrayEquals(longArrayOf(2, 34, 2, 12), clock.snapshot().copyOfRange(8, 12))
+            visits.reset(); visits.next()
+            assertEquals(ScrollTextTiming.Admission.INITIAL, visits.admit(0))
+        } finally { ScrollTextTiming.endReplay(times) }
+    }
+
     @Test fun clipsTimedWorkToFrameAndReportsLostPrefix() {
         val times = ScrollTextTiming()
         times.add(ScrollTextTiming.Part.CANDIDATE, 10, 30)

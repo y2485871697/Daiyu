@@ -83,6 +83,55 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
         android.util.Log.i("DaiyuHistoryCheck", "display_loads=$loaded built=$built same=200 changed=1")
     }
 
+    // Same SQL snapshot, parser, full UTF-8 suffix and IDs, with only the source
+    // changed. Interleave both directions after warm-up, no collection or cache flush.
+    private fun indexCopy(db: SQLiteDatabase, mappingAvailable: Boolean) {
+        val fill = "z".repeat(65535) + "🙂" + "界".repeat(720000)
+        val data = payload("split", fill).toByteArray()
+        db.execSQL("ALTER TABLE messages ADD COLUMN history_segments BLOB")
+        db.execSQL("UPDATE messages SET history_segments=?", arrayOf(data))
+        val scratch = SQLiteText.IndexScratch()
+        fun scan(mapped: Boolean): Long {
+            val stats = IndexReadStats()
+            val start = allocated()
+            val ids = SQLiteText.readSegments(db, "x", data.size.toLong(), stats,
+                indexScratch = if (mapped) scratch else null) { ChatHistoryIndex.scanIds(it, "x") }
+            val cost = allocated() - start
+            check(ids == listOf("split", "split") && stats.segmentStarts == 1)
+            check(stats.mappedIndexBytes == if (mapped && mappingAvailable) data.size.toLong() else 0L)
+            return cost
+        }
+        scan(false); scan(true)
+        val cursor1 = scan(false)
+        val mapped1 = scan(true)
+        val mapped2 = scan(true)
+        val cursor2 = scan(false)
+        val bytes = data.size.toLong()
+        var calls = 0
+        val nullable: String? = SQLiteText.readSegments(db, "x", bytes, null, indexScratch = scratch) { source ->
+            calls++
+            ChatHistoryIndex.scanIds(source, "x")
+            null
+        }
+        check(nullable == null && calls == 1)
+        val stop = java.util.concurrent.CancellationException()
+        val failure = runCatching {
+            SQLiteText.readSegments<Unit>(db, "x", bytes, null, indexScratch = scratch) { calls++; it.read(); throw stop }
+        }.exceptionOrNull()
+        check(failure === stop && calls == 2 && scratch.slab.all { it == 0.toByte() })
+        data[data.lastIndex] = -1
+        db.execSQL("UPDATE messages SET history_segments=?", arrayOf(data))
+        val broken = runCatching {
+            SQLiteText.readSegments(db, "x", bytes, null, indexScratch = scratch) { source ->
+                val buffer = CharArray(4096)
+                while (source.read(buffer) != -1) Unit
+            }
+        }.exceptionOrNull()
+        check(broken is java.io.IOException && scratch.slab.all { it == 0.toByte() })
+        android.util.Log.i("DaiyuHistoryCheck", "index_copy=${if (mappingAvailable) 1 else 0} bytes=$bytes " +
+            "cursor_alloc=${cursor1 + cursor2} slab_alloc=${mapped1 + mapped2} cancel=1 strict_tail=1 once=1")
+    }
+
     fun testSendCopyBoundaries() {
         val target = instrumentation.targetContext
         check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
@@ -125,6 +174,7 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
                     }
                 }.exceptionOrNull()
                 check(error is java.io.IOException)
+                indexCopy(db, mapped == true)
                 android.util.Log.i("DaiyuHistoryCheck", "raw_mapped=${if (mapped == true) 1 else 0} strict_tail=1")
             } finally { db.endTransaction() }
         }

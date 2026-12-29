@@ -143,6 +143,34 @@ internal object SQLiteText {
         // For metadata-only scans the previous sub-MiB path materialized
         // nearly an entire BLOB just to skip it. Keep other callers unchanged.
         val indexOnly = indexScratch != null && !displayProjection && onBudget == null
+        // Before API 35 the metadata-only scan used one getBlob array per MiB,
+        // and SQLite had to materialize the TEXT again for each continuation.
+        // Only an index scan has the exact byte count and its own scratch. Do
+        // not compact protocol strings or retain any byte witness here.
+        if (indexOnly && android.os.Build.VERSION.SDK_INT < 35 && db !== replayLegacyDb &&
+            bound in CHUNK_BYTES.toLong()..HistoryRange.RAW_LIMIT.toLong()) {
+            fun active() {
+                HistoryReadStop.checkActive()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            }
+            rawMessageCopy(db, id, "history_segments", bound, ::active, stats) { size, load ->
+                if (stats != null) stats.segmentStarts++
+                val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                probe?.field(3, bound)
+                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = 3L, size = bound) {
+                    val slab = checkNotNull(indexScratch).slab
+                    // A successful nullable decode must not restart the consumer.
+                    val value = readSlabs(size, slab, ::active, { offset, count ->
+                        load(slab, offset, count).also { n ->
+                            if (offset == 0 && n == count) probe?.firstSlab(3, n, size)
+                        }
+                    }, read = read)
+                    if (stats != null) stats.mappedIndexBytes += bound
+                    Streamed(value, null)
+                }
+            }?.let { return it.value }
+            active()
+        }
         val minimum = if (indexOnly) 64L * 1024 else CHUNK_BYTES.toLong()
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in minimum..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,
@@ -227,7 +255,7 @@ internal object SQLiteText {
     // the exact descriptor size before mapping. Never catch consumer failures:
     // null means no consumer ran, so the existing cursor path may safely take over.
     internal fun <T : Any> rawMessageCopy(db: SQLiteDatabase, id: String, column: String,
-        measured: Long?, active: () -> Unit,
+        measured: Long?, active: () -> Unit, stats: IndexReadStats? = null,
         consume: (Int, (ByteArray, Int, Int) -> Int) -> T): T? {
         if (android.os.Build.VERSION.SDK_INT >= 35 || db === replayLegacyDb) return null
         check(db.inTransaction() && (column == "blocks" || column == "protocol" || column == "history_segments"))
@@ -242,12 +270,14 @@ internal object SQLiteText {
         val window = RuntimeDiagnostics.checkpointPressure?.sendWindow
         window?.rawAttempts?.incrementAndGet()
         val start = if (window != null) System.nanoTime() else 0L
-        val copy = try {
-            db.compileStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use {
-                it.bindString(1, id)
-                it.simpleQueryForBlobFileDescriptor()
-            }
-        } catch (_: java.io.IOException) { null } ?: return null
+        val copy = stats.measure(IndexReadStats.Phase.SEGMENT_SQL) {
+            try {
+                db.compileStatement("SELECT CAST($column AS BLOB) FROM messages WHERE id=?").use {
+                    it.bindString(1, id)
+                    it.simpleQueryForBlobFileDescriptor()
+                }
+            } catch (_: java.io.IOException) { null }
+        } ?: return null
         return copy.use { descriptor ->
             HistoryRange.withRawCopy(descriptor.fd, bytes.toInt(), active) { load ->
                 val opened = if (window != null) System.nanoTime() else 0L

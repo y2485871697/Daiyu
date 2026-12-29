@@ -44,6 +44,53 @@ internal class ScrollTextTiming {
     }
     var measureTap: MeasureTap? = null
 
+    // Only the isolated replay owns these buckets. An observation is scoped to
+    // this mounted table and input. A different table (even with identical text)
+    // does not inherit a visit. No content, identifiers or UI objects are stored.
+    enum class Admission { INITIAL, CONTINUED, RETURNED }
+    class RowVisits(count: Int) {
+        private val last = IntArray(count)
+        private var pass = 0
+        fun reset() { last.fill(0); pass = 0 }
+        fun next() { if (pass == Int.MAX_VALUE) reset(); pass++ }
+        fun admit(row: Int): Admission {
+            val prior = last[row]
+            last[row] = pass
+            return when {
+                prior == 0 -> Admission.INITIAL
+                prior >= pass - 1 -> Admission.CONTINUED
+                else -> Admission.RETURNED
+            }
+        }
+    }
+    // Count FIRST_LAYOUT calls only while measuring a native row. A placement
+    // returning after a gap may have zero such calls. Do not apportion a shared
+    // batch composition, edge premeasurement, drawing or fallback to any row.
+    class RowClock {
+        private val cells = LongArray(Admission.entries.size * 4)
+        private var threadId = -1L
+        private var slot = 0
+        private var calls = 0L
+        private var ns = 0L
+        @Synchronized fun begin(kind: Admission) {
+            slot = kind.ordinal * 4
+            threadId = Thread.currentThread().id
+            calls = 0; ns = 0
+        }
+        @Synchronized fun first(elapsed: Long) {
+            if (threadId == Thread.currentThread().id) { calls++; ns += elapsed }
+        }
+        @Synchronized fun end(elapsed: Long) {
+            threadId = -1L
+            cells[slot]++
+            cells[slot + 1] += elapsed
+            cells[slot + 2] += calls
+            cells[slot + 3] += ns
+        }
+        @Synchronized fun snapshot() = cells.copyOf()
+    }
+    @Volatile var rowClock: RowClock? = null
+
     val draws = ScrollDrawTiming()
     // Per-placement workload, not a count of distinct rows or actual glyph receipts.
     // First five counters keep their original meaning. Then selection triggers
@@ -146,6 +193,7 @@ internal class ScrollTextTiming {
         origin: Origin? = null) {
         val owner = replay
         owner?.completed(part, path, inputChange, end - start)
+        if (part == Part.MEASURE && inputChange == InputChange.FIRST_LAYOUT) owner?.rowClock?.first(end - start)
         if (part == Part.MEASURE && path != null && inputChange != null) {
             owner?.measureTap?.record(start, end, path, inputChange, origin?.kind ?: RowKind.OTHER,
                 origin?.rowNs ?: -1L, origin?.bodyNs ?: -1L, leafOffset, textLength, maxWidthPx)

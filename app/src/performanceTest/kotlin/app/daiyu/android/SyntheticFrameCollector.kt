@@ -418,6 +418,14 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 val travel = (kotlin.math.abs(row.getDouble("screens")) * 1000.0).toLong()
                 log("chat_travel=$travel chat_flicks=${row.getInt("fast_count")} chat_dispatched=${row.getInt("fast_dispatch_count")}")
             }
+            if (row.optBoolean("work_owned")) row.optJSONArray("native_row_work")?.let { costs ->
+                for (kind in app.daiyu.android.diagnostics.ScrollTextTiming.Admission.entries) {
+                    val prefix = "chat_row_${kind.name.lowercase(java.util.Locale.ROOT)}"
+                    val at = kind.ordinal * 4
+                    log("${prefix}_n=${costs.getLong(at)} ${prefix}_us=${costs.getLong(at + 1) / 1000L}")
+                    log("${prefix}_first_n=${costs.getLong(at + 2)} ${prefix}_first_us=${costs.getLong(at + 3) / 1000L}")
+                }
+            }
             val peak = frames.chatWindow(vsync, total, start, end, budget, ::log)
             log("chat_missing=${if (peak == null) 1 else 0}")
             // Inclusive completed work (not mutually exclusive CPU or frame times).

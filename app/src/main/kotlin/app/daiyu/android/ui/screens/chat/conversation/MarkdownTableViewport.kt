@@ -299,6 +299,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         LocalMarkdownPaintPublication.current else null
     val deferred = if (publication != null) remember(publication, guard) { DeferredTableRows(publication) } else null
     if (deferred != null) DisposableEffect(deferred) { onDispose { deferred.pending(false) } }
+    val clock = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+        ScrollTextTiming.replay?.rowClock else null
+    val visits = if (clock != null && count <= 32768) remember(clock, boundaries) {
+        ScrollTextTiming.RowVisits(count)
+    } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
@@ -338,6 +343,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 playback?.paused == true -> ShortEvent.PAUSED
                 else -> ShortEvent.STOPPED
             })
+            if (!isLookingAhead) visits?.reset()
             val lookaheadPass = isLookingAhead
             val all = if (admitted < end) prefix(admitted) else if (batch == null) List(count) { native(it) } else {
                 val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
@@ -357,11 +363,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // read above also invalidates the old extent; don't place stale ink.
                 val current = visibility.value
                 if (current < end) {
+                    visits?.reset()
                     var y = 0
                     prefix(current).forEach { it.placeRelative(0, y); y += it.height }
                     deferred?.pending(false)
                     return@layout
                 }
+                visits?.next()
                 val here = coordinates
                 val list = viewport.list()
                 val attached = here != null && list != null && here.isAttached && list.isAttached &&
@@ -390,7 +398,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     var changed = false
                     for (position in rows.indices) {
                         val i = span.row(position)
+                        if (visits != null) clock?.begin(visits.admit(i))
+                        val rowStart = if (visits != null) System.nanoTime() else 0L
                         val row = rows[position].measure(incoming)
+                        if (visits != null) clock?.end(System.nanoTime() - rowStart)
                         if (row.height != edges[i + 1] - edges[i] || row.width != width) changed = true
                         row.placeRelative(0, edges[i])
                     }
@@ -424,7 +435,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         shortTrace?.short(ShortEvent.DEFERRED, count - i)
                         break
                     }
+                    if (visits != null) clock?.begin(visits.admit(i))
+                    val rowStart = if (visits != null) System.nanoTime() else 0L
                     val row = native(i)
+                    if (visits != null) clock?.end(System.nanoTime() - rowStart)
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
                             !attached || !y.isFinite() -> ShortEvent.UNKNOWN

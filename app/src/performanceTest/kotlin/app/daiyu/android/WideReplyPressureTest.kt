@@ -26,8 +26,8 @@ import org.json.JSONObject
 /** Local, finite model tape. Real owner, runner, tool ledger, controller and database.
  * Nothing from an invocation goes to the platform. Keep each result below the long
  * string pool cutoff, rather than building one multi-megabyte visible paragraph. */
-internal class WideReply(widthKiB: Int) {
-    private val calls = List(48) { n -> ToolInvocation(ToolCallId("wf-0-0-$n"), "terminal_exec",
+internal class WideReply(widthKiB: Int, receipts: Int) {
+    private val calls = List(receipts) { n -> ToolInvocation(ToolCallId("wf-0-0-$n"), "terminal_exec",
         """{"environment":"linux","command":"printf 'offline-$n'"}""") }
     private val results = calls.mapIndexed { n, call ->
         val data = "record-$n-0123456789abcdef".let { it.repeat(1 + widthKiB * 1024 / it.length).take(widthKiB * 1024) }
@@ -204,6 +204,10 @@ class WideReplyPressureTest : InstrumentationTestCase() {
             args.getString("privateSweep") == null && args.getString("dbArchiveLoad") == null)
         val width = checkNotNull(args.getString("wideKiB")).toInt()
         check(width in setOf(1, 50, 62))
+        // Keep all historical controls unchanged. Increase the number, not the
+        // width, of distinct receipts so the same storage dictionary applies.
+        val receipts = (args.getString("wideReceipts") ?: "48").toInt()
+        check(receipts == 48 || receipts == 114 && width == 62)
         val sample = (args.getString("wideSources") ?: "false").toBooleanStrict()
         val input = PrivateChatReplay(checkNotNull(args.getString("privateChatDigest")))
         val app = target.applicationContext as ChatApplication
@@ -228,12 +232,12 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity).also { host = it }
             main { a.window.addFlags(LayoutParams.FLAG_KEEP_SCREEN_ON or LayoutParams.FLAG_SECURE) }
             until { main { !a.isFinishing && a.window.decorView.isAttachedToWindow && a.hasWindowFocus() } }
-            wideLog("width=$width sources=${if (sample) 1 else 0} cap=${Runtime.getRuntime().maxMemory()}")
+            wideLog("width=$width receipts=$receipts sources=${if (sample) 1 else 0} cap=${Runtime.getRuntime().maxMemory()}")
             SyntheticFrameCollector(instrumentation, a.window).use { frames ->
                 ComplexMotionReplay(a, instrumentation, frames, true).use { motion ->
-                    val tape = WideReply(width)
+                    val tape = WideReply(width, receipts)
                     val sources = if (sample) WideSamples(tape) else null
-                    try { exercise(f, model, tape, chats, motion, frames, sources, width) }
+                    try { exercise(f, model, tape, chats, motion, frames, sources, width, receipts) }
                     finally { sources?.close() }
                 }
             }
@@ -258,7 +262,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
 
     private fun exercise(f: PerformanceFixture, model: ControlledPerformanceModel, tape: WideReply,
         chats: List<Conversation>, motion: ComplexMotionReplay, frames: SyntheticFrameCollector,
-        sources: WideSamples?, width: Int) {
+        sources: WideSamples?, width: Int, receipts: Int) {
         val chat = chats.first()
         val background = chats.last()
         val ctl = f.controller
@@ -307,6 +311,8 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 "WHERE c.conversation_id=? AND c.phase!='TERMINAL'", arrayOf(chat.id.value)).use {
                 check(it.moveToFirst() && it.count == 1)
                 wideLog("state=$id rev=${it.getLong(0)} payload=${it.getLong(1)} blocks=${it.getLong(2)} history=${it.getLong(3)}")
+                // Require the actual persisted BLOB, not estimated source sizes.
+                if (receipts == 114) check(it.getLong(1) >= 13L * 1024 * 1024 + 768L * 1024)
                 it.getLong(0)
             }
         }
@@ -390,7 +396,7 @@ class WideReplyPressureTest : InstrumentationTestCase() {
                 sources?.worst(id, worst)
             }
         }
-        wideLog("tape_complete=1 ticks=32 width=$width")
+        wideLog("tape_complete=1 ticks=32 width=$width receipts=$receipts")
         check(evidence.getLong("wide_peak") in 1L..350L * 1024 * 1024)
     }
 }

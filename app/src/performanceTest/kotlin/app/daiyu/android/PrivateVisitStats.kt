@@ -131,6 +131,8 @@ private class VisitEvidence : VisitProbe {
         VisitProbe.Work.DISPLAY_WAL, VisitProbe.Work.DISPLAY_TX, VisitProbe.Work.GALLERY_COLD,
         VisitProbe.Work.OUTPUT_TIME, VisitProbe.Work.INITIAL_WINDOW, VisitProbe.Work.DISPLAY_WINDOW)
     private val segmentReads = LongArray(readers.size + 1)
+    private var indexSlabStarts = 0L
+    private var indexSlabFields = 0L
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (kind in readers) {
             if (delta > 0) {
@@ -173,8 +175,16 @@ private class VisitEvidence : VisitProbe {
         visit++
         fields.fill(0L)
         segmentReads.fill(0L)
+        indexSlabStarts = 0L
+        indexSlabFields = 0L
         buckets.forEach { it.reset() }
         recording = true
+    }
+    @Synchronized override fun firstSlab(category: Int, count: Int, total: Int) {
+        if (recording && category == 3 && count in 1 until total && scope.get()?.peek() == VisitProbe.Work.INDEX_SCAN) {
+            indexSlabStarts++
+            indexSlabFields += total.toLong()
+        }
     }
     @Synchronized override fun field(category: Int, length: Long) {
         if (!recording || category !in fields.indices) return
@@ -199,6 +209,7 @@ private class VisitEvidence : VisitProbe {
             recording = false
             buildList<String> {
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
+                add("index_slab_starts=$indexSlabStarts index_slab_field_bytes=$indexSlabFields")
                 for (i in segmentReads.indices) {
                     val label = readers.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "other"
                     add("segment_source_$label=${segmentReads[i]}")

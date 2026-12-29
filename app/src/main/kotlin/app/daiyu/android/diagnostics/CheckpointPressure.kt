@@ -61,6 +61,9 @@ internal class CheckpointPressure {
         fun enteredUs(phase: Step) = firstAt.get(phase.ordinal)
         // Window-wide work, not a retained-size estimate or ownership claim.
         // Split protocol rebuilding from restoring the packed source text.
+        private val paged = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
+        fun revisionPages(units: Int) { paged.addAndGet(step.ordinal, units.toLong()) }
+        fun pagedUnits(phase: Step) = paged.get(phase.ordinal)
         private val compared = java.util.concurrent.atomic.AtomicLongArray(Step.entries.size)
         fun compared(units: Int) { compared.addAndGet(step.ordinal, units.toLong()) }
         fun comparedUnits(phase: Step) = compared.get(phase.ordinal)

@@ -292,12 +292,15 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     }
     // Private fixture only. Compute after listener drain, including the frame straddling UP.
     // Report whole-window costs, not attribution to any particular composable.
-    fun reportNavigation(intervals: org.json.JSONArray, log: (String) -> Unit) {
+    fun reportNavigation(intervals: org.json.JSONArray, emit: (String) -> Unit) {
+        var reported = 0
         check(closed && !thread.isAlive)
         val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
         val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
         for (i in 0 until intervals.length()) {
             val row = intervals.getJSONObject(i)
+            val line = StringBuilder()
+            fun log(field: String) { if (line.isNotEmpty()) line.append(' '); line.append(field) }
             val phase = when (row.getString("kind")) {
                 "settings_enter", "child_enter" -> 1
                 "release", "child_swipe" -> if (row.getBoolean("commit")) 3 else 2
@@ -315,7 +318,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             val moving = window.filter { it.values[vsync] < from + 400_000_000L }
             // A gap needs two actual samples. Leave it absent for a sparse window.
             val gap = moving.zipWithNext { a, b -> b.values[vsync] - a.values[vsync] }.maxOrNull()
-            log("nav_phase=$phase")
+            log("nav_phase=$phase nav_index=$i nav_seq=${reported++} nav_missing=${if (costs.isEmpty()) 1 else 0}")
             if (row.has("source")) {
                 for (key in listOf("source", "destination", "visit", "early_deltas", "tail_deltas", "lanes", "selected_deltas")) {
                     log("nav_${key}=${row.getInt(key)}")
@@ -372,17 +375,24 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             peak("post", window.filter { it.values[vsync] - from >= 700_000_000L })
             log("nav_mid_slow=${moving.count { it.values[vsync] >= from + 100_000_000L && it.values[total] > 32_000_000L }}")
             if (phase == 1) log("nav_dispatch_us=${(row.getLong("returned_ns") - from) / 1000}")
+            // Do not fragment one interval over dozens of independently droppable records.
+            check(line.length <= 3600)
+            emit(line.append(" nav_end=").append(i).toString())
         }
+        emit("reported_nav_windows=$reported")
     }
 
     // Never export private frame pages, labels, owners or absolute times. These are
     // interval observations (including settling), not touch-to-display latency.
-    fun reportChatWindows(intervals: org.json.JSONArray, log: (String) -> Unit) {
+    fun reportChatWindows(intervals: org.json.JSONArray, emit: (String) -> Unit) {
+        var reported = 0
         check(closed && !thread.isAlive)
         val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
         val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
         for (i in 0 until intervals.length()) {
             val row = intervals.getJSONObject(i)
+            val line = StringBuilder()
+            fun log(field: String) { if (line.isNotEmpty()) line.append(' '); line.append(field) }
             val phase = when (row.getString("kind")) {
                 "drawer_enter" -> 1
                 "switch_draw" -> 2
@@ -395,7 +405,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             val start = row.getLong("start_ns")
             val end = row.getLong("end_ns")
             val budget = (1e9 / row.getDouble("hz")).toLong().coerceAtLeast(1L)
-            log("chat_phase=$phase chat_period_us=${budget / 1000L} chat_window_us=${(end - start) / 1000L}")
+            log("chat_phase=$phase chat_index=$i chat_seq=${reported++} chat_period_us=${budget / 1000L} chat_window_us=${(end - start) / 1000L}")
             if (phase == 2) {
                 val drawn = row.getLong("draw_ns")
                 if (drawn in start until end) log("chat_switch_draw_us=${(drawn - start) / 1000L}")
@@ -405,14 +415,31 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 val travel = (kotlin.math.abs(row.getDouble("screens")) * 1000.0).toLong()
                 log("chat_travel=$travel chat_flicks=${row.getInt("fast_count")} chat_dispatched=${row.getInt("fast_dispatch_count")}")
             }
-            val peak = frames.chatWindow(vsync, total, start, end, budget, log) ?: continue
+            val peak = frames.chatWindow(vsync, total, start, end, budget, ::log)
+            log("chat_missing=${if (peak == null) 1 else 0}")
+            // Inclusive completed work (not mutually exclusive CPU or frame times).
+            // Only fixed instrumentation counters; never export the replay row itself.
+            if (row.optBoolean("work_owned")) for (group in listOf("completed_text", "completed_draw")) {
+                val work = row.getJSONObject(group)
+                for (key in work.keys()) {
+                    val pair = work.getJSONArray(key)
+                    val label = key.lowercase()
+                    log("chat_${label}_calls=${pair.getLong(0)} chat_${label}_us=${pair.getLong(1) / 1000L}")
+                }
+            }
+            if (peak == null) {
+                emit(line.append(" chat_end=").append(i).toString()); continue
+            }
             for ((field, id) in metrics) {
                 if (id == FrameMetrics.FIRST_DRAW_FRAME || id == FrameMetrics.INTENDED_VSYNC_TIMESTAMP ||
                     id == FrameMetrics.VSYNC_TIMESTAMP || id == FrameMetrics.TOTAL_DURATION) continue
                 val ns = peak.values[ids.indexOf(id)]
                 if (ns >= 0) log("chat_peak_${field.removeSuffix("_ns")}_us=${ns / 1000L}")
             }
+            check(line.length <= 3600)
+            emit(line.append(" chat_end=").append(i).toString())
         }
+        emit("reported_chat_windows=$reported")
     }
 
     fun editStats(from: Long, until: Long, log: (String) -> Unit) {

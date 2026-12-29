@@ -17,3 +17,4 @@ timeout 240 adb shell am instrument -w -r -e class "$target" \
   app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"
 grep -Fq 'OK (1 test)' "$report"
 adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'raw_mapped=1 strict_tail=1'
+adb logcat -d -b main -v raw DaiyuHistoryCheck:I '*:S' | grep -Fx 'paged_revision=1 wire=1 fallback=1 prefix=1'

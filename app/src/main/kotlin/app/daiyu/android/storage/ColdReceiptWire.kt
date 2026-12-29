@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import app.daiyu.android.diagnostics.HeapSite
 import app.daiyu.android.diagnostics.heapSite
+import app.daiyu.android.domain.context.ContextRevision
 import java.lang.ref.WeakReference
 
 /** A leaf, not a parsed receipt. A call ID can only nominate a result from the
@@ -9,7 +10,20 @@ import java.lang.ref.WeakReference
  * using the same emitter as reconstruction. Never capture the row or its map. */
 internal class ColdReceiptWire private constructor(
     private val prefix: String, private val result: String?, private val cold: ColdText?, raw: String,
-) : () -> String {
+) : ContextRevision.PagedText(raw) {
+    override fun emitRevision(sink: ContextRevision.PageSink) {
+        SendHistoryRead.checkInterrupted()
+        for (c in prefix) sink.put(c)
+        if (cold == null) emit(checkNotNull(result)) { sink.put(it) }
+        else {
+            cold.visitUnits(sink.scratch(cold.pageCapacity), comparing = false) { c ->
+                emitUnit(c) { sink.put(it) }
+            }
+            sink.put('"'); sink.put('}')
+        }
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.revisionPages(units)
+    }
+
     internal val units = raw.length
     private var recent = WeakReference(raw)
     @Synchronized override fun invoke(): String = recent.get() ?: rebuild().also { recent = WeakReference(it) }

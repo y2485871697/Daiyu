@@ -5,6 +5,58 @@ import java.security.MessageDigest
 
 /** A revision includes content and protocol, not just IDs: corrections invalidate summaries. */
 object ContextRevision {
+    /** Immutable, lossless leaf. Only the UTF-8 length prefix is derived on packing.
+     * Every traversal emits the entire spelling anew; malformed input uses invoke()
+     * and the original platform chunk/replacement rules. No row or digest cache. */
+    abstract class PagedText(original: String) : () -> String {
+        internal val utf8Bytes = wellFormedSize(original)
+        abstract fun emitRevision(sink: PageSink)
+    }
+
+    /** One private scratch area per digest. A high surrogate at either the page or
+     * encoder boundary must meet its actual low surrogate, never a replacement. */
+    class PageSink internal constructor(private val hash: MessageDigest) {
+        private val input = java.nio.CharBuffer.allocate(8192)
+        private val chars = input.array()
+        private val output = java.nio.ByteBuffer.allocate(3 * input.capacity())
+        private val encoder = Charsets.UTF_8.newEncoder()
+        private var used = 0
+        private var written = 0L
+        private var scratch = ByteArray(0)
+        fun scratch(bytes: Int): ByteArray {
+            require(bytes in 1..(320 * 1024))
+            if (bytes > scratch.size) scratch = ByteArray(maxOf(bytes, (scratch.size * 2).coerceAtMost(320 * 1024)))
+            return scratch
+        }
+        fun ascii(page: ByteArray, count: Int) {
+            check(used == 0 && count in 0..page.size)
+            hash.update(page, 0, count)
+            written += count
+        }
+        fun put(c: Char) {
+            if (used == chars.size) flush(false)
+            chars[used++] = c
+        }
+        private fun flush(last: Boolean) {
+            if (used == 0) return
+            val keep = !last && chars[used - 1].isHighSurrogate()
+            input.clear(); input.limit(if (keep) used - 1 else used)
+            output.clear(); encoder.reset()
+            check(encoder.encode(input, output, true).isUnderflow && !input.hasRemaining())
+            check(encoder.flush(output).isUnderflow)
+            hash.update(output.array(), 0, output.position())
+            written += output.position()
+            if (keep) chars[0] = chars[used - 1]
+            used = if (keep) 1 else 0
+        }
+        internal fun update(text: PagedText) {
+            written = 0L
+            text.emitRevision(this)
+            flush(true)
+            check(written == text.utf8Bytes)
+        }
+    }
+
     fun digest(messages: List<Message>): String = digest(messages.asSequence())
 
     fun digest(messages: Sequence<Message>): String = digestRows(messages, null)
@@ -54,9 +106,26 @@ object ContextRevision {
             val writer = scratch ?: RevisionUtf8().also { scratch = it }
             writer.update(hash, value, length.toInt())
         }
+        var pages: PageSink? = null
+        fun leaf(source: () -> String) {
+            if (source !is PagedText || source.utf8Bytes !in 0L..Int.MAX_VALUE.toLong()) {
+                field(source()); return
+            }
+            hash.update(lengthPrefix.putInt(0, source.utf8Bytes.toInt()).array())
+            (pages ?: PageSink(hash).also { pages = it }).update(source)
+        }
+        fun protocol(values: List<String>) {
+            field(values.size.toString())
+            val cold = values as? HistoryLeafList<*>
+            if (cold == null) { values.forEach(::field); return }
+            for (i in values.indices) {
+                val slot = cold.revisionLeaf(i)
+                if (slot is PagedText) leaf(slot) else field(values[i])
+            }
+        }
         fun blocks(values: List<MessageBlock>) {
             field(values.size.toString())
-            values.forEach { b -> when (b) {
+            fun ordinary(b: MessageBlock) { when (b) {
                 is MessageBlock.Text -> { field("text"); field(b.itemId); field(b.text) }
                 is MessageBlock.Image -> {
                     val reference = b.reference
@@ -71,19 +140,32 @@ object ContextRevision {
                 is MessageBlock.Tool -> { field("tool"); field(b.invocation.id.value); field(b.invocation.name)
                     field(b.invocation.arguments); field(if (b.result == null) "null" else "result"); field(b.result.orEmpty()) }
             } }
+            val cold = values as? HistoryLeafList<*>
+            if (cold == null) { values.forEach(::ordinary); return }
+            for (i in values.indices) when (val slot = cold.revisionLeaf(i)) {
+                is HistoryLeafList.PackedText -> { field("text"); field(slot.id); leaf(slot.body) }
+                is HistoryLeafList.PackedTool -> {
+                    val call = slot.base.invocation
+                    field("tool"); field(call.id.value); field(call.name)
+                    if (slot.args == null) field(call.arguments) else leaf(slot.args)
+                    field(if (slot.output == null && slot.base.result == null) "null" else "result")
+                    if (slot.output == null) field(slot.base.result.orEmpty()) else leaf(slot.output)
+                }
+                else -> ordinary(values[i])
+            }
         }
         messages.forEach { m ->
             field(m.id.value); field(m.conversationId.value); field(m.runId.value); field(m.role)
             field(m.status.name); field(if (m.error == null) "null" else "error"); field(m.error.orEmpty())
             blocks(m.blocks)
-            field(m.protocolItems.size.toString()); m.protocolItems.forEach(::field)
+            protocol(m.protocolItems)
             // Do not append even a zero count for legacy rows: persisted archive revisions
             // with empty segments must remain byte-for-byte compatible.
             if (m.historySegments.isNotEmpty()) {
                 field("history_segments-v1"); field(m.historySegments.size.toString())
                 m.historySegments.forEach { segment ->
                     field(segment.messageId.value); field(segment.role); blocks(segment.blocks)
-                    field(segment.protocolItems.size.toString()); segment.protocolItems.forEach(::field)
+                    protocol(segment.protocolItems)
                     if (segment.reportedReasoning.isNotEmpty()) {
                         field("reported_reasoning-v1"); field(segment.reportedReasoning.size.toString())
                         segment.reportedReasoning.forEach { field(it.itemId); field(it.text) }

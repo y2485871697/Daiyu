@@ -5,6 +5,7 @@ import app.daiyu.android.diagnostics.heapSite
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.HistoryLeafList.PackedText
 import app.daiyu.android.domain.HistoryLeafList.PackedTool
+import app.daiyu.android.domain.context.ContextRevision
 import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 
@@ -215,14 +216,27 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
 /** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
  * parse protocol JSON or treat a compressed size as a SQL revision witness. */
 internal class ColdText private constructor(internal val units: Int, private val pages: List<PackedSqlBytes>,
-    original: String, private val ascii: Boolean) : () -> String {
+    original: String, private val ascii: Boolean) : ContextRevision.PagedText(original) {
+    internal val pageCapacity = pages.maxOf { it.size }
+    override fun emitRevision(sink: ContextRevision.PageSink) {
+        val buffer = sink.scratch(pageCapacity)
+        if (ascii) {
+            for (page in pages) {
+                SendHistoryRead.checkInterrupted()
+                page.restorePrefix(buffer)
+                sink.ascii(buffer, page.size)
+            }
+        } else visitUnits(buffer, comparing = false) { sink.put(it) }
+        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.revisionPages(units)
+    }
+
     private var recent = WeakReference(original)
     @Synchronized override fun invoke(): String = recent.get() ?: restore().also { recent = WeakReference(it) }
 
     // Compare the actual page contents without allocating a second full
     // String/CharArray. Keep this count separate from materialized units.
-    internal inline fun visitUnits(buffer: ByteArray, visit: (Char) -> Unit) {
-        app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.compared(units)
+    internal inline fun visitUnits(buffer: ByteArray, comparing: Boolean = true, visit: (Char) -> Unit) {
+        if (comparing) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.compared(units)
         var count = 0
         for (page in pages) {
             SendHistoryRead.checkInterrupted()
@@ -261,7 +275,7 @@ internal class ColdText private constructor(internal val units: Int, private val
             return heapSite(HeapSite.WORK_COLD_STRING, units) { String(bytes, Charsets.US_ASCII) }
         }
         val chars = heapSite(HeapSite.NEW_COLD_CHARS, units * 2) { CharArray(units) }
-        val size = pages.maxOf { it.size }
+        val size = pageCapacity
         val buffer = heapSite(HeapSite.NEW_COLD_BYTES, size) { ByteArray(size) }
         var at = 0
         for (page in pages) {

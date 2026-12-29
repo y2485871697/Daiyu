@@ -9,6 +9,8 @@ abstract class HistoryLeafList<T> protected constructor(slots: List<() -> T>) :
     final override val size get() = leaves.size
     final override fun get(index: Int): T = leaves[index]()
     protected fun leafAt(index: Int): () -> T = leaves[index]
+    // Read the same frozen slot as get(), never a shape-only visit or a separate row.
+    internal fun revisionLeaf(index: Int): () -> Any? = leaves[index]
 
     class PackedText(val id: String, val body: () -> String) : () -> MessageBlock.Text {
         override fun invoke() = MessageBlock.Text(id, body())

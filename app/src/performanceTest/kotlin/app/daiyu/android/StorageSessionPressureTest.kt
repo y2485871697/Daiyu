@@ -657,7 +657,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             val label = step.name.lowercase()
                             log("send_$label=$phasePeak send_${label}_at_us=${window.enteredUs(step)}")
                             log("cold_${label}_units=${window.restoredUnits(step)} wire_${label}_units=${window.rebuiltUnits(step)} " +
-                                "compare_${label}_units=${window.comparedUnits(step)}")
+                                "compare_${label}_units=${window.comparedUnits(step)} paged_${label}_units=${window.pagedUnits(step)}")
                         }
                         log("admit_low=${interval.getLong("min_bytes")}")
                         log("admit_high=${interval.getLong("max_bytes")}")
@@ -730,6 +730,10 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             }
                             check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                             val row = probe.rows.getJSONObject(i)
+                            val states = listOf("initial", "verify", "body", "reason", "ready", "await_dispatch", "dispatch", "produced")
+                            log("paint_index=$i paint_lane=$lane paint_start=${states.indexOf(row.getString("phase_start"))} " +
+                                "paint_finish=${states.indexOf(row.getString("phase_end"))} paint_body_ticks=${row.getLong("body_ticks")} " +
+                                "paint_sink_ns=${row.getLong("sink_ns")} paint_window_ns=${row.getLong("window_ns")}")
                             log("paint_png=${if (row.getBoolean("png")) 1 else 0}")
                             for (field in listOf("receipts", "running_to_result", "states", "expanded_mask", "command_chars", "output_chars",
                                 "step_draws", "terminal_draws", "dispatch_start", "dispatch_end", "produced_start", "produced_end", "new_reason_deltas", "new_body_deltas", "ink_max", "following", "terminal_pairs",

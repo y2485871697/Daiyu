@@ -87,6 +87,7 @@ class HistoryRefreshPressureTest : InstrumentationTestCase() {
         val target = instrumentation.targetContext
         check(target.packageName == "app.daiyu.android.synthetic" && instrumentation.context.packageName == "${target.packageName}.test")
         check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        verifyPagedRevision()
         verifyLargeSendRead(target)
         if (android.os.Build.VERSION.SDK_INT >= 35) return
         SQLiteDatabase.create(null).use { db ->

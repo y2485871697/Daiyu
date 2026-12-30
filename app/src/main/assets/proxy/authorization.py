@@ -1,6 +1,7 @@
 """Only chat channels; use an explicit interactive flow, never desktop imports."""
+import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 
 def chat_catalog(registry):
@@ -14,6 +15,73 @@ def chat_catalog(registry):
         providers[cid] = dict(id=cid, name=channel.name, method=method,
                               label=label if method else '暂不支持', unit=channel.unit)
     return providers
+
+
+# The pinned adapter falls back to the entire authCodeInfo string when
+# it cannot find a lower camel-case field. Normalize before ticket delivery.
+_CODE_KEYS = {'code', 'authcode', 'authorizationcode'}
+
+
+def _key_name(name):
+    return name.replace('_', '').lower()
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate')
+    return obj
+
+
+def _code_values(value, depth=0):
+    if depth > 5:
+        raise ValueError('depth')
+    if isinstance(value, str):
+        value = value.strip()
+        # parse_qsl already decoded the outer URL. Only decode an additional
+        # structured layer; an opaque code can itself contain +, % or =.
+        if value[:3].lower() in ('%7b', '%5b', '%22'):
+            value = unquote(value, errors='strict').strip()
+        if value.startswith(('{', '[', '"')):
+            yield from _code_values(json.loads(value, object_pairs_hook=_unique_fields), depth + 1)
+        elif value and all(32 < ord(c) < 127 for c in value):
+            yield value
+        else:
+            raise ValueError('code')
+    elif isinstance(value, dict):
+        for key, field in value.items():
+            name = _key_name(key)
+            if name in _CODE_KEYS or name == 'authcodeinfo':
+                yield from _code_values(field, depth + 1)
+            elif name in ('data', 'result') and isinstance(field, (dict, list)):
+                yield from _code_values(field, depth + 1)
+    elif isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        yield from _code_values(value[0], depth + 1)
+    else:
+        raise ValueError('code')
+
+
+def trae_callback(query):
+    from wbspy.login_flows.trae import _parse_callback
+    params = _unique_fields(parse_qsl(query, keep_blank_values=False, max_num_fields=40, errors='strict'))
+    fields = [k for k in params if _key_name(k) in _CODE_KEYS | {'authcodeinfo'}]
+    if not fields and not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo')):
+        raise ValueError('callback')
+    # Never alter state or loginTraceID: the session manager still validates both.
+    raw = [params.pop(key) for key in fields]
+    if raw and not _parse_callback(params)['refresh']:
+        try:
+            codes = {code for field in raw for code in _code_values(field)}
+            if len(codes) != 1:
+                raise ValueError('ambiguous')
+            params['code'] = codes.pop()
+        except (ValueError, RecursionError):
+            raise InvalidTraeCode() from None
+    return params
+
+
+class InvalidTraeCode(ValueError):
+    pass
 
 
 class InteractiveLogin:
@@ -71,6 +139,8 @@ def trae_failure(error):
     match = re.fullmatch(r'TRAE (PKCE )?ExchangeToken 失败（HTTP ([45][0-9]{2})）', text)
     if match:
         return ('pkce' if match[1] else 'exchange'), int(match[2])
+    if text == 'TRAE callback code format':
+        return 'code_format', 0
     if text.startswith('TRAE 回调未携带'):
         return 'missing', 0
     if text == 'TRAE 换票响应缺少 Token。':
@@ -98,16 +168,14 @@ class TraeExchangeProbe:
         return getattr(self.transport, name)
 
     def post(self, url, **kwargs):
+        if url == self.endpoint:
+            code = kwargs.get('json', {}).get('AuthCode')
+            if not isinstance(code, str) or not code or code.lstrip().startswith(('{', '[', '"')):
+                raise ValueError('TRAE callback code format')
         response = self.transport.post(url, **kwargs)
         if url == self.endpoint and response.status_code == 400:
             try:
                 self.reason = exchange_reason(response)
-                # Some callbacks carry a structured authCodeInfo. Detect an
-                # unparsed envelope sent in place of a code without recording it.
-                if self.reason in ('unknown', 'params'):
-                    field = kwargs.get('json', {}).get('AuthCode')
-                    if isinstance(field, str) and field.lstrip().startswith(('{', '[')):
-                        self.reason = 'envelope'
             except Exception:
                 self.reason = 'unknown'
         return response

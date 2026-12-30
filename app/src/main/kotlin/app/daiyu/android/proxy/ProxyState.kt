@@ -69,6 +69,7 @@ internal fun authIssueLabel(issue: String, code: Int): String? {
     return when (issue) {
         "start" -> "无法发起授权"
         "callback" -> "回调链接格式不符"
+        "code_format" -> "无法识别回调中的授权码，未发送换票请求"
         "session" -> "回调与当前会话不匹配或已失效"
         "expired" -> "授权会话已过期"
         "missing" -> "回调缺少有效授权信息"

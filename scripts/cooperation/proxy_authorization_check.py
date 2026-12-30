@@ -92,14 +92,56 @@ for body, reason in [
     assert trae_failure(result['error']) == ('pkce', 400) and 'private' not in str(result)
     assert trae.requests is transport
     login.close()
-login.start(catalog['trae'])
-sessions.paste_trae(login.ticket, {'authCodeInfo': '{"other":"private"}', 'userInfo': '{}'})
-response._content = b'{}'
-with patch.object(transport, 'post', return_value=response) as post:
+# Legacy parser sends the entire PascalCase object as AuthCode. Assert exactly
+# one request with only the inner code and the original session verifier.
+from urllib.parse import urlencode, quote
+sample = 'fixture+code/with%2Bpadding=='
+envelope = json.dumps({'AuthCode': sample, 'Other': 'private'})
+assert _parse_callback({'authCodeInfo': envelope})['code'] == envelope
+for key, value in [
+    ('authCodeInfo', envelope), ('authCodeInfo', quote(envelope, safe='')),
+    ('authCodeInfo', json.dumps({'Code': sample})), ('authCodeInfo', json.dumps({'authCode': sample})),
+    ('authCodeInfo', json.dumps({'code': sample})), ('code', json.dumps({'AuthCode': sample})),
+    ('AuthCodeInfo', json.dumps([{'auth_code': sample}])), ('authCode', sample), ('code', sample),
+    ('auth_code_info', json.dumps({'Result': {'AuthorizationCode': sample}})),
+    ('code', json.dumps({'authCodeInfo': envelope})), ('authCodeInfo', sample),
+]:
+    login.start(catalog['trae'])
+    ticket = sessions._tickets[login.ticket]
+    params = trae_callback(urlencode({key: value, 'loginTraceID': ticket.state, 'userInfo': '{}'}))
+    assert params == {'code': sample, 'loginTraceID': ticket.state, 'userInfo': '{}'}
+    sessions.paste_trae(login.ticket, params)
+    with patch.object(transport, 'post', return_value=response) as post:
+        result = login.poll()
+        post.assert_called_once()
+        sent = post.call_args.kwargs['json']
+        assert sent['AuthCode'] == sample and sent['CodeVerifier'] == ticket.secret
+        assert 'private' not in str(sent) and sample not in str(result)
+    login.close()
+with patch.object(transport, 'post') as post:
+    for bad in ['{"other":"private"}', '{', '[]', '[{"code":"one"},{"code":"two"}]',
+                '{"AuthCode":null}', '{"AuthCode":123}', '{"code":"a","AuthCode":"b"}',
+                '{"AuthCode":"a","AuthCode":"b"}', '{"Code":" "}', '{"userInfo":{"code":"private"}}']:
+        try:
+            trae_callback(urlencode({'authCodeInfo': bad}))
+            raise AssertionError('invalid envelope accepted')
+        except InvalidTraeCode:
+            pass
+    login.start(catalog['trae'])
+    try:
+        sessions.paste_trae(login.ticket, trae_callback(urlencode({'state': 'wrong', 'authCodeInfo': envelope})))
+        raise AssertionError('mismatched state accepted')
+    except ValueError:
+        pass
+    # Even direct injection by a future adapter must not dispatch an envelope.
+    sessions.paste_trae(login.ticket, {'authCodeInfo': '{"other":"private"}'})
     result = login.poll()
-    post.assert_called_once()
-assert result['diagnosis'] == 'envelope' and 'private' not in str(result)
-login.close()
+    assert trae_failure(result['error']) == ('code_format', 0)
+    post.assert_not_called()
+    login.close()
+assert trae_callback(urlencode({'refresh_token': 'safe', 'code': '{}'})) == {'refresh_token': 'safe'}
+assert 'code' not in trae_callback(urlencode({'userJwt': '{"RefreshToken":"safe"}', 'code': '{}'}))
+print('TRAE: 12 callback shapes -> scalar only, 10 invalid envelopes rejected; state and verifier preserved')
 login.start(catalog['trae'])
 sessions.paste_trae(login.ticket, {'refresh_token': 'private'})
 with patch.object(transport, 'post', return_value=response) as post:
@@ -107,7 +149,7 @@ with patch.object(transport, 'post', return_value=response) as post:
     post.assert_called_once()
 assert 'diagnosis' not in result and trae_failure(result['error']) == ('exchange', 400)
 login.close()
-print('TRAE 400: ten safe classifications and envelope detection, one POST each, refresh path isolated')
+print('TRAE 400: ten safe classifications, one POST each, refresh path isolated')
 trae_client.bind_android(18179, '1'*64)
 with patch.object(trae_client, '_android_chat', return_value='native') as native, patch.object(trae_client,'chat') as old:
     assert trae_client.TraeClient(SimpleNamespace(uid='example',token='example')).chat({'model':'m'}) == 'native'

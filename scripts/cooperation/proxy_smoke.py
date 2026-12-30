@@ -199,12 +199,16 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             sock.sendall(json.dumps(dict(action='paste', value='http://localhost/authorize?code=' + 'x'*5000 + '&state=wrong')).encode()+b'\n')
             assert json.loads(stream.readline()) == {'error': True, 'auth_issue': 'session', 'auth_http': 0}
             assert call('snapshot')['logs'][0]['auth_issue'] == 'session'
+            malformed = 'http://localhost/authorize?authCodeInfo=%7B%22other%22%3A%22offline-private-fixture%22%7D'
+            sock.sendall(json.dumps(dict(action='paste', value=malformed)).encode()+b'\n')
+            assert json.loads(stream.readline()) == {'error': True, 'auth_issue': 'code_format', 'auth_http': 0}
+            assert call('poll')['authorization'] == 'pending'
             # Metadata only: no code, no usable credentials and no network exchange.
             call('paste', 'http://localhost/authorize?userInfo=offline-private-fixture')
             outcome = call('poll')
             assert outcome['authorization'] == 'failed' and outcome['auth_issue'] == 'missing'
             assert 'offline-private-fixture' not in str(outcome) and 'error' not in outcome
-            assert [e['auth_issue'] for e in outcome['logs']] == ['missing', 'session']
+            assert [e['auth_issue'] for e in outcome['logs']] == ['missing', 'code_format', 'session']
             assert all(e['channel'] == 'trae' and e['code'] == 0 and e['ms'] >= 0 for e in outcome['logs'])
             assert outcome['days'] == [0]*7 and not outcome['channels']
             assert call('clear')['logs'] == []

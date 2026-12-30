@@ -428,7 +428,6 @@ def serve():
                 elif op == 'cancel':
                     login.close()
                 elif op == 'paste':
-                    from urllib.parse import parse_qsl, urlsplit
                     raw = str(value or '').strip()
                     if len(raw) > 8000 or any(ord(ch) < 32 for ch in raw):
                         raise ValueError('callback')
@@ -436,9 +435,11 @@ def serve():
                     if (parts.scheme not in ('http', 'https') or parts.hostname not in ('127.0.0.1', 'localhost')
                             or parts.path.rstrip('/') != '/authorize' or parts.username is not None):
                         raise ValueError('callback')
-                    params = dict(parse_qsl(parts.query, keep_blank_values=False, max_num_fields=40))
-                    if not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo', 'code')):
-                        raise ValueError('callback')
+                    try:
+                        params = trae_callback(parts.query)
+                    except InvalidTraeCode:
+                        diagnostic = 'code_format' if login.provider == 'trae' else None
+                        raise
                     diagnostic = 'session' if login.provider == 'trae' else None
                     sessions.paste_trae(login.ticket, params)
                     diagnostic = None

@@ -68,3 +68,33 @@ jobs:
               print(name, suite.attrib)
               assert int(suite.attrib['tests']) and not any(int(suite.attrib[k]) for k in ('failures','skipped','errors'))
           PY
+      - name: 大目录统计与清理预览（仅合成数据）
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, tempfile, time
+          from pathlib import Path
+          helper = Path('app/build/host-pty/daiyu_pty').resolve(strict=True)
+          with tempfile.TemporaryDirectory() as temp:
+              root = Path(temp)
+              # Exceed both legacy visit limits, without consuming 760k inodes.
+              # Include multiple hardlinks and verify allocated bytes against du.
+              for i in range(761):
+                  directory = root / 'tmp' / str(i)
+                  directory.mkdir(parents=True)
+                  seed = directory / 'data'
+                  seed.write_bytes(b'x' * 4096)
+                  for j in range(999):
+                      os.link(seed, directory / str(j))
+              stat = root.stat()
+              def scan(mode, *extra):
+                  start = time.monotonic()
+                  fields = subprocess.check_output([helper, '--storage-' + mode, root, str(stat.st_dev),
+                      str(stat.st_ino), *extra], timeout=90, text=True).split()
+                  print(mode, fields, 'elapsed_s', round(time.monotonic()-start, 3))
+                  return fields
+              preview = scan('cache', str(int(time.time())-86401), *(['0']*5))
+              work = scan('workspace')
+              actual = int(subprocess.check_output(['du', '-s', '-B1', root]).split()[0])
+              assert preview[0] == 'DST1' and int(preview[3]) == actual and preview[4:] == ['0']*4
+              assert work == ['DSW1', '0', '0', str(actual)]
+          PY

@@ -14,7 +14,11 @@ import app.daiyu.android.terminal.TerminalApplicationState
 import app.daiyu.android.runningmode.AndroidRunningModeStore
 import app.daiyu.android.runningmode.RunningMode
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -49,6 +53,8 @@ internal fun storageFailure(reason: String?): String = when (reason) {
     "linux_rootfs_in_use", "linux_environment_in_use" -> "正在使用"
     "linux_runner_generation_unknown" -> "占用待确认"
     "linux_backup_mounted_directory" -> "存在挂载目录"
+    "linux_storage_limit" -> "目录规模超限"
+    "linux_storage_changed" -> "目录已变化，请刷新"
     "linux_catalog_loading" -> "环境加载中"
     "linux_trusted_installation_unavailable", "linux_trusted_installation_mismatch" -> "环境不可用"
     else -> "扫描失败"
@@ -116,28 +122,53 @@ internal object StorageUsage {
         }
     }
 
-    /** Entry, refresh and preview share one read-only scan under the current mode. */
+    /** Entry and explicit refresh build both totals and the read-only preview. */
     suspend fun scan(context: Context): UsageSnapshot = gate.withLock {
+        coroutineScope {
+            val selected = async(Dispatchers.IO) {
+                try { linux(context) to null }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { null to storageFailure(error.message) }
+            }
+            val fixed = async(Dispatchers.IO) {
+                if (AndroidRunningModeStore.get(context).mode.value != RunningMode.ROOT) return@async null to null
+                val process = LinuxBackupProcess(context)
+                val work = runCatching { process.workspaceUsage() }.getOrNull()
+                currentCoroutineContext().ensureActive()
+                work to runCatching { process.diagnosticUsage() }.getOrNull()
+            }
+            val system = runCatching {
+                val stats = checkNotNull(context.getSystemService(StorageStatsManager::class.java))
+                val uuid = checkNotNull(context.getSystemService(StorageManager::class.java)).getUuidForPath(context.dataDir)
+                stats.queryStatsForUid(uuid, Process.myUid())
+            }.getOrNull()
+            val (guest, linuxError) = selected.await()
+            val (work, diagnostics) = fixed.await()
+            collect(context, system, guest, linuxError, work, diagnostics)
+        }
+    }
+
+    private suspend fun collect(context: Context, system: android.app.usage.StorageStats?, guest: LinuxStorage?,
+        linuxError: String?, work: List<Long>?, diagnostics: Long?): UsageSnapshot {
         val job = currentCoroutineContext()
-        val system = runCatching {
-            val stats = checkNotNull(context.getSystemService(StorageStatsManager::class.java))
-            val uuid = checkNotNull(context.getSystemService(StorageManager::class.java)).getUuidForPath(context.dataDir)
-            stats.queryStatsForUid(uuid, Process.myUid())
-        }.getOrNull()
         val parts = Space.entries.associateWith { linkedMapOf<String, Long>() }
         fun add(group: Space, part: String, size: Long) {
             val values = parts.getValue(group)
             values[part] = (values[part] ?: 0L) + size
         }
-        var linuxError: String? = null
-        val guest = try { linux(context) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) {
-            linuxError = storageFailure(error.message)
-            null
+        // Skip exactly the successful subtrees, never a whole category or device-protected sibling.
+        val skip = mutableSetOf<File>()
+        val files = context.filesDir.canonicalFile
+        if (work != null) {
+            skip += File(files, "workspace")
+            listOf("Git 版本记录", "安装包", "项目文件").forEachIndexed { i, name -> add(Space.WORK, name, work[i]) }
         }
-        job.ensureActive()
+        if (diagnostics != null) {
+            skip += File(files, "diagnostic-backups")
+            add(Space.OTHER, "诊断备份", diagnostics)
+        }
         if (guest != null) {
+            skip += guest.root.canonicalFile
             add(Space.LINUX, "临时目录", guest.tmp)
             add(Space.LINUX, "软件包缓存", guest.apt)
             add(Space.LINUX, "系统与依赖", guest.total - guest.tmp - guest.apt)
@@ -146,51 +177,48 @@ internal object StorageUsage {
             lines.mapNotNull { it.split(' ', limit = 6).getOrNull(4)?.replace("\\040", " ") }.toSet()
         } }.getOrNull()
         val incomplete = mutableSetOf<Space>()
-        var partial = mounts == null || system == null
+        val partial = mounts == null || system == null
         val seen = hashSetOf<Pair<Long, Long>>()
-        var visited = 0
         fun visit(base: File) {
             val root = base.canonicalFile
             val device = Os.lstat(root.path).st_dev
-            val stack = ArrayDeque<File>()
-            stack.add(root)
-            while (stack.isNotEmpty()) {
+            // Stream siblings instead of queuing a whole tree. A failed subtree cannot exhaust
+            // a shared entry budget and silently truncate later categories or the second root.
+            fun walk(file: File, depth: Int) {
                 job.ensureActive()
-                if (++visited > 750_000) { partial = true; break }
-                val file = stack.removeLast()
-                if (file == guest?.root || (file != root && mounts?.contains(file.path) == true)) continue
+                if (file in skip || (file != root && mounts?.contains(file.path) == true)) return
                 val path = file.path.removePrefix(root.path).removePrefix("/")
                 val (group, part) = storagePart(path)
                 val stat = try { Os.lstat(file.path) } catch (e: android.system.ErrnoException) {
                     if (e.errno != OsConstants.ENOENT) incomplete += group
-                    continue
+                    return
                 }
-                if (stat.st_dev != device || (stat.st_nlink > 1 && !seen.add(stat.st_dev to stat.st_ino))) continue
+                if (stat.st_dev != device || (stat.st_nlink > 1 && !seen.add(stat.st_dev to stat.st_ino))) return
                 add(group, part, stat.st_blocks * 512L)
-                if (!OsConstants.S_ISDIR(stat.st_mode)) continue
-                if (file.canonicalFile != file || (mounts == null && (group == Space.LINUX || group == Space.WORK))) {
-                    incomplete += group; continue
-                }
-                val children = file.listFiles()
-                if (children == null || children.size + stack.size > 200_000) incomplete += group
-                else stack.addAll(children.asList())
+                if (!OsConstants.S_ISDIR(stat.st_mode)) return
+                try {
+                    if (depth >= 128 || file.canonicalFile != file ||
+                        (mounts == null && (group == Space.LINUX || group == Space.WORK))) {
+                        incomplete += group
+                        return
+                    }
+                    Files.newDirectoryStream(file.toPath()).use { children ->
+                        for (child in children) walk(child.toFile(), depth + 1)
+                    }
+                } catch (_: java.nio.file.NoSuchFileException) {
+                    // A transient directory disappeared after lstat.
+                } catch (_: java.io.IOException) { incomplete += group }
+                catch (_: java.nio.file.DirectoryIteratorException) { incomplete += group }
+                catch (_: SecurityException) { incomplete += group }
             }
+            walk(root, 0)
         }
         visit(context.dataDir)
         val de = context.createDeviceProtectedStorageContext().dataDir
         if (de != context.dataDir && de.exists()) visit(de)
         job.ensureActive()
-        if (Space.WORK in incomplete && AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT) {
-            val work = runCatching { LinuxBackupProcess(context).workspaceUsage() }.getOrNull()
-            if (work != null) {
-                // Replace (never append to) the first pass, including readable siblings.
-                parts.getValue(Space.WORK).clear()
-                listOf("Git 版本记录", "安装包", "项目文件").forEachIndexed { i, name -> add(Space.WORK, name, work[i]) }
-                incomplete.remove(Space.WORK)
-            }
-        }
         add(Space.OTHER, "应用本体", system?.appBytes ?: File(context.applicationInfo.sourceDir).length())
-        UsageSnapshot(parts, system?.let { it.appBytes + it.dataBytes }, partial || incomplete.isNotEmpty(), guest,
+        return UsageSnapshot(parts, system?.let { it.appBytes + it.dataBytes }, partial || incomplete.isNotEmpty(), guest,
             StorageCaches.delivery(context.cacheDir), linuxError, incomplete.toSet())
     }
 

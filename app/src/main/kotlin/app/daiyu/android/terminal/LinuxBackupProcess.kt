@@ -11,12 +11,17 @@ import java.util.zip.GZIPOutputStream
 internal class LinuxBackupProcess(private val context: Context) {
     private val maxBytes = 32L * 1024 * 1024 * 1024
 
-    /** Fixed app workspace only. No caller paths, Linux commands, file contents or removal options. */
-    internal fun workspaceUsage(): List<Long> {
-        val root = File(context.filesDir.canonicalFile, "workspace")
+    /** Only fixed app subtrees; the read-only helper takes no removal mask or guest commands. */
+    internal fun workspaceUsage(): List<Long> = directoryUsage(false)
+    internal fun diagnosticUsage(): Long = directoryUsage(true).sum()
+
+    private fun directoryUsage(diagnostics: Boolean): List<Long> {
+        val files = context.filesDir.canonicalFile
+        val root = File(files, if (diagnostics) "diagnostic-backups" else "workspace")
         val stat = android.system.Os.lstat(root.path)
         check(root == root.canonicalFile && android.system.OsConstants.S_ISDIR(stat.st_mode) &&
-            stat.st_uid == android.os.Process.myUid())
+            stat.st_dev == android.system.Os.lstat(files.path).st_dev &&
+            (stat.st_uid == android.os.Process.myUid() || (diagnostics && stat.st_uid == 0)))
         val args = listOf("--storage-workspace", root.path, stat.st_dev.toULong().toString(), stat.st_ino.toULong().toString())
         var reply = ""
         execute(LinuxExecutionMode.CHROOT, args) { process ->
@@ -120,6 +125,8 @@ internal class LinuxBackupProcess(private val context: Context) {
         failure?.let { throw it }
         check(process.exitValue() == 0) {
             when {
+                diagnostic.contains("storage limit:") || diagnostic.contains("storage link limit:") -> "linux_storage_limit"
+                diagnostic.contains("storage directory changed:") -> "linux_storage_changed"
                 diagnostic.contains("mount") -> "linux_backup_mounted_directory"
                 diagnostic.contains("Permission") || diagnostic.contains("permission") -> "linux_backup_permission_denied"
                 else -> "linux_backup_native_failed"

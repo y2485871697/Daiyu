@@ -9,6 +9,10 @@ enum storage_area { ST_BASE, ST_VAR, ST_CACHE, ST_APT, ST_DEBS, ST_TMP, ST_OTHER
 static uint64_t storage_sizes[3], storage_candidates[2], storage_stamps[2], storage_cutoff;
 static int storage_apply, storage_read_only, storage_workspace;
 static uint64_t storage_work_bytes[3];
+/* Metadata walks do not serialize backup entries. Bound work independently, and
+ * keep the open-addressed hardlink table below half load even on large trees. */
+#define STORAGE_ENTRIES 8388608u
+static unsigned storage_entries, storage_erasures, storage_links;
 
 static enum storage_area storage_next(enum storage_area area, const char *name) {
     if (area == ST_GIT) return ST_GIT;
@@ -35,7 +39,7 @@ static int storage_kind(enum storage_area area, const char *name, const struct s
 static uint64_t storage_mix(uint64_t a, uint64_t b) { return (a ^ b) * UINT64_C(1099511628211); }
 static struct storage_total storage_walk(int parent, const char *name, const struct stat *st,
         enum storage_area area, unsigned depth, int erase) {
-    rb_need(depth <= 96 && ++rb_entries <= RB_ENTRIES, "storage limit");
+    rb_need(depth <= 96 && (erase ? ++storage_erasures : ++storage_entries) <= STORAGE_ENTRIES, "storage limit");
     struct storage_total result = { (uint64_t)st->st_blocks * 512, st->st_ino,
         st->st_mtim.tv_sec >= (int64_t)storage_cutoff || st->st_ctim.tv_sec >= (int64_t)storage_cutoff };
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p) result.stamp = storage_mix(result.stamp, *p);
@@ -45,7 +49,10 @@ static struct storage_total storage_walk(int parent, const char *name, const str
         if (st->st_nlink > 1) {
             struct rb_link *entry = rb_find_link(st->st_dev, st->st_ino);
             if (entry->path) result.bytes = 0;
-            *entry = (struct rb_link){st->st_dev, st->st_ino, "seen"};
+            else {
+                rb_need(++storage_links <= RB_LINKS / 2, "storage link limit");
+                *entry = (struct rb_link){st->st_dev, st->st_ino, "seen"};
+            }
             result.recent = 1;
         }
         if (!S_ISREG(st->st_mode) && !S_ISLNK(st->st_mode)) result.recent = 1;
@@ -104,7 +111,7 @@ static struct storage_total storage_walk(int parent, const char *name, const str
 static void storage_scan(const struct stat *root) {
     memset(storage_stamps, 0, sizeof(storage_stamps));
     memset(storage_candidates, 0, sizeof(storage_candidates));
-    rb_entries = 0;
+    storage_entries = storage_erasures = storage_links = 0;
     rb_links = calloc(RB_LINKS, sizeof(*rb_links));
     if (!rb_links) rb_fail("storage index");
     storage_sizes[2] = storage_walk(rb_rootfd, ".", root, storage_workspace ? ST_WORK : ST_BASE, 0, 0).bytes;

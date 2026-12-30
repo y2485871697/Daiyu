@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.settings
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,7 +41,8 @@ internal fun Modifier.spaceTap(enabled: Boolean = true, action: () -> Unit): Mod
     enabled = enabled, interactionSource = null, indication = null, onClick = action)
 
 @Composable
-internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier,
+    scan: suspend (Context) -> UsageSnapshot = StorageUsage::scan) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<UsageSnapshot?>(null) }
@@ -51,7 +53,7 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
     var detail by remember { mutableStateOf(Space.LINUX) }
     var chosen by remember { mutableStateOf(emptySet<Reclaim>()) }
     fun notifyUser(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    fun update(review: Boolean = false, clean: Set<Reclaim> = emptySet()) {
+    fun update(clean: Set<Reclaim> = emptySet()) {
         if (busy) return
         busy = true
         val source = snapshot
@@ -64,13 +66,9 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                     notifyUser(if (done) "清理完成" else "部分文件未清理，请重新检查")
                     snapshot = null
                 }
-                val result = withContext(Dispatchers.IO) { StorageUsage.scan(context) }
+                val result = withContext(Dispatchers.IO) { scan(context) }
                 snapshot = result
-                if (review) {
-                    chosen = emptySet()
-                    panel = StoragePanel.REVIEW
-                }
-                if (source != null && !review && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
+                if (source != null && result.linuxError != null && result.sizes.getValue(Space.LINUX) > 0) {
                     notifyUser("Linux：${result.linuxError}")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -102,7 +100,12 @@ internal fun StorageSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modi
                 contentAlignment = Alignment.Center) { DaiyuIcon(DaiyuIcons.Refresh, "重新统计", size = 22.dp) }
         }) {
             item("storage-total") {
-                StorageOverview(data, busy, { panel = StoragePanel.STATS }, { update(review = true) })
+                StorageOverview(data, busy, { panel = StoragePanel.STATS }) {
+                    if (!busy && data != null && data === snapshot) {
+                        chosen = emptySet()
+                        panel = StoragePanel.REVIEW
+                    }
+                }
             }
             item("storage-order") {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 8.dp),

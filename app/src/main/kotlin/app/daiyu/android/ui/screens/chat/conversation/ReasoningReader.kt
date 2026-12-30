@@ -5,6 +5,12 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -79,7 +85,30 @@ internal fun FollowThoughtTail(scroll: ScrollState) {
 
 // Measure the normal Markdown body without truncating the document. Only the
 // trailing three lines occupy chat space. The popup owns its own scroll state.
-internal fun Modifier.thoughtPreview() = clipToBounds().layout { measurable, constraints ->
+internal fun Modifier.thoughtPreview() = clipToBounds().drawWithCache {
+    // Mask the viewport, not the translated document, padding or card surface.
+    // Half a line of tolerance covers font metrics and integer line rounding.
+    if (size.height < 26.sp.toPx() * 2.5f) {
+        onDrawWithContent { drawContent() }
+    } else {
+        // HTML .window.fade: #0004 at 0%, #000b at 31%, opaque from 68%.
+        val fade = Brush.verticalGradient(
+            0f to Color(0x44000000), .31f to Color(0xBB000000), .68f to Color.Black, 1f to Color.Black,
+        )
+        val bounds = Rect(0f, 0f, size.width, size.height)
+        val paint = Paint()
+        onDrawWithContent {
+            val canvas = drawContext.canvas
+            canvas.saveLayer(bounds, paint)
+            try {
+                drawContent()
+                drawRect(fade, blendMode = BlendMode.DstIn)
+            } finally {
+                canvas.restore()
+            }
+        }
+    }
+}.layout { measurable, constraints ->
     // A finite parent (short screen or embedded workflow) can otherwise truncate
     // the paragraph before we select its tail, clipping two half-lines instead.
     val child = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))

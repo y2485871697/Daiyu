@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.runtime.CompositionLocalProvider
@@ -27,6 +28,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 /** Production AssistantTurn rendering, offline component host only. */
 class ReportedReasoningCardTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testFinishedReaderFormatsSummaryAndSkipsStandaloneKeepalive" ||
+        name == "testPreviewFadesOnlyThreeLinesInLiveAndFinishedCards" ||
         name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount" ||
         name == "testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought" || name == "testLiveSummaryTenthsAutoCollapseAndBodyTap"
 
@@ -600,6 +602,53 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
             it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
         ui.waitForIdle()
         capture("finished-reader")
+    }
+
+    fun testPreviewFadesOnlyThreeLinesInLiveAndFinishedCards() {
+        // No explicit line breaks: exercise actual soft wraps and the translated tail.
+        val short = "核对订单实际支付金额，合并重复记录，再计算小计。"
+        val three = "接下来将深入查看仓库与本地代码库，定位可复用模块并排除重复功能，准备实际执行融合。"
+        val long = short + three + short
+        prepareSummaries(short, three, long)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Column(Modifier.width(256.dp)) {
+                    ReportedReasoningCard("live", listOf(ReportedReasoning("a", long, 0L, 0L)), embedded = true)
+                    ReportedReasoningCard("done", listOf(ReportedReasoning("b", three, 2100L)), embedded = true)
+                    ReportedReasoningCard("short", listOf(ReportedReasoning("c", short, 900L)), embedded = true)
+                }
+            }
+        } }
+        fun preview(id: String) = ui.onNodeWithTag("reported-reasoning-content:$id", useUnmergedTree = true)
+        for (id in listOf("done", "short")) {
+            ui.onNodeWithTag("reported-reasoning-header:$id", useUnmergedTree = true).performClick()
+            preview(id).assertIsDisplayed()
+        }
+        ui.waitForIdle()
+        capture("preview-fade")
+        fun contrasts(id: String, lines: Int): List<Int> {
+            val bitmap = preview(id).captureToImage().asAndroidBitmap()
+            // Sample the middle of each text band, excluding the 8/10 dp outer padding.
+            val scale = bitmap.height.toFloat() / (18 + lines * 26)
+            return List(lines) { line ->
+                val center = ((8 + 26 * line + 13) * scale).toInt()
+                val half = (5 * scale).toInt()
+                var low = 255
+                var high = 0
+                for (y in center - half..center + half) for (x in 0 until bitmap.width) {
+                    val red = android.graphics.Color.red(bitmap.getPixel(x, y))
+                    low = minOf(low, red)
+                    high = maxOf(high, red)
+                }
+                high - low
+            }
+        }
+        for (id in listOf("live", "done")) {
+            val c = contrasts(id, 3)
+            assertTrue("$id contrast: $c", c[0] > 25 && c[0] + 20 < c[1] && c[1] + 6 < c[2])
+        }
+        val c = contrasts("short", 2)
+        assertTrue("short contrast: $c", c.min() > 100 && kotlin.math.abs(c[0] - c[1]) < 12)
     }
 
     fun testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought() {

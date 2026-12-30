@@ -323,14 +323,24 @@ class SidebarSelectionContractTest(unittest.TestCase):
         for check in ('history.index.conversation != snapshot.conversation.id', 'chatState.conversationKey != id',
                       'paneSelectionRequest !== request', 'editorGeneration != generation', 'displayWindow !== firstWindow',
                       'revision != currentPaneRevision()', 'historyTimeline != controller.timelineVersion(snapshot.conversation.id)',
-                      'timestamps != appearance.messageTimestampsEnabled', '|| refreshHistoryLoading) {', 'return',
+                      'timestamps != appearance.messageTimestampsEnabled', '(!ownRead && refreshHistoryLoading)) {', 'return',
                       '!paneRefreshAllowed()', 'retainedPage != "chat"', 'selected?.id != snapshot.conversation.id'):
             self.assertLess(attach.index(check), attach.index('indexedHistory = history'))
         self.assertIn('val prefix = history.prefixSize(firstWindow?.rows?.firstOrNull()?.first)', attach)
         self.assertIn('chatState = chatState.copy(indexedHistory = history, indexedPrefixSize = prefix)', attach)
         self.assertIn('if (latest != null && paneSelectionRequest === request) request.offer { attachHistory(latest) }', host)
         self.assertIn('if (full != null) attachHistory(full)', host)
+        for guard in ('joint === paneTail', 'joint.serial == historyRequestSerial',
+                      'joint.read == refreshHistoryRequestSerial', 'joint?.admitted == true',
+                      'joint.window.matchesRunningTail(controller.activeFor(snapshot.conversation.id), shown)',
+                      '(displayWindow !== firstWindow && !joined)'):
+            self.assertLess(attach.index(guard), attach.index('indexedHistory = history'))
         self.assertNotIn('publishChat(', attach)
+        read = host.split('private fun loadRefreshedHistory', 1)[1].split('private fun loadAcceptedHistory', 1)[0]
+        for guard in ('landing.releasedTo === indexedHistory', 'indexedLiveTail(id, window)',
+                      'window.matchesRunningTail(active, prepared.rows)', 'acceptedRequest != historyRequestSerial',
+                      'request != refreshHistoryRequestSerial', 'refreshHistoryTailConversation = id'):
+            self.assertLess(read.index(guard), read.index('displayWindow = null'))
 
     def test_latest_body_precedes_expansion_and_late_results_cannot_replace_it(self):
         host = (SRC / 'MainActivity.kt').read_text()

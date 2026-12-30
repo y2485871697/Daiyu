@@ -11,7 +11,7 @@ internal class CheckpointPressure {
     // Only a performance replay installs this receiver. Production never retains
     // a graph, weak reference, observation history or observer for these samples.
     internal interface VisitProbe {
-        enum class Kind { HISTORY, RECENT, DISPLAY, INDEX, HEADER, MARKDOWN, MEDIA, FRAME, BITMAP, MAPPED }
+        enum class Kind { HISTORY, RECENT, DISPLAY, INDEX, HEADER, MARKDOWN, MEDIA, FRAME, BITMAP, MAPPED, REBOUND, EARLY_TAIL, INDEX_TAIL }
         enum class Work { ARCHIVE, THUMB_WAIT, THUMB_LOAD, ARCHIVE_WAIT, RECENT_READ, GALLERY, CHECKPOINT, GALLERY_REUSE,
             COVER_DISK, COVER_SAVE, IMAGE_AUTH, IMAGE_BYTES, IMAGE_DECODE, VIDEO_OPEN, VIDEO_DECODE,
             FRAME_GENERAL, FRAME_QUESTION, FRAME_SNAPSHOT, FRAME_PARSE, FRAME_DECODE, DISPLAY_WAL, DISPLAY_TX, GALLERY_COLD,
@@ -26,6 +26,8 @@ internal class CheckpointPressure {
         fun field(category: Int, length: Long)
         // Only completed, named buffers; the object and its contents never escape.
         fun buffer(site: HeapSite, bytes: Int) {}
+        // Sum the logical inputs to actual full-card builds, not heap bytes.
+        fun cardInput(chars: Long) {}
         // Raw statements bypass CursorFactory. Observe a successful partial read only;
         // the statement, its bytes, and the selected row never enter this callback.
         fun firstSlab(category: Int, count: Int, total: Int) {}

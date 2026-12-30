@@ -333,6 +333,39 @@ class ToolPresentationCacheTest {
         assertSame(caller, buildThreads.last())
     }
 
+    @Test fun hydrationReusesOnlyExactScopedCardsWithoutChangingLargeIdentityKeys() {
+        val original = tool("same", 2_000)
+        val full = ToolPresentationCache()
+        prepareHistoryPresentations("c", listOf(message(original)), presentations = full)
+        val card = full.present(original)
+        fun refresh(block: MessageBlock.Tool, scope: String = "c"): ToolCardPresentations.Presentation {
+            val seed = full.copyForRefresh()
+            prepareHistoryPresentations(scope, listOf(message(block)), presentations = seed)
+            return seed.present(block)
+        }
+        val equal = tool("same", 2_000)
+        assertNotSame(original.result, equal.result)
+        val once = full.copyForRefresh()
+        assertEquals(1, once.matchRefresh(listOf(equal, equal), {}))
+        assertEquals(0, once.matchRefresh(listOf(equal.copy()), {}))
+        assertSame(card, once.present(equal))
+        assertSame(card, refresh(equal))
+        assertNotSame(card, refresh(equal, "other"))
+        assertNotSame(card, refresh(equal.copy(result = null)))
+        assertNotSame(card, refresh(equal.copy(invocation = equal.invocation.copy(arguments = "{}"))))
+        assertNotSame(card, refresh(equal.copy(invocation = equal.invocation.copy(name = "terminal_read"))))
+        val large = tool("large", 300_000)
+        prepareHistoryPresentations("c", listOf(message(large)), presentations = full)
+        assertNotSame(full.present(large), refresh(tool("large", 300_000)))
+        assertSame(full.present(large), refresh(large.copy()))
+        val headers = ToolPresentationCache(ToolCardPresentations::presentArchiveHeader)
+        prepareHistoryPresentations("c", listOf(message(original)), presentations = headers)
+        val worker = headers.copyForRefresh().copyForRefresh()
+        assertEquals(0, worker.matchRefresh(listOf(equal), {}))
+        prepareHistoryPresentations("c", listOf(message(equal)), presentations = worker)
+        assertNotSame(headers.present(original), worker.present(equal))
+    }
+
     @Test fun ordinaryRefreshPreparesNewBlocksOffMainWithoutReplacingLiveProjections() {
         var hostBuilds = 0
         val host = ToolPresentationCache({ name, args, result ->

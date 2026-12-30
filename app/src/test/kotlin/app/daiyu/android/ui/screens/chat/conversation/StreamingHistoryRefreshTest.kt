@@ -6,6 +6,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingHistoryRefreshTest {
+    @Test fun onlyCompleteCurrentArchiveCanOwnTheLiveTailPrefix() {
+        val owner = ConversationId("active")
+        val run = RunId("current")
+        val live = Message(MessageId("answer"), owner, run, Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
+        val meta = listOf(ChatHistoryIndex.Row(5L, "old", "prior", Message.USER_ROLE, 1L, emptyList(), "k0"),
+            ChatHistoryIndex.Row(7L, "input", run.value, Message.USER_ROLE, 1L, emptyList(), "k1"),
+            ChatHistoryIndex.Row(9L, "answer", run.value, Message.ASSISTANT_ROLE, 2L, emptyList(), "k2"))
+        val window = app.daiyu.android.storage.MessageDisplayWindow(meta.drop(1).map { row ->
+            row.seq to app.daiyu.android.storage.MessageDisplayRow(MessageId(row.id), owner, run, row.role,
+                emptyList(), if (row.role == Message.USER_ROLE) RunStatus.COMPLETED else RunStatus.RUNNING,
+                null, null, emptyList())
+        }, deferredRows = 1)
+        fun archive(count: Int = 1, preview: Boolean = false, rows: List<ChatHistoryIndex.Row> = meta) =
+            IndexedChatHistory.prepare(ChatHistoryIndex(owner, rows), count, {}, load = {
+                IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L)
+            }, previewOnly = preview, detail = { _, _ -> null })
+        val user = Message(MessageId("input"), owner, run, Message.USER_ROLE, emptyList(), RunStatus.COMPLETED)
+        val stored = listOf(7L to user, 9L to live.copy())
+        assertTrue(window.matchesRunningTail(live, stored))
+        val misplaced = window.rows.first().second.copy(conversationId = ConversationId("elsewhere"))
+        assertFalse(window.copy(rows = listOf(7L to misplaced, window.rows.last())).matchesRunningTail(live))
+        assertFalse(window.matchesRunningTail(live, stored.drop(1)))
+        assertFalse(window.matchesRunningTail(live, listOf(6L to user, stored.last())))
+        assertFalse(window.matchesRunningTail(live, listOf(7L to user.copy(conversationId = ConversationId("old")), stored.last())))
+        assertFalse(window.matchesRunningTail(live, listOf(stored.first(), 9L to live.copy(status = RunStatus.COMPLETED))))
+        assertFalse(window.matchesRunningTail(live, listOf(stored.first(), 9L to live.copy(id = MessageId("another")))))
+        assertFalse(window.matchesRunningTail(live, listOf(stored.first(), 9L to live.copy(runId = RunId("other")))))
+        val full = archive()
+        assertTrue(full.coversStreamingTail(window, live))
+        assertFalse(archive(preview = true).coversStreamingTail(window, live))
+        assertFalse(archive(count = 0).coversStreamingTail(window, live))
+        assertFalse(full.coversStreamingTail(window.copy(deferredRows = 2), live))
+        assertFalse(full.coversStreamingTail(window.copy(rows = window.rows.takeLast(1)), live))
+        assertFalse(full.coversStreamingTail(window, live.copy(status = RunStatus.COMPLETED)))
+        assertFalse(full.coversStreamingTail(window, live.copy(runId = RunId("another"))))
+        assertFalse(full.coversStreamingTail(window, null))
+        for (different in listOf(meta[1].copy(id = "x"), meta[1].copy(seq = 6L), meta[1].copy(run = "x"),
+            meta[1].copy(role = Message.ASSISTANT_ROLE))) {
+            assertFalse(archive(rows = listOf(meta[0], different, meta[2])).coversStreamingTail(window, live))
+        }
+        assertFalse(archive(rows = listOf(meta[0].copy(run = run.value)) + meta.drop(1)).coversStreamingTail(window, live))
+    }
+
     @Test fun nearPreviewsKeepPhysicalRowsAndRejectStaleOrPartialOwners() {
         val id = ConversationId("archive")
         fun row(n: Int) = ChatHistoryIndex.Row(n.toLong(), "r$n", "run$n", Message.USER_ROLE,

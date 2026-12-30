@@ -5,6 +5,8 @@ import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.heapHistoryPhase
 import app.daiyu.android.storage.ChatHistoryIndex
+import app.daiyu.android.storage.MessageDisplayWindow
+import app.daiyu.android.domain.Message
 import app.daiyu.android.storage.DisplayReceipts
 import app.daiyu.android.timeline.ChatTimelineEntry
 
@@ -71,6 +73,24 @@ class IndexedChatHistory private constructor(
     }
 
     internal fun prefixSize(before: Long?): Int = minOf(index.prefixSize(before), prepared.size)
+    // A fully prepared archive already owns all rows before this exact physical
+    // suffix. An active run still needs a durable read of its tail. Never infer
+    // the cut from row counts, a preview, or just the latest message id.
+    internal fun coversStreamingTail(window: MessageDisplayWindow, live: Message?): Boolean {
+        if (preview || layout != null || galleryStart != 0 || live?.conversationId != index.conversation ||
+            !window.matchesRunningTail(live)) return false
+        val cut = index.rows.size - window.rows.size
+        if (cut < window.deferredRows || prepared.size < cut ||
+            index.prefixSize(window.rows.first().first) != cut) return false
+        if (index.rows[cut - 1].run == window.rows.first().second.runId.value) return false
+        return window.rows.indices.all { i ->
+            val (seq, row) = window.rows[i]
+            val physical = index.rows[cut + i]
+            physical.seq == seq && physical.id == row.id.value && row.conversationId == index.conversation &&
+                physical.run == row.runId.value && physical.role == row.role
+        }
+    }
+
     internal fun sourceBytes() = prepared.sumOf { it.bytes }
     internal fun preparedDocumentCount() = markdown.count { it != null }
     internal fun markdown(position: Int): PreparedHistoryMarkdown? = markdown.getOrNull(this.position(position))

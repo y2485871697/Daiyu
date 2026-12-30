@@ -7108,6 +7108,7 @@ class MainActivity : ComponentActivity() {
         val before = tail.firstOrNull()?.first ?: return
         val existing = indexedHistory
         // The pane owns its staged read until it releases the selection request.
+        if (paneTail?.admitted == true && paneDisplayPreparationPending(id)) return
         if (existing?.preview != false && displayWindow != null && paneDisplayPreparationPending(id)) return
         val last = existing?.index?.rows?.lastOrNull()?.seq
         val timeline = controller.timelineVersion(id)
@@ -7248,10 +7249,44 @@ class MainActivity : ComponentActivity() {
     private data class RefreshedWindow(val rows: List<Pair<Long, Message>>, val presentations: ToolPresentationCache?,
         val receipts: RefreshReceipts?, val timeline: RefreshTimeline?)
 
+    // UI thread, one sidebar selection. Do not let a large prefix block live output after
+    // drawer dismissal. The display never supplies authority, only the exact cut for SQL.
+    private class PaneTail(val request: SidebarHistoryLanding, val editor: Long, val serial: Long,
+        val revision: PaneRevision, val timeline: Long, val window: app.daiyu.android.storage.MessageDisplayWindow) {
+        var read: Long? = null
+        var admitted = false
+        // A worker can return one dispatch after the final prefix. Only the
+        // exact final archive of this request may receive that outstanding read.
+        var releasedTo: IndexedChatHistory? = null
+    }
+    private var paneTail: PaneTail? = null
+    private fun startingPaneTail(id: ConversationId): PaneTail? {
+        val tail = paneTail ?: return null
+        if (sidebarVisible || retainedPage != "chat" || tail.read != null || !paneRefreshAllowed() ||
+            paneSelectionRequest !== tail.request || pendingPaneConversationId != id.value || selected?.id != id ||
+            editorGeneration != tail.editor || historyRequestSerial != tail.serial || displayWindow !== tail.window ||
+            currentPaneRevision() != tail.revision || controller.timelineVersion(id) != tail.timeline ||
+            refreshHistoryTailConversation == id || controller.regenerationPreview(id) != null ||
+            loadedWindowReader !== databaseWindowReader || !tail.window.matchesRunningTail(controller.activeFor(id))) return null
+        return tail
+    }
+
+    // A range hint only, never a source of messages, receipts or actions. The
+    // underlying index remains installed for scrolling and archive detail lookup.
+    private fun indexedLiveTail(id: ConversationId, window: app.daiyu.android.storage.MessageDisplayWindow): Boolean {
+        val history = indexedHistory ?: return false
+        if (selected?.id != id || displayWindow !== window || history !== chatState.indexedHistory ||
+            indexedHistoryData != controller.dataRevision || indexedHistoryTimeline != controller.timelineVersion(id) ||
+            indexedHistoryTimestamps != appearance.messageTimestampsEnabled ||
+            chatState.indexedPrefixSize != history.index.rows.size - window.rows.size) return false
+        return history.coversStreamingTail(window, controller.activeFor(id))
+    }
+
     private fun loadRefreshedHistory(conversation: Conversation) {
         refreshHistoryPending = true
+        val landing = startingPaneTail(conversation.id)
         if (refreshHistoryLoading || !activityUsable() || !controller.ready || controller.dataBusy ||
-            (displayWindow != null && (sidebarVisible || paneDisplayPreparationPending(conversation.id))) || controller.problem?.startsWith("会话恢复失败") == true) return
+            (displayWindow != null && (sidebarVisible || landing == null && paneDisplayPreparationPending(conversation.id))) || controller.problem?.startsWith("会话恢复失败") == true) return
         refreshHistoryLoading = true
         refreshHistoryPending = false
         val id = conversation.id
@@ -7265,12 +7300,17 @@ class MainActivity : ComponentActivity() {
         val content = chatState.contentRevision
         val data = controller.dataRevision
         val owner = loadedHistoryOwner(id)
-        val first = if ((capturedDisplay?.deferredRows ?: 0) > 0) null
-            else capturedDisplay?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first
-        val last = capturedDisplay?.rows?.lastOrNull()?.first ?: shown.lastOrNull()?.first
-        val count = capturedDisplay?.let { it.rows.size + it.deferredRows } ?: shown.size
         val reloadTail = refreshHistoryTailConversation == id ||
             controller.regenerationPreview(id) != null
+        landing?.read = request
+        val indexedTail = landing != null || (!reloadTail && retainedPage == "chat" && paneRefreshAllowed() &&
+            loadedWindowReader === databaseWindowReader &&
+            capturedDisplay != null && capturedDisplay.deferredRows > 0 &&
+            indexedLiveTail(id, capturedDisplay))
+        val first = if (!indexedTail && (capturedDisplay?.deferredRows ?: 0) > 0) null
+            else capturedDisplay?.rows?.firstOrNull()?.first ?: shown.firstOrNull()?.first
+        val last = capturedDisplay?.rows?.lastOrNull()?.first ?: shown.lastOrNull()?.first
+        val count = capturedDisplay?.let { if (indexedTail) it.rows.size else it.rows.size + it.deferredRows } ?: shown.size
         val newOwner = owner != null && shown.none { (_, message) ->
             message.conversationId == owner.first && message.id == owner.second && message.runId == owner.third
         }
@@ -7341,8 +7381,27 @@ class MainActivity : ComponentActivity() {
                     editorGeneration != generation || request != refreshHistoryRequestSerial ||
                     acceptedRequest != historyRequestSerial) return@launch
                 val active = controller.activeFor(id)
+                if (indexedTail) {
+                    val window = checkNotNull(capturedDisplay)
+                    val released = landing != null && paneSelectionRequest == null && paneTail == null &&
+                        landing.releasedTo != null && landing.releasedTo === indexedHistory && indexedLiveTail(id, window)
+                    val stale = landing != null && (!(paneTail === landing && paneSelectionRequest === landing.request || released) ||
+                        currentPaneRevision() != landing.revision || controller.timelineVersion(id) != landing.timeline)
+                    val changedCut = prepared != null && !window.matchesRunningTail(active, prepared.rows)
+                    if (stale || sidebarVisible || retainedPage != "chat" || !paneRefreshAllowed() ||
+                        loadedWindowReader !== databaseWindowReader || controller.regenerationPreview(id) != null ||
+                        refreshHistoryTailConversation == id || changedCut || (landing != null && prepared == null)) {
+                        // A budget cut must not publish an uncovered gap. Fall back to
+                        // an ordinary latest-window read without this physical floor.
+                        if (changedCut && capturedDisplay === displayWindow) refreshHistoryTailConversation = id
+                        streamingHistoryRefresh.invalidate()
+                        refreshHistoryPending = true
+                        return@launch
+                    }
+                }
                 if (refreshHistoryPending || capturedDisplay !== displayWindow || data != controller.dataRevision ||
-                    owner != loadedHistoryOwner(id) || (capturedDisplay == null && content != chatState.contentRevision &&
+                    owner != loadedHistoryOwner(id) || (landing == null && indexedTail && !indexedLiveTail(id, checkNotNull(capturedDisplay))) ||
+                    (capturedDisplay == null && content != chatState.contentRevision &&
                         !app.daiyu.android.ui.screens.chat.conversation.canOverlayLiveHistory(capturedWindow, shown, active))) {
                     RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CHAT_HISTORY_STALE,
                         count = request, size = controller.dataRevision)
@@ -7367,6 +7426,13 @@ class MainActivity : ComponentActivity() {
                 val changed = !historyWindowReady || capturedDisplay != null || refreshed != shown || cutPreview != null
                 val admitted = TimelinePublication()
                 if (changed) {
+                    if (indexedTail) {
+                        val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                        val kind = if (landing != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.EARLY_TAIL
+                            else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.INDEX_TAIL
+                        probe?.prepared(kind, rows, rows.size.toLong())
+                    }
+                    landing?.admitted = true
                     displayWindow = null
                     if (presentations != null) {
                         toolPresentations.scope(id.value)
@@ -8465,6 +8531,7 @@ class MainActivity : ComponentActivity() {
         sidebarSwitchTrace?.finish("cancelled")
         sidebarSwitchTrace = null
         val job = paneSelectionJob
+        paneTail = null
         paneSelectionRequest = null
         pendingPaneConversationId = null
         paneSelectionJob = null
@@ -8669,14 +8736,26 @@ class MainActivity : ComponentActivity() {
                     }
                     traceHistoryPublication("recent")
                     val historyTimeline = controller.timelineVersion(snapshot.conversation.id)
+                    val joint = if (sidebarSwitch && firstWindow != null && firstWindow.rows.size <= 12 &&
+                        firstWindow.matchesRunningTail(controller.activeFor(snapshot.conversation.id))) {
+                        PaneTail(request, generation, historyRequestSerial, revision, historyTimeline, firstWindow).also {
+                            paneTail = it
+                            if (!sidebarVisible) refresh()
+                        }
+                    } else null
                     fun attachHistory(history: IndexedChatHistory) {
+                        val ownRead = joint != null && joint === paneTail && joint.serial == historyRequestSerial &&
+                            joint.read == refreshHistoryRequestSerial
+                        val joined = ownRead && joint?.admitted == true && displayWindow == null &&
+                            joint.window.matchesRunningTail(controller.activeFor(snapshot.conversation.id), shown)
                         // Both stages must belong to the original visit. A running reply may
                         // have advanced: only splice the archive into the CURRENT live state.
                         if (paneSelectionRequest !== request || chatState.conversationKey != id ||
                             history.index.conversation != snapshot.conversation.id || !paneRefreshAllowed() ||
                             retainedPage != "chat" || selected?.id != snapshot.conversation.id || editorGeneration != generation ||
                             revision != currentPaneRevision() || historyTimeline != controller.timelineVersion(snapshot.conversation.id) ||
-                            timestamps != appearance.messageTimestampsEnabled || displayWindow !== firstWindow || refreshHistoryLoading) {
+                            timestamps != appearance.messageTimestampsEnabled || (displayWindow !== firstWindow && !joined) ||
+                            (!ownRead && refreshHistoryLoading)) {
                             switchTrace?.historyWork(if (history.preview) SidebarSwitchTrace.HistoryWork.NEAR_REJECTED
                                 else SidebarSwitchTrace.HistoryWork.INDEX_REJECTED, attempt)
                             return
@@ -8741,8 +8820,9 @@ class MainActivity : ComponentActivity() {
                     val missingArchive = indexedHistory?.preview != false && (firstWindow?.deferredRows ?: 0) > 0
                     val smallArchive = indexedHistory?.takeUnless { it.preview }?.index?.takeIf { it.conversation == snapshot.conversation.id }
                         ?.rows?.size?.let { it <= 50 } == true
-                    if (firstWindow != null && firstWindow.rows.isNotEmpty() &&
-                        (missingArchive || smallArchive) && (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
+                    if (firstWindow != null && firstWindow.rows.isNotEmpty() && displayWindow === firstWindow &&
+                        (missingArchive || smallArchive && !indexedLiveTail(snapshot.conversation.id, firstWindow)) &&
+                        (firstWindow.deferredRows > 0 || firstWindow.rows.size >= 50)) {
                         // The complete archive fills the viewport. Only defer the optional
                         // second representation, never the history needed for first draw.
                         if (sidebarSwitch && firstWindow.deferredRows > 0) {
@@ -8823,6 +8903,12 @@ class MainActivity : ComponentActivity() {
                 if (initial) logChatRestore("end",
                     "stage=$phase published=$published retries=$revisionRetries ms=${android.os.SystemClock.elapsedRealtime() - started}")
                 if (paneSelectionRequest === request) {
+                    paneTail?.let { pending ->
+                        if (pending.request === request && pending.read == refreshHistoryRequestSerial &&
+                            refreshHistoryLoading && !pending.admitted && pending.serial == historyRequestSerial &&
+                            selected?.id?.let { indexedLiveTail(it, pending.window) } == true) pending.releasedTo = indexedHistory
+                    }
+                    paneTail = null
                     paneSelectionRequest = null
                     pendingPaneConversationId = null
                     if (activityUsable()) {
@@ -10044,6 +10130,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (needsRead) loadRefreshedHistory(conversation)
+                } else if (!refreshHistoryLoading && startingPaneTail(conversation.id) != null) {
+                    streamingHistoryRefresh.needsRead(active, false, controller.dataRevision, editorGeneration, false)
+                    loadRefreshedHistory(conversation)
                 }
             }
             // Match against the durable rows after a stop receipt, never the previous live overlay.

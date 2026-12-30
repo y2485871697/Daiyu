@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.Message
+import app.daiyu.android.storage.MessageDisplayWindow
 import app.daiyu.android.domain.RunStatus
 
 /** Text/tool/reasoning updates already arrive through the live owner, not a DB reload. */
@@ -38,5 +39,24 @@ internal fun canOverlayLiveHistory(
         val current = after[index]
         old === current || old.first == current.first &&
             (old.second === current.second || isOwner(old.second) && isOwner(current.second) || old.second == current.second)
+    }
+}
+
+/** An exact physical tail read can run independently of the archive. This only
+ * checks that the splice point stays put; the new rows must come from storage. */
+internal fun MessageDisplayWindow.matchesRunningTail(live: Message?, rows: List<Pair<Long, Message>>? = null): Boolean {
+    if (deferredRows <= 0 || this.rows.isEmpty() || live == null || live.role != Message.ASSISTANT_ROLE ||
+        live.status != RunStatus.RUNNING) return false
+    val tail = this.rows.last().second
+    if (tail.conversationId != live.conversationId || tail.id != live.id || tail.runId != live.runId ||
+        tail.role != live.role || tail.status != live.status) return false
+    if (this.rows.any { it.second.conversationId != live.conversationId }) return false
+    if (rows == null) return true
+    if (rows.size != this.rows.size) return false
+    return rows.indices.all { i ->
+        val (seq, row) = rows[i]
+        val (was, source) = this.rows[i]
+        seq == was && row.conversationId == live.conversationId &&
+            row.id == source.id && row.role == source.role && row.runId == source.runId && row.status == source.status
     }
 }

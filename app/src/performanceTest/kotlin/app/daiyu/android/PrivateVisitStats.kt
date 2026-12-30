@@ -139,10 +139,25 @@ private class VisitEvidence : VisitProbe {
         VisitProbe.Work.DISPLAY_WAL, VisitProbe.Work.DISPLAY_TX, VisitProbe.Work.GALLERY_COLD,
         VisitProbe.Work.OUTPUT_TIME, VisitProbe.Work.INITIAL_WINDOW, VisitProbe.Work.DISPLAY_WINDOW)
     private val segmentReads = LongArray(readers.size + 1)
+    // Only the innermost measured source on the allocating thread gets credit.
+    // Unscoped bytes stay explicitly unassigned. These are neither live bytes
+    // nor an attribution of overlapping samples to the busiest operation.
+    private val sources = readers + arrayOf(VisitProbe.Work.CHECKPOINT, VisitProbe.Work.CHAT_DETAILS)
+    private val bytesBySource = LongArray(sources.size + 1)
+    private val bytesBySourceAtPeak = LongArray(sources.size + 1)
+    private val cards = LongArray(4)
+    private val cardsAtPeak = LongArray(4)
+    private val ui = android.os.Looper.getMainLooper().thread
+    @Synchronized override fun cardInput(chars: Long) {
+        if (!recording) return
+        val i = if (Thread.currentThread() === ui) 0 else 2
+        cards[i]++
+        cards[i + 1] += chars
+    }
     private var indexSlabStarts = 0L
     private var indexSlabFields = 0L
     override fun work(kind: VisitProbe.Work, delta: Int) {
-        if (kind in readers) {
+        if (kind in sources) {
             if (delta > 0) {
                 val stack = scope.get() ?: java.util.ArrayDeque<VisitProbe.Work>().also { scope.set(it) }
                 stack.push(kind)
@@ -178,9 +193,16 @@ private class VisitEvidence : VisitProbe {
     // Exclude reuse, range and nested work even when they return a byte array.
     private val buffers = LongArray(HeapSite.values().size)
     @Synchronized override fun buffer(site: HeapSite, bytes: Int) {
-        if (recording && site.name.startsWith("NEW_")) buffers[site.ordinal] += bytes.toLong()
+        if (!recording || !site.name.startsWith("NEW_")) return
+        buffers[site.ordinal] += bytes.toLong()
+        val source = scope.get()?.peek()
+        bytesBySource[if (source == null) sources.size else sources.indexOf(source)] += bytes.toLong()
     }
-    @Synchronized fun snapshotBuffers(dest: LongArray) { buffers.copyInto(dest) }
+    @Synchronized fun snapshotBuffers(dest: LongArray) {
+        buffers.copyInto(dest)
+        bytesBySource.copyInto(bytesBySourceAtPeak)
+        cards.copyInto(cardsAtPeak)
+    }
     private val fields = longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     private val categories = listOf("other", "blocks", "protocol", "segments", "error", "checkpoint",
         "display", "video", "composer", "draft", "frame", "prepared")
@@ -191,6 +213,8 @@ private class VisitEvidence : VisitProbe {
         fields.fill(0L)
         buffers.fill(0L)
         segmentReads.fill(0L)
+        bytesBySource.fill(0L); bytesBySourceAtPeak.fill(0L)
+        cards.fill(0L); cardsAtPeak.fill(0L)
         indexSlabStarts = 0L
         indexSlabFields = 0L
         buckets.forEach { it.reset() }
@@ -207,7 +231,7 @@ private class VisitEvidence : VisitProbe {
         fields[category] += length
         if (category == 3) {
             val reader = scope.get()?.peek()
-            val slot = if (reader == null) readers.size else readers.indexOf(reader)
+            val slot = if (reader == null) readers.size else readers.indexOf(reader).let { if (it < 0) readers.size else it }
             segmentReads[slot] += length
         }
     }
@@ -230,6 +254,13 @@ private class VisitEvidence : VisitProbe {
                 }
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
                 add("index_slab_starts=$indexSlabStarts index_slab_field_bytes=$indexSlabFields")
+                for (i in bytesBySource.indices) {
+                    val name = sources.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "unscoped"
+                    if (bytesBySource[i] != 0L) add("allocated_${name}=${bytesBySource[i]} until_peak_${name}=${bytesBySourceAtPeak[i]}")
+                }
+                listOf("ui_cards", "ui_card_chars", "worker_cards", "worker_card_chars").forEachIndexed { i, name ->
+                    add("built_${name}=${cards[i]} until_peak_${name}=${cardsAtPeak[i]}")
+                }
                 for (i in segmentReads.indices) {
                     val label = readers.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "other"
                     add("segment_source_$label=${segmentReads[i]}")

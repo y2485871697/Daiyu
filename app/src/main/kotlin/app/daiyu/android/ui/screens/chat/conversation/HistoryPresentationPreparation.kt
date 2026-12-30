@@ -53,14 +53,19 @@ private fun prepareHistoryBlocks(
     conversation: String, source: Sequence<MessageBlock>, presentations: ToolPresentationCache, checkActive: () -> Unit,
 ): ToolPresentationCache {
     presentations.scope(conversation)
-    // Build membership and the ordered work list in the same walk. Identity sets are
+    // Walk the input once to build the ordered work list. Identity sets are
     // unordered; replaying their keys would change the LRU and alias handling. Don't
     // start a parse until obsolete entries have been removed from this worker's seed.
     val tools = ArrayList<MessageBlock.Tool>()
-    val blocks = source.onEach { block ->
+    source.forEach { block ->
         checkActive()
         if (block is MessageBlock.Tool) tools.add(block)
     }
+    val reused = presentations.matchRefresh(tools, checkActive)
+    if (reused > 0) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.let {
+        it.prepared(app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.REBOUND, presentations, reused.toLong())
+    }
+    val blocks = tools.asSequence()
     presentations.retainBlocks(blocks)
     for (tool in tools) {
         checkActive()

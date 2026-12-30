@@ -15,7 +15,10 @@ class ToolPresentationCache internal constructor(
     private val maxSourceChars: Int = 262_144,
     private val maxLargeEntries: Int = 2,
 ) {
-    constructor() : this(ToolCardPresentations::presentForChat)
+    constructor() : this(ToolCardPresentations::presentForChat) { fullChat = true }
+    // Never transfer a header-only or custom builder's projection by value.
+    private var fullChat = false
+    private var refreshSeed = false
 
     private class Key(val name: String, val arguments: String, val result: String?, val large: Boolean) {
         val sourceChars: Long get() = name.length.toLong() + arguments.length + (result?.length ?: 0)
@@ -80,6 +83,19 @@ class ToolPresentationCache internal constructor(
                     if (copy.presentation == null) copy.presentation = slot.presentation
                 }
             }
+        }
+
+        // Worker-local lookup. An invocation id only selects a candidate: exact
+        // sources below are mandatory, even for a collision or a running result.
+        fun candidates(checkActive: () -> Unit): Map<String, Slot> {
+            val result = HashMap<String, Slot>()
+            for (bucket in buckets.values) for (slot in bucket) {
+                checkActive()
+                if (slot.presentation == null) continue
+                val block = slot.get() ?: continue
+                result[block.invocation.id.value] = slot
+            }
+            return result
         }
 
         fun count(): Int = buckets.values.sumOf { bucket -> bucket.count { it.get() != null } }
@@ -165,6 +181,28 @@ class ToolPresentationCache internal constructor(
         stream = StreamMount(messages.prefix, fixed, suffix)
     }
 
+    // A display read and its subsequent SQL hydration create different block
+    // identities. Borrow the pure presentation once, before pruning the weak
+    // seed. No strings, rows, outcomes or native handles enter an extra cache.
+    internal fun matchRefresh(tools: List<MessageBlock.Tool>, checkActive: () -> Unit): Int {
+        if (!refreshSeed) return 0
+        refreshSeed = false
+        if (tools.isEmpty()) return 0
+        val candidates = mounted.candidates(checkActive)
+        if (candidates.isEmpty()) return 0
+        var reused = 0
+        for (block in tools) {
+            checkActive()
+            if (mounted[block]?.presentation != null) continue
+            val slot = candidates[block.invocation.id.value] ?: continue
+            val old = slot.get() ?: continue
+            if (!key(old).matches(block)) continue
+            mounted.mount(block).presentation = slot.presentation
+            reused++
+        }
+        return reused
+    }
+
     internal fun retainBlocks(blocks: Sequence<MessageBlock>) {
         stream = null
         val sources = IdentityHashMap<MessageBlock.Tool, Boolean>()
@@ -201,6 +239,8 @@ class ToolPresentationCache internal constructor(
     internal fun copyForRefresh(): ToolPresentationCache = ToolPresentationCache().also { page ->
         page.scope(conversation)
         mounted.copyInto(page.mounted, includeUnprepared = true)
+        page.fullChat = fullChat
+        page.refreshSeed = fullChat
     }
 
     internal fun copyForHistoryPage(window: app.daiyu.android.storage.MessageDisplayWindow): ToolPresentationCache =
@@ -223,6 +263,7 @@ class ToolPresentationCache internal constructor(
     }
 
     fun clear() {
+        refreshSeed = false
         stream = null
         entries.clear()
         mounted.clear()

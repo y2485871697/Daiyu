@@ -296,6 +296,25 @@ class MarkdownRevealHapticsTest {
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
+    @Test fun onlyAPaintedTerminalPrefixCanRetireThePreviousDeadlineForAnAppend() {
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true }
+        val first = MarkdownTextBoundaries("搜")
+        ink.acknowledgeDraw(0, 1)
+        assertFalse(ink.drain(true, 0L, 1))
+        ink.advance("搜", first, 1, .016)
+        assertEquals(1.0, ink.position, 0.0)
+        ink.paintPosition(0, 1, stopped = false)
+        ink.reportDraw(0, 1, first)
+        assertFalse(ink.drain(true, 4_000_000_000L, 944))
+        assertEquals(1, ink.paintedLength(0))
+        assertFalse(ink.drain(true, 4_199_999_999L, 945))
+        assertTrue(ink.drain(true, 4_200_000_000L, 945))
+        assertEquals(1, ink.paintedLength(0))
+        // The fill isn't a draw: appending again can't buy another 200ms.
+        assertTrue(ink.drain(true, 4_200_000_001L, 946))
+        assertEquals(1.0, ink.diagnosticDrawCursor, 0.0)
+    }
+
     @Test fun onlyDeadlineFillPreparesAnExactFinalLeafWithoutFakingItsPaint() {
         val ink = MarkdownInk(0).apply { dynamicPlayback = true }
         ink.restorePrefix(459)

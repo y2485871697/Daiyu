@@ -2074,6 +2074,23 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     assertTrue("A closing card must not replay the answer", expectedFull == displayed(textLayouts()))
                 }
                 assertFalse("Closing disclosure did not hand off: $samples ${geometry()}", disclosureActive())
+                if (!stream && !slowReceipts) {
+                    repeat(3) {
+                        ui.mainClock.advanceTimeByFrame()
+                        awaitNativeWindowDraw(activity.window.decorView)
+                    }
+                    val after = textLayouts()
+                    assertFalse("Automatic close reclaimed the anchor", disclosureActive())
+                    assertTrue("Handoff lost the terminal answer", displayed(after) == expectedFull)
+                    val bottom = checkNotNull(after.mapNotNull { (node, result) -> paintedBottom(node, result) }.maxOrNull())
+                    val composer = ui.onNodeWithTag("paced-composer").fetchSemanticsNode().boundsInRoot.top
+                    val gap = (composer - bottom) / density
+                    val image = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
+                    saveDiagnostic(image, "closed-body", frameDiagnostic(-1, gap, after))
+                    assertTrue("Automatic handoff displaced the end: $gap ${geometry()}",
+                        gap >= ChatTailClearance.value - 2f / density && gap <= ChatTailClearance.value + 64f)
+                    pixels(after, image)
+                }
             }
             assertTrue("Every native paragraph must contain the final answer", expectedFull == displayed(textLayouts()))
             assertTrue("Every measured endpoint must retain the original composer gap; samples=" +

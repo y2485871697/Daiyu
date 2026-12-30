@@ -272,6 +272,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     private var sealedAtNanos: Long? = null
+    private var sealedEnd = -1
     private var drainedEnd = -1
 
     // Only the exact end restored by this deadline, not a scheduled batch,
@@ -293,8 +294,19 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             "drawn" to lastDrawnProgress.toInt(), "spent" to tickFrontier, "filled" to filled)
     }
     fun drain(sealed: Boolean, now: Long, end: Int): Boolean {
-        if (!sealed) { sealedAtNanos = null; drainedEnd = -1; return false }
+        if (!sealed) { sealedAtNanos = null; sealedEnd = -1; drainedEnd = -1; return false }
         if (position >= end) return false
+        // A completed tool answer can be extended with the same source ID.
+        // A fully drawn earlier revision no longer owns the next suffix's
+        // deadline. Never renew an outstanding drain on another chunk,
+        // layout-only fill, or a detach/reattach of the same revision.
+        if (sealedAtNanos != null && end > sealedEnd && sealedEnd > 0 &&
+            position == sealedEnd.toDouble() && lastDrawnProgress == position &&
+            hasPaintedGlyph && tickFrontier == sealedEnd) {
+            sealedAtNanos = null
+            drainedEnd = -1
+        }
+        sealedEnd = maxOf(sealedEnd, end)
         val start = sealedAtNanos ?: now.also { sealedAtNanos = it }
         if (now - start < REPLY_DRAIN_MS * 1_000_000L) return false
         linePacing.reset()

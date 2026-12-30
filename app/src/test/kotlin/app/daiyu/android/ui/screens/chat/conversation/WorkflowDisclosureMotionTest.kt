@@ -13,6 +13,21 @@ import kotlinx.coroutines.test.runTest
 class WorkflowDisclosureMotionTest {
     private val viewport = Rect(20f, 100f, 340f, 500f)
 
+    @Test fun onlyAutomaticCatchupAtTheActualContentEdgeCanYieldBeforeInnerPinning() {
+        fun aligned(automatic: Boolean = true, catchup: Boolean = true, height: Int = 1391,
+            top: Float = -1075f, q: Int = 0, offset: Int = 0) =
+            closedBodyAtPhysicalEnd(automatic, catchup, height, 305, q, offset, top, 316)
+        assertTrue(aligned())
+        assertTrue(aligned(height = 1610, top = -1294f))
+        assertFalse(aligned(automatic = false))
+        assertFalse(aligned(catchup = false))
+        assertFalse(aligned(top = -1074f))
+        assertFalse(aligned(top = -1076f))
+        assertFalse(aligned(height = 305, top = 11f))
+        assertFalse(aligned(q = 1))
+        assertFalse(aligned(offset = 1, top = -1074f))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun normalEntranceOrCollapseBeforeTheThresholdIsNotAStall() = runTest {
         val phases = mutableListOf<String>()

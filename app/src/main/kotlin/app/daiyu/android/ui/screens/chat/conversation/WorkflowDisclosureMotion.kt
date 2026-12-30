@@ -33,6 +33,15 @@ internal fun workflowDisclosureExpandsUp(headerCenter: Float, viewport: Rect): B
 internal fun workflowDisclosureCardClearance(turnClearance: Float, disclosureBottom: Float, safeBottom: Float): Float =
     minOf(turnClearance, disclosureBottom - safeBottom)
 
+// During automatic close the list can carry the whole offset while the
+// inner viewport is still waiting for follow ownership. Both offsets must
+// cancel and the *placed* body must end at the original safe edge.
+internal fun closedBodyAtPhysicalEnd(automatic: Boolean, catchup: Boolean, contentHeight: Int,
+    viewportHeight: Int, viewportOffset: Int, innerOffset: Int, placedTop: Float, safeBottom: Int): Boolean =
+    automatic && catchup && viewportHeight > 0 && contentHeight > viewportHeight &&
+        viewportOffset == innerOffset && safeBottom > 0 &&
+        abs(placedTop + contentHeight - innerOffset - safeBottom) <= .5f
+
 internal val WorkflowDisclosureUp = SemanticsPropertyKey<Boolean>("WorkflowDisclosureUp")
 internal val WorkflowDisclosureGeometry = SemanticsPropertyKey<() -> String>("WorkflowDisclosureGeometry")
 
@@ -60,7 +69,7 @@ internal class WorkflowDisclosureViewport(
     val outputPending: (String) -> Boolean = { false },
     val detachFollow: () -> Unit = {},
     val protectsTerminalReveal: (String) -> Boolean = { false },
-    val atSettledTailEnd: (String) -> Boolean = { false },
+    val atSettledTailEnd: (String, Boolean) -> Boolean = { _, _ -> false },
     val protectsLiveHandoff: (String) -> Boolean = { false },
     val awaitsTerminalPaint: (String) -> Boolean = { false },
 ) {
@@ -362,7 +371,7 @@ internal class WorkflowDisclosureMotion(
         if (settling && animationIdle && collapseUp && !expanded && anchorAtTop &&
             anchorRequester == null && borrowedBoundary == null && viewport.active === this &&
             anchorGesture == viewport.gesture && lastRequested > .5f && lastConsumed == 0f &&
-            anchorDelta() > .5f && viewport.atSettledTailEnd(context.itemKey)) {
+            anchorDelta() > .5f && viewport.atSettledTailEnd(context.itemKey, automaticClose)) {
             if (tracing) trace("disclosure_finish", "phase" to "tail_edge",
                 "row" to ChatGeometryTrace.replayOwnerId(context.itemKey),
                 "requested_scroll_px" to lastRequested, "consumed_scroll_px" to lastConsumed)

@@ -1797,7 +1797,7 @@ private fun ChatMessageListContent(
                     playback?.paused != true && playback?.control?.stopped != true &&
                     turn.hasBodyTextActions() && !revealSettled(turn)
             },
-            atSettledTailEnd = { itemKey ->
+            atSettledTailEnd = { itemKey, automatic ->
                 val tail = currentAssistants[itemKey]
                 val inner = nestedStates[itemKey]
                 val layout = listState.layoutInfo
@@ -1805,10 +1805,24 @@ private fun ChatMessageListContent(
                 itemKey == currentTailKey && followBottom && !currentDragging &&
                     tail != null && tail.status != RunStatus.RUNNING && !tail.isStreaming &&
                     inner != null && !inner.migrating && !inner.textClearance.typingPending &&
-                    (!inner.bounded || inner.scrollOffset >= inner.maxOffset - .5f) &&
                     !listState.canScrollForward && last != null && last.key == itemKey &&
                     last.index == currentTailIndex && last.index == layout.totalItemsCount - 1 &&
-                    last.size > 0 && last.size == inner.contentHeight
+                    last.size > 0 && last.size == inner.contentHeight &&
+                    (!inner.bounded || inner.scrollOffset >= inner.maxOffset - .5f ||
+                        automatic && inner.followCatchup && !resumeFollowPending && !holdingReplacement &&
+                        currentRevisionExit == null && !exactNavigationOwnsScroll && currentOcclusionPx > 0 &&
+                        tail.status == RunStatus.COMPLETED && tail.hasBodyTextActions() &&
+                        !tail.stopRequested && !tail.reasoningStopped && !tail.workflowPrefixSealed &&
+                        currentPlayback?.paused != true && currentPlayback?.control?.stopped != true &&
+                        projectionReady(tail) && revealSettled(tail) && run {
+                            val list = clearanceLayout.coordinates
+                            val placed = inner.viewportCoordinates
+                            list != null && list.isAttached && placed != null && placed.isAttached &&
+                                closedBodyAtPhysicalEnd(automatic, inner.followCatchup, inner.contentHeight,
+                                    placed.size.height, inner.viewportOffset, inner.scrollOffset.roundToInt(),
+                                    list.localPositionOf(placed, Offset.Zero).y,
+                                    list.size.height - currentOcclusionPx - currentFollowClearancePx)
+                        })
             },
             detachFollow = { followBottom = false; wasDragged = false },
             correctAnchor = { itemKey, remaining ->

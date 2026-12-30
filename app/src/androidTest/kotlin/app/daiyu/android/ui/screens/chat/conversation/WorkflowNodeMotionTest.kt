@@ -161,8 +161,8 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
         if (x in 0 until p.width && y in 0 until p.height) p[x, y] else background
 
     private fun pixels() = ui.onNodeWithTag("motion-raster").captureToImage().toPixelMap()
-    private fun heldPixels(name: String): PixelMap {
-        val image = captureScreenNode(ui.onNodeWithTag("motion-raster"))
+    private fun heldPixels(name: String, advance: Boolean = true): PixelMap {
+        val image = captureScreenNode(ui.onNodeWithTag("motion-raster"), advanceAnimationClock = advance)
         val directory = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/workflow-arrival").apply { mkdirs() }
         java.io.File(directory, "$name.png").outputStream().use {
             image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
@@ -734,6 +734,43 @@ class WorkflowNodeMotionTest private constructor(private val scale: WorkflowTest
             val end = pixels()
             assertTrue("glyph must pop in with body", middleGlyph > 0 && middleGlyph < green(end))
             assertTrue("body must fade in with glyph", middleBody > 0 && middleBody < bodyInk(end, "tool-step:motion-a"))
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    fun testLateTerminalReadDoesNotClipAlreadyPaintedCommand() {
+        val history = first.copy(name = "读取历史原文", state = WorkStepState.OK, activity = second.activity)
+        val read = second.copy(name = "读取命令输出", category = "terminal", toolName = "terminal_read",
+            state = WorkStepState.PENDING, activity = ToolActivityUi.RUNNING, operationGlyph = "output")
+        val label = "Debian • root"
+        val command = read.copy(id = "motion-c", renderKey = "motion-c", name = "执行命令 · $label",
+            toolName = "terminal_exec", executionTargetLabel = label, operationGlyph = "terminal")
+        val resolved = read.copy(name = "读取命令输出 · $label", executionTargetLabel = label,
+            state = WorkStepState.OK, activity = ToolActivityUi.OUTPUT_READ)
+        val done = command.copy(state = WorkStepState.OK, activity = second.activity)
+        val tag = "tool-step:motion-c"
+        rows = listOf(history)
+        ui.mainClock.autoAdvance = false
+        try {
+            show()
+            change(listOf(history, read, command))
+            ui.mainClock.advanceTimeBy(1_000)
+            ui.waitForIdle()
+            ui.onNodeWithTag("tool-step:motion-b").assertDoesNotExist()
+            val before = bodyInk(heldPixels("terminal-before"), tag)
+            assertTrue(before > 1f)
+            instrumentation.runOnMainSync { rows = listOf(history, resolved, done) }
+            repeat(44) { frame ->
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                val p = if (frame == 1 || frame == 9 || frame == 43) heldPixels("terminal-$frame", advance = false) else pixels()
+                assertTrue("command clipped at frame $frame", bodyInk(p, tag) > before * .5f)
+                if (frame == 43) assertTrue("missing late read", bodyInk(p) > 1f)
+            }
+            // A genuine append must still wait behind its own new connector.
+            change(rows + done.copy(id = "motion-d", renderKey = "motion-d"))
+            assertTrue(bodyInk(pixels(), "tool-step:motion-d") < 1f)
+            ui.mainClock.advanceTimeBy(1_000)
+            assertTrue(bodyInk(pixels(), "tool-step:motion-d") > 1f)
         } finally { ui.mainClock.autoAdvance = true }
     }
 

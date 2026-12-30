@@ -323,8 +323,15 @@ internal class RunCommandTools(
                         TerminalJobCompletionEvidence.pendingSnapshot(result, waiting)
                     else result ?: (if (expected == null) readPrevious(id, offset, limit) else null)
                     if (call.cancelled()) ExecutionReceipt.NotExecuted("terminal_cancelled")
-                    else ExecutionReceipt.Confirmed((readable ?: JSONObject().put("ok", false)
-                        .put("error", "job_not_owned_by_conversation")).toString())
+                    else {
+                        // The next command can publish its target before the batch commits. Report
+                        // this read's own verified metadata now, never its output or a guessed target.
+                        if (readable?.opt("ok") == true && readable.opt("job_id") == id) {
+                            TerminalTargetMetadata.publish(call, readable)
+                        }
+                        ExecutionReceipt.Confirmed((readable ?: JSONObject().put("ok", false)
+                            .put("error", "job_not_owned_by_conversation")).toString())
+                    }
                 }
             })
         }

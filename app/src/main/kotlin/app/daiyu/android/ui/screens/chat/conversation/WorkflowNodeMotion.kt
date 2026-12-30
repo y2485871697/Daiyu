@@ -37,6 +37,11 @@ internal data class WorkflowEdge(val from: String, val to: String)
 /** Owned above disclosure and lazy-item content; revisiting an admitted event is silent. */
 internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()) {
     private val appeared = mutableSetOf<String>()
+    // Composed rows can still be queued behind a connector. Only an actual arrival
+    // establishes a frontier that an earlier, late-resolving card must not retract.
+    private val reached = mutableSetOf<String>()
+    fun arrive(key: String) { reached.add(key) }
+    fun arrived(key: String) = key in reached
     private val completed = mutableSetOf<String>()
     private val failed = mutableSetOf<String>()
     private val connected = mutableSetOf<WorkflowEdge>()
@@ -66,6 +71,7 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
             if (item !is MessageContentUi.Tool && item !is MessageContentUi.Reasoning) return@forEachIndexed
             val key = item.workflowKey(index)
             baselineNodes.add(key)
+            arrive(key)
             appeared.add(key)
             if (item is MessageContentUi.Tool) {
                 if (item.step.state == WorkStepState.OK) completed.add(key)
@@ -122,6 +128,7 @@ internal data class WorkflowLineMotion(
     val through: WorkflowLinePart? = null,
     val spacingAfter: Dp = 0.dp,
     val preparingAtGate: Boolean = false,
+    val backfill: Boolean = false,
 )
 
 internal val LocalWorkflowLineMotion = staticCompositionLocalOf { WorkflowLineMotion() }
@@ -144,6 +151,10 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
     val enabled = LocalWorkflowNodeMotionEnabled.current
     val diagnosticOwner = LocalWorkflowMotionOwner.current
     val nodes = visible.filter { items[it] is MessageContentUi.Tool || items[it] is MessageContentUi.Reasoning }
+    // A late read can split A -> C into A -> B -> C after C has already painted.
+    // Settle only the newly created edges inside the reached prefix. Existing clocks
+    // and normal tail appends still use the original sequential animation.
+    val lastReached = if (continuous) nodes.indexOfLast { owner.arrived(items[it].workflowKey(it)) } else -1
     val result = mutableMapOf<Int, WorkflowLineMotion>()
     // The loop emits one positional group per edge *outside* its key(edge).
     // Bound those groups even when there are zero edges: inserting the first edge
@@ -157,7 +168,8 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
             val edge = WorkflowEdge(items[from].workflowKey(from), items[to].workflowKey(to))
             androidx.compose.runtime.key(edge) {
                 val animate = remember(owner, edge) { owner.connect(edge) }
-                val clock: State<Float> = if (!animate) {
+                val insidePrefix = remember(owner, edge) { at <= lastReached }
+                val clock: State<Float> = if (!animate || insidePrefix) {
                     remember(owner, edge) { SettledWorkflowLine() }
                 } else {
                     val upstream = rememberUpdatedState(result[from]?.incoming)
@@ -179,7 +191,11 @@ internal fun rememberWorkflowLineMotions(items: List<MessageContentUi>, visible:
                 while (cursor < visible.size && visible[cursor] < to) cursor++
                 val count = cursor - begin + 2
                 val outgoing = WorkflowLinePart(clock, 0, count)
-                result[from] = result[from]?.copy(outgoing = outgoing) ?: WorkflowLineMotion(outgoing = outgoing)
+                // A partial new slot above a painted row would clip the entire suffix
+                // before the inserted tool's own fade has even started.
+                val backfill = insidePrefix && !owner.arrived(edge.from)
+                result[from] = result[from]?.copy(outgoing = outgoing, backfill = backfill)
+                    ?: WorkflowLineMotion(outgoing = outgoing, backfill = backfill)
                 for (index in begin until cursor) {
                     result[visible[index]] = WorkflowLineMotion(through = WorkflowLinePart(clock, index - begin + 1, count))
                 }
@@ -243,12 +259,14 @@ internal fun rememberWorkflowToolAppearance(key: String): WorkflowToolAppearance
             if (enabled) {
                 snapshotFlow { incoming.value?.fraction() ?: 1f }.first { it >= 1f }
                 appearance.arrived = true
+                owner.arrive(key)
                 // A connected row is ready to paint now, not after another zero-alpha spring frame.
                 if (incoming.value != null) appearance.progress.snapTo(.12f)
                 WorkflowMotionReplayTrace.started(diagnosticOwner, key, "appearance", owner)
                 appearance.progress.animateTo(1f, spring(dampingRatio = .7f, stiffness = 600f))
             } else appearance.progress.snapTo(1f)
             appearance.arrived = true
+            owner.arrive(key)
             appearance.settled = true
         }
     }

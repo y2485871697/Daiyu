@@ -148,6 +148,10 @@ internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -
                     child.height
                 }
                 !prefixVisible -> 0
+                item?.motion?.backfill == true -> {
+                    item.consumeDisplayed(item.spacingAfter.roundToPx())
+                    child.height
+                }
                 item == null -> child.height
                 else -> item.extent(child.height, item.spacingAfter.roundToPx(), 17.dp.toPx(), 27.dp.toPx())
             }

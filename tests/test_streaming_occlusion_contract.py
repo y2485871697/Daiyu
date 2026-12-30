@@ -753,7 +753,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         for token in ('result.getBoundingBox(0)', 'frontier >= 1.0',
                       'inkDark(image[x, y]) && inkDark(reference[x, y])', 'inkPixels > 2'):
             self.assertIn(token, probe)
-        capture = live.split('if (!sampledFirstGlyph) {', 1)[1].split('if (shown.length >= capturedLength', 1)[0]
+        capture = live.split('if (withTools && !sampledFirstGlyph) {', 1)[1].split('if (shown.length >= capturedLength', 1)[0]
         self.assertIn('it.sourceId == "paced-answer" && it.painted > 0 && it.ink.hasPaintedGlyph', capture)
         self.assertIn('saveDiagnostic(image, "live-layout", first)', capture)
         self.assertIn('advanceAnimationClock = false', capture)
@@ -762,6 +762,22 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('saveDiagnostic(image, "live-first", first)', painted)
         self.assertIn('pixels(layouts, image, verifyFirstGlyph = true)', painted)
         self.assertIn('sampledFirstLine && sampledFirstGlyph && resumed', live)
+
+    def test_sealed_batch_and_real_arrivals_require_separate_draw_evidence(self):
+        source = DEVICE.read_text().split('private fun verifyTerminalPacedText(', 1)[1]
+        cold, live = source.split('private fun verifyPacedVisit(', 1)
+        self.assertIn('if (resumeAtFrame == null) verifyPacedVisit(seed, answer, withTools, null, slowReceipts, stream = false)', cold)
+        self.assertIn('verifyPacedVisit(seed, answer, withTools, resumeAtFrame, slowReceipts, stream = true)', cold)
+        arrivals, terminal = live.split('val terminalStart = previousText.length', 1)
+        for check in ('pendingFrames > 120 && growthFrames > 120', 'paintedGrowth >= 5', 'heightGrowth >= 5'):
+            self.assertIn(check, arrivals)
+        for check in ('pending > 1 && growth > 1 && intermediate', 'firstGrowth || firstFull',
+                      'drawn > terminalStart && drawn == displayed.length', 'pixels(layouts, sampleImage)',
+                      '"terminal-step" else "terminal-full"', 'if (filled && displayed.length < expectedFull.length)',
+                      'assertEquals("Full layout must draw in this frame", expectedFull.length, drawn)'):
+            self.assertIn(check, terminal)
+        self.assertIn('rect.bottom > composer - ChatTailClearance.value * density + 2f', arrivals)
+        self.assertIn('return if (dark > 2) rect.height else 0f', arrivals)
 
     def test_terminal_latest_line_uses_an_independent_fractional_raster_oracle(self):
         source = DEVICE.read_text()

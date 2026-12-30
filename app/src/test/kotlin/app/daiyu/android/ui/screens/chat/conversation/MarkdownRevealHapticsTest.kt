@@ -296,6 +296,31 @@ class MarkdownRevealHapticsTest {
         pacer.offer(2); pacer.close(); assertNull(next)
     }
 
+    @Test fun onlyDeadlineFillPreparesAnExactFinalLeafWithoutFakingItsPaint() {
+        val ink = MarkdownInk(0).apply { dynamicPlayback = true }
+        ink.restorePrefix(459)
+        assertFalse(ink.atDrainedEnd(0, 459))
+        assertFalse(ink.drain(true, 0L, 1328))
+        assertFalse(ink.drain(true, 199_999_999L, 1328))
+        assertFalse(ink.atDrainedEnd(0, 1328))
+        val cursor = ink.diagnosticDrawCursor
+        assertTrue(ink.drain(true, 200_000_000L, 1328))
+        assertTrue(ink.atDrainedEnd(0, 1328))
+        assertTrue(ink.atDrainedEnd(459, 869))
+        assertFalse(ink.atDrainedEnd(459, 870))
+        assertFalse(ink.atDrainedEnd(0, 1327))
+        assertFalse(ink.pastTable(0, 1328))
+        assertFalse(ink.pendingDrainBatch(1328))
+        assertEquals(cursor, ink.diagnosticDrawCursor, 0.0)
+        assertEquals(0, ink.paintedLength(0))
+        assertFalse(ink.hasPaintedGlyph)
+        ink.detached = true
+        assertFalse(ink.atDrainedEnd(0, 1328))
+        ink.detached = false
+        ink.drain(false, 0L, 0)
+        assertFalse(ink.atDrainedEnd(0, 1328))
+    }
+
     @Test fun terminalNativeBatchMustMatchInkAndCannotCreditLayoutOrSilentFill() {
         val text = "正".repeat(806)
         val bounds = MarkdownTextBoundaries(text)

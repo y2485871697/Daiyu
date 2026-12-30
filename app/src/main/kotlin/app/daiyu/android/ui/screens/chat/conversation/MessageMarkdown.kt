@@ -575,11 +575,14 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     // A silent fill can reveal later paragraphs at the same time as it
                     // extends this one. The previous location belongs to the short version;
                     // measuring the old prefix beside the new paragraphs leaves a hole.
-                    // Prepare only a spent append strictly behind both cursors. The normal
-                    // placement, clipping and native draw checks below still own admission.
+                    // Earlier leaves are strictly behind both cursors. The final leaf
+                    // can end exactly there only after a timed silent fill. Otherwise
+                    // moving a following viewport to the new end exposes the blank
+                    // after the old BasicText. Placement and draw still own admission.
                     if (ink != null && inkControl?.stopped != true && paintOffset != null &&
                         !ink.detached && latestCandidateText.length > fallback.length &&
-                        ink.pastSpentRange(inkOffset, latestCandidateText.length) &&
+                        (ink.pastSpentRange(inkOffset, latestCandidateText.length) ||
+                            followIntent.value && ink.atDrainedEnd(inkOffset, latestCandidateText.length)) &&
                         latestCandidateText.text.startsWith(fallback.text)) return@derivedStateOf latestCandidateText
                     // The old leaf's height is not the space available after placement.
                     // For a plain, scheduled terminal batch, prepare BasicText in the

@@ -1172,6 +1172,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
     }
 
     fun testResumeDiagnosticsDoNotRecomposeTheChatBody() {
+        val hostDraws = java.util.concurrent.atomic.AtomicInteger()
         val commits = java.util.concurrent.atomic.AtomicInteger()
         val draws = java.util.concurrent.atomic.AtomicInteger()
         val reported = java.util.concurrent.atomic.AtomicInteger()
@@ -1183,13 +1184,16 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                        ChatPageHost("chat", onPresentedDraw = { presented.incrementAndGet() },
+                        ChatPageHost("chat", modifier = Modifier.drawWithContent {
+                            drawContent()
+                            hostDraws.incrementAndGet()
+                        }, onPresentedDraw = { presented.incrementAndGet() },
                             onPresentationProgress = { _, snapshot -> flags.set(snapshot.flags) },
                             onSidebarSwitchListDraw = { reported.incrementAndGet() }) { _, ready ->
                             val report = LocalSidebarSwitchListDraw.current
                             val rendered = message
                             androidx.compose.runtime.SideEffect { commits.incrementAndGet(); ready(true) }
-                            Box(Modifier.size(120.dp).drawWithContent {
+                            Box(Modifier.size(120.dp).testTag("resume-diagnostic-body").drawWithContent {
                                 drawContent()
                                 draws.incrementAndGet()
                                 report?.invoke { rendered }
@@ -1201,27 +1205,36 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
         }
         ui.waitUntil(5_000) { presented.get() > 0 && reported.get() > 0 }
         ui.waitForIdle()
+        fun capture() = captureScreenNode(ui.onNodeWithTag("resume-diagnostic-body")).asAndroidBitmap()
         repeat(2) {
+            val original = capture()
+            val host = hostDraws.get()
             val before = commits.get()
             val drawn = draws.get()
-            mainThread { owner.registry.currentState = Lifecycle.State.CREATED }
-            ui.waitUntil(5_000) { (flags.get() and 512L) == 0L && draws.get() > drawn }
-            ui.waitForIdle()
-            assertEquals(before, commits.get())
             val paused = reported.get()
             val shown = presented.get()
-            val pausedDraws = draws.get()
-            mainThread { message = "updated $it" }
-            ui.waitUntil(5_000) { draws.get() > pausedDraws }
+            mainThread { owner.registry.currentState = Lifecycle.State.CREATED }
+            // The host still draws the committed layer while waiting. A new
+            // native body draw is required on resume, not on pause.
+            ui.waitUntil(5_000) { (flags.get() and 512L) == 0L && hostDraws.get() > host }
             ui.waitForIdle()
+            assertEquals(before, commits.get())
+            assertEquals(drawn, draws.get())
+            mainThread { message = "updated $it" }
+            ui.waitUntil(5_000) { commits.get() > before }
+            ui.waitForIdle()
+            assertTrue("Paused layer must keep the previous pixels", original.sameAs(capture()))
+            assertEquals(drawn, draws.get())
             assertEquals(paused, reported.get())
             assertEquals(shown, presented.get())
             val updated = commits.get()
             mainThread { owner.registry.currentState = Lifecycle.State.RESUMED }
             ui.waitUntil(5_000) {
-                (flags.get() and 512L) != 0L && reported.get() > paused && presented.get() > shown
+                (flags.get() and 512L) != 0L && draws.get() > drawn &&
+                    reported.get() > paused && presented.get() > shown
             }
             ui.waitForIdle()
+            assertFalse("Resume must present the updated pixels", original.sameAs(capture()))
             assertEquals(updated, commits.get())
             ui.onNodeWithText("updated $it").assertIsDisplayed()
         }

@@ -55,13 +55,14 @@ internal class WorkflowDisclosureViewport(
     val resumeFollow: () -> Unit,
     val canAnchor: () -> Boolean,
     val correctAnchor: (String, () -> Float) -> Float,
-    val anchorClearance: (String) -> Float? = { null },
+    val anchorClearance: (String, Boolean) -> Float? = { _, _ -> null },
     val output: (String) -> Any? = { null },
     val outputPending: (String) -> Boolean = { false },
     val detachFollow: () -> Unit = {},
     val protectsTerminalReveal: (String) -> Boolean = { false },
     val atSettledTailEnd: (String) -> Boolean = { false },
     val protectsLiveHandoff: (String) -> Boolean = { false },
+    val awaitsTerminalPaint: (String) -> Boolean = { false },
 ) {
     var followingOnPress = false
     var diagnostics: () -> String = { "" }
@@ -287,8 +288,13 @@ internal class WorkflowDisclosureMotion(
             else placed.positionInWindow().y + placed.size.height - anchorBottom
     }
 
+    // A silent fill can exhaust the typing clock before its native draw.
+    // Only the automatic close owns the handoff to a taller-than-page answer.
+    private fun terminalHandoff(context: WorkflowDisclosureContext): Boolean =
+        automaticClose && !expanded && anchorRequester == null && context.viewport.awaitsTerminalPaint(context.itemKey)
+
     private fun protectsReveal(context: WorkflowDisclosureContext): Boolean =
-        context.viewport.protectsTerminalReveal(context.itemKey) ||
+        context.viewport.protectsTerminalReveal(context.itemKey) || terminalHandoff(context) ||
             (automaticClose && !expanded && anchorRequester == null && context.viewport.protectsLiveHandoff(context.itemKey))
 
     private fun anchorClearance(): Float? {
@@ -299,7 +305,7 @@ internal class WorkflowDisclosureMotion(
         val context = context ?: return null
         val safe = context.viewport.bounds() ?: return null
         val animating = !(anchorRequester ?: this).animationIdle && safe.bottom == anchoredSafeBottom
-        val turnClearance = context.viewport.anchorClearance(context.itemKey) ?: return null
+        val turnClearance = context.viewport.anchorClearance(context.itemKey, terminalHandoff(context)) ?: return null
         val placed = container?.takeIf { it.isAttached } ?: return null
         // Only positive measured overflow can lift an automatic close for live prose.
         // Manual disclosures still follow their own card, not later streamed content.

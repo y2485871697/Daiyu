@@ -1746,7 +1746,7 @@ private fun ChatMessageListContent(
             } },
             canAnchor = { pageActive && scrollResumed && !currentDragging && !initialPositionPending && !currentRetainingRows && !currentNestedTail.migrating &&
                 (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !exactNavigationOwnsScroll },
-            anchorClearance = { itemKey ->
+            anchorClearance = { itemKey, terminalHandoff ->
                 val viewport = nestedStates[itemKey]
                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                 val placed = viewport?.viewportCoordinates?.takeIf { it.isAttached }
@@ -1755,10 +1755,14 @@ private fun ChatMessageListContent(
                 if (itemKey != assistantOwnerKey || itemKey != currentTailKey || !followBottom || currentDragging ||
                     !pageActive || !scrollResumed || initialPositionPending || currentRetainingRows ||
                     exactNavigationOwnsScroll || currentOcclusionPx <= 0 || viewport == null || !viewport.bounded ||
-                    viewport.migrating || viewport.contentHeight !in 1..nominalHeight || list == null || placed == null ||
+                    viewport.migrating || nominalHeight <= 0 || viewport.contentHeight <= 0 || list == null || placed == null ||
+                    viewport.contentHeight > nominalHeight && !terminalHandoff ||
                     currentScrollSerial != consumedScrollSerial && currentScrollSerial != null) null
-                else list.localPositionOf(placed, Offset.Zero).y + viewport.contentHeight - viewport.scrollOffset.roundToInt() -
-                    (list.size.height - currentOcclusionPx - currentFollowClearancePx)
+                else {
+                    val overflow = list.localPositionOf(placed, Offset.Zero).y + viewport.contentHeight -
+                        viewport.scrollOffset.roundToInt() - (list.size.height - currentOcclusionPx - currentFollowClearancePx)
+                    overflow.takeIf { viewport.contentHeight <= nominalHeight || it > 0f }
+                }
             },
             output = { itemKey ->
                 currentAssistants[itemKey]?.let { turn ->
@@ -1773,6 +1777,15 @@ private fun ChatMessageListContent(
                 itemKey == currentTailKey && followBottom && turn != null &&
                     turn.status != RunStatus.RUNNING && !turn.isStreaming && projectionReady(turn) &&
                     !revealSettled(turn) && nestedStates[itemKey]?.textClearance?.typingPending == true
+            },
+            awaitsTerminalPaint = { itemKey ->
+                val turn = currentAssistants[itemKey]
+                val playback = currentPlayback
+                itemKey == currentTailKey && followBottom && !resumeFollowPending && !holdingReplacement &&
+                    currentRevisionExit == null && turn != null && turn.status == RunStatus.COMPLETED && !turn.isStreaming &&
+                    !turn.stopRequested && !turn.reasoningStopped && !turn.workflowPrefixSealed &&
+                    playback?.paused != true && playback?.control?.stopped != true && turn.hasBodyTextActions() &&
+                    projectionReady(turn) && !revealSettled(turn)
             },
             protectsLiveHandoff = { itemKey ->
                 val turn = currentAssistants[itemKey]

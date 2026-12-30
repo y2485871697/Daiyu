@@ -272,6 +272,14 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     private var sealedAtNanos: Long? = null
+    private var drainedEnd = -1
+
+    // Only the exact end restored by this deadline, not a scheduled batch,
+    // a background restore or a table boundary. This grants no draw credit.
+    fun atDrainedEnd(start: Int, length: Int): Boolean = dynamicPlayback && !detached &&
+        start >= 0 && length > 0 && start.toLong() + length == drainedEnd.toLong() &&
+        drainedEnd == tickFrontier && layoutPosition == drainedEnd.toDouble()
+
     // A native candidate can be prepared for this exact scheduled batch only.
     // The viewport can still reject it at placement/draw. No receipt is issued here.
     fun pendingDrainBatch(end: Int): Boolean = sealedAtNanos != null && dynamicPlayback && !detached &&
@@ -285,11 +293,12 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             "drawn" to lastDrawnProgress.toInt(), "spent" to tickFrontier, "filled" to filled)
     }
     fun drain(sealed: Boolean, now: Long, end: Int): Boolean {
-        if (!sealed) { sealedAtNanos = null; return false }
+        if (!sealed) { sealedAtNanos = null; drainedEnd = -1; return false }
         if (position >= end) return false
         val start = sealedAtNanos ?: now.also { sealedAtNanos = it }
         if (now - start < REPLY_DRAIN_MS * 1_000_000L) return false
         linePacing.reset()
+        drainedEnd = end
         restorePrefix(end)
         return true
     }

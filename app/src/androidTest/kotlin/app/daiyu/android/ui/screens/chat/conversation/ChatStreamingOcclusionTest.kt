@@ -1524,11 +1524,19 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
 
     private fun verifyTerminalPacedText(seed: String, answer: String, withTools: Boolean = false,
         resumeAtFrame: Int? = null, slowReceipts: Boolean = true) {
-        // A sealed answer has a 200 ms drain, not several seconds of typing. Exercise
-        // a genuine stream across frame 180, then interrupt the sealed batch too.
-        val live = if (resumeAtFrame == null) "" else "逐步接收新的内容，每次从已经显示的位置继续。".repeat(12)
-        val lead = if (live.isEmpty()) "" else "$live\n\n"
-        val full = lead + answer
+        // Keep the original cold batch (including the first, unprimed tool answer).
+        // A separate visit supplies real arrivals for the long-growth checks: the
+        // sealed deadline is only 200 ms and runs even while a screenshot is taken.
+        if (resumeAtFrame == null) verifyPacedVisit(seed, answer, withTools, null, slowReceipts, stream = false)
+        verifyPacedVisit(seed, answer, withTools, resumeAtFrame, slowReceipts, stream = true)
+    }
+
+    private fun verifyPacedVisit(seed: String, answer: String, withTools: Boolean,
+        resumeAtFrame: Int?, slowReceipts: Boolean, stream: Boolean) {
+        check(answer.startsWith(seed))
+        val live = if (stream) "逐步接收新的内容，每次从已经显示的位置继续。".repeat(12) else ""
+        val lead = if (stream && withTools) "$live\n\n" else live
+        val full = seed + lead + answer.removePrefix(seed)
         val preface = "我用浏览器帮你搜一下。"
         val expectedSeed = if (withTools) "" else markdownBlocksDisplayText(defaultMarkdownParser(seed))
         val expectedFull = markdownBlocksDisplayText(defaultMarkdownParser(full))
@@ -1572,7 +1580,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     density = LocalDensity.current.density
                     Box(Modifier.size(320.dp, 420.dp).background(Color.White).testTag("paced-host")) {
-                        ChatPageHost("paced-visit") { _, report ->
+                        ChatPageHost(control) { _, report ->
                             ChatConversationLayers(Modifier.size(320.dp, 420.dp), messages = { inset ->
                                 ChatMessageList(List(6) { ChatTurnUi.User("paced-history-$it", "history $it") } + turn,
                                     ChatScreenActions(), scrollRequest = fixedRequest, composerBottomInset = inset,
@@ -1615,7 +1623,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         }
         fun displayed(layouts: List<Pair<SemanticsNode, androidx.compose.ui.text.TextLayoutResult>>) =
             layouts.joinToString("") { it.second.layoutInput.text.text }
-        assertEquals(expectedSeed, displayed(textLayouts()))
+        assertTrue("Initial native prefix changed", expectedSeed == displayed(textLayouts()))
         fun saveDiagnostic(image: androidx.compose.ui.graphics.ImageBitmap, name: String, detail: String) {
             val directory = java.io.File(activity.getExternalFilesDir(null),
                 "visual-diagnostics/streaming-blank/${if (withTools) "tool" else "plain"}-${resumeAtFrame ?: -1}-${full.hashCode()}-slow-$slowReceipts")
@@ -1702,6 +1710,24 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 image[index % image.width, index / image.width].hashCode()
             }
         }
+        // A completed answer may already have its real action row while the
+        // publication is still pending. Never excuse a reserved or blank slot.
+        fun paintedFooterHeight(image: androidx.compose.ui.graphics.ImageBitmap, bottom: Float, composer: Float): Float {
+            val copy = ui.onAllNodes(hasContentDescription("复制回答") and
+                hasAnyAncestor(hasTestTag("chat-turn:paced-tail"))).fetchSemanticsNodes().singleOrNull() ?: return 0f
+            val rect = copy.boundsInRoot
+            if (rect.top < bottom || rect.bottom > composer - ChatTailClearance.value * density + 2f ||
+                rect.height !in 1f..(26f * density + 1f)) return 0f
+            val host = ui.onNodeWithTag("paced-host").fetchSemanticsNode().boundsInRoot
+            val map = image.toPixelMap()
+            var dark = 0
+            for (y in maxOf(0, ceil(rect.top - host.top).toInt()) until minOf(map.height, floor(rect.bottom - host.top).toInt())) {
+                for (x in maxOf(0, ceil(rect.left - host.left).toInt()) until minOf(map.width, floor(rect.right - host.left).toInt())) {
+                    if (inkDark(map[x, y])) dark++
+                }
+            }
+            return if (dark > 2) rect.height else 0f
+        }
         var previousPixels = pixels()
         var capturedLength = expectedSeed.length
         var previousText = expectedSeed
@@ -1731,8 +1757,9 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         }
         ui.mainClock.autoAdvance = false
         try {
-            if (resumeAtFrame != null) {
-                check(withTools && seed.isEmpty() && slowReceipts)
+            if (stream) {
+                val expectedLive = expectedSeed + live
+                check(resumeAtFrame == null || withTools && seed.isEmpty() && slowReceipts)
                 var sent = 0
                 var atReturn = 0
                 var sampledFirstLine = false
@@ -1746,9 +1773,10 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         returnToPage(previousText)
                         resumed = true
                     }
-                    if (sent < live.length && (sent < 2 || sent - previousText.length <= 4)) {
-                        sent = if (sent == 0) 1 else minOf(previousText.length + 9, live.length)
-                        val chunk = live.take(sent)
+                    val received = previousText.length - expectedSeed.length
+                    if (sent < live.length && (sent < 2 || sent - received <= 4)) {
+                        sent = if (sent == 0) 1 else minOf(received + 9, live.length)
+                        val chunk = seed + live.take(sent)
                         for (parser in listOf(defaultMarkdownParser, streamingMarkdownParser)) {
                             markdownProjectionCache.put(MarkdownProjection(listOf(chunk), mapOf(chunk to parser(chunk)), parser))
                         }
@@ -1760,8 +1788,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     val pending = typingPending()
                     if (pending) pendingFrames++
                     val detail = "frame=$index sent=$sent old=${previousText.length} shown=${shown.length}"
-                    assertTrue(detail, live.take(sent).startsWith(shown) && shown.startsWith(previousText))
-                    if (!sampledFirstGlyph) assertTrue("No painted answer glyph: $detail", index < 90)
+                    assertTrue(detail, (expectedSeed + live.take(sent)).startsWith(shown) && shown.startsWith(previousText))
+                    if (withTools && !sampledFirstGlyph) assertTrue("No painted answer glyph: $detail", index < 90)
                     if (shown.isEmpty()) { assertTrue(detail, index < 90); continue }
                     if (ready.get() && pending) sawReadyWhileTyping = true
                     if (shown.length > previousText.length) growthFrames++
@@ -1774,7 +1802,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         if (gap < ChatTailClearance.value - 2f / density || gap > ChatTailClearance.value + 26f) {
                             if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts)
                         }
-                        if (!sampledFirstGlyph) {
+                        if (withTools && !sampledFirstGlyph) {
                             // Layout can lead the ink clock. Keep the original gap sample, then
                             // check the first whole glyph receipt, not an arbitrary later frame.
                             var drewAnswer = false
@@ -1814,17 +1842,22 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     }
                     previousHeight = height
                     previousText = shown
-                    if (shown == live) break
+                    if (shown == expectedLive) break
                 }
-                assertTrue("Live growth before and after resume: seen=${previousText.length} return=$atReturn " +
-                    "pending=$pendingFrames growth=$growthFrames viewport=${geometry()}",
-                    sampledFirstLine && sampledFirstGlyph && resumed && previousText == live && previousText.length > atReturn &&
-                        pendingFrames > 120 && growthFrames > 120)
+                if (withTools) assertTrue("No actual first answer glyph", sampledFirstLine && sampledFirstGlyph)
+                if (resumeAtFrame != null) assertTrue("Missing recovery of the in-progress answer",
+                    sampledFirstLine && sampledFirstGlyph && resumed && previousText.length > atReturn)
+                val stats = "seen=${previousText.length} return=$atReturn pending=$pendingFrames growth=$growthFrames " +
+                    "heightGrowth=$heightGrowth paintedGrowth=$paintedGrowth viewport=${geometry()}"
+                assertTrue("Real arrivals must sustain several seconds of typing: $stats",
+                    previousText == expectedLive && pendingFrames > 120 && growthFrames > 120)
+                assertTrue("Wrap across several real text lines: $stats", heightGrowth >= 5)
+                assertTrue("Check actual painted growth repeatedly: $stats", paintedGrowth >= 5)
             }
             if (slowReceipts) {
                 val primer = full.take(lead.length + seed.length + 1)
                 val expectedPrimer = markdownBlocksDisplayText(defaultMarkdownParser(primer))
-                if (resumeAtFrame != null) for (parser in listOf(defaultMarkdownParser, streamingMarkdownParser)) {
+                if (stream) for (parser in listOf(defaultMarkdownParser, streamingMarkdownParser)) {
                     for (source in listOf(primer, full)) {
                         markdownProjectionCache.put(MarkdownProjection(listOf(source), mapOf(source to parser(source)), parser))
                     }
@@ -1842,7 +1875,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 ui.mainClock.advanceTimeBy(4_000)
                 ui.waitForIdle()
                 assertTrue("An idle interval cannot fabricate new input", expectedPrimer == displayed(textLayouts()))
-                if (resumeAtFrame != null) previousText = expectedPrimer
+                previousText = expectedPrimer
                 if (withTools) ui.onNode(
                     hasContentDescription("复制回答") and hasAnyAncestor(hasTestTag("chat-turn:paced-tail")),
                 ).assertExists()
@@ -1850,7 +1883,11 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             ui.runOnUiThread {
                 turn = turnFor(full, complete = true)
             }
+            val terminalStart = previousText.length
             var terminalResumed = false
+            var intermediate = false
+            val pendingBeforeSeal = pendingFrames
+            val growthBeforeSeal = growthFrames
             val terminalFrames = maxOf(640, (expectedFull.length - expectedSeed.length) * 2 + 180)
             val finalSamples = java.util.ArrayDeque<String>()
             for (index in 0 until terminalFrames) {
@@ -1893,8 +1930,11 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     .mapNotNull { (node, result) -> paintedBottom(node, result) }.maxOrNull()
                 val bottom = measuredBottom ?: continue
                 val composerTop = ui.onNodeWithTag("paced-composer").fetchSemanticsNode().boundsInRoot.top
-                val gap = (composerTop - bottom) / density
+                val rawGap = (composerTop - bottom) / density
                 val settled = ready.get() && !pending && displayed == expectedFull
+                val footer = if (!settled && displayed == expectedFull && rawGap > ChatTailClearance.value + 26f)
+                    paintedFooterHeight(sampleImage, bottom, composerTop) else 0f
+                val gap = rawGap - footer / density
                 val minimumGap = ChatTailClearance.value - 2f / density
                 val maximumGap = ChatTailClearance.value + if (settled) 64f else 26f
                 if (gap < minimumGap || gap > maximumGap) {
@@ -1908,11 +1948,37 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                             frameDiagnostic(index, gap, layouts))
                     }
                 }
-                if (displayed.length >= capturedLength + 30) {
+                // On the first full native layout, check the same draw, not a later
+                // idle capture. A deadline or layout alone is not a paint receipt.
+                var drawn = 0
+                var filled = false
+                ui.runOnUiThread {
+                    paintSlots.sampleInk("paced-tail") {
+                        if (it.sourceId == if (withTools) "paced-answer" else "final") {
+                            drawn = maxOf(drawn, it.painted)
+                            filled = filled || it.ink.atDrainedEnd(0, expectedFull.length)
+                        }
+                    }
+                }
+                if (filled && displayed.length < expectedFull.length) {
+                    saveDiagnostic(sampleImage, "native-behind", frameDiagnostic(index, rawGap, layouts))
+                    fail("Deadline advanced past the native layout: shown=${displayed.length} drawn=$drawn full=${expectedFull.length}")
+                }
+                val firstGrowth = !intermediate && drawn > terminalStart && drawn == displayed.length && displayed != expectedFull
+                val firstFull = displayed == expectedFull && previousText != expectedFull
+                if (firstGrowth || firstFull) {
+                    val name = if (firstGrowth) "terminal-step" else "terminal-full"
+                    val detail = frameDiagnostic(index, rawGap, layouts) + " drawn=$drawn filled=$filled footer=$footer " +
+                        "pendingFrames=$pendingFrames growthFrames=$growthFrames heightGrowth=$heightGrowth paintedGrowth=$paintedGrowth"
+                    saveDiagnostic(sampleImage, name, detail)
+                    if (firstFull) assertEquals("Full layout must draw in this frame", expectedFull.length, drawn)
+                }
+                if (firstGrowth || firstFull || displayed.length >= capturedLength + 30) {
                     val nextPixels = pixels(layouts, sampleImage)
                     assertFalse("Text grew but the displayed page froze at frame=$index", previousPixels.contentEquals(nextPixels))
                     previousPixels = nextPixels
                     capturedLength = displayed.length
+                    if (firstGrowth) intermediate = true
                     paintedGrowth++
                 }
                 previousText = displayed
@@ -1928,20 +1994,12 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
             }
             assertTrue("Exercise a formatted, ready page while the real answer is still typing", sawReadyWhileTyping)
-            if (slowReceipts) {
-                assertTrue("Keep several seconds of terminal-paced output" +
-                    if (pendingFrames <= 120 || growthFrames <= 120) {
-                        ": slow=$slowReceipts resume=$resumeAtFrame pending=$pendingFrames growth=$growthFrames " +
-                            "heightGrowth=$heightGrowth paintedGrowth=$paintedGrowth finished=$finished resumed=$resumed " +
-                            "budget=$terminalFrames seed=${expectedSeed.length} full=${expectedFull.length}\n" +
-                            finalSamples.joinToString("\n") + "\n" + paintDump("paced-tail") +
-                            "\ngaps=" + gapProblems.joinToString(" ; ")
-                    } else "", pendingFrames > 120 && growthFrames > 120)
-            } else {
-                assertTrue("A bootstrap terminal batch must still draw real intermediate frames", pendingFrames > 1 && growthFrames > 1)
+            if (!stream) {
+                val pending = pendingFrames - pendingBeforeSeal
+                val growth = growthFrames - growthBeforeSeal
+                assertTrue("The original sealed batch needs an intermediate draw before the full answer: " +
+                    "pending=$pending growth=$growth step=$intermediate", pending > 1 && growth > 1 && intermediate)
             }
-            assertTrue("Wrap across several real text lines", heightGrowth >= 5)
-            assertTrue("Check actual painted growth repeatedly", paintedGrowth >= 5)
             assertTrue("Exercise both foreground recoveries", resumeAtFrame == null || resumed && terminalResumed)
             assertTrue("Finish within the same visit without remounting: budget=$terminalFrames\n" +
                 finalSamples.joinToString("\n") + "\n" + paintDump("paced-tail"), finished)

@@ -39,8 +39,8 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
     private val ctl = fixture.controller
     private val sessions = ArrayList<ControlledPerformanceModel.Session>()
     private val owners = ArrayList<Message>()
-    private val heap = SendHistoryPressure.HeapInterval()
-    private val fields = listOf("bytes-allocated", "gc-count", "gc-time", "blocking-gc-count")
+    private val heap = SendHistoryPressure.HeapInterval(trackCollections = true)
+    private val fields = listOf("bytes-allocated", "bytes-freed", "gc-count", "gc-time", "blocking-gc-count")
     private fun <T> main(block: () -> T) = syntheticMain(driver, block)
     private fun until(done: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
@@ -52,12 +52,33 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val w = checkNotNull(s.stream)
         s.emitted.get() + w.thinking.get() + w.produced.get()
     }
+    // Own process only. PSS (KiB), malloc and managed heap (bytes) overlap:
+    // never sum these observations or treat committed space as live objects.
+    // Keep the slower PSS read outside the entire frame collector lifetime.
+    private fun footprint(point: Int) {
+        val rt = Runtime.getRuntime()
+        val committed = rt.totalMemory()
+        val used = committed - rt.freeMemory()
+        val native = Debug.getNativeHeapAllocatedSize()
+        val gc = Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+        val info = Debug.MemoryInfo()
+        Debug.getMemoryInfo(info)
+        log(buildString {
+            append("iso_mem=$point iso_used=$used iso_committed=$committed iso_limit=${rt.maxMemory()} iso_native=$native")
+            if (gc != null) append(" iso_collections=$gc")
+            if (info.totalPss > 0) append(" iso_pss_kib=${info.totalPss}")
+            info.getMemoryStat("summary.graphics")?.toLongOrNull()?.let { append(" iso_graphics_kib=$it") }
+        })
+    }
     private fun measure(step: Int, action: () -> Unit) {
+        val rt = Runtime.getRuntime()
+        val initialUsed = rt.totalMemory() - rt.freeMemory()
         val before = counters()
         val initial = progress()
         val start = System.nanoTime()
         action()
         val elapsed = System.nanoTime() - start
+        val finalUsed = rt.totalMemory() - rt.freeMemory()
         val after = counters()
         val latest = progress()
         val advancing = initial.indices.count { latest[it] > initial[it] }
@@ -65,6 +86,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val body = sessions.lastOrNull()?.emitted?.get() ?: 0
         log(buildString {
             append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
+            append(" iso_before=$initialUsed iso_after=$finalUsed")
             for (i in fields.indices) if (before[i] >= 0L && after[i] >= before[i]) {
                 append(" iso_${fields[i].replace('-', '_')}=${after[i] - before[i]}")
             }
@@ -84,6 +106,12 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             finally {
                 val sample = heap.endVisit(0, 0)
                 log("iso_peak=${sample.getLong("max_bytes")} iso_samples=${sample.getInt("samples")}")
+                // First observed samples after a counter increase, not an exact retained size.
+                val observed = sample.getInt("gc_windows")
+                log(buildString {
+                    append("iso_min=${sample.getLong("min_bytes")} iso_gc_windows=$observed")
+                    if (observed > 0) append(" iso_gc_low=${sample.getLong("gc_low_bytes")} iso_gc_last=${sample.getLong("gc_last_bytes")}")
+                })
                 stats.finish(log)
             }
         } finally {
@@ -123,7 +151,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         // own callback acknowledges that ticket outside the editor. Never
         // make the parking editor one of the 20 senders (even temporarily).
         val parking = fixture.database.conversations().first { row -> chats.none { it.id == row.id } }
-        val pending = MainActivity::class.java.getDeclaredField("pendingTextSend").apply { isAccessible = true }
+        // pendingTextSend is a delegated property, not an ordinary field.
+        // Ask the same predicate as the real composer, including media sends.
+        val idle = MainActivity::class.java.getDeclaredMethod("composerInputIdle").apply { isAccessible = true }
         SyntheticFrameCollector(driver, host.window).use { setup ->
             ComplexMotionReplay(host, driver, setup, true).use { motion ->
                 if (!main { motion.resendFocused(parking) }) motion.switchPane(parking, 0, false)
@@ -131,6 +161,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
         }
         val evidence = JSONObject()
+        footprint(0) // parked, before send preparation
         heap.start()
         try {
             // Admit the selected chat last so its body doesn't grow while other
@@ -155,12 +186,14 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
             val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
             check(expected.size == load.live && ctl.activeRunOwners() == expected)
-            val editorIdle = main { pending.get(host) == null && ctl.textSendState() == null }
+            footprint(1) // all requested owners prepared
+            val editorIdle = main { idle.invoke(host) == true && ctl.textSendState() == null }
             log("iso_editor_idle=${if (editorIdle) 1 else 0}")
             check(editorIdle)
             val initial = progress()
             record(c)
             val latest = progress()
+            footprint(2) // gestures complete, before stopping any owners
             check(ctl.activeRunOwners() == expected)
             log("iso_active=${expected.size} iso_progress=${initial.indices.count { latest[it] > initial[it] }}")
             if (load.live > 0) check(latest.last() > initial.last())
@@ -177,6 +210,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
                 log("iso_all_peak=${evidence.getLong("iso_all_peak")}")
             }
         }
+        footprint(3) // drained; no forced collection or disposal of the visible chat
+        Thread.sleep(5_000L)
+        footprint(4)
         log("isolation_recorded=1")
     }
 }

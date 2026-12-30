@@ -159,8 +159,17 @@ class ReplayCoverageTest(unittest.TestCase):
             self.assertNotIn(marker, isolation)
         self.assertNotIn('chats.last()', isolation)
         self.assertIn('chats.none { it.id == row.id }', isolation)
-        ordered = ['motion.switchPane(parking', 'for (lane in 1 until load.live)', 'start(0)',
-                   'pending.get(host) == null && ctl.textSendState() == null', 'check(editorIdle)', 'record(c)']
+        self.assertNotIn('getDeclaredField("pendingTextSend")', isolation)
+        self.assertIn('getDeclaredMethod("composerInputIdle")', isolation)
+        host = (ROOT / 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt').read_text()
+        self.assertIn('private fun composerInputIdle() = controller.textSendState() == null && pendingTextSend == null', host)
+        ordered = ['motion.switchPane(parking', 'footprint(0)', 'for (lane in 1 until load.live)', 'start(0)',
+                   'footprint(1)', 'idle.invoke(host) == true && ctl.textSendState() == null', 'check(editorIdle)',
+                   'record(c)', 'footprint(2)', 'frames_drained=1', 'heap.end(evidence', 'footprint(3)',
+                   'Thread.sleep(5_000L)', 'footprint(4)', 'isolation_recorded=1']
+        for token in ('trackCollections = true', 'if (observed > 0)', 'iso_gc_low=', 'iso_gc_last=',
+                      'iso_used=', 'iso_committed=', 'iso_native=', 'iso_pss_kib=', 'iso_before=', 'iso_after='):
+            self.assertIn(token, isolation)
         self.assertEqual(sorted(map(isolation.index, ordered)), list(map(isolation.index, ordered)))
         self.assertLess(isolation.index('collector.close()'), isolation.index('collector.isolationWindows('))
         motion = (base / 'ComplexMotionReplay.kt').read_text().split('fun isolationCycle(', 1)[1].split('fun cycle(', 1)[0]

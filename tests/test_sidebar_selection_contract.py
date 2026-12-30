@@ -124,7 +124,18 @@ class SidebarSelectionContractTest(unittest.TestCase):
 
     def test_drawer_settles_visible_reply_without_loading_message_authority(self):
         host = (SRC / 'MainActivity.kt').read_text()
-        refresh = host.split('private fun refreshDrawerTerminalDisplay(', 1)[1].split('private fun loadRefreshedHistory(', 1)[0]
+        # Bound the drawer-only method at its own closing brace. The independent
+        # post-dismissal reader may compare a reader identity, never hydrate here.
+        refresh, after = host.split('private fun refreshDrawerTerminalDisplay(', 1)[1].split('\n    }\n', 1)
+        self.assertIn('private data class RefreshReceipts(', after.split('private fun startingPaneTail(', 1)[0])
+        for forbidden in ('loadRefreshedHistory(', 'readAcceptedWindow(', 'database.chatMessages('):
+            self.assertNotIn(forbidden, refresh)
+        start = after.split('private fun startingPaneTail(', 1)[1].split('\n    }\n', 1)[0]
+        self.assertLess(start.index('if (sidebarVisible || retainedPage != "chat"'), start.index('return tail'))
+        self.assertIn('loadedWindowReader !== databaseWindowReader', start)
+        self.assertNotIn('database.chatMessages(', start)
+        read = after.split('private fun loadRefreshedHistory(', 1)[1].split('private fun loadAcceptedHistory(', 1)[0]
+        self.assertLess(read.index('displayWindow != null && (sidebarVisible ||'), read.index('withContext(Dispatchers.IO)'))
         self.assertIn('row.status == RunStatus.RUNNING', refresh)
         self.assertIn('active.owns(row)', refresh)
         self.assertIn('controller.database.paneDisplayMessages(id, before = end + 1, limit = window.rows.size)',

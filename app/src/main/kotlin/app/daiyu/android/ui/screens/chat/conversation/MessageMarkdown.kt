@@ -582,7 +582,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     if (ink != null && inkControl?.stopped != true && paintOffset != null &&
                         !ink.detached && latestCandidateText.length > fallback.length &&
                         (ink.pastSpentRange(inkOffset, latestCandidateText.length) ||
-                            followIntent.value && ink.atDrainedEnd(inkOffset, latestCandidateText.length)) &&
+                            ink.atDrainedEnd(inkOffset, latestCandidateText.length)) &&
                         latestCandidateText.text.startsWith(fallback.text)) return@derivedStateOf latestCandidateText
                     // The old leaf's height is not the space available after placement.
                     // For a plain, scheduled terminal batch, prepare BasicText in the

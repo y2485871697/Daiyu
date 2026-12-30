@@ -1172,7 +1172,23 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
     }
 
     fun testResumeDiagnosticsDoNotRecomposeTheChatBody() {
+        // A redraw inside clipToBounds need not invalidate its parent. Count
+        // the actual layer draw, not executions of the outer screen modifier.
         val hostDraws = java.util.concurrent.atomic.AtomicInteger()
+        val previousProbe = ChatPageHostProbe.observer
+        try {
+            mainThread {
+                ChatPageHostProbe.observer = ChatPageHostProbe.Observer(onDraw = { key, _, _ ->
+                    if (key == "chat") hostDraws.incrementAndGet()
+                })
+            }
+            verifyResumeLayer(hostDraws)
+        } finally {
+            mainThread { ChatPageHostProbe.observer = previousProbe }
+        }
+    }
+
+    private fun verifyResumeLayer(hostDraws: java.util.concurrent.atomic.AtomicInteger) {
         val commits = java.util.concurrent.atomic.AtomicInteger()
         val draws = java.util.concurrent.atomic.AtomicInteger()
         val reported = java.util.concurrent.atomic.AtomicInteger()
@@ -1184,10 +1200,7 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                        ChatPageHost("chat", modifier = Modifier.drawWithContent {
-                            drawContent()
-                            hostDraws.incrementAndGet()
-                        }, onPresentedDraw = { presented.incrementAndGet() },
+                        ChatPageHost("chat", onPresentedDraw = { presented.incrementAndGet() },
                             onPresentationProgress = { _, snapshot -> flags.set(snapshot.flags) },
                             onSidebarSwitchListDraw = { reported.incrementAndGet() }) { _, ready ->
                             val report = LocalSidebarSwitchListDraw.current
@@ -1216,7 +1229,12 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
             mainThread { owner.registry.currentState = Lifecycle.State.CREATED }
             // The host still draws the committed layer while waiting. A new
             // native body draw is required on resume, not on pause.
-            ui.waitUntil(5_000) { (flags.get() and 512L) == 0L && hostDraws.get() > host }
+            try {
+                ui.waitUntil(5_000) { (flags.get() and 512L) == 0L && hostDraws.get() > host }
+            } catch (e: ComposeTimeoutException) {
+                throw AssertionError("Pause $it flags=${flags.get()} host=$host/${hostDraws.get()} " +
+                    "body=$drawn/${draws.get()} commits=$before/${commits.get()}", e)
+            }
             ui.waitForIdle()
             assertEquals(before, commits.get())
             assertEquals(drawn, draws.get())

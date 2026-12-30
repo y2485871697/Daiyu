@@ -779,6 +779,18 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('rect.bottom > composer - ChatTailClearance.value * density + 2f', arrivals)
         self.assertIn('return if (dark > 2) rect.height else 0f', arrivals)
 
+    def test_provisional_live_wrap_is_one_measured_line_with_a_real_paint(self):
+        method = DEVICE.read_text().split('private fun verifyPacedVisit(', 1)[1]
+        arrivals, terminal = method.split('val terminalStart = previousText.length', 1)
+        for requirement in ('!withTools && gap > maxGap && pending && shown == previousText',
+                            'lines == wrapLines + 1', 'advance <= 26f', 'gap <= maxGap',
+                            'assertEquals(proof, shown.length, paintedEnd)', 'pixelsOnLine > 2',
+                            'pixels(layouts, wrapImage, verifyWrap = true)', 'wrapFrame < 0'):
+            self.assertIn(requirement, arrivals)
+        self.assertNotIn('wrapGap', terminal)
+        self.assertIn('assertFalse("Closing disclosure did not hand off:', terminal)
+        self.assertIn('awaitNativeWindowDraw(activity.window.decorView)', terminal)
+
     def test_terminal_latest_line_uses_an_independent_fractional_raster_oracle(self):
         source = DEVICE.read_text()
         method = source.split('private fun verifyTerminalPacedText(', 1)[1]

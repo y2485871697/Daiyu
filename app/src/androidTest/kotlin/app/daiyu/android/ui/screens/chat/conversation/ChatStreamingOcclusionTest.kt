@@ -1568,6 +1568,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
         var contentActive by mutableStateOf(true)
         lateinit var registry: androidx.lifecycle.LifecycleRegistry
         var geometry: () -> String = { "" }
+        var disclosureActive: () -> Boolean = { false }
         mainThread {
             val owner = object : androidx.lifecycle.LifecycleOwner {
                 override val lifecycle = androidx.lifecycle.LifecycleRegistry(this).also { registry = it }
@@ -1588,6 +1589,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                                         if (item.id == "paced-tail") paintSlots.Capture(item.id)
                                         LocalWorkflowDisclosureContext.current?.viewport?.let { viewport ->
                                             geometry = { viewport.diagnostics() }
+                                            disclosureActive = { viewport.active != null }
                                         }
                                     },
                                     onPresentationReady = { ready.set(it); report(it) }, replyPlayback = playback)
@@ -1640,7 +1642,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         "lines=${result.lineCount} lineBottom=${result.getLineBottom(result.lineCount - 1)}"
                 }
         fun pixels(layouts: List<Pair<SemanticsNode, androidx.compose.ui.text.TextLayoutResult>> = emptyList(),
-            sample: androidx.compose.ui.graphics.ImageBitmap? = null, verifyFirstGlyph: Boolean = false): IntArray {
+            sample: androidx.compose.ui.graphics.ImageBitmap? = null, verifyFirstGlyph: Boolean = false,
+            verifyWrap: Boolean = false): IntArray {
             val host = ui.onNodeWithTag("paced-host")
             val bounds = host.fetchSemanticsNode().boundsInRoot
             val bitmap = sample ?: captureScreenNode(host, advanceAnimationClock = false)
@@ -1650,7 +1653,7 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     result.layoutInput.text.text.substring(result.getLineStart(line), result.getLineEnd(line)).isNotBlank()
                 }?.let { line -> Triple(node, result, line) }
             }.maxByOrNull { (node, result, line) -> node.positionInRoot.y + result.getLineBottom(line) }
-            if (verifyFirstGlyph) assertNotNull("A drawn answer needs a visible line", lastLine)
+            if (verifyFirstGlyph || verifyWrap) assertNotNull("A drawn answer needs a visible line", lastLine)
             lastLine?.let { (node, result, line) ->
                 val left = (node.positionInRoot.x + result.getLineLeft(line) - bounds.left).toInt().coerceIn(0, image.width)
                 val right = (node.positionInRoot.x + result.getLineRight(line) - bounds.left).toInt().coerceIn(0, image.width)
@@ -1692,6 +1695,13 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 assertEquals("The latest revealed line must match its independently rasterized fractional ink: ${geometry()}",
                     0, differences)
+                if (verifyWrap) {
+                    var pixelsOnLine = 0
+                    for (y in top until bottom) for (x in left until right) {
+                        if (inkDark(image[x, y]) && inkDark(reference[x, y])) pixelsOnLine++
+                    }
+                    assertTrue("Wrapped native line has no new ink: $frontier $pixelsOnLine", pixelsOnLine > 2)
+                }
                 if (verifyFirstGlyph) {
                     // Equal white rasters are not evidence of a visible character. Limit the
                     // witness to the first BMP cell, excluding the card, preface and cursor.
@@ -1764,6 +1774,16 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 var atReturn = 0
                 var sampledFirstLine = false
                 var sampledFirstGlyph = false
+                // Plain live prose has its own 28dp safe edge. A newly laid-out
+                // wrap can move that edge before BasicText admits the glyph.
+                // Account for it only after the very next native advance proves
+                // exactly one line was added and consumes the space. Never give
+                // this credit to a tool handoff or a sealed answer.
+                var wrapGap = 0f
+                var wrapHeight = 0
+                var wrapLines = 0
+                var wrapFrame = -1
+                var verifiedWraps = 0
                 // A small real backlog keeps the character clock busy without turning
                 // the entire stream into a single catch-up batch. No cursor injection.
                 for (index in 0 until live.length * 8) {
@@ -1799,8 +1819,37 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     if (bottom != null) {
                         val composer = ui.onNodeWithTag("paced-composer").fetchSemanticsNode().boundsInRoot.top
                         val gap = (composer - bottom) / density
-                        if (gap < ChatTailClearance.value - 2f / density || gap > ChatTailClearance.value + 26f) {
-                            if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts)
+                        val lines = layouts.sumOf { it.second.lineCount }
+                        val maxGap = ChatTailClearance.value + 26f
+                        if (wrapFrame >= 0 && shown.length > previousText.length) {
+                            val advance = (height - wrapHeight) / density
+                            val proof = "Wrap $wrapFrame->$index peak=$wrapGap advance=$advance gap=$gap lines=$wrapLines/$lines"
+                            assertTrue(proof, lines == wrapLines + 1 && advance > 0f && advance <= 26f &&
+                                wrapGap <= 28f + advance + 1f / density && gap <= maxGap && index - wrapFrame < 24)
+                            var paintedEnd = 0
+                            ui.runOnUiThread {
+                                paintSlots.sampleInk("paced-tail") {
+                                    if (it.sourceId == "final") paintedEnd = maxOf(paintedEnd, it.painted)
+                                }
+                            }
+                            val wrapImage = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
+                            if (verifiedWraps == 0 || paintedEnd != shown.length) saveDiagnostic(wrapImage, "live-wrap",
+                                frameDiagnostic(index, gap, layouts) + " $proof paintedEnd=$paintedEnd")
+                            assertEquals(proof, shown.length, paintedEnd)
+                            pixels(layouts, wrapImage, verifyWrap = true)
+                            wrapFrame = -1
+                            verifiedWraps++
+                        }
+                        if (!withTools && gap > maxGap && pending && shown == previousText) {
+                            if (wrapFrame < 0) {
+                                wrapFrame = index
+                                wrapHeight = height
+                                wrapLines = lines
+                                wrapGap = gap
+                            }
+                            wrapGap = maxOf(wrapGap, gap)
+                        } else if (gap < (if (withTools) ChatTailClearance.value else 28f) - 2f / density || gap > maxGap) {
+                            if (gapProblems.size < 8) gapProblems += frameDiagnostic(index, gap, layouts) + " $detail pending=$pending"
                         }
                         if (withTools && !sampledFirstGlyph) {
                             // Layout can lead the ink clock. Keep the original gap sample, then
@@ -1844,6 +1893,8 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                     previousText = shown
                     if (shown == expectedLive) break
                 }
+                assertTrue("Unconsumed line space: frame=$wrapFrame peak=$wrapGap", wrapFrame < 0)
+                if (!withTools) assertTrue("Missing measured wraps: $verifiedWraps", verifiedWraps >= 5)
                 if (withTools) assertTrue("No actual first answer glyph", sampledFirstLine && sampledFirstGlyph)
                 if (resumeAtFrame != null) assertTrue("Missing recovery of the in-progress answer",
                     sampledFirstLine && sampledFirstGlyph && resumed && previousText.length > atReturn)
@@ -1903,8 +1954,15 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                 }
                 frame()
                 val sampleClock = ui.mainClock.currentTime
-                val sampleImage = captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false)
-                assertEquals("Drawing a sample must not advance typing", sampleClock, ui.mainClock.currentTime)
+                // Full-window captures wait on multiple platform vsyncs. Do not
+                // spend the monotonic drain interval capturing the unchanged
+                // primer. Sample all layouts and receipts, capture key changes
+                // on this same Compose frame before advancing the test clock.
+                val sampleImage by lazy(LazyThreadSafetyMode.NONE) {
+                    captureScreenNode(ui.onNodeWithTag("paced-host"), advanceAnimationClock = false).also {
+                        assertEquals("Drawing a sample must not advance typing", sampleClock, ui.mainClock.currentTime)
+                    }
+                }
                 val layouts = textLayouts()
                 val displayed = displayed(layouts)
                 val pending = typingPending()
@@ -2003,6 +2061,20 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
             assertTrue("Exercise both foreground recoveries", resumeAtFrame == null || resumed && terminalResumed)
             assertTrue("Finish within the same visit without remounting: budget=$terminalFrames\n" +
                 finalSamples.joinToString("\n") + "\n" + paintDump("paced-tail"), finished)
+            // An idle-clock loop can run ahead of the platform's pre-draw
+            // callback. Give a closing disclosure actual window frames, and
+            // require it to release the anchor before checking idle as usual.
+            if (withTools) {
+                val samples = java.util.ArrayDeque<String>()
+                for (index in 0 until 90) {
+                    if (!disclosureActive()) break
+                    ui.mainClock.advanceTimeByFrame()
+                    awaitNativeWindowDraw(activity.window.decorView)
+                    if (index % 15 == 0) samples.addLast("$index ${geometry()}")
+                    assertTrue("A closing card must not replay the answer", expectedFull == displayed(textLayouts()))
+                }
+                assertFalse("Closing disclosure did not hand off: $samples ${geometry()}", disclosureActive())
+            }
             assertTrue("Every native paragraph must contain the final answer", expectedFull == displayed(textLayouts()))
             assertTrue("Every measured endpoint must retain the original composer gap; samples=" +
                 gapProblems.joinToString(" ; "), gapProblems.isEmpty())

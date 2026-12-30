@@ -159,6 +159,18 @@ private class VisitEvidence : VisitProbe {
     private var displaySlabFields = 0L
     private var shortShapes = 0L
     private var shortMeasures = 0L
+    private var sealedCuts = 0L
+    private var sealedRows = 0L
+    // All visible tool turns returning during this visit, not attributed to a single lane.
+    private var toolTurns = 0L
+    private var toolPrep = 0L
+    private var toolTotal = 0L
+    @Synchronized override fun visibleToolTurn(preparationNs: Long, totalNs: Long) {
+        if (recording) { toolTurns++; toolPrep += preparationNs; toolTotal += totalNs }
+    }
+    @Synchronized override fun sealedTableSuffix(rows: Int) {
+        if (recording) { sealedCuts++; sealedRows += rows.toLong() }
+    }
     @Synchronized override fun shortEdgePass(shapes: Int) { if (recording) shortShapes += shapes.toLong() }
     @Synchronized override fun shortHeightMeasured() { if (recording) shortMeasures++ }
     override fun work(kind: VisitProbe.Work, delta: Int) {
@@ -224,6 +236,8 @@ private class VisitEvidence : VisitProbe {
         indexSlabFields = 0L
         displaySlabFields = 0L
         shortShapes = 0L; shortMeasures = 0L
+        sealedCuts = 0L; sealedRows = 0L
+        toolTurns = 0L; toolPrep = 0L; toolTotal = 0L
         buckets.forEach { it.reset() }
         recording = true
     }
@@ -266,6 +280,8 @@ private class VisitEvidence : VisitProbe {
                 add("index_slab_starts=$indexSlabStarts index_slab_field_bytes=$indexSlabFields")
                 add("display_slab_field_bytes=$displaySlabFields")
                 add("short_shapes=$shortShapes short_height_measures=$shortMeasures")
+                add("sealed_cuts=$sealedCuts sealed_rows=$sealedRows")
+                add("visible_tool_turns=$toolTurns visible_tool_pre_ns=$toolPrep visible_tool_total_ns=$toolTotal")
                 for (i in bytesBySource.indices) {
                     val name = sources.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "unscoped"
                     if (bytesBySource[i] != 0L) add("allocated_${name}=${bytesBySource[i]} until_peak_${name}=${bytesBySourceAtPeak[i]}")

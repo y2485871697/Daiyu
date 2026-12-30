@@ -39,6 +39,9 @@ import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownPaintPublicat
 import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownTableViewport
 import app.daiyu.android.ui.screens.chat.conversation.LocalReplyCursorDetached
 import app.daiyu.android.ui.screens.chat.conversation.LocalReplyPlayback
+import app.daiyu.android.ui.screens.chat.conversation.LocalSealedTableBody
+import app.daiyu.android.ui.screens.chat.conversation.MarkdownTypingSource
+import app.daiyu.android.ui.screens.chat.conversation.SealedTableBody
 import app.daiyu.android.ui.screens.chat.conversation.LocalStreamingTextClearance
 import app.daiyu.android.ui.screens.chat.conversation.MarkdownInk
 import app.daiyu.android.ui.screens.chat.conversation.MarkdownPaintPublication
@@ -121,8 +124,13 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         // strictly behind both cursors. No other leaf can hold this debt.
         val detachedCase = mutableStateOf(false)
         val parked = mutableStateOf(true)
-        val owner = MarkdownInk(full).apply { detached = true }
-        val detachedPublication = MarkdownPaintPublication().apply { active = true }
+        val bodySource = MarkdownTypingSource("table-body", source)
+        val sealedPermit = mutableStateOf<SealedTableBody?>(null)
+        val owner = MarkdownInk(full, bodySource).apply { detached = true }
+        // The preceding route already painted all eight cells. A fresh owner cannot
+        // satisfy the sealed return check with those old paintedEnds.
+        val sealedOwner = MarkdownInk(full, bodySource)
+        val detachedPublication = MarkdownPaintPublication().apply { active = true; inks[bodySource.id] = owner }
         val detachedGuard = StreamingTextClearance()
         val playback = ReplyPlayback(ReplyPresentationControl("table", initiallyLive = true), runtimePaused = false)
         var list: LayoutCoordinates? = null
@@ -157,7 +165,9 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                             CompositionLocalProvider(LocalMarkdownTableViewport provides detachedView,
                                 LocalReplyCursorDetached provides true, LocalReplyPlayback provides playback,
                                 LocalStreamingTextClearance provides detachedGuard,
-                                LocalMarkdownPaintPublication provides detachedPublication, LocalMarkdownInk provides owner) {
+                                LocalSealedTableBody provides sealedPermit.value,
+                                LocalMarkdownPaintPublication provides detachedPublication,
+                                LocalMarkdownInk provides (if (sealedPermit.value == null) owner else sealedOwner)) {
                                 Layout(content = { Box { ParsedMessageMarkdown(tableSource, tableBlocks) } },
                                     modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().height(232.dp)
                                         .clipToBounds().onPlaced {
@@ -251,6 +261,27 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
             await("detached_resume_deferred") { clock.belowWindow()[1] > pausedCuts && !detachedPublication.ready }
             main { parked.value = false }
             await("detached_resume_drawn") { detachedPublication.ready && activity.hasWindowFocus() }
+            // Completed earlier sections release their own cursor but the route is
+            // still detached. Keep the blocker until the native rows come back.
+            val liveCuts = main {
+                owner.detached = false
+                detachedPublication.inks[bodySource.id] = sealedOwner
+                sealedPermit.value = SealedTableBody(bodySource, full)
+                parked.value = true
+                clock.belowWindow()[1]
+            }
+            await("sealed_prefix_blocked") { !detachedPublication.ready && clock.belowWindow()[1] == liveCuts }
+            val returned = main {
+                check(!sealedOwner.hasPaintedGlyph && sealedOwner.diagnosticDrawCursor < 0.0) { "sealed_early_draw" }
+                val count = clock.snapshot()[ScrollTextTiming.Admission.RETURNED.ordinal * 4]
+                parked.value = false
+                count
+            }
+            await("sealed_prefix_returned") {
+                clock.snapshot()[ScrollTextTiming.Admission.RETURNED.ordinal * 4] >= returned + 4L &&
+                    detachedPublication.ready && sealedOwner.hasPaintedGlyph &&
+                    cellStarts.all { row -> row.all { sealedOwner.paintedLength(it) == 2 } }
+            }
         } finally { ScrollTextTiming.endReplay(timing) }
         instrumentation.waitForIdleSync()
         val original = checkNotNull(instrumentation.uiAutomation.takeScreenshot())

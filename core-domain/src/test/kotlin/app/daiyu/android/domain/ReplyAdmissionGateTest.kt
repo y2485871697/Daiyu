@@ -16,6 +16,8 @@ class ReplyAdmissionGateTest {
         val gate = ReplyAdmissionGate()
         val owner = Any()
         gate.surface(owner, answer.conversationId)
+        val times = ReplyAdmissionGate.ToolFrameTimes()
+        gate.toolFrameTimes = times
         val first = gate.publish(answer)
         assertFalse(gate.awaitToolFrame(first, 1) { false })
         assertTrue(gate.pending())
@@ -27,6 +29,15 @@ class ReplyAdmissionGateTest {
         val last = gate.publish(answer)
         gate.detach(owner)
         assertFalse(gate.awaitToolFrame(last) { false })
+        // Only the timeout and the already-complete revision matched the surface.
+        val snapshot = times.snapshot()
+        assertEquals(2L, snapshot[0])
+        assertEquals(1L, snapshot[1])
+        assertTrue(snapshot[2] > 0L)
+        gate.toolFrameTimes = null
+        gate.surface(owner, answer.conversationId)
+        assertFalse(gate.awaitToolFrame(gate.publish(answer), 0) { false })
+        assertArrayEquals(snapshot, times.snapshot())
     }
     @Test fun queuedUserRequiresASeparateClosedWorkflowReceiptEvenAfterInkReceipt() {
         val gate = ReplyAdmissionGate().apply { surface(Any(), answer.conversationId) }

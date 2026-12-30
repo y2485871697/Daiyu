@@ -83,6 +83,21 @@ internal object WorkflowReplay {
     }
 
     class Stream(private val lane: Int, private val parts: List<String>, private val expanded: Boolean) {
+        // Count overlap with each visit, including a phase still running at the end.
+        // await_dispatch includes both the gate and the real durable transitions.
+        private val durations = LongArray(4)
+        private var phaseAt = System.nanoTime()
+        private fun phaseSlot(value: String) = when (value) {
+            "reason" -> 0
+            "ready" -> 1
+            "await_dispatch" -> 2
+            "dispatch" -> 3
+            else -> -1
+        }
+        @Synchronized fun phaseTimes(): LongArray = durations.copyOf().also {
+            val index = phaseSlot(phase)
+            if (index >= 0) it[index] += System.nanoTime() - phaseAt
+        }
         @Volatile var wide: WideReply? = null
         private var round = 0
         private var start = 0L
@@ -93,6 +108,15 @@ internal object WorkflowReplay {
         val completed = AtomicInteger()
         val thinking = AtomicInteger()
         @Volatile var phase = "initial"
+            set(value) {
+                synchronized(this) {
+                    val now = System.nanoTime()
+                    val index = phaseSlot(field)
+                    if (index >= 0) durations[index] += now - phaseAt
+                    phaseAt = now
+                    field = value
+                }
+            }
         @Volatile var bodyTicks = 0
         val checkpointClock = app.daiyu.android.diagnostics.CheckpointPressure.EventClock().also {
             it.delivered = { navigationDelta?.invoke(lane) }

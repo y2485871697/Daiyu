@@ -12,6 +12,7 @@ import app.daiyu.android.context.ContextService
 import app.daiyu.android.diagnostics.CheckpointPressure
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
+import app.daiyu.android.domain.runtime.ReplyAdmissionGate
 import app.daiyu.android.storage.ConversationDatabase
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -707,8 +708,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             stats.begin()
                             live.beginVisit()
                             val firstSegment = driver.intervals.length()
+                            // Whole visit, not just the paint window. Only matched visible
+                            // revisions entering and returning within this observation count.
+                            val waits = ReplyAdmissionGate.ToolFrameTimes()
+                            ctl.replyAdmission.toolFrameTimes = waits
                             try { driver.cycle(chats[lane], i, lane) } finally {
+                                ctl.replyAdmission.toolFrameTimes = null
                                 val sample = live.endVisit(i, lane)
+                                val drawTimes = waits.snapshot()
+                                log("tool_frame_calls=${drawTimes[0]} tool_frame_ready=${drawTimes[1]} tool_frame_wait_ns=${drawTimes[2]}")
                                 stats.finish(::log)
                                 logPublishedSizes(chats.mapNotNull { ctl.activeFor(it.id) }, main { activity.presentationCharges() }, ::log)
                                 peaks.put(sample)
@@ -749,6 +757,15 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                             }
                             check(ctl.activeRunOwners() == expected && sessions.all { it.drained.count > 0 })
                             val row = probe.rows.getJSONObject(i)
+                            val intervals = probe.privateWaitNs
+                            log("sink_pre_entry_ns=${intervals[0]} phase_reason_ns=${intervals[1]} phase_ready_ns=${intervals[2]} " +
+                                "phase_before_dispatch_ns=${intervals[3]} phase_dispatch_ns=${intervals[4]}")
+                            row.optJSONObject("all_writers_us")?.let { writers ->
+                                // All writers; nested intervals are not additive with their parents.
+                                for (stage in listOf("wait", "held", "encode", "enter", "prior", "row", "write", "finish", "publish",
+                                        "payload", "second", "columns", "update", "verify"))
+                                    log("writers_${stage}_us=${writers.getLong(stage)}")
+                            }
                             val states = listOf("initial", "verify", "body", "reason", "ready", "await_dispatch", "dispatch", "produced")
                             log("paint_index=$i paint_lane=$lane paint_start=${states.indexOf(row.getString("phase_start"))} " +
                                 "paint_finish=${states.indexOf(row.getString("phase_end"))} paint_body_ticks=${row.getLong("body_ticks")} " +
@@ -820,6 +837,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 owners.forEach { owner -> main { check(ctl.stop(owner)) } }
                 until("stop_drain") { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
                 check(f.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames").use { it.simpleQueryForLong() } == 0L)
+                log("runtime_history_frames=0")
                 log("frames_drained=1")
             } finally {
                 try { collector.close() } finally {

@@ -35,6 +35,8 @@ internal class CheckpointPressure {
         // No row, cell, geometry or display text enters either observation.
         fun shortEdgePass(shapes: Int) {}
         fun shortHeightMeasured() {}
+        fun sealedTableSuffix(rows: Int) {}
+        fun visibleToolTurn(preparationNs: Long, totalNs: Long) {}
     }
     @Volatile internal var visitProbe: VisitProbe? = null
 

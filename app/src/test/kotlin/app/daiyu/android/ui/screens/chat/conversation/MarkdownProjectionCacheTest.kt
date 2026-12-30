@@ -19,6 +19,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownProjectionCacheTest {
+    @Test fun sealedTableNeedsCurrentCompleteOwnerAndStrictlyEarlierFeedback() {
+        val source = MarkdownTypingSource("part", "0123456789")
+        val ink = MarkdownInk(10, source)
+        val publication = MarkdownPaintPublication()
+        val body = SealedTableBody(source, 10)
+        fun allows(start: Int = 1, length: Int = 8) = body.permits(ink, publication, start, length)
+        assertFalse(allows())
+        publication.inks[source.id] = ink
+        assertTrue(allows())
+        assertFalse(allows(1, 9))
+        assertFalse(allows(-1, 9))
+        assertFalse(allows(1, 0))
+        assertFalse(allows(Int.MAX_VALUE, 2))
+        assertFalse(SealedTableBody(source.copy(text = "9876543210"), 10).permits(ink, publication, 1, 8))
+        assertFalse(SealedTableBody(source, 9).permits(ink, publication, 1, 7))
+        ink.detached = true
+        assertFalse(allows())
+        ink.detached = false
+        ink.targetLength(11)
+        assertFalse(allows())
+        ink.targetLength(10)
+        assertTrue(allows())
+        publication.inks[source.id] = MarkdownInk(10, source)
+        assertFalse(allows())
+        assertEquals(0, ink.paintedLength(1))
+        assertFalse(ink.hasPaintedGlyph)
+    }
+
     private val parser: (String) -> List<MarkdownBlock> = MarkdownParser::parse
     private fun projection(vararg sources: String) = MarkdownProjection(sources.toList(),
         sources.associateWith(parser), parser)

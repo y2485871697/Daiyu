@@ -53,11 +53,29 @@ class ReplyAdmissionGate {
         return expected
     }
 
+    // Opt-in aggregate only. A stale target never joins a sample, and a wait
+    // cannot publish a draw. No callback, ID, message, clock history or UI handle.
+    class ToolFrameTimes {
+        private var count = 0L
+        private var completed = 0L
+        private var ns = 0L
+        @Synchronized internal fun add(elapsed: Long, receipt: Boolean) {
+            count++
+            if (receipt) completed++
+            ns += elapsed
+        }
+        @Synchronized fun snapshot() = longArrayOf(count, completed, ns)
+    }
+    @Volatile var toolFrameTimes: ToolFrameTimes? = null
+
     /** A tool waits only for its own revision. A timeout never manufactures a draw
      * or spends the independent receipt needed by a queued user. */
     fun awaitToolFrame(expected: Long, budgetMillis: Long = 1200L, cancelled: () -> Boolean): Boolean {
         val thread = Thread.currentThread()
         val start = System.nanoTime()
+        val times = toolFrameTimes
+        var current = false
+        var receipt = false
         waiters.add(thread)
         try {
             while (!cancelled()) {
@@ -65,14 +83,18 @@ class ReplyAdmissionGate {
                 synchronized(lock) {
                     val frame = target ?: return false
                     if (frame.revision != expected || frame.conversation != conversation) return false
-                    if (completed) return true
+                    current = true
+                    if (completed) { receipt = true; return true }
                 }
                 val left = budgetMillis * 1_000_000L - (System.nanoTime() - start)
                 if (left <= 0L) return false
                 LockSupport.parkNanos(minOf(left, 25_000_000L))
             }
             return false
-        } finally { waiters.remove(thread) }
+        } finally {
+            waiters.remove(thread)
+            if (current && times != null) times.add(System.nanoTime() - start, receipt)
+        }
     }
     /** A queued user needs the additional receipt for the closed card, even if normal ink was already drawn. */
     fun requireWorkflowClosure(message: Message): Boolean {

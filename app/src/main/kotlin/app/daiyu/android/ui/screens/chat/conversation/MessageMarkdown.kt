@@ -209,8 +209,16 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
         LocalStreamingTextClearance.current == null && LocalReplySegments.current != null &&
         ink != null && ink.staticBaseline(reveal.limit(partId), LocalReplyPlayback.current) &&
         ink.covers(MarkdownTypingSource(partId, text, sourceWindow), reveal.limit(partId))) ink else null
+    // A different projected source, pending parse or a live final part gets no grant.
+    // Never subscribe this parent to cursor steps. Check the ink at placement instead.
+    val sealedBody = if (bodyPaintFeedback && sourceReady && blocks != null && sourceWindow == null &&
+        reveal is MarkdownReveal && reveal.sealedPart(partId) && ink != null &&
+        LocalStreamingTextClearance.current != null && !reveal.renderIsBehindInk(partId, ink)) {
+        val length = reveal.limit(partId)
+        remember(partId, text, length) { SealedTableBody(MarkdownTypingSource(partId, text), length) }
+    } else null
     CompositionLocalProvider(LocalMarkdownPaintPublication provides publication, LocalMarkdownInk provides ink,
-        LocalRestoredBodyInk provides restored) {
+        LocalRestoredBodyInk provides restored, LocalSealedTableBody provides sealedBody) {
         val clearance = LocalStreamingTextClearance.current
         val presented = if (ink != null && bodyPaintFeedback && clearance != null && LocalReplyCursorDetached.current) {
             DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }

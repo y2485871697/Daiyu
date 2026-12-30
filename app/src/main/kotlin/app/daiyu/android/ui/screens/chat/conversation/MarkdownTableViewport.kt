@@ -39,6 +39,18 @@ internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
 internal val LocalMarkdownTableViewport = staticCompositionLocalOf<MarkdownTableViewport?> { null }
 internal val LocalTableHistory = staticCompositionLocalOf { false }
 
+// Earlier sections leave the detached playback loop as soon as they seal. Their own
+// ink is no longer detached, even though the tail still owns the detached route.
+// Prove the exact finished body independently; a sealed source is not a draw receipt.
+internal class SealedTableBody(private val source: MarkdownTypingSource, private val length: Int) {
+    fun permits(ink: MarkdownInk, publication: MarkdownPaintPublication, offset: Int, end: Int): Boolean =
+        publication.inks[source.id] === ink && !ink.detached && !ink.hasRemaining &&
+            offset >= 0 && end > 0 && offset.toLong() + end < length &&
+            ink.position == length.toDouble() && ink.layoutPosition == length.toDouble() &&
+            ink.covers(source, length) && ink.pastTable(offset, end)
+}
+internal val LocalSealedTableBody = androidx.compose.runtime.compositionLocalOf<SealedTableBody?> { null }
+
 internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
     fun plain(row: List<List<MarkdownInline>>) = row.size == table.header.size && row.all {
         val text = (it.singleOrNull() as? MarkdownInline.Text)?.text
@@ -362,6 +374,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     // off follow, losing coordinates, or a gap during handoff is not enough.
     val detachedInk = if (deferred != null && playback != null && paintOffset >= 0 &&
         LocalReplyCursorDetached.current) LocalMarkdownInk.current else null
+    val sealedBody = if (detachedInk != null) LocalSealedTableBody.current else null
     val spent = if (detachedInk != null) remember(detachedInk, paintOffset, end) {
         derivedStateOf { detachedInk.detached && detachedInk.pastTable(paintOffset, end) }
     } else null
@@ -514,6 +527,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             heldBelow = true
                             shortTrace?.short(ShortEvent.DEFERRED, count - i)
                             if (detached) clock?.detachedSuffix(count - i)
+                            break
+                        }
+                        // The live cut above still needs both detached owners. A finished
+                        // earlier body has no advancing cursor. Never apply this alternative
+                        // to a handoff gap, an open part, the last glyph or a different ink.
+                        if (sealedBody != null && detachedInk != null && publication != null && playback != null &&
+                            !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                            !selection.value && guard.detachedList(host) &&
+                            sealedBody.permits(detachedInk, publication, paintOffset, end)) {
+                            deferred.pending(true)
+                            heldBelow = true
+                            shortTrace?.short(ShortEvent.DEFERRED, count - i)
+                            if (clock != null) RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count - i)
                             break
                         }
                     }

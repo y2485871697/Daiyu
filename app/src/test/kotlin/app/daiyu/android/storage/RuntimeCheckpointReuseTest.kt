@@ -16,6 +16,27 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
 class RuntimeCheckpointReuseTest {
+    @Test fun replyTurnsIncludePendingBatchBoundariesButNotOldReceiptsOrTerminalWrites() {
+        val call = ToolInvocation(ToolCallId("c1"), "tool", "{}")
+        val ready = ToolRecord(call, ToolDisposition.READY)
+        val running = ready.copy(disposition = ToolDisposition.IN_FLIGHT)
+        val done = ready.copy(disposition = ToolDisposition.SUCCEEDED, result = "ok")
+        val boundary = checkpoint(2).copy(phase = ExecutionPhase.BOUNDARY, tools = listOf(done, ready.copy(
+            invocation = call.copy(id = ToolCallId("c2")))))
+        assertTrue(checkpoint(2).replyTurnEligible())
+        assertTrue(boundary.replyTurnEligible())
+        assertFalse(boundary.copy(revision = 1L).replyTurnEligible())
+        assertFalse(boundary.copy(tools = listOf(done)).replyTurnEligible())
+        assertFalse(boundary.copy(tools = listOf(running)).replyTurnEligible())
+        val batch = boundary.copy(phase = ExecutionPhase.TOOL_EXECUTING)
+        assertTrue(batch.replyTurnEligible())
+        assertTrue(batch.copy(tools = listOf(running)).replyTurnEligible())
+        assertFalse(batch.copy(tools = listOf(done)).replyTurnEligible())
+        assertFalse(batch.copy(message = batch.message.copy(status = RunStatus.COMPLETED)).replyTurnEligible())
+        for (phase in listOf(ExecutionPhase.PAUSED, ExecutionPhase.TERMINAL, ExecutionPhase.WAITING_USER,
+                ExecutionPhase.RECONNECTING, ExecutionPhase.IDLE)) assertFalse(batch.copy(phase = phase).replyTurnEligible())
+    }
+
     private val request = RequestCheckpoint("main", "attempt", "owner", RequestOperation.NEXT)
     private val summary = RequestCheckpoint("summary", "summary-attempt", "preparation", RequestOperation.NEXT)
     private fun checkpoint(revision: Long = 1) = RunCheckpoint(

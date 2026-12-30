@@ -311,6 +311,11 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
     private var phaseStart = ""
     private var tickStart = 0
     private var preEntryStart = 0L
+    private var phaseStartNs = LongArray(4)
+    // Private replay reads this side channel after the finish barrier. No additions
+    // to workflow_paint, the scorecard, timing windows or their acceptance logic.
+    var privateWaitNs = LongArray(5)
+        private set
     private var checkpointStart = LongArray(3)
     // Cumulative counters for all writers during the same visit, not lane latency.
     // Interval counters nest inside the write bucket and must not be summed into it.
@@ -380,6 +385,7 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val stream = checkNotNull(sessions[lane].stream)
         windowStart = System.nanoTime(); sinkStart = stream.sinkNs()
         preEntryStart = stream.checkpointClock.beforeEntryNs()
+        phaseStartNs = stream.phaseTimes()
         checkpointStart = stream.checkpointClock.snapshot()
         writersAtStart = writerCosts()
         phaseStart = stream.phase; tickStart = stream.bodyTicks
@@ -704,6 +710,8 @@ internal class WorkflowPaintProbe(private val conversations: List<Conversation>,
         val preEntryNs = stream.checkpointClock.beforeEntryNs() - preEntryStart
         val sink = stream.sinkNs() - sinkStart
         val window = System.nanoTime() - windowStart
+        val atEnd = stream.phaseTimes()
+        privateWaitNs = longArrayOf(preEntryNs) + LongArray(4) { atEnd[it] - phaseStartNs[it] }
         val row = JSONObject().put("stage", "workflow_paint").put("lane", lane).put("visit", visit)
             .put("sink_checkpoint_wait_ns", checkpoint[0] - checkpointStart[0])
             .put("sink_checkpoint_held_ns", checkpoint[1] - checkpointStart[1])

@@ -1,6 +1,24 @@
 package app.daiyu.android.storage
 
+import app.daiyu.android.domain.RunStatus
+import app.daiyu.android.domain.runtime.ExecutionPhase
+import app.daiyu.android.domain.runtime.RunCheckpoint
+import app.daiyu.android.domain.runtime.ToolDisposition
 import java.util.concurrent.CountDownLatch
+
+// The batch boundary and its READY -> IN_FLIGHT writes are on the same latency path
+// as streaming. This classification grants only a turn, never permission to execute.
+internal fun RunCheckpoint.replyTurnEligible(): Boolean {
+    if (revision <= 1L || message.status != RunStatus.RUNNING) return false
+    return when (phase) {
+        ExecutionPhase.STREAMING -> true
+        ExecutionPhase.BOUNDARY -> tools.any { it.disposition == ToolDisposition.READY }
+        ExecutionPhase.TOOL_EXECUTING -> tools.any {
+            it.disposition == ToolDisposition.READY || it.disposition == ToolDisposition.IN_FLIGHT
+        }
+        else -> false
+    }
+}
 
 /** Admission only, never the transaction lock. No UI, SQL or callback under this
  * queue's monitor. Every bypass owes a FIFO turn, even if visibility changes. */

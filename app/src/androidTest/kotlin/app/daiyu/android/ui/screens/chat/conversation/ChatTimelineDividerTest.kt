@@ -45,6 +45,68 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
     private val anchor = TimelineAnchor("conversation", "run", "message", 0)
     override val requiresWindowDraw: Boolean = true
 
+    fun testCompressionBeforeFirstOutputStaysBetweenRequestAndGrowingReply() {
+        val context = app.daiyu.android.testContext(activity, "before-output-${java.util.UUID.randomUUID()}-")
+        val db = app.daiyu.android.storage.ConversationDatabase(context)
+        try {
+            val id = db.create("default").id
+            val question = "继续检查内存占用"
+            val user = Message(MessageId("request"), id, RunId("current"), "user",
+                listOf(MessageBlock.Text("question", question)), RunStatus.COMPLETED)
+            val blank = Message(MessageId("reply"), id, user.runId, "assistant", emptyList(), RunStatus.RUNNING)
+            val old = blank.copy(id = MessageId("old-answer"), runId = RunId("old"), blocks = user.blocks)
+            db.send(user.copy(id = MessageId("old-question"), runId = old.runId), old)
+            db.save(old.copy(status = RunStatus.COMPLETED))
+            db.send(user, blank)
+            val service = app.daiyu.android.context.ContextService(context, db)
+            val summary = user.copy(id = MessageId("summary-before-output"), runId = RunId("summary-before-output"),
+                blocks = listOf(MessageBlock.Text("summary", app.daiyu.android.context.SummaryCheckpoint.frame("历史摘要"))))
+            val checkpoint = app.daiyu.android.domain.runtime.RunCheckpoint(blank,
+                listOf(summary, user, blank.copy(status = RunStatus.COMPLETED)),
+                app.daiyu.android.domain.runtime.ExecutionPhase.BOUNDARY,
+                context = app.daiyu.android.domain.runtime.RunContextCheckpoint(compactions = 1))
+            val attempt = CompressionActivity("before-output", id.value, 2, null, runId = user.runId.value,
+                anchor = TimelineAnchor.at(listOf(blank), 0))
+            service.publishRunCompression(db.writableDatabase, checkpoint, null, attempt)
+            val entries = service.timeline(id)
+            assertEquals(TimelineAnchor.at(listOf(user), 0), entries.single().anchor)
+            fun mapped(reply: Message) = ChatTurnMapper.map(listOf(user, reply), boundariesAfter = workflowBoundaries(entries))
+            var turns by mutableStateOf(mapped(blank))
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.fillMaxWidth().statusBarsPadding().background(MiuixTheme.colorScheme.background)) {
+                    ChatMessageList(turns, ChatScreenActions(), timeline = entries)
+                }
+            } } }
+            val divider = ui.onNodeWithTag("timeline:before-output")
+            awaitUniqueTag("timeline:before-output")
+            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/before-output").apply { mkdirs() }
+            val body = "先核对后台任务。"
+            val first = blank.copy(blocks = listOf(MessageBlock.Text("first", body)))
+            val next = first.copy(blocks = first.blocks + MessageBlock.Tool(
+                ToolInvocation(ToolCallId("check"), "lookup", "{}"), "done"))
+            for ((index, reply) in listOf(first, next).withIndex()) {
+                val rows = mapped(reply)
+                assertFalse((rows.last() as ChatTurnUi.Assistant).workflowPrefixSealed)
+                mainThread { turns = rows }
+                val text = ui.onNodeWithText(body, useUnmergedTree = true)
+                ui.waitUntil(5000) { text.isDisplayed() && (index == 0 || ui.onNodeWithTag("work-process-header").isDisplayed()) }
+                awaitVisualIdle()
+                val bounds = divider.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue(ui.onNodeWithText(question, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom <= bounds.top)
+                assertTrue(bounds.bottom <= text.fetchSemanticsNode().boundsInRoot.top)
+                val image = ui.onNodeWithTag("chat-messages").captureToImage().asAndroidBitmap()
+                java.io.File(dir, "growth-$index.png").outputStream().use { out ->
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+                }
+            }
+            db.save(next.copy(status = RunStatus.COMPLETED))
+            assertEquals(entries, service.timeline(id))
+        } finally {
+            db.close()
+            context.deleteDatabase("conversations.db")
+        }
+    }
+
     fun testScrollBackAcrossCompressionMountsSealedRunningBodyAtFullHeight() = scrollBack(false)
 
     fun testScrollBackAcrossCompressionWhenSharedCacheRejectsWrites() = scrollBack(true)

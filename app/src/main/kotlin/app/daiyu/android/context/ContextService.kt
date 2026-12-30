@@ -4,6 +4,7 @@ import app.daiyu.android.diagnostics.TextSendTiming
 import app.daiyu.android.diagnostics.TextSendTiming.Point as TextPoint
 import app.daiyu.android.storage.inlineVideoInputs
 import app.daiyu.android.storage.rebindVideoBlocks
+import app.daiyu.android.timeline.TimelineAnchor
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -424,9 +425,22 @@ class ContextService internal constructor(private val store: ConversationDatabas
         val attempt = activity?.takeIf { it.id == archiveId &&
             it.conversationId == checkpoint.message.conversationId.value && it.runId == checkpoint.message.runId.value &&
             it.taskId == null && !it.waiting && it.failure == null }
-        val boundary = MessageHistory.expand(listOf(checkpoint.message))
+        // Before first output the empty assistant is only a placeholder. Its key will
+        // become the first live segment, so sealing it would put the receipt below
+        // all future output. Use the adjacent request in the already verified tail.
+        val reply = checkpoint.message
+        val request = tail.getOrNull(tail.lastIndex - 1)
+        val anchor = if (reply.role == Message.ASSISTANT_ROLE && reply.status == RunStatus.RUNNING &&
+            reply.historySegments.isEmpty() && reply.blocks.isEmpty() && reply.protocolItems.isEmpty() &&
+            reply.reportedReasoning.isEmpty() && request != null && request.role == Message.USER_ROLE &&
+            tail.last().id == reply.id && tail.last().runId == reply.runId && tail.last().role == reply.role) {
+            TimelineAnchor.at(tail, tail.lastIndex - 1)
+        } else {
+            val boundary = MessageHistory.expand(listOf(reply))
+            TimelineAnchor.at(boundary, boundary.lastIndex)
+        }
         app.daiyu.android.timeline.ChatTimelineStore.write(db, app.daiyu.android.timeline.ChatTimelineEntry.Compression(
-            archiveId, app.daiyu.android.timeline.TimelineAnchor.at(boundary, boundary.lastIndex),
+            archiveId, anchor,
             System.currentTimeMillis(), SummaryCheckpoint.body(text, archiveId), attempt?.model ?: model, attempt?.messages ?: 0,
             beforeTokens = null, afterTokens = null, countIsPerCompression = attempt != null))
     }

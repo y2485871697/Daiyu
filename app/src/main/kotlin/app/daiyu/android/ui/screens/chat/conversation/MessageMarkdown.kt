@@ -225,7 +225,9 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
         val presented = if (ink != null && bodyPaintFeedback && clearance != null && LocalReplyCursorDetached.current) {
             DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }
             modifier.onGloballyPositioned { body ->
-                ink.bodyBelowViewport(clearance.bodyBelowViewport(body))
+                ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_POSITION) {
+                    ink.bodyBelowViewport(clearance.bodyBelowViewport(body))
+                }
             }
         } else modifier
         if (deferBlockReveal) ProjectedMessageMarkdown(text, blocks, presented,
@@ -436,7 +438,7 @@ private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionOb
     private var last: MarkdownAdmissionSample? = null
     private val onFrame = Runnable {
         queued = false
-        if (isAttached) refresh()
+        if (isAttached) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ADMISSION) { refresh() }
     }
 
     override fun onAttach() = schedule()
@@ -666,7 +668,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             owner.update(markdownLineSpace(frame.nextAdvance,
                 clearance.bodyEndInLeaf(frame.coordinates), inkHeight(drawn).toFloat()))
         }
-        fun placed(coordinates: LayoutCoordinates) {
+        fun placed(coordinates: LayoutCoordinates) = ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.TEXT_POSITION) {
             frame.coordinates = coordinates
             frame.availableHeight = clearance.availableHeight(coordinates)
             frame.layout?.let { candidate ->
@@ -1448,9 +1450,11 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
     val mask = if (restored && columns.size in 4..32) LocalNativeColumns.current else -1
     if (mask != -1 && spent != null) SideEffect { spent.omitted(mask) }
     val plan = if (restored && paintOffset >= 0) LocalRowPlan.current else null
-    if (plan != null) {
-        val prepared = remember(plan, rowIndex, mask, spent != null) {
-            derivedStateOf { plan.line(rowIndex, mask, spent != null) }
+    // A clock handoff can invalidate admission without invalidating any paragraph.
+    // Never authorize from a remembered layout. Keep the font observer independent.
+    if (plan != null && plan.admitted(spent != null)) {
+        val prepared = remember(plan, rowIndex, mask) {
+            derivedStateOf { plan.line(rowIndex, mask) }
         }.value
         if (prepared != null) {
             plan.Row(rowIndex, prepared, modifier, spent)
@@ -1565,7 +1569,7 @@ private class SpentRow(
         return complete || guard.whollyAboveViewport(coordinates, inset + bottom)
     }
 
-    private fun placed(here: LayoutCoordinates) {
+    private fun placed(here: LayoutCoordinates) = ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.ROW_POSITION) {
         Snapshot.withoutReadObservation {
             if (parked) return@withoutReadObservation
             coordinates = here
@@ -1599,9 +1603,11 @@ private class SpentRow(
         }
         return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
             if (parked) return@drawWithContent
-            drawingSpace = minOf(placedSpace, available())
-            drawContent()
-            Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
+                drawingSpace = minOf(placedSpace, available())
+                drawContent()
+                Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
+            }
         }.then(MarkdownAdmissionObserver(LocalView.current, inputs))
     }
 

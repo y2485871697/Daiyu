@@ -48,7 +48,7 @@ internal object ComposeSystemTrace {
             val stack = events.get() ?: CompositionTraceEvents().also(events::set)
             if (stack.start(systemEnabled())) Trace.beginSection(info.takeLast(BackPerformanceRecorder.MAX_COMPOSE_NAME))
             if (onMainThread()) BackPerformance.safely {
-                ReplayFrameProbe.sink?.composeStart()
+                ReplayFrameProbe.sink?.let { ReplayFrameProbe.composition(it, info) }
                 if (back.hasCompositionBudget()) samples.start(back.compositionToken(), info)
                 if (popup.hasCompositionBudget()) popupSamples.start(popup.compositionToken(), info)
             }

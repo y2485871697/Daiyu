@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import android.os.Looper
 import android.os.Process
+import android.view.ViewTreeObserver
 import app.daiyu.android.diagnostics.FrameUiRange
 import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.ReplayFrameProbe
@@ -29,6 +30,17 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private var depth = 0
     private var composeAt = 0L
     private var compositionErrors = 0
+    private var groupDepth = 0
+    private var groupAt = 0L
+    private var groupKind = 0
+    private var observer: ViewTreeObserver? = null
+    private val preDraw = ViewTreeObserver.OnPreDrawListener { mark(PRE_DRAW); true }
+    private val drawStart = ViewTreeObserver.OnDrawListener { mark(DRAW_START) }
+    private val global = ViewTreeObserver.OnGlobalLayoutListener { mark(GLOBAL_LAYOUT) }
+    private fun mark(kind: Int) {
+        val t = System.nanoTime()
+        add(kind, t, t)
+    }
     private val gcTimes = LongArray(4096)
     private var gcCount = 0
     private var gcLost = 0
@@ -38,7 +50,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     fun collectionObserved() {
         if (gcCount == gcTimes.size) gcLost++ else gcTimes[gcCount++] = System.nanoTime()
     }
-    fun attach() {
+    fun attach(tree: ViewTreeObserver) {
         check(Thread.currentThread() === ui)
         val clock = checkNotNull(ScrollTextTiming.replay)
         check(clock.frameWorkTap == null && ReplayFrameProbe.sink == null)
@@ -46,11 +58,21 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         ReplayFrameProbe.attach(this)
         timing = clock
         clock.frameWorkTap = this
+        observer = tree
+        tree.addOnGlobalLayoutListener(global)
+        tree.addOnPreDrawListener(preDraw)
+        tree.addOnDrawListener(drawStart)
         dispatch.start()
     }
     fun detach() {
         check(Thread.currentThread() === ui)
         closedAt = System.nanoTime()
+        observer?.takeIf { it.isAlive }?.let {
+            it.removeOnGlobalLayoutListener(global)
+            it.removeOnPreDrawListener(preDraw)
+            it.removeOnDrawListener(drawStart)
+        }
+        observer = null
         if (timing?.frameWorkTap === this) timing?.frameWorkTap = null
         timing = null
         ReplayFrameProbe.detach(this)
@@ -58,11 +80,21 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         if (depth != 0) compositionErrors++
         dispatch.stop()
     }
-    override fun composeStart() {
+    override val needsGroup get() = groupDepth == 0
+    override fun composeStart(group: ReplayFrameProbe.Area?) {
         if (depth++ == 0) composeAt = System.nanoTime()
+        if (group != null && groupDepth == 0) {
+            groupDepth = depth
+            groupKind = code(group)
+            groupAt = if (depth == 1) composeAt else System.nanoTime()
+        }
     }
     override fun composeEnd() {
         if (depth == 0) { compositionErrors++; return }
+        if (depth == groupDepth) {
+            add(groupKind, groupAt, System.nanoTime())
+            groupDepth = 0
+        }
         if (--depth == 0) add(COMPOSE, composeAt, System.nanoTime())
     }
     override fun event(kind: ReplayFrameProbe.Event) {
@@ -70,7 +102,10 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         val t = System.nanoTime()
         add(EVENT + kind.ordinal, t, t)
     }
-    override fun region(area: ReplayFrameProbe.Area, start: Long, end: Long) = add(area.ordinal, start, end)
+    // Preserve v1 times 0..48 and event keys n50..n58. New regions start at 60.
+    private fun code(area: ReplayFrameProbe.Area) = if (area.ordinal < COMPOSE) area.ordinal
+        else EXTRA + area.ordinal - COMPOSE
+    override fun region(area: ReplayFrameProbe.Area, start: Long, end: Long) = add(code(area), start, end)
     override fun record(phase: NavigationFrameWork.Phase, start: Long, end: Long) {
         // Detail labels duplicate the layer duration. Keep one interval only.
         if (phase.ordinal <= NavigationFrameWork.Phase.RETURN_PREVIEW_DRAW.ordinal)
@@ -108,6 +143,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
 
     fun prepare(emit: (String) -> Unit) {
         dispatch.join()
+        check(code(ReplayFrameProbe.Area.entries.last()) < EVENT)
         check(closedAt > 0)
         edges = LongArray(count * 2)
         var n = 0
@@ -129,14 +165,23 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             winners[i] = if (active.isEmpty()) (-1).toByte() else kinds[active.first()]
         }
         segments = n
-        emit("pf_version=1 pf_spans=$count pf_lost=$lost pf_compose_errors=$compositionErrors" +
+        emit("pf_version=2 pf_spans=$count pf_lost=$lost pf_compose_errors=$compositionErrors" +
             " pf_sched=${dispatch.size} pf_sched_skipped=${dispatch.skipped} pf_gc=$gcCount pf_gc_lost=$gcLost" +
             " pf_storage=${13L * CAP + dispatch.bytes + 8L * gcTimes.size}")
     }
     private fun at(i: Int): Long = (edges[i] ushr SHIFT) + base
-    private fun slice(line: StringBuilder, prefix: Char, from: Long, until: Long) {
+    // Unattributed time is partitioned by FrameMetrics boundaries. These are *gaps*,
+    // not invented work. Traversal marks are offsets only; never turn them into spans.
+    private val missing = LongArray(4)
+    private val ticks = LongArray(3)
+    private fun slice(line: StringBuilder, prefix: Char, from: Long, until: Long,
+        input: Long = 0L, animation: Long = 0L, layout: Long = 0L) {
         if (until <= from) return
-        sums.fill(0L); hits.fill(0)
+        sums.fill(0L); hits.fill(0); ticks.fill(-1L)
+        val animationAt = from + input
+        val measureAt = animationAt + animation
+        val drawAt = measureAt + layout
+        missing[0] = input; missing[1] = animation; missing[2] = layout; missing[3] = until - drawAt
         var l = 0
         var r = segments
         while (l < r) {
@@ -147,20 +192,41 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         var covered = 0L
         while (i < segments && at(i) < until) {
             val start = at(i)
-            if (start >= from && edges[i] and OPEN != 0L) hits[kinds[(edges[i] and MASK).toInt()].toInt()]++
+            if (start >= from && edges[i] and OPEN != 0L) {
+                val id = kinds[(edges[i] and MASK).toInt()].toInt()
+                hits[id]++
+                if (id in GLOBAL_LAYOUT..DRAW_START && ticks[id - GLOBAL_LAYOUT] < 0L)
+                    ticks[id - GLOBAL_LAYOUT] = start - from
+            }
             val kind = winners[i].toInt()
             if (kind >= 0) {
                 val end = if (i + 1 < segments) minOf(until, at(i + 1)) else until
                 val ns = end - maxOf(start, from)
                 sums[kind] += ns; covered += ns
+                if (prefix == 'u' && ns > 0) {
+                    val a = maxOf(start, from)
+                    if (a < animationAt) missing[0] -= minOf(end, animationAt) - a
+                    if (a < measureAt && end > animationAt) missing[1] -= minOf(end, measureAt) - maxOf(a, animationAt)
+                    if (a < drawAt && end > measureAt) missing[2] -= minOf(end, drawAt) - maxOf(a, measureAt)
+                    if (end > drawAt) missing[3] -= end - maxOf(a, drawAt)
+                }
             }
             i++
         }
         line.append(' ').append(prefix).append("x=").append((until - from - covered) / 1000)
         for (k in sums.indices) if (sums[k] >= 1000)
             line.append(' ').append(prefix).append(k).append('=').append(sums[k] / 1000)
-        for (k in hits.indices) if (hits[k] != 0 && (k >= EVENT || k in 14..19 || k == COMPOSE || k == 23))
-            line.append(' ').append(prefix).append('n').append(k).append('=').append(hits[k])
+        for (k in hits.indices) if (hits[k] != 0 && (k in EVENT until GLOBAL_LAYOUT || k in 14..19 ||
+            k == COMPOSE || k == 23 || k in EXTRA until EVENT)) {
+            val id = if (k >= EVENT) k - EVENT + 50 else k
+            line.append(' ').append(prefix).append('n').append(id).append('=').append(hits[k])
+        }
+        if (prefix == 'u') {
+            check(missing.all { it >= 0L } && missing.sum() == until - from - covered)
+            for (k in missing.indices) line.append(" ux").append(k).append('=').append(missing[k] / 1000)
+            for (k in ticks.indices) if (ticks[k] >= 0L)
+                line.append(" ut").append(k).append('=').append(ticks[k] / 1000)
+        }
         // Only complete scheduler sample pairs inside this slice. Unobserved tails stay unknown.
         dispatch.append(line, prefix, from, until)
     }
@@ -199,7 +265,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         for (i in 0 until gcCount) if (gcTimes[i] >= intended && gcTimes[i] < intended + total) observed++
         if (observed > 0) line.append(" pf_gc_seen=$observed")
         slice(line, 'b', intended, range.input)
-        slice(line, 'u', range.input, range.drawEnd)
+        slice(line, 'u', range.input, range.drawEnd, input, animation, layout)
         if (line.length < 3450) emit(line.toString()) else { gaps++; emit("pf_i=$index pf_w=$window pf_status=4") }
         if (rows % 40 == 0) Thread.sleep(4L) // logcat only, never while gestures are running
     }
@@ -207,16 +273,20 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         emit("pf_count=$rows pf_slow=$slow pf_invalid=$invalid pf_missing=$gaps")
     }
     companion object {
-        private const val CAP = 196608
-        private const val SHIFT = 19
-        private const val OPEN = 1L shl 18
+        private const val CAP = 327680
+        private const val SHIFT = 20
+        private const val OPEN = 1L shl 19
         private const val MASK = OPEN - 1L
-        private const val LIMIT = 1L shl 44
+        private const val LIMIT = 1L shl 43
         private const val COMPOSE = 25
         private const val TEXT = 26
         private const val DRAW = 31
         private const val NAV = 44
-        private const val EVENT = 50
+        private const val EXTRA = 60
+        private const val EVENT = 88
+        private const val GLOBAL_LAYOUT = 100
+        private const val PRE_DRAW = 101
+        private const val DRAW_START = 102
     }
 }
 

@@ -39,7 +39,7 @@ internal class WorkflowVisualAdmissions private constructor(
     fun retain(owners: Set<String>) { scopes.keys.retainAll(owners) }
 }
 
-internal val LocalReasoningPaused = staticCompositionLocalOf { false }
+internal val LocalReasoningPaused = compositionLocalOf { false }
 
 internal class WorkflowVisualScope(private val baseline: Boolean) {
     val historicalBaseline: Boolean get() = baseline

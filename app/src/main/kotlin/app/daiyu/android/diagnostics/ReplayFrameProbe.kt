@@ -8,12 +8,20 @@ internal object ReplayFrameProbe {
         REFRESH, PUBLISH, RESTORE, LIFECYCLE, BACK, STREAM, RESUME, PAGE_MEASURE,
         ROW_INITIAL, ROW_CONTINUED, ROW_RETURNED, ROW_PLACE, ROW_BUILD, ROW_DRAW,
         RETAINED_DRAW, WORKFLOW_MEASURE, TABLE_PASS, ROW_COMPOSE, ROW_MEASURE,
+        PAGE_PLACE, BODY_PLACE, ADMISSION, TEXT_POSITION, ROW_POSITION,
+        SELECT_BIND, SELECT_UNBIND, SELECT_POSITION, WORKFLOW_PLACE, WORKFLOW_DRAW,
+        COMPOSE_ROUTE, COMPOSE_PAGE, COMPOSE_LIST, COMPOSE_FLOW, COMPOSE_TEXT,
+        COMPOSE_TABLE, COMPOSE_EDITOR, COMPOSE_OTHER, COMPOSE_SELECTION,
+        TABLE_KEEP, BODY_POSITION, ROW_ADMISSION,
     }
     enum class Event { MOUNT, DISPOSE, REGISTER, UNREGISTER, HIT, MISS, RETURN_WARM, HELD, FLUSH }
     interface Sink {
         fun region(area: Area, start: Long, end: Long)
         fun event(kind: Event)
-        fun composeStart()
+        // At most one classified descendant of each outer compiler span. No compiler
+        // string, source location or runtime identity is passed to the sink.
+        val needsGroup: Boolean
+        fun composeStart(group: Area?)
         fun composeEnd()
     }
     @Volatile var sink: Sink? = null
@@ -25,6 +33,26 @@ internal object ReplayFrameProbe {
         val tap = sink ?: return block()
         val from = System.nanoTime()
         return try { block() } finally { if (tap === sink) tap.region(area, from, System.nanoTime()) }
+    }
+    private const val CHAT = "app.daiyu.android.ui.screens.chat.conversation."
+    fun composition(tap: Sink, info: String) {
+        if (!tap.needsGroup) { tap.composeStart(null); return }
+        val group = when {
+            info.startsWith(CHAT) -> when {
+                info.contains("Table") -> Area.COMPOSE_TABLE
+                info.contains("RichAnchor") || info.contains("Selection") -> Area.COMPOSE_SELECTION
+                info.contains("Markdown") || info.contains("ClearanceText") -> Area.COMPOSE_TEXT
+                info.contains("Workflow") || info.contains("WorkProcess") || info.contains("Reasoning") -> Area.COMPOSE_FLOW
+                info.contains("ChatComposer") -> Area.COMPOSE_EDITOR
+                info.contains("ChatMessageList") || info.contains("StreamingTail") -> Area.COMPOSE_LIST
+                info.contains("ChatPageHost") || info.contains("ChatScreen") -> Area.COMPOSE_PAGE
+                else -> Area.COMPOSE_OTHER
+            }
+            info.startsWith("app.daiyu.android.ui.navigation.") -> Area.COMPOSE_ROUTE
+            info.startsWith("app.daiyu.android.MainActivity") -> Area.COMPOSE_PAGE
+            else -> null
+        }
+        tap.composeStart(group)
     }
     fun named(tap: Sink, name: String, start: Long, end: Long) {
         if (tap !== sink) return

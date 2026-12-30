@@ -214,9 +214,11 @@ internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -
         val width = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
         layout(constraints.constrainWidth(width), constraints.constrainHeight(extent)) {
             var top = 0
-            placeables.forEach { child ->
-                child.placeRelative(0, top)
-                top += child.height
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.WORKFLOW_PLACE) {
+                placeables.forEach { child ->
+                    child.placeRelative(0, top)
+                    top += child.height
+                }
             }
         }
     }
@@ -296,7 +298,7 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
             val path = outline.pathFor(surfaceSize, corner)
             clipRect(bottom = height) { clipPath(path) {
                 drawRoundRect(background, size = surfaceSize, cornerRadius = CornerRadius(corner))
-                this@drawWithContent.drawContent()
+                ReplayFrameProbe.timed(ReplayFrameProbe.Area.WORKFLOW_DRAW) { this@drawWithContent.drawContent() }
                 highlight?.let { drawLine(it, Offset(0f, .5.dp.toPx()), Offset(surfaceSize.width, .5.dp.toPx()), 1.dp.toPx()) }
                 val stroke = 1.dp.toPx()
                 if (surfaceSize.height >= stroke && surfaceSize.width >= stroke) drawRoundRect(border,
@@ -338,5 +340,7 @@ internal fun Modifier.workflowInkClearance(): Modifier {
                 clipRect(bottom = available) { this@drawWithContent.drawContent() }
             }
         }
-    }
+    // Keep the current connector/clearance decision above the display list. A scroll
+    // through an expanded timeline needn't rerecord every unchanged title and icon.
+    }.then(if (item == null) Modifier else Modifier.graphicsLayer())
 }

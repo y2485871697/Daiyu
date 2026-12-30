@@ -208,6 +208,55 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("停止等待").assertIsDisplayed()
         capture("login", true)
     }
+    fun testAccountExpiryAndTraeSettings() {
+        val now = System.currentTimeMillis()
+        val usage = AccountUsage.read(org.json.JSONObject().put("sampled", now).put("expiry", now + 77_400_000L)
+            .put("amount", 434).put("week_amount", 434).put("used", 1286.5).put("renewable", true)
+            .put("token_expiry", now + 1_123_200_000L))
+        val provider = ProxyProvider("trae", "TRAE", "browser", "网页授权", "credits")
+        val accounts = listOf(ProxyAccount("夏日来信", "可用", "1534", "••••8088", usage),
+            ProxyAccount("云间", "可用", "562", "••••7b19", usage.copy(expiry = now + 345_600_000L, amount = "120", weekAmount = "120")),
+            ProxyAccount("初遇", "可用", "2000", "••••074e"))
+        val channel = ProxyChannel(provider, true, accounts, listOf("trae:alpha"))
+        val state = ProxyState(running = true, status = "运行中", channels = listOf(channel),
+            providers = listOf(provider), days = List(7) { 0L }, trae = TraeSettings())
+        val commands = mutableListOf<Pair<String, String>>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
+                }
+            }
+        }
+        awaitUniqueTag("page:反代")
+        follow("渠道管理")
+        capture("trae-entry")
+        follow("TRAE 国服设置", "渠道管理")
+        capture("trae-settings")
+        reveal("settings-switch:临期优先", "TRAE 国服设置").performClick()
+        reveal("settings-switch:Token 自动续期", "TRAE 国服设置").performClick()
+        follow("临期范围", "TRAE 国服设置")
+        capture("trae-range", true)
+        node("proxy-number").performTextReplacement("23")
+        ui.onNodeWithText("保存").performClick()
+        ui.onNodeWithText("请输入 24 至 168 之间的整数").assertExists()
+        node("proxy-number").performTextReplacement("72")
+        ui.onNodeWithText("保存").performClick()
+        ui.waitForIdle()
+        assertEquals(listOf("trae_expiry_first" to "false", "trae_auto_renew" to "false", "trae_window_hours" to "72"), commands)
+        previousPage()
+        follow("TRAE", "渠道管理")
+        capture("trae-detail")
+        follow("账号池", "渠道详情")
+        ui.onNodeWithText("434 积分 · 约 21 小时后到期").assertIsDisplayed()
+        capture("trae-accounts")
+        node("proxy-account:夏日来信").performClick()
+        ui.onNodeWithText("累计已用积分").assertExists()
+        ui.onNodeWithText("1286.5").assertExists()
+        ui.onNodeWithText("7 天内到期").assertDoesNotExist()
+        capture("trae-usage", true)
+    }
+
     fun testTraeNativeAndPaste() {
         val submitted = mutableListOf<String>()
         mainThread {

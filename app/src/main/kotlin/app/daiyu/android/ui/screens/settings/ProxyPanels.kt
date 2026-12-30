@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.*
@@ -40,12 +41,19 @@ internal fun ProxyProvider.tone() = when (id) {
     else -> ProxyTone.Violet
 }
 internal fun compactCount(count: Long) = if (count >= 10000) "%.1f 万".format(count / 10000.0) else "%,d".format(count)
-internal data class ProxyInfo(val title: String, val description: String, val values: List<Pair<String, String>> = emptyList())
+internal data class ProxyInfo(val title: String, val description: String, val values: List<Pair<String, String>> = emptyList(),
+    val notice: String? = null, val urgent: Boolean = false)
 
 @Composable
 internal fun ProxyInfoSheet(info: ProxyInfo, dismiss: () -> Unit, label: String? = null, enabled: Boolean = true, action: () -> Unit = {}) {
     ChatSelectionSheet(info.title, onDismiss = dismiss, showCloseButton = false, titleTextAlign = TextAlign.Center, titleFontSize = 20.sp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+            info.notice?.let { text ->
+                val tone = if (info.urgent) ProxyTone.Pink.color else ProxyTone.Gold.color
+                Text(text, Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    .background(tone.copy(.10f), RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                    color = tone, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
             if (info.description.isNotEmpty()) Text(info.description, Modifier.padding(vertical = 12.dp), color = sub, fontSize = 14.sp)
             info.values.forEachIndexed { i, (name, value) ->
                 if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.12f)))
@@ -148,7 +156,7 @@ private fun ProxyChannel.hits(s: ProxyState): String {
 }
 
 @Composable
-internal fun ProxyChannels(s: ProxyState, detail: (String) -> Unit) {
+internal fun ProxyChannels(s: ProxyState, trae: () -> Unit, detail: (String) -> Unit) {
     Column {
         if (s.running) ProxyTotals("${s.channels.count { it.ready }}" to "可用渠道", "${s.models.size}" to "开放模型",
             "${s.channels.count { it.needsAttention }}" to "待配置")
@@ -161,12 +169,18 @@ internal fun ProxyChannels(s: ProxyState, detail: (String) -> Unit) {
                     leading = { ProxyIcon(ProxyArt.channel, c.provider.tone()) }, trailing = { ChannelStatus(c); ProxyArrow() })
             }
         }
+        if (s.trae != null) {
+            SettingsSectionTitle("渠道设置")
+            SettingsCard {
+                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "临期优先与 Token 自动续期", click = trae)
+            }
+        }
     }
 }
 
 @Composable
 internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, login: () -> Unit, models: () -> Unit,
-                         accounts: () -> Unit, health: () -> Unit) {
+                         accounts: () -> Unit, health: () -> Unit, trae: () -> Unit) {
     if (c == null) return ProxyBlank("暂无渠道数据", ProxyArt.channel)
     val latency = s.week.lastOrNull()?.latency?.get(c.provider.id)
     Column {
@@ -184,13 +198,57 @@ internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, lo
             if (c.accounts.none { it.status == "可用" }) Link("登录账号", ProxyArt.lock, ProxyTone.Gold, "立即登录", click = login)
             else Link("管理模型", ProxyArt.model, ProxyTone.Blue, "${c.models.size} 个", click = models)
             Link("账号池", ProxyArt.account, ProxyTone.Blue, "${c.accounts.size} 个账号", "查看账号、积分与可用状态", accounts)
+            if (c.provider.id == "trae" && s.trae != null)
+                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "临期优先与 Token 自动续期", click = trae)
             Link("连接诊断", ProxyArt.pulse, ProxyTone.Pink, click = health)
         }
     }
 }
 
+private const val HOUR = 3_600_000L
+private fun creditDate(ms: Long) = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(ms))
+
+private fun AccountUsage.warning(now: Long): String? {
+    val left = expiry - now
+    if (left !in 1L..(168 * HOUR) || amount == "—") return null
+    val time = when {
+        left < 60_000L -> "不足 1 分钟"
+        left < HOUR -> "${left / 60_000L} 分钟后"
+        left < 24 * HOUR -> "约 ${left / HOUR} 小时后"
+        else -> java.text.SimpleDateFormat("M 月 d 日", java.util.Locale.CHINA).format(java.util.Date(expiry))
+    }
+    return "$amount 积分 · ${time}到期"
+}
+
+private fun ProxyAccount.info(channel: String, unit: String, balance: String, t: TraeSettings?): ProxyInfo {
+    val now = System.currentTimeMillis()
+    val u = usage
+    val warning = u.warning(now)
+    val rows = buildList {
+        add("渠道" to channel); add("账号" to name); add("标识" to identity)
+        add("剩余$unit" to balance); add("累计已用$unit" to u.used)
+        if (u.expiry > now) {
+            if (u.weekAmount != "—" && u.weekAmount != "0" && u.weekAmount != u.amount)
+                add("7 天内到期" to "${u.weekAmount} 积分")
+            add("最早到期" to if (warning != null) creditDate(u.expiry) else "${u.amount} 积分 · ${creditDate(u.expiry)}")
+        }
+        if (u.sampled > 0L) add("积分更新" to creditDate(u.sampled))
+        add("状态" to status)
+        if (t != null) {
+            add("Token 到期" to if (u.tokenExpiry > 0L) creditDate(u.tokenExpiry) else "未知")
+            add("自动续期" to when {
+                !t.autoRenew -> "已关闭"
+                !u.renewable -> "需重新授权"
+                else -> "提前 ${t.ahead} 天"
+            })
+            if (u.renewed > 0L) add("上次续期" to creditDate(u.renewed))
+        }
+    }
+    return ProxyInfo("账号信息", "", rows, warning, u.expiry - now <= 24 * HOUR)
+}
+
 @Composable
-internal fun ProxyAccounts(c: ProxyChannel?, details: (ProxyInfo) -> Unit) {
+internal fun ProxyAccounts(c: ProxyChannel?, trae: TraeSettings?, details: (ProxyInfo) -> Unit) {
     val accounts = c?.accounts.orEmpty()
     val unit = when (c?.provider?.unit) { "tokens" -> "Token"; "dollars" -> "美元"; else -> "积分" }
     val balances = accounts.mapNotNull { it.credits.toBigDecimalOrNull() }
@@ -203,17 +261,21 @@ internal fun ProxyAccounts(c: ProxyChannel?, details: (ProxyInfo) -> Unit) {
             accounts.forEach { a ->
                 val balance = if (a.status == "待授权" && a.credits == "—") "待授权" else a.credits
                 Row(Modifier.fillMaxWidth().testTag("proxy-account:${a.name}").spaceTap {
-                    details(ProxyInfo("账号信息", "", listOf("渠道" to c.name, "账号" to a.name, "标识" to a.identity,
-                        "剩余$unit" to balance, "已用$unit" to "—", "状态" to a.status)))
+                    details(a.info(c.name, unit, balance, trae.takeIf { c.provider.id == "trae" }))
                 }.padding(horizontal = 15.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.background(c.provider.tone().color.copy(.09f), RoundedCornerShape(14.dp)).padding(10.dp)) {
                         ProxyIcon(ProxyArt.account, c.provider.tone())
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(a.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(a.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (a.identity != "—") Text("${a.identity} · ", fontSize = 12.sp, color = sub)
                             ProxyBadge(a.status, if (a.status == "可用") ProxyTone.Green else ProxyTone.Gold)
+                        }
+                        val now = System.currentTimeMillis()
+                        a.usage.warning(now)?.let { warning ->
+                            Text(warning, Modifier.padding(top = 4.dp), fontSize = 12.sp,
+                                color = if (a.usage.expiry - now <= 24 * HOUR) ProxyTone.Pink.color else ProxyTone.Gold.color)
                         }
                     }
                     Column(Modifier.widthIn(max = 100.dp), horizontalAlignment = Alignment.End) {

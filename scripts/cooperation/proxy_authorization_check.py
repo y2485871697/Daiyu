@@ -76,3 +76,63 @@ try:
 except UpstreamError:
     pass
 print('TRAE offline callback binding, native routing, streaming, tool aggregation and empty response: passed')
+
+# Account-scope reporting on an isolated clock and ephemeral profile.
+import tempfile
+from wbspy import store
+from wbspy.credit_book import CreditBook, DAY
+from wbspy.document import Document
+from wbspy.pool import AccountPool
+from wbspy.upstream import WorkBuddyClient
+from unittest.mock import MagicMock
+
+with tempfile.TemporaryDirectory() as folder, patch.object(store, 'ROOT', Path(folder)), patch('time.time') as clock:
+    now = 1800000000000
+    clock.return_value = now / 1000
+    a, b = [Document(raw={}, uid=uid, domain='api.trae.com.cn', token='fixture',
+                     refresh_token='fixture', token_expires_at=now+3*DAY) for uid in ('a', 'b')]
+    w = Document(raw={}, uid='a', domain='www.codebuddy.cn', token='fixture')
+    pool = AccountPool([a, b, w])
+    pool.credit_book = book = CreditBook()
+    def pack(end, used=0):
+        return dict(entitlement_base_info=dict(end_time=end, quota={'credits_limit': 250}),
+                    usage=dict(credits_amount=used))
+    def report(packs, used):
+        return trae_client._usage_report(dict(usage_summary=dict(total_amount=2000, consumed_amount=used),
+                                               user_entitlement_pack_list=packs), int(clock.return_value*1000))
+    end = now + DAY
+    first = report([pack(end//1000, 66), pack(end), pack(now-1), pack(end+DAY,250)],316)
+    for _ in range(2):
+        book.record(a, first)
+    book.record(b, report([pack(end+DAY)],0))
+    assert book.summary(a,now)['amount'] == 434 and book.summary(a,now)['used'] == 316
+    assert pool.pick('test', lane='trae', session='sticky') is a
+    assert pool.pick('test', lane='trae', exclude={(a.storage_scope,a.uid)}) is b
+    assert pool.pick('test', lane='trae', session='sticky') is a
+    assert book.pick([a,b],now+7200001,0,0) is None
+    assert book.due(a, now)
+    book.configure('ahead_days','1')
+    assert not book.due(a, now)
+    book.configure('auto_renew','false')
+    assert not pool._revive(a)
+    book.configure('expiry_first','false')
+    assert book.pick([a,b], now,0,0) is None
+    c = WorkBuddyClient(w)
+    def wb(left):
+        row = dict(CapacitySize=1000, CapacityRemain=left, ExpiredTime=end+DAY)
+        response = MagicMock(ok=True, status_code=200)
+        response.json.return_value = {'code':0, 'data':{'Response':{'Data':{'Accounts':[row]}}}}
+        with patch.object(c.http, 'post', return_value=response):
+            book.record(w, c.credits())
+    wb(174)
+    assert book.summary(w,now)['used'] == 826
+    clock.return_value += 86401
+    book = CreditBook()
+    assert not book.options['auto_renew'] and book.options['ahead_days'] == 1
+    book.record(a, report([], 0))
+    assert book.summary(a,end+1000)['used'] == 316
+    book.record(a, report([pack(end+DAY*3,5)],5))
+    wb(124)
+    assert CreditBook().summary(a,end+1000)['used'] == 321
+    assert CreditBook().summary(w,end+1000)['used'] == 876
+print('Credit book: scoped persistence, rollover, expiry, sticky selection and renewal gates passed')

@@ -18,8 +18,8 @@ import time
 import urllib.request
 import zipfile
 
-REV = 'ffe5727841c2abb7eff06ee6fea8a0dc6b3d76d8'
-DIGEST = 'dae8bca0403e2c6cdd5f791322530d3f466a4232f4e8441a886d200f60d98400'
+REV = '5b29d242fb6385f1d4427eee657fd5648f7330fa'
+DIGEST = 'c63457489f7402ae8481e08d3a791ef1b8ce84e353b66e9c1e9a5d182d52e5c4'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
 ALPINE = Path('/etc/alpine-release').is_file()
@@ -182,7 +182,8 @@ def serve():
     from wbspy.channels import CHANNELS
     from wbspy.gateway import create_app
     from wbspy.login_session import LoginSessionManager
-    from wbspy.pool import AccountPool
+    from wbspy.pool import AccountPool, _can_refresh
+    from wbspy.credit_book import CreditBook
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
     providers = chat_catalog(CHANNELS)
@@ -200,6 +201,7 @@ def serve():
     class LocalPool(ModelPolicy, AccountPool):
         pass
     pool = LocalPool(load_accounts())
+    pool.credit_book = CreditBook()
     pool.closed = cfg.get('daiyu_closed', {})
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
@@ -284,20 +286,25 @@ def serve():
                                  channels={k: v[0] for k, v in totals.items() if k in providers},
                                  latency={k: round(v[1]/v[0]) for k, v in totals.items() if k in providers and v[0]}))
         docs = load_accounts()
+        now = int(time.time() * 1000)
         for cid in providers:
             accounts = []
             for doc in docs:
                 if doc.channel_id != cid:
                     continue
-                rec = balances.get(doc.uid) or {}
+                rec = balances.get(pool.credit_key(doc)) or {}
+                usage = pool.credit_book.summary(doc, now)
+                if cid == 'trae':
+                    usage.update(token_expiry=doc.token_expires_at, renewable=_can_refresh(doc),
+                                 renewed=doc.raw.get('traeRenewedAt', 0))
                 credit = rec.get('total') if isinstance(rec, dict) else None
                 identity = '••••' + str(doc.uid)[-4:] if len(str(doc.uid)) > 6 else '—'
-                accounts.append(dict(identity=identity, name=str(doc.label())[:80], status='可用' if doc.api_ready else '待授权',
+                accounts.append(dict(usage=usage, identity=identity, name=str(doc.nickname or doc.label())[:80], status='可用' if doc.api_ready else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
                 rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
+        return dict(trae=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -347,7 +354,9 @@ def serve():
                 break
             try:
                 result = {}
-                if op.startswith('credits_'):
+                if op.startswith('trae_'):
+                    pool.credit_book.configure(op[5:], value)
+                elif op.startswith('credits_'):
                     credits.action(op, value)
                 elif op == 'add':
                     result = login.start(providers[value])
@@ -372,6 +381,7 @@ def serve():
                         login.close()
                         if status == 'success':
                             pool.refresh_documents(load_accounts())
+                            pool.request_credit_sample()
                             pool.invalidate_model_cache()
                             gateway.state.model_cached_at = 0.0
                             refresh()
@@ -416,6 +426,7 @@ def serve():
                 elif op == 'clear':
                     logs.clear()
                 elif op == 'refresh':
+                    pool.request_credit_sample()
                     pool.invalidate_model_cache()
                     refresh()
                 elif op == 'key':

@@ -2,7 +2,26 @@ package app.daiyu.android.proxy
 
 import org.json.JSONObject
 
-internal data class ProxyAccount(val name: String, val status: String, val credits: String, val identity: String = "—")
+internal data class ProxyAccount(val name: String, val status: String, val credits: String, val identity: String = "—",
+    val usage: AccountUsage = AccountUsage())
+internal data class AccountUsage(
+    val used: String = "—", val sampled: Long = 0, val expiry: Long = 0, val amount: String = "—",
+    val weekAmount: String = "—", val tokenExpiry: Long = 0, val renewable: Boolean = false, val renewed: Long = 0,
+) {
+    companion object {
+        fun read(obj: JSONObject?): AccountUsage {
+            if (obj == null) return AccountUsage()
+            fun amount(key: String) = if (obj.isNull(key)) "—" else
+                obj.optString(key).toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: "—"
+            return AccountUsage(amount("used"), obj.optLong("sampled"), obj.optLong("expiry"), amount("amount"),
+                amount("week_amount"), obj.optLong("token_expiry"), obj.optBoolean("renewable"), obj.optLong("renewed"))
+        }
+    }
+}
+internal data class TraeSettings(
+    val expiryFirst: Boolean = true, val hours: Int = 48, val minimum: Int = 100,
+    val cooldown: Int = 15, val autoRenew: Boolean = true, val ahead: Int = 7,
+)
 internal data class ProxyProvider(val id: String, val name: String, val method: String, val label: String, val unit: String)
 internal class ProxyLogin(val name: String, val hint: String, val pasteable: Boolean = false)
 internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boolean, val accounts: List<ProxyAccount>, val models: List<String>,
@@ -42,7 +61,7 @@ internal data class ProxyState(
     val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
     val week: List<GatewayDay> = emptyList(),
     val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
-    val enabled: Boolean = running,
+    val enabled: Boolean = running, val trae: TraeSettings? = null,
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
     val models get() = channels.filter { it.ready }.flatMap { it.models - it.closed }
@@ -73,12 +92,17 @@ internal data class ProxyState(
                 CreditRun(row.getString("title"), row.getString("detail"))
             })
         return copy(automation = credit, running = true, status = "运行中", providers = providers,
+            trae = json.optJSONObject("trae")?.let { t ->
+                TraeSettings(t.getBoolean("expiry_first"), t.getInt("window_hours"), t.getInt("minimum"),
+                    t.getInt("cooldown"), t.getBoolean("auto_renew"), t.getInt("ahead_days"))
+            },
             channels = List(rows.length()) { index ->
                 val row = rows.getJSONObject(index)
                 val accounts = row.getJSONArray("accounts")
                 ProxyChannel(byId.getValue(row.getString("id")), row.getBoolean("enabled"), List(accounts.length()) {
                     val a = accounts.getJSONObject(it)
-                    ProxyAccount(a.getString("name"), a.getString("status"), a.getString("credits"), a.getString("identity"))
+                    ProxyAccount(a.getString("name"), a.getString("status"), a.getString("credits"), a.getString("identity"),
+                        AccountUsage.read(a.optJSONObject("usage")))
                 }, row.strings("models"), row.strings("closed").toSet())
             }, strategy = json.getString("strategy"),
             days = List(7) { daily.getLong(it) },

@@ -77,7 +77,8 @@ internal object ProxyRuntime {
                             else toast(app, "保存失败")
                         }
                         g == null -> toast(app, "请先开启反代")
-                        name in setOf("credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
+                        name in setOf("trae_expiry_first", "trae_window_hours", "trae_minimum", "trae_cooldown", "trae_auto_renew", "trae_ahead_days",
+                            "credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
                             "refresh", "add", "cancel", "paste", "clear", "model", "channel", "key", "strategy", "floor", "threshold") ->
                             exchange(app, g, name, value)
                     }

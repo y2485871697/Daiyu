@@ -43,10 +43,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import org.json.JSONArray
 
 private enum class Panel(val title: String) {
-    HOME("反代"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
+    HOME("反代"), TRAE("TRAE 国服设置"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
     CREDITS("积分自动化"), POLICY("分配策略"), ACCESS("接入设置"), USAGE("用量统计"), LOGS("运行日志"), HEALTH("连接诊断")
 }
-private enum class Edit(val title: String, val op: String = "") {
+private enum class Edit(val title: String, val op: String = "", val range: IntRange? = null, val unit: String = "积分") {
+    WINDOW("临期范围", "trae_window_hours", 24..168, "小时"), MINIMUM("最低临期积分", "trae_minimum", 0..100000),
+    COOLDOWN("切换冷却", "trae_cooldown", 5..120, "分钟"), AHEAD("提前续期", "trae_ahead_days", 1..7, "天"),
     ADD("添加渠道"), PORT("监听端口", "port"), FLOOR("停用阈值", "floor"), THRESHOLD("降级阈值", "threshold"),
     SCOPE("仅本机访问"), DOCS("接口说明"), CLEAR("清空运行日志？"), ADDRESS("本机接口地址")
 }
@@ -119,13 +121,16 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                 }) {
                     when (page) {
                         Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) { act("key") } }
-                        Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
+                        Panel.CHANNELS -> item { ProxyChannels(s, { open(Panel.TRAE) }) { open(Panel.DETAIL, it) } }
+                        Panel.TRAE -> item {
+                            TraeOptions(s, { if (!s.busy) edit = it }, ::act)
+                        }
                         Panel.DETAIL -> item {
                             ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
                                 { if (channel?.enabled == true) open(Panel.MODELS, query = channel.name) else notify("请先启用此渠道") },
-                                { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) })
+                                { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) }, { open(Panel.TRAE) })
                         }
-                        Panel.ACCOUNTS -> item { ProxyAccounts(channel) { info = it } }
+                        Panel.ACCOUNTS -> item { ProxyAccounts(channel, s.trae) { info = it } }
                         Panel.MODELS -> {
                             val catalog = s.channels.filter { it.ready }.flatMap { c -> c.models.map { c to it } }
                             val rows = catalog.filter { (c, model) ->
@@ -195,9 +200,44 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
 }
 
 @Composable
+private fun TraeOptions(s: ProxyState, edit: (Edit) -> Unit, act: (String, String) -> Unit) {
+    val t = s.trae ?: return ProxyBlank("请先开启反代", ProxyArt.channel)
+    @Composable fun option(e: Edit, value: Int, summary: String? = null) {
+        SettingsRow(e.title, { edit(e) }, summary, trailing = {
+            Text("$value ${e.unit}", color = muted, fontSize = 14.sp)
+            ProxyArrow()
+        })
+    }
+    Column {
+        SettingsSectionTitle("积分分配")
+        SettingsCard {
+            SettingsSwitchRow("临期优先", t.expiryFirst, busy = s.busy,
+                summary = "新会话优先使用积分最早到期的账号，已有会话保持不变。",
+                leading = { ProxyIcon(ProxyArt.gear, ProxyTone.Gold) }) { act("trae_expiry_first", it.toString()) }
+            if (t.expiryFirst) {
+                option(Edit.WINDOW, t.hours)
+                option(Edit.MINIMUM, t.minimum, "按最早到期的一批计算")
+                option(Edit.COOLDOWN, t.cooldown)
+            }
+        }
+        SettingsSectionTitle("登录凭证")
+        SettingsCard {
+            SettingsSwitchRow("Token 自动续期", t.autoRenew, busy = s.busy,
+                summary = "反代运行时自动续期，不改变积分到期时间。",
+                leading = { ProxyIcon(ProxyArt.lock, ProxyTone.Teal) }) { act("trae_auto_renew", it.toString()) }
+            if (t.autoRenew) option(Edit.AHEAD, t.ahead)
+        }
+    }
+}
+
+@Composable
 private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: (String) -> Unit) {
     val port = e == Edit.PORT
     var number by remember(e) { mutableStateOf(when (e) {
+        Edit.WINDOW -> s.trae?.hours?.toString().orEmpty()
+        Edit.MINIMUM -> s.trae?.minimum?.toString().orEmpty()
+        Edit.COOLDOWN -> s.trae?.cooldown?.toString().orEmpty()
+        Edit.AHEAD -> s.trae?.ahead?.toString().orEmpty()
         Edit.PORT -> s.port.toString(); Edit.FLOOR -> s.floor; else -> s.threshold
     }) }
     var error by remember(e) { mutableStateOf("") }
@@ -205,6 +245,8 @@ private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: 
         titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
             ProxyAction("保存", !s.busy && (port != s.running)) {
                 when {
+                    e.range != null && (!number.matches(Regex("[0-9]{1,6}")) || (number.toIntOrNull() ?: -1) !in e.range) ->
+                        error = "请输入 ${e.range.first} 至 ${e.range.last} 之间的整数"
                     port && (!number.matches(Regex("[0-9]{4,5}")) || (number.toIntOrNull() ?: 0) !in 1024..65535) -> error = "请输入 1024 至 65535 之间的整数"
                     !port && !number.matches(Regex("[0-9]+([.][0-9]{1,2})?")) -> error = "请填写非负数，最多两位小数"
                     else -> save(number)
@@ -213,14 +255,18 @@ private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: 
         }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
             Text(when (e) {
+                Edit.WINDOW -> "未来 24 至 168 小时内到期的积分参与优先分配。"
+                Edit.MINIMUM -> "最早一批至少剩多少积分才优先使用。范围 0 至 100000。"
+                Edit.COOLDOWN -> "选中后保持 5 至 120 分钟。账号不可用时立即重新分配。"
+                Edit.AHEAD -> "在 Token 到期前 1 至 7 天自动续期。不会延长积分有效期。"
                 Edit.PORT -> "使用 1024 至 65535 的整数。修改后请重新复制接口地址。"
                 Edit.FLOOR -> "余额小于或等于此值时视为耗尽。"
                 else -> "仅优先级模式有效。余额低于此值时优先切换，填 0 关闭。"
             }, color = muted, fontSize = 14.sp)
-            Text(if (port) "端口号" else "积分", Modifier.padding(vertical = 10.dp), color = tint, fontSize = 13.sp)
+            Text(if (port) "端口号" else e.unit, Modifier.padding(vertical = 10.dp), color = tint, fontSize = 13.sp)
             BasicTextField(number, { if (it.length <= 10) { number = it; error = "" } },
                 modifier = Modifier.testTag("proxy-number").managedInput().fillMaxWidth().background(tint.copy(.09f), RoundedCornerShape(16.dp)).padding(18.dp),
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = if (port) KeyboardType.Number else KeyboardType.Decimal),
+                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = if (port || e.range != null) KeyboardType.Number else KeyboardType.Decimal),
                 textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface))
             if (error.isNotEmpty()) Text(error, Modifier.padding(top = 8.dp), color = ProxyTone.Pink.color, fontSize = 13.sp)
         }

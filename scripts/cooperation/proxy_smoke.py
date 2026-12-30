@@ -91,7 +91,7 @@ filtered.closed['workbuddy'] = ['workbuddy:x']
 assert not filtered.models() and filtered._is_usable(docs[0], '*')
 # Simulate only the upstream boundary; the bundled ASGI wrapper and routing hooks
 # are real. Cross a worker boundary before sending the response on the parent task.
-class TransportPool:
+class TransportPool(TestPool):
     def _chat_safe(self, doc, body):
         if body['result'] == 'fail':
             raise ConnectionError('test transport')

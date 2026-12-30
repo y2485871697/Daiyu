@@ -1,7 +1,7 @@
 """Only chat channels; use an explicit interactive flow, never desktop imports."""
 import json
 import re
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 def chat_catalog(registry):
@@ -17,66 +17,38 @@ def chat_catalog(registry):
     return providers
 
 
-# The pinned adapter falls back to the entire authCodeInfo string when
-# it cannot find a lower camel-case field. Normalize before ticket delivery.
-_CODE_KEYS = {'code', 'authcode', 'authorizationcode'}
-
-
 def _key_name(name):
     return name.replace('_', '').lower()
 
 
-def _unique_fields(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError('duplicate')
-    return obj
+def _legacy_trae_url(url):
+    """Match the original Android flow: authorization returns refreshToken.
 
-
-def _code_values(value, depth=0):
-    if depth > 5:
-        raise ValueError('depth')
-    if isinstance(value, str):
-        value = value.strip()
-        # parse_qsl already decoded the outer URL. Only decode an additional
-        # structured layer; an opaque code can itself contain +, % or =.
-        if value[:3].lower() in ('%7b', '%5b', '%22'):
-            value = unquote(value, errors='strict').strip()
-        if value.startswith(('{', '[', '"')):
-            yield from _code_values(json.loads(value, object_pairs_hook=_unique_fields), depth + 1)
-        elif value and all(32 < ord(c) < 127 for c in value):
-            yield value
-        else:
-            raise ValueError('code')
-    elif isinstance(value, dict):
-        for key, field in value.items():
-            name = _key_name(key)
-            if name in _CODE_KEYS or name == 'authcodeinfo':
-                yield from _code_values(field, depth + 1)
-            elif name in ('data', 'result') and isinstance(field, (dict, list)):
-                yield from _code_values(field, depth + 1)
-    elif isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
-        yield from _code_values(value[0], depth + 1)
-    else:
-        raise ValueError('code')
+    The generic wbspy flow also knows a newer PKCE route.  Do not advertise that
+    route here: the TRAE Android reference uses only the local callback and then
+    the RefreshToken ExchangeToken request.
+    """
+    parts = urlsplit(url)
+    blocked = {'code_challenge', 'code_challenge_method', 'code_verifier_session'}
+    pairs = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+             if _key_name(key) not in blocked]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
 
 
 def trae_callback(query):
     from wbspy.login_flows.trae import _parse_callback
-    params = _unique_fields(parse_qsl(query, keep_blank_values=False, max_num_fields=40, errors='strict'))
-    fields = [k for k in params if _key_name(k) in _CODE_KEYS | {'authcodeinfo'}]
-    if not fields and not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo')):
-        raise ValueError('callback')
-    # Never alter state or loginTraceID: the session manager still validates both.
-    raw = [params.pop(key) for key in fields]
-    if raw and not _parse_callback(params)['refresh']:
-        try:
-            codes = {code for field in raw for code in _code_values(field)}
-            if len(codes) != 1:
-                raise ValueError('ambiguous')
-            params['code'] = codes.pop()
-        except (ValueError, RecursionError):
-            raise InvalidTraeCode() from None
+    params = dict(parse_qsl(query, keep_blank_values=False, max_num_fields=40, errors='strict'))
+    # The reference app extracts refreshToken (or RefreshToken inside userJwt)
+    # and never submits an authorization-code envelope to ExchangeToken.
+    try:
+        parsed = _parse_callback(params)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise InvalidTraeCode() from None
+    if not parsed.get('refresh'):
+        raise InvalidTraeCode()
+    for key in list(params):
+        if _key_name(key) in {'code', 'authcode', 'authorizationcode', 'authcodeinfo'}:
+            params.pop(key, None)
     return params
 
 
@@ -97,6 +69,12 @@ class InteractiveLogin:
         auth = self.sessions.start(provider['id'], provider['method'])
         self.ticket = auth['ticket']
         self.provider = provider['id']
+        if self.provider == 'trae':
+            auth['auth_url'] = _legacy_trae_url(auth['auth_url'])
+            ticket = getattr(self.sessions, '_tickets', {}).get(self.ticket)
+            if ticket is not None:
+                ticket.auth_url = auth['auth_url']
+                ticket.qr_content = auth['auth_url']
         try:
             url = urlsplit(auth['auth_url'])
             if (auth['kind'] not in ('browser', 'device') or url.scheme != 'https'
@@ -114,15 +92,16 @@ class InteractiveLogin:
         # Only this guest's serial control loop polls the pasted TRAE callback.
         # Observe the single exchange, not global requests or the renewal client.
         from wbspy.login_flows import trae
-        probe = TraeExchangeProbe(trae.requests, trae.ACCOUNT_ORIGIN + trae.PKCE_EXCHANGE_PATH)
+        probe = TraeExchangeProbe(trae.requests, trae.OAUTH_HOST + trae.EXCHANGE_PATH)
         trae.requests = probe
         try:
             result = self.sessions.poll(self.ticket)
         finally:
             trae.requests = probe.transport
-        if (probe.reason and result.get('status') == 'failed' and
-                trae_failure(result.get('error')) == ('pkce', 400)):
-            result['diagnosis'] = probe.reason
+        if probe.reason and result.get('status') == 'failed':
+            issue, code = trae_failure(result.get('error'))
+            if issue == 'exchange' and code in range(400, 600):
+                result['diagnosis'] = probe.reason
         return result
 
     def close(self):
@@ -169,11 +148,12 @@ class TraeExchangeProbe:
 
     def post(self, url, **kwargs):
         if url == self.endpoint:
-            code = kwargs.get('json', {}).get('AuthCode')
-            if not isinstance(code, str) or not code or code.lstrip().startswith(('{', '[', '"')):
-                raise ValueError('TRAE callback code format')
+            body = kwargs.get('json', {})
+            refresh = body.get('RefreshToken') if isinstance(body, dict) else None
+            if not isinstance(refresh, str) or not refresh or 'AuthCode' in body:
+                raise ValueError('TRAE callback refresh format')
         response = self.transport.post(url, **kwargs)
-        if url == self.endpoint and response.status_code == 400:
+        if url == self.endpoint and response.status_code in range(400, 600):
             try:
                 self.reason = exchange_reason(response)
             except Exception:

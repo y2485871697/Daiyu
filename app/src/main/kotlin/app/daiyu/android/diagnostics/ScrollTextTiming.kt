@@ -112,6 +112,10 @@ internal class ScrollTextTiming {
         @Synchronized fun initialBands() = initial.copyOf()
         @Synchronized fun detachedSuffix(rows: Int) { below[1]++; below[2] += rows.toLong() }
         @Synchronized fun belowWindow() = below.copyOf()
+        private val warm = LongArray(4)
+        @Synchronized fun kept(rows: Int, elapsed: Long) { warm[0] += rows.toLong(); warm[1] += elapsed }
+        @Synchronized fun warmReturn(gap: Int) { warm[2]++; if (gap == 1) warm[3]++ }
+        @Synchronized fun warmWindow() = warm.copyOf()
     }
     @Volatile var rowClock: RowClock? = null
 

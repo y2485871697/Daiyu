@@ -1452,7 +1452,22 @@ private class SpentRow(
     private val ink: MarkdownInk, private val guard: StreamingTextClearance,
     private val publication: MarkdownPaintPublication?, private val playback: ReplyPlayback?,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
-) {
+    private val seat: ShortRowSeat?,
+) : ShortRowSeat.Owner {
+    private var aside by mutableStateOf(false)
+
+    override fun setAside(hidden: Boolean) {
+        // A skipped slot is not a draw. Its suffix already has a blocker or
+        // its entire bottom is above the list. Re-arm before the blocker can
+        // retire; even unchanged layouts need fresh, independent cell draws.
+        aside = hidden
+        drawn.fill(null)
+        coordinates = null
+        placedSpace = 0f
+        drawingSpace = 0f
+        publication?.setPending(this, !hidden)
+    }
+
     private val native = arrayOfNulls<TextLayoutResult>(count)
     private val drawn = arrayOfNulls<TextLayoutResult>(count)
     private var coordinates by mutableStateOf<LayoutCoordinates?>(null)
@@ -1480,6 +1495,7 @@ private class SpentRow(
 
     private fun placed(here: LayoutCoordinates) {
         Snapshot.withoutReadObservation {
+            if (aside) return@withoutReadObservation
             coordinates = here
             placedSpace = available()
             publication?.setPending(this, !published(placedSpace))
@@ -1493,15 +1509,20 @@ private class SpentRow(
                 MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true, published(space))
             },
             admit = { coordinates?.takeIf { it.isAttached }?.let(::placed) },
-            report = { publication?.setPending(this, !it) },
+            report = { if (!aside) publication?.setPending(this, !it) },
         )) }
-        DisposableEffect(this) {
+        DisposableEffect(this, seat) {
+            seat?.bind(this@SpentRow)
             publication?.setPending(this@SpentRow, true)
             if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.spentTableRow(native.size)
-            onDispose { publication?.setPending(this@SpentRow, false) }
+            onDispose {
+                seat?.unbind(this@SpentRow)
+                publication?.setPending(this@SpentRow, false)
+            }
         }
         return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
+            if (aside) return@drawWithContent
             drawingSpace = minOf(placedSpace, available())
             drawContent()
             Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
@@ -1558,9 +1579,10 @@ private fun rememberSpentRow(ink: MarkdownInk, row: List<List<MarkdownInline>>, 
     if (playback?.paused == true || playback?.control?.stopped == true) return null
     val publication = LocalMarkdownPaintPublication.current
     val density = LocalDensity.current
-    return remember(ink, guard, publication, playback, painted, row, columns, offsets, paintOffset, header,
+    val seat = LocalShortRowSeat.current
+    return remember(ink, guard, publication, playback, painted, row, columns, offsets, paintOffset, header, seat,
         density.density, density.fontScale, LocalLayoutDirection.current, LocalFontFamilyResolver.current) {
-        SpentRow(ink, guard, publication, playback, painted, with(density) { 7.dp.roundToPx() }, row.size)
+        SpentRow(ink, guard, publication, playback, painted, with(density) { 7.dp.roundToPx() }, row.size, seat)
     }
 }
 

@@ -32,6 +32,7 @@ import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
 
 internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
+    val returns = ShortReturnBudget()
     val geometry = PinnedTableGeometry()
     val shortGeometry = ShortTableGeometry()
     val shortHeights = ShortTableCellHeights<TableEnvironment>(matches = TableEnvironment::matches)
@@ -304,12 +305,19 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
 }
 
 // Subcompose compares content identity. Keep one wrapper per requested index of
-// the mounted short table. No text layout, measurable or coordinate is retained.
-private class NativeRowContent(count: Int, private val content: @Composable (Int) -> Unit) {
+// the mounted short table. Only the subcomposition owns its native layout;
+// never store a Measurable, Placeable or coordinates in a return seat.
+private class NativeRowContent(count: Int, private val content: @Composable (Int) -> Unit,
+    val seats: Array<ShortRowSeat>? = null,
+) {
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     fun row(index: Int): @Composable () -> Unit {
         slots[index]?.let { return it }
-        val render: @Composable () -> Unit = { content(index) }
+        val seat = seats?.get(index)
+        val render: @Composable () -> Unit = {
+            if (seat == null) content(index)
+            else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat) { content(index) }
+        }
         slots[index] = render
         return render
     }
@@ -358,8 +366,6 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
-    val nativeRows = if (batch == null && count in 4..128)
-        remember(count, content) { NativeRowContent(count, content) } else null
     val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
     val boundaries = tableBoundaries(table, columns, viewport.shortHeights,
         if (batch != null) viewport.geometry else null, shortSlot)
@@ -375,6 +381,17 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val detachedInk = if (deferred != null && playback != null && paintOffset >= 0 &&
         LocalReplyCursorDetached.current) LocalMarkdownInk.current else null
     val sealedBody = if (detachedInk != null) LocalSealedTableBody.current else null
+    // Bind seats before detachment. Switching lanes must not remount all visible cells.
+    val seats = if (deferred != null && playback != null && columns.size in 1..32 && paintOffset >= 0 &&
+        count in 4..128 && end in 1..8192)
+        remember(viewport, boundaries, offsets, end, paintOffset, playback, deferred) {
+            Array(count) { i ->
+                val next = if (i + 1 == count) end else offsets[i + 1][0]
+                ShortRowSeat(viewport.returns, columns.size, next - offsets[i][0])
+            }
+        } else null
+    val nativeRows = if (batch == null && count in 4..128)
+        remember(count, content, seats) { NativeRowContent(count, content, seats) } else null
     val spent = if (detachedInk != null) remember(detachedInk, paintOffset, end) {
         derivedStateOf { detachedInk.detached && detachedInk.pastTable(paintOffset, end) }
     } else null
@@ -388,6 +405,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
         fun native(index: Int): androidx.compose.ui.layout.Placeable {
+            val gap = seats?.get(index)?.returning() ?: 0
+            if (gap > 0) clock?.warmReturn(gap)
             val row = if (nativeRows == null) subcompose(index) { content(index) }.single().measure(incoming)
                 else subcompose(index, nativeRows.row(index)).single().measure(incoming)
             shortTrace?.short(ShortEvent.MEASURED)
@@ -458,11 +477,40 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     list.findRootCoordinates() === here.findRootCoordinates() && list.size.height > 0
                 val top = if (attached) checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
                 val height = if (attached) checkNotNull(list).size.height else 0
+                // Never use the return band to admit a new row. It only retains
+                // existing, unplaced native slots. No measurement, placement,
+                // height publication or RowVisits.admit for an omitted row.
+                fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
+                    if (seats == null || nativeRows == null || !attached || !top.isFinite() ||
+                        prefixEnd == 0 && suffixStart == count || playback == null || guard == null ||
+                        spent?.value != true || playback.paused || playback.control.stopped ||
+                        playback.control.finished || selection.value || !guard.detachedList(checkNotNull(list))) return
+                    val reach = height.toFloat() + margin
+                    if (top >= height + reach || top + edges.last() <= -reach) return
+                    val start = if (clock != null) System.nanoTime() else 0L
+                    var held = 0
+                    fun keep(i: Int) {
+                        if (seats[i].keep()) {
+                            subcompose(i, nativeRows.row(i))
+                            held++
+                        }
+                    }
+                    for (i in prefixEnd - 1 downTo 0) {
+                        if (top + edges[i + 1] <= -reach) break
+                        keep(i)
+                    }
+                    for (i in suffixStart until count) {
+                        if (top + edges[i] >= height + reach) break
+                        keep(i)
+                    }
+                    clock?.kept(held, System.nanoTime() - start)
+                }
                 // Test the last edge once in the same placement pass. Edges are
                 // strictly increasing, so every preceding row also clears both
                 // cutoffs. A partial table still takes the exact per-row path.
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last(), list, top))) {
+                    keepOmitted(count, count)
                     deferred?.pending(false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
@@ -499,6 +547,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     return@layout
                 }
                 var heldBelow = false
+                var detachedFrom = count
                 var mounted = 0
                 var changed = false
                 val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
@@ -526,7 +575,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             deferred.pending(true)
                             heldBelow = true
                             shortTrace?.short(ShortEvent.DEFERRED, count - i)
-                            if (detached) clock?.detachedSuffix(count - i)
+                            if (detached) {
+                                detachedFrom = i
+                                clock?.detachedSuffix(count - i)
+                            }
                             break
                         }
                         // The live cut above still needs both detached owners. A finished
@@ -563,7 +615,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     mounted++
                     if (row.height != h || row.width != width) changed = true
                     row.placeRelative(0, edges[i])
+                    seats?.get(i)?.placed()
                 }
+                if (!changed) keepOmitted(first, detachedFrom)
                 if (!heldBelow) deferred?.pending(false)
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true

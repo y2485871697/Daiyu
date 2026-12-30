@@ -145,6 +145,109 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         mainThread { assertTrue(publication.ready) }
     }
 
+    fun testDetachedReturnSkipsPlacementAndRearmsActualCells() {
+        val text = "$source\n\n最新进度。"
+        val blocks = MarkdownParser.parse(text)
+        val end = markdownBlocksDisplayText(blocks).length
+        val ink = MarkdownInk(0).apply { restorePrefix(end); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("test", true), false)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val away = mutableStateOf(false)
+        val mounted = mutableStateOf(true)
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        var pulses = 0
+        ink.onGlyphDrawn = { pulses += it }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                if (mounted.value) Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                            LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                            LocalMarkdownPaintPublication provides publication) {
+                            Box { ParsedMessageMarkdown(text, blocks) }
+                        }
+                    }, modifier = Modifier.size(300.dp, 330.dp).testTag("return-table").clipToBounds()
+                        .background(MiuixTheme.colorScheme.background).onPlaced {
+                            list = it
+                            guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                        }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            child.placeRelative(0, if (away.value) constraints.maxHeight + 108.dp.roundToPx() else 0)
+                        }
+                    }
+                }
+            }
+        } }
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/table-guard")
+        check(dir.isDirectory || dir.mkdirs())
+        fun frame(name: String) {
+            ui.waitForIdle()
+            val image = captureScreenNode(ui.onNodeWithTag("return-table"))
+            File(dir, "detached-$name.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        frame("visible")
+        ui.onNodeWithText("恢复", useUnmergedTree = true).assertIsDisplayed()
+        ui.waitUntil(5_000) { publication.ready && ink.paintedLength(0) == 2 }
+        mainThread { assertEquals(0, viewport.returns.held); away.value = true }
+        frame("away")
+        mainThread {
+            assertTrue(viewport.returns.held in 1..4)
+            assertFalse(publication.ready)
+            away.value = false
+        }
+        frame("back")
+        ui.onNodeWithText("恢复", useUnmergedTree = true).assertIsDisplayed()
+        ui.waitUntil(5_000) { publication.ready }
+        mainThread {
+            assertEquals(0, viewport.returns.held)
+            assertEquals(0, pulses)
+            away.value = true
+        }
+        ui.waitForIdle()
+        mainThread { assertFalse(publication.ready); mounted.value = false }
+        ui.waitForIdle()
+        mainThread { assertEquals(0, viewport.returns.held); assertTrue(publication.ready) }
+    }
+
+    fun testShortReturnBudgetHasNoAdmissionOrCrossSlotTransfer() {
+        val budget = ShortReturnBudget()
+        val events = mutableListOf<Boolean>()
+        val owner = object : ShortRowSeat.Owner {
+            override fun setAside(hidden: Boolean) { events.add(hidden) }
+        }
+        val slots = List(25) { ShortRowSeat(budget, 8, 48) }
+        val first = slots.first()
+        assertFalse(first.keep())
+        first.bind(owner)
+        assertFalse(first.keep())
+        for (seat in slots) { seat.bind(owner); seat.placed() }
+        for (i in 0 until 24) assertTrue(slots[i].keep())
+        assertFalse(slots.last().keep())
+        assertEquals(24, budget.held)
+        repeat(7) { assertTrue(first.keep()) }
+        assertFalse(first.keep())
+        assertEquals(8, first.returning())
+        assertFalse(events.last())
+        assertFalse(first.keep())
+        assertEquals(23, budget.held)
+        assertTrue(slots.last().keep())
+        slots.forEach { it.unbind(owner); it.unbind(owner) }
+        assertEquals(0, budget.held)
+        repeat(4) { assertTrue(budget.claim(1, 2048)) }
+        assertFalse(budget.claim(1, 1))
+        repeat(4) { budget.release(1, 2048) }
+        repeat(6) { assertTrue(budget.claim(32, 1)) }
+        assertFalse(budget.claim(1, 1))
+        repeat(6) { budget.release(32, 1) }
+        assertEquals(0, budget.held)
+    }
+
     fun testSpentRowWaitsForTheTallCellWithoutHidingItsShortSibling() {
         val tall = "换行检查".repeat(16)
         val text = "|短列|$tall|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n结束"

@@ -202,6 +202,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val rowStart = rowClock?.snapshot()
         val bandStart = rowClock?.initialBands()
         val belowStart = rowClock?.belowWindow()
+        val warmStart = rowClock?.warmWindow()
         val costStart = timing?.tableClockSnapshot()
         val tableStart = timing?.tableWorkSnapshot()
         val shortStart = timing?.shortGeometrySnapshot()
@@ -255,6 +256,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         val rowEnd = rowClock?.snapshot()
         val bandEnd = rowClock?.initialBands()
         val belowEnd = rowClock?.belowWindow()
+        val warmEnd = rowClock?.warmWindow()
         val flow = motionProbe?.endFling()
         val row = JSONObject().put("kind", kind).put("start_ns", start).put("end_ns", end)
             .put("returned_ns", returned).put("hz", hz).put("moving_draws", moves.get() - before)
@@ -298,6 +300,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 costs.put(phase.name, values)
             }
             row.put("table_clock", costs)
+            if (warmStart != null && warmEnd != null) {
+                row.put("warm_row_work", JSONArray(List(warmStart.size) { i -> warmEnd[i] - warmStart[i] }))
+            }
             if (belowStart != null && belowEnd != null) {
                 row.put("below_row_work", JSONArray(List(belowStart.size) { i -> belowEnd[i] - belowStart[i] }))
             }

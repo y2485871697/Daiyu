@@ -63,6 +63,23 @@ internal object BrowserOutputBody {
         """.trimIndent()
     }
 
+    // WebView 返回 JSON 字符串字面量；错误只传固定码，避免异常消息携带页面内容。
+    fun decodeCallback(raw: String?): String {
+        val invalid = "BROWSER_OPENMINIS_BODY_CALLBACK_INVALID"
+        check(raw != null && raw.length in 2..(BrowserOutput.MAX_OUTPUT_CHARS * 6 + 2) &&
+            raw.first() == '"' && raw.last() == '"') { invalid }
+        val frame = try {
+            val reader = org.json.JSONTokener(raw)
+            val value = reader.nextValue()
+            check(value is String && !reader.more()) { invalid }
+            value
+        } catch (_: Exception) {
+            error(invalid)
+        }
+        check(frame.startsWith(PREFIX) && frame.length <= BrowserOutput.MAX_OUTPUT_CHARS) { invalid }
+        return frame
+    }
+
     fun convert(command: BrowserCommand, framed: String): String {
         check(framed.startsWith(PREFIX)) { "BROWSER_OPENMINIS_BODY_RESULT_INVALID" }
         var cursor = PREFIX.length

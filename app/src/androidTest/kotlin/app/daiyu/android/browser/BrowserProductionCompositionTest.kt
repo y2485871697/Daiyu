@@ -213,6 +213,26 @@ class BrowserProductionCompositionTest : InstrumentationTestCase() {
         assertEquals(1, requests.get())
     }
 
+    fun testBodyReadsAcrossFourPagesDoNotDependOnSharedPromiseBridge() {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val host = host(mainFrameRequests = requests, fixturePage = { path ->
+            """<html><body><article>第 $path 页 &quot;引号&quot; \\ 🐟</article><pre>甲
+乙</pre><script>
+                // Simulate a document where the shared bridge cannot return a result.
+                const __minis__ = { resolve() {}, reject() {} };
+            </script></body></html>"""
+        })
+        confirmed(host, "action" to "new_tab")
+        repeat(4) { index ->
+            confirmed(host, "action" to "navigate", "url" to "https://browser-fixture.invalid/page$index")
+            val text = confirmed(host, "action" to "get_readable", "max_chars" to 2000).result.text
+            assertEquals("第 /page$index 页 \"引号\" \\\\ 🐟", text.substringBefore('\n'))
+        }
+        val page = confirmed(host, "action" to "get_text", "selector" to "pre", "max_chars" to 2).result.text
+        assertEquals("甲\n\n[body offset=0 returned=2 total=3 next_offset=2; UTF-16 chars]", page)
+        assertEquals(4, requests.get())
+    }
+
     fun testRealNavigationBodyPagingAndJpeg() {
         val host = host()
         confirmed(host, "action" to "new_tab")

@@ -9,7 +9,8 @@ import com.openminis.app.browser.ScrollDirection
 
 /** 将命令转换为固定管理器的调用；标签归属和授权由宿主维护。 */
 internal object OpenMinisCommandMapper {
-    val hostActions = setOf("set_user_agent", "set_viewport", "reload", "go_back", "go_forward")
+    val bodyActions = setOf("get_text", "get_readable")
+    val hostActions = bodyActions + setOf("set_user_agent", "set_viewport", "reload", "go_back", "go_forward")
     private val fields = mapOf(
         "navigate" to setOf("url", "timeout_ms"),
         "get_text" to setOf("selector", "offset", "max_chars"),
@@ -120,7 +121,7 @@ internal object OpenMinisCommandMapper {
                 require("timeout_ms" !in args) { "BROWSER_OPENMINIS_NAVIGATION_TIMEOUT_UNSUPPORTED" }
                 BrowserActionInput(BrowserAction.NAVIGATE, url = args["url"] as String)
             }
-            "get_text", "get_readable" -> BrowserActionInput(
+            in bodyActions -> BrowserActionInput(
                 BrowserAction.EXECUTE_JS, script = BrowserOutputBody.script(command),
             )
             "find_elements" -> BrowserActionInput(BrowserAction.FIND_ELEMENTS, selector = args["selector"] as String)

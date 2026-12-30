@@ -99,6 +99,24 @@ class BrowserOutputTest {
         rejected(page, BrowserActionResult("data:image/jpeg;base64,PRIVATE_SENTINEL"))
     }
 
+    @Test fun directBodyCallbackDecodesOnlyOneBoundedStringAndRetainsPagingChecks() {
+        val cmd = command("get_readable", "max_chars" to 2000)
+        val text = "甲\n\"\\🐟\u2028"
+        val original = frame(text.length, 0, text)
+        val raw = BrowserOutputBody.quote(original)
+        assertEquals(original, BrowserOutputBody.decodeCallback(raw))
+        assertTrue(result(cmd, BrowserOutputBody.decodeCallback(raw)).text.startsWith(text))
+        val wrongOffset = BrowserOutputBody.decodeCallback(BrowserOutputBody.quote(frame(1, 1, "")))
+        rejected(cmd, BrowserActionResult(wrongOffset))
+        for (bad in listOf(null, "null", "{}", "[]", raw + raw, raw.dropLast(1),
+                BrowserOutputBody.quote("PRIVATE_SENTINEL"), BrowserOutputBody.quote(original + "x".repeat(96001)))) {
+            try { BrowserOutputBody.decodeCallback(bad); fail("invalid body callback") }
+            catch (failure: IllegalStateException) {
+                assertEquals("BROWSER_OPENMINIS_BODY_CALLBACK_INVALID", failure.message)
+            }
+        }
+    }
+
     @Test fun bodyOffsetAndLimitApplyToBodyNotUpstreamTitleOrWrapper() {
         val cmd = command("get_text", "offset" to 10001, "max_chars" to 4)
         val output = result(cmd, frame(20_000, 10001, "body"))

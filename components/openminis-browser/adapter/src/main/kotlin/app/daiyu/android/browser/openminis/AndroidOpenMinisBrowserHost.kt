@@ -644,11 +644,41 @@ private class AndroidPageResource(
         appliedVisibleConfiguration = null
     }
 
+    // 正文脚本无需 await。每次只接受本次 WebView 求值的回调，不使用页面可见的共享桥。
+    private suspend fun readBody(command: BrowserCommand): BrowserActionResult {
+        val script = checkNotNull(OpenMinisCommandMapper.map(command).script)
+        val started = System.nanoTime()
+        var stage = "dispatch"
+        try {
+            val raw = kotlinx.coroutines.withTimeout(10_000L) {
+                val reply = CompletableDeferred<String?>()
+                try {
+                    view.evaluateJavascript("(function(){\n$script\n})()") { value -> reply.complete(value) }
+                    stage = "callback"
+                    reply.await()
+                } finally {
+                    reply.cancel()
+                }
+            }
+            stage = "ownership"
+            check(!destroyed && live() && !navigation.isManual && navigation.phase == NavigationCallbacks.Phase.IDLE)
+            stage = "decode"
+            return BrowserActionResult(text = BrowserOutputBody.decodeCallback(raw))
+        } catch (failure: Exception) {
+            runCatching {
+                android.util.Log.w("DaiyuBrowser", "body:${command.action}:$stage:${browserFailureKind(failure)}:" +
+                    "elapsedMs=${(System.nanoTime() - started) / 1_000_000}")
+            }
+            throw failure
+        }
+    }
+
     override suspend fun executeCommand(command: BrowserCommand): BrowserActionResult {
         if (command.action !in OpenMinisCommandMapper.hostActions) return execute(OpenMinisCommandMapper.map(command))
         check(!destroyed && live() && navigation.phase == NavigationCallbacks.Phase.IDLE)
         OpenMinisCommandMapper.validate(command)
         val active = ensureManager()
+        if (command.action in OpenMinisCommandMapper.bodyActions) return readBody(command)
         val args = command.arguments
         val sequence = navigation.manualSequence
         val hasPage = !view.url.isNullOrBlank()
@@ -767,11 +797,6 @@ private class AndroidPageResource(
                 pageURL = view.url,
             ) else answer
             check(live()) { "BROWSER_OPENMINIS_RESOURCE_RETIRED" }
-            // The mapper decodes a strict private body frame. Do not corrupt its length or
-            // consume queued dialog diagnostics; the next ordinary result may report them.
-            val privateBodyFrame = input.action == BrowserAction.EXECUTE_JS &&
-                input.script?.contains("__DAIYU_BROWSER_BODY_V1__") == true
-            if (privateBodyFrame) return result
             val dialogs = active.drainInterceptedDialogReport()
             return if (dialogs == null) result else result.copy(text = result.text + "\n" + dialogs)
         } catch (failure: Exception) {

@@ -62,6 +62,33 @@ internal class HistoryMotionStream(val conversation: String, val editor: Long,
     }
 }
 
+// A pure thought delta has exactly three display aliases. Reuse the immutable
+// prefix, including tool headers and preceding rich text. Never chain projections:
+// the new lists own their references. A joined segment may have a rebased offset;
+// replace only the text, never copy a physical offset into the displayed workflow.
+internal fun continuedThought(before: Message, next: Message, prior: ChatTurnUi.Assistant): ChatTurnUi.Assistant? {
+    val a = before.historySegments.lastOrNull()?.reportedReasoning?.lastOrNull() ?: return null
+    val b = next.historySegments.lastOrNull()?.reportedReasoning?.lastOrNull() ?: return null
+    if (b.text.length <= a.text.length || !historyTailProgress(before, next) ||
+        !prior.isStreaming || prior.ownerMessageId != before.id.value || prior.status != RunStatus.RUNNING ||
+        prior.stopRequested || prior.workflowPrefixSealed || prior.cleanupUnconfirmed || prior.reconnectSource != null) return null
+    val work = prior.workProcess ?: return null
+    val end = work.segments.lastOrNull() ?: return null
+    val shown = prior.reportedReasoning.lastOrNull() ?: return null
+    if (shown.copy(blockOffset = a.blockOffset) != a || end.reasoning != shown || !work.running ||
+        end.steps.isNotEmpty() || end.reasoningWindow != null || work.controlActivity != null) return null
+    val appended = shown.copy(text = b.text)
+    val content = if (prior.content.isEmpty()) prior.content else {
+        val last = prior.content.lastOrNull() as? MessageContentUi.Reasoning ?: return null
+        if (last.reported != shown || last.markdownWindow != null) return null
+        prior.content.withLast(last.copy(reported = appended))
+    }
+    return prior.copy(content = content, reportedReasoning = prior.reportedReasoning.withLast(appended),
+        workProcess = work.copy(segments = work.segments.withLast(end.copy(reasoning = appended))))
+}
+
+private fun <T> List<T>.withLast(item: T): List<T> = List(size) { if (it == lastIndex) item else this[it] }
+
 // Check the physical owner AND the projection consumed by MessageHistory.expand.
 // RunnerHistorySegments mirrors text into its last segment. Requiring equality
 // of the whole segment list would miss normal production appends. Compare each

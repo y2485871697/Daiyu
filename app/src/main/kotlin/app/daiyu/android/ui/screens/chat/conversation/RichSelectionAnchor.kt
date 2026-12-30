@@ -1,0 +1,102 @@
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.compose.foundation.text.modifiers.SelectionController
+import androidx.compose.foundation.text.selection.LocalSelectionRegistrar
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.hasSelection
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.UnplacedAwareModifierNode
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.semantics.getTextLayoutResult
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.TextLayoutResult
+
+// Foundation 1.12.1 has no public registrar adapter for pre-shaped text. Isolate the
+// compile-time integration here (no reflection). Test first press, cross-row handles,
+// scroll return and selection disposal when updating Foundation. The container, toolbar,
+// gesture recognizer, range sorting and copy are the same ones used by BasicText.
+@Composable
+internal fun rememberRichAnchor(): RichAnchor {
+    val registrar = LocalSelectionRegistrar.current ?: return remember { RichAnchor(null) }
+    val color = LocalTextSelectionColors.current.backgroundColor
+    val pin = LocalPinnableContainer.current
+    val id = rememberSaveable(registrar, saver = Saver<Long, Long>(
+        save = { if (registrar.hasSelection(it)) it else null }, restore = { it })) {
+        registrar.nextSelectableId()
+    }
+    return remember(registrar, color, id, pin) {
+        RichAnchor(SelectionController(id, registrar, color).apply { updatePinnableContainer(pin) })
+    }
+}
+
+internal class RichAnchor(private val controller: SelectionController?) {
+    var layout by mutableStateOf<TextLayoutResult?>(null, referentialEqualityPolicy())
+        private set
+    // Measuring must not subscribe the measure scope to its own result. A miss
+    // (e.g. a deliberately uncached span-heavy paragraph) creates a new result.
+    private var measured: TextLayoutResult? = null
+    fun update(result: TextLayoutResult) {
+        if (measured === result) return
+        measured = result
+        layout = result
+        controller?.updateTextLayout(result)
+    }
+    val modifier = (controller?.modifier ?: Modifier).then(AnchorElement(this)).semantics {
+        layout?.let { text = it.layoutInput.text }
+        getTextLayoutResult { out -> layout?.let { out.add(it) } ?: false }
+    }.drawBehind { controller?.draw(this) }
+    fun register() { controller?.onPlaced() }
+    fun unregister() { controller?.onUnplaced() }
+    fun positioned(here: LayoutCoordinates) { controller?.updateLayoutCoordinates(here) }
+}
+
+private data class AnchorElement(val anchor: RichAnchor) : ModifierNodeElement<AnchorNode>() {
+    override fun create() = AnchorNode(anchor)
+    override fun update(node: AnchorNode) = node.replace(anchor)
+    override fun InspectorInfo.inspectableProperties() { name = "richSelection" }
+}
+
+// A retained but unplaced lazy item must not be in the selectable range.
+private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), LayoutAwareModifierNode,
+    GlobalPositionAwareModifierNode, UnplacedAwareModifierNode {
+    private var placed = false
+    private var here: LayoutCoordinates? = null
+    fun replace(next: RichAnchor) {
+        if (anchor === next) return
+        if (placed) anchor.unregister()
+        anchor = next
+        if (placed) {
+            anchor.register()
+            here?.takeIf { it.isAttached }?.let(anchor::positioned)
+        }
+    }
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (!placed) { anchor.register(); placed = true }
+    }
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        here = coordinates
+        anchor.positioned(coordinates)
+    }
+    override fun onUnplaced() {
+        here = null
+        if (placed) { placed = false; anchor.unregister() }
+    }
+    override fun onDetach() = onUnplaced()
+}

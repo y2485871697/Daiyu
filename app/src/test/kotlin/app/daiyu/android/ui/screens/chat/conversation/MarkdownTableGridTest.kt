@@ -8,6 +8,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun fixedGroupsOnlyKeepContiguousIdenticalAstAndNeverBorrowChangedOffsets() {
+        fun block(i: Int) = MarkdownBlock.Paragraph(listOf(MarkdownInline.Text("p$i")))
+        val blocks = List(17) { block(it) }
+        val original = bodyRevealPlan(blocks, null)
+        val added = bodyRevealPlan(blocks + block(17), original)
+        assertSame(original.groups[0], added.groups[0])
+        assertSame(original.groups[1], added.groups[1])
+        assertNotSame(original.groups[2], added.groups[2])
+        val changed = blocks.toMutableList().apply { this[6] = block(6) }
+        val edited = bodyRevealPlan(changed, original)
+        assertNotSame(original.groups[0], edited.groups[0])
+        assertNotSame(original.groups[1], edited.groups[1])
+        changed[9] = block(91234)
+        val revised = bodyRevealPlan(changed, edited)
+        assertSame(edited.groups[0], revised.groups[0])
+        assertEquals(bodyRevealPlan(changed, null).slots, revised.groups.flatMap { it.slots })
+        assertEquals(markdownLeafEnds(changed), revised.ends)
+        assertEquals(17, original.slots.size)
+        assertTrue(bodyRevealPlan(emptyList(), revised).groups.isEmpty())
+    }
+
+    @Test fun layoutWindowEnforcesBothBudgetsAndRecency() {
+        val pool = LayoutWindow<String, Int>(2, 9)
+        pool.put("a", 1, 3); pool.put("b", 2, 3)
+        assertEquals(1, pool["a"])
+        pool.put("c", 3, 3)
+        assertNull(pool["b"])
+        pool.put("a", 4, 7)
+        assertNull(pool["c"])
+        assertEquals(4, pool["a"])
+        pool.put("a", 5, 10)
+        assertNull(pool["a"])
+        pool.put("d", 6, 9)
+        pool.clear()
+        assertNull(pool["d"])
+    }
+
     @Test fun narrowMotionSeparatesPaintFromNativeHeightEvidence() {
         val widths = intArrayOf(110, 90, 150)
         assertEquals(-1, visibleTableColumns(widths, 110, 90))

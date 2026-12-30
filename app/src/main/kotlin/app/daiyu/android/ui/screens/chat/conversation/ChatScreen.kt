@@ -340,8 +340,20 @@ internal fun rememberProjectedTurns(state: ChatScreenState): List<ChatTurnUi> =
 
 // A retained navigation page is not remounted. Keep only the last committed entry
 // snapshot; ordinary streaming recompositions must never move this baseline.
-private class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
+internal class ReplyRouteVisit(var snapshot: ChatTurnUi.Assistant?) {
     var covered = false
+    // The visit belongs to one presentation, not to a route name. A cover can
+    // interrupt a live reveal: do not turn the unpainted suffix into history
+    // just because the page becomes visible again. Don't retain another reply.
+    private var applied: java.lang.ref.WeakReference<ChatTurnUi.Assistant>? = null
+    fun applied(reply: ChatTurnUi.Assistant?) {
+        if (reply == null) applied = null
+        else if (applied?.get() !== reply) applied = java.lang.ref.WeakReference(reply)
+    }
+    fun resumeInPlace(reply: ChatTurnUi.Assistant?, activityReturn: Boolean): Boolean =
+        !activityReturn && covered && reply != null && applied?.get() === reply &&
+            reply.isStreaming && reply.status == app.daiyu.android.domain.RunStatus.RUNNING &&
+            !reply.stopRequested && !reply.workflowPrefixSealed && !reply.cleanupUnconfirmed && reply.reconnectSource == null
 }
 
 // Standalone hosts publish directly in composition. The production Activity owns
@@ -488,7 +500,13 @@ internal fun DaiyuChatScreen(
     val returning = routeReturn || activityReturn
     // If a live delta overtook the measured binding, seed only the prefix already
     // published at resume. The newer rows still render and enter normally.
-    val returnedWorkflow = if (!returning) null else (activityEntry?.snapshot ?: reply)?.takeIf {
+    // A real activity stop, replaced owner, changed publication or pending
+    // submission still takes the complete receive/restore path. The final
+    // authoritative refresh is independent of this presentation-only decision.
+    val sameBinding = routeReturn && state.submissionPreview == null && state.conversationKey != null &&
+        runtimePhase == ComposerPhase.RUNNING && !presentation.pauseRequested && !presentation.stopped &&
+        !presentation.finished && visit.resumeInPlace(reply, activityReturn)
+    val returnedWorkflow = if (!returning || sameBinding) null else (activityEntry?.snapshot ?: reply)?.takeIf {
         state.submissionPreview == null && state.conversationKey != null &&
             runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
             !it.stopRequested && !it.reasoningStopped && !presentation.pauseRequested &&
@@ -502,6 +520,10 @@ internal fun DaiyuChatScreen(
             visit.snapshot = reopenedRunningReply
             visit.covered = false
         } else if (!routeActive && !ownsInput && hasPresentedPage) visit.covered = true
+        if (readyToReturn) visit.applied(reply?.takeIf {
+            runtimePhase == ComposerPhase.RUNNING && state.submissionPreview == null && !presentation.pauseRequested &&
+                !presentation.stopped && !presentation.finished
+        })
     }
     // Read the exact receipt in composition: the final draw can be the only
     // change after an idle, detached reply comes back to the viewport.

@@ -349,7 +349,9 @@ internal fun rememberAssistantWorkflowContent(turn: ChatTurnUi.Assistant): Assis
     val prepared = LocalArchivePlan.current?.workflow(turn)
     if (prepared != null) return prepared
     val snapshot = ReplySnapshotKey(turn)
-    val ordered = remember(snapshot) { turn.workflowContent() }
+    val applied = remember(turn.listKey, turn.ownerMessageId) { AppliedWorkflow() }
+    val ordered = remember(snapshot, applied) { applied.project(turn) }
+    androidx.compose.runtime.SideEffect { applied.commit(turn, ordered) }
     // An equal replacement need not become Compose's stored remember key. Without
     // the publication key every unrelated bind can walk the same tool trees again.
     val work = rememberEqualNavigationInput(NavigationInput(ordered.work))

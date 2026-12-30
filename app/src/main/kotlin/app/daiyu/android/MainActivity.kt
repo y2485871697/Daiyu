@@ -1,5 +1,6 @@
 package app.daiyu.android
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
@@ -2442,6 +2443,9 @@ class MainActivity : ComponentActivity() {
         it.owner == selected?.id && it.editor == editorGeneration
     } == true
     private fun streamChanged(batch: Map<ConversationId, Long>) {
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.STREAM) { applyStreamBatch(batch) }
+    }
+    private fun applyStreamBatch(batch: Map<ConversationId, Long>) {
         val owner = selected?.id ?: return
         val revision = batch[owner] ?: return
         playbackRevision++
@@ -8215,7 +8219,9 @@ class MainActivity : ComponentActivity() {
         chatReturnRefresh = null
         if (request.conversation != selected?.id || request.editor != editorGeneration) return
         // Adopt receipts only after the existing transition has finished, never inside its commit.
-        if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.RESUME) {
+            if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+        }
     }
     private fun openSkillManagement() {
         skillsReturnPage = if (retainedPage == "settings") "settings" else "chat"

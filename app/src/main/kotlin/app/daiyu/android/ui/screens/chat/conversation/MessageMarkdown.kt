@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
@@ -1587,10 +1588,14 @@ private class SpentRow(
             onDispose { seat.unbind(this@SpentRow) }
         }
         DisposableEffect(this) {
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MOUNT)
             publication?.setPending(this@SpentRow, true)
             if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.spentTableRow(native.size)
-            onDispose { publication?.setPending(this@SpentRow, false) }
+            onDispose {
+                ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.DISPOSE)
+                publication?.setPending(this@SpentRow, false)
+            }
         }
         return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
             if (parked) return@drawWithContent

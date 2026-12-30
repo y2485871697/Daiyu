@@ -19,7 +19,13 @@ internal fun chatSystemTraceEnabled(): Boolean = Build.VERSION.SDK_INT >= 29 && 
 
 /** System trace only: no per-pass log rows or automatic back-capture bookkeeping. */
 internal inline fun <T> chatScrollTrace(name: String, block: () -> T): T {
-    if (!chatSystemTraceEnabled()) return block()
-    Trace.beginSection(name)
-    return try { block() } finally { Trace.endSection() }
+    val probe = ReplayFrameProbe.sink
+    val system = chatSystemTraceEnabled()
+    if (!system && probe == null) return block()
+    val start = if (probe == null) 0L else System.nanoTime()
+    if (system) Trace.beginSection(name)
+    return try { block() } finally {
+        if (system) Trace.endSection()
+        if (probe != null) ReplayFrameProbe.named(probe, name, start, System.nanoTime())
+    }
 }

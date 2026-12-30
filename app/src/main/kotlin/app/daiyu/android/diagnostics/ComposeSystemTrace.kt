@@ -41,13 +41,14 @@ internal object ComposeSystemTrace {
         private val popup = PopupPerformance.capture.recorder
 
         override fun isTraceInProgress(): Boolean = events.get()?.pending == true || systemEnabled() ||
-            (onMainThread() && (back.hasCompositionBudget() && samples.enabled(back.compositionToken()) ||
+            (onMainThread() && (ReplayFrameProbe.sink != null || back.hasCompositionBudget() && samples.enabled(back.compositionToken()) ||
                 popup.hasCompositionBudget() && popupSamples.enabled(popup.compositionToken())))
 
         override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
             val stack = events.get() ?: CompositionTraceEvents().also(events::set)
             if (stack.start(systemEnabled())) Trace.beginSection(info.takeLast(BackPerformanceRecorder.MAX_COMPOSE_NAME))
             if (onMainThread()) BackPerformance.safely {
+                ReplayFrameProbe.sink?.composeStart()
                 if (back.hasCompositionBudget()) samples.start(back.compositionToken(), info)
                 if (popup.hasCompositionBudget()) popupSamples.start(popup.compositionToken(), info)
             }
@@ -55,6 +56,7 @@ internal object ComposeSystemTrace {
 
         override fun traceEventEnd() {
             if (onMainThread()) BackPerformance.safely {
+                ReplayFrameProbe.sink?.composeEnd()
                 if (back.hasCompositionBudget()) samples.end(back.compositionToken())
                 if (popup.hasCompositionBudget()) popupSamples.end(popup.compositionToken())
             }

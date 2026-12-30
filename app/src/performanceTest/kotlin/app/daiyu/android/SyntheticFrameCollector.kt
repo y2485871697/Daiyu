@@ -16,7 +16,7 @@ import kotlin.math.ceil
 import kotlin.math.roundToLong
 
 /** Test-APK-only raw collection; callback labels are hints, not presentation boundaries. */
-internal class SyntheticFrameCollector(instrumentation: Instrumentation, private val window: Window) : AutoCloseable {
+internal class SyntheticFrameCollector(instrumentation: Instrumentation, private val window: Window, collectGpu: Boolean = false) : AutoCloseable {
     private val instrumentation = instrumentation
     private val metrics = linkedMapOf(
         "unknown_delay_ns" to FrameMetrics.UNKNOWN_DELAY_DURATION,
@@ -37,12 +37,12 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
     private val lock = Any()
     // 120 Hz × 1100 seconds exceeds the original 50k limit. Keep fixed pages instead
     // of growing/copying a flat vector while the FrameMetrics callback holds the lock.
-    private class ActivityFrames(private val ids: IntArray) {
+    private class ActivityFrames(private val ids: IntArray, private val collectGpu: Boolean) {
         private class Page(width: Int) {
             val data = LongArray(512 * width)
             val labels = arrayOfNulls<String>(512)
         }
-        private val width = ids.size + 2
+        private val width = ids.size + if (collectGpu) 3 else 2
         private val pages = ArrayList<Page>()
         var size = 0
             private set
@@ -55,8 +55,11 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             page.data[start] = callbackNs
             page.data[start + 1] = dropped.toLong()
             for (i in ids.indices) page.data[start + 2 + i] = frame.getMetric(ids[i])
+            if (collectGpu) page.data[start + 2 + ids.size] = if (android.os.Build.VERSION.SDK_INT >= 31)
+                frame.getMetric(FrameMetrics.GPU_DURATION) else -1L
             size++
         }
+        fun gpu(index: Int) = if (collectGpu) value(index, ids.size) else -1L
         private fun value(index: Int, metric: Int) = pages[index / 512].data[index % 512 * width + 2 + metric]
         fun countBetween(metric: Int, start: Long, end: Long): Int {
             var n = 0
@@ -210,7 +213,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             meta.put("framework_drop_notices", notices).put("framework_drop_windows", samples)
         }
     }
-    private val frames = ActivityFrames(ids)
+    private val frames = ActivityFrames(ids, collectGpu)
     private val dropTrace = DropTrace()
     private val label = AtomicReference("setup")
     private var closed = false
@@ -440,6 +443,55 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             }
         }
         emit("reported_nav_windows=$reported")
+    }
+
+    // This is an anonymous cost ledger, never an export of the private raw frame buffer.
+    // Keep the existing gesture boundaries (including a delayed frame crossing UP).
+    fun reportLedger(intervals: JSONArray, ledger: PrivateFrameLedger, emit: (String) -> Unit) {
+        check(closed && !thread.isAlive)
+        ledger.prepare(emit)
+        for (index in 0 until frames.size) {
+            val frame = frames[index]
+            fun metric(id: Int) = frame.values[ids.indexOf(id)]
+            val t = metric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+            val cost = metric(FrameMetrics.TOTAL_DURATION)
+            var window = -1
+            var band = 0
+            var offset = 0L
+            for (i in 0 until intervals.length()) {
+                val row = intervals.getJSONObject(i)
+                val start = row.getLong("start_ns")
+                val end = row.getLong("end_ns")
+                val kind = row.getString("kind")
+                if (kind == "release" || kind == "settings_enter") {
+                    val up = if (kind == "release") row.getLong("release_ns") else start
+                    val down = if (kind == "release") row.getLong("drag_ns") else start
+                    val finish = row.optLong("motion_end_ns", 0L)
+                    val part = NavigationFrameBand.of(t, cost, down, up, end)
+                    if (part == NavigationFrameBand.OUTSIDE) continue
+                    offset = t - up
+                    band = when {
+                        part == NavigationFrameBand.DRAG -> 1
+                        t < up -> 2
+                        finish > up && t >= finish -> 6
+                        finish > up && cost > finish - t -> 5
+                        offset < 100_000_000L -> 3
+                        else -> 4
+                    }
+                } else {
+                    if (t !in start until end) continue
+                    offset = t - start
+                }
+                window = i
+                break
+            }
+            ledger.frame(index, window, band, offset, cost, t, metric(FrameMetrics.UNKNOWN_DELAY_DURATION),
+                metric(FrameMetrics.INPUT_HANDLING_DURATION), metric(FrameMetrics.ANIMATION_DURATION),
+                metric(FrameMetrics.LAYOUT_MEASURE_DURATION), metric(FrameMetrics.DRAW_DURATION),
+                metric(FrameMetrics.SYNC_DURATION), metric(FrameMetrics.COMMAND_ISSUE_DURATION),
+                metric(FrameMetrics.SWAP_BUFFERS_DURATION), frames.gpu(index), frame.dropped, emit)
+        }
+        ledger.summary(emit)
     }
 
     // Never export private frame pages, labels, owners or absolute times. These are

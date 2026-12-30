@@ -105,14 +105,15 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
         })
     }
-    private fun record(c: Conversation) {
-        val collector = SyntheticFrameCollector(driver, host.window)
+    private fun record(c: Conversation, ledger: PrivateFrameLedger?): () -> Unit {
+        val collector = SyntheticFrameCollector(driver, host.window, collectGpu = ledger != null)
         val stats = PrivateVisitStats(heap::sampleBoundary)
         val sites = PrivateFrameSites(stats)
         val motion = ComplexMotionReplay(host, driver, collector, true)
         try {
             heap.privateProfile = stats
             motion.privateProfile = stats
+            if (ledger != null) main { ledger.attach() }
             stats.begin()
             heap.beginVisit()
             try { motion.isolationCycle(c, ::measure) }
@@ -129,6 +130,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
         } finally {
             heap.privateProfile = null
+            if (ledger != null) main { ledger.detach() }
             try { sites.close() } finally {
                 try { stats.close() } finally { try { motion.close() } finally { collector.close() } }
             }
@@ -151,6 +153,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
         }
         check(collector.frameCount > 0 && collector.droppedReports == 0L && collector.overflow == 0L)
+        // Reduction and log output must not compete with live work or pollute the heap visit.
+        val recorded = motion.intervals
+        return { if (ledger != null) collector.reportLedger(recorded, ledger, log) }
     }
     fun run(load: IsolationLoad, chats: List<Conversation>,
         start: (Int, (ControlledPerformanceModel.Session) -> Unit) -> ControlledPerformanceModel.Session) {
@@ -175,6 +180,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         }
         val evidence = JSONObject()
         footprint(0) // parked, before send preparation
+        val ledger = if (load == IsolationLoad.ONE) PrivateFrameLedger() else null
+        heap.ledger = ledger
+        val reportFrames: () -> Unit
         heap.start()
         try {
             // Admit the selected chat last so its body doesn't grow while other
@@ -204,7 +212,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             log("iso_editor_idle=${if (editorIdle) 1 else 0}")
             check(editorIdle)
             val initial = progress()
-            record(c)
+            reportFrames = record(c, ledger)
             val latest = progress()
             footprint(2) // gestures complete, before stopping any owners
             check(ctl.activeRunOwners() == expected)
@@ -219,6 +227,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
                 log("runtime_history_frames=0")
                 log("frames_drained=1")
             } finally {
+                heap.ledger = null
                 heap.end(evidence, "iso_all")
                 log("iso_all_peak=${evidence.getLong("iso_all_peak")}")
             }
@@ -226,6 +235,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         footprint(3) // drained; no forced collection or disposal of the visible chat
         Thread.sleep(5_000L)
         footprint(4)
+        reportFrames()
         log("isolation_recorded=1")
     }
 }

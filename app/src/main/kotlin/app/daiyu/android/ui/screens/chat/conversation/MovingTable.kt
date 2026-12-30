@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
@@ -103,7 +104,10 @@ internal class MovingTable(
         else playback?.paused != true && playback?.control?.stopped != true && ink.pastTable(paintOffset, limit)
     }
 
-    fun line(i: Int, mask: Int, guarded: Boolean): MovingLine? {
+    fun line(i: Int, mask: Int, guarded: Boolean): MovingLine? =
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_BUILD) { buildLine(i, mask, guarded) }
+
+    private fun buildLine(i: Int, mask: Int, guarded: Boolean): MovingLine? {
         if (guarded != (guard != null) || !complete.value || width !in 1..32766 ||
             i == table.rows.size && nativeEndpoint) return null
         val row = if (i == 0) table.header else table.rows[i - 1]
@@ -142,6 +146,8 @@ internal class MovingTable(
         val layer = if (spent == null) Modifier.graphicsLayer() else spent.admission()
         val origin = LocalScrollTextOrigin.current
         Layout(modifier = modifier.then(layer).drawWithContent {
+            val frameProbe = ReplayFrameProbe.sink
+            val frameStart = if (frameProbe == null) 0L else System.nanoTime()
             if (i == 0) drawRect(paint.header, size = size)
             for (rect in line.grid) drawRect(paint.grid, Offset(rect.left.toFloat(), rect.top.toFloat()),
                 Size((rect.right - rect.left).toFloat(), (rect.bottom - rect.top).toFloat()))
@@ -161,6 +167,8 @@ internal class MovingTable(
                     ink.baselineDraw(cell.offset, length)
                 }
             }
+            if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
+                frameProbe.region(ReplayFrameProbe.Area.ROW_DRAW, frameStart, System.nanoTime())
         }, content = {
             val epoch = LocalSelectionSignal.current?.recovery?.epoch
             for (cell in line.cells) key(cell.column, epoch) {

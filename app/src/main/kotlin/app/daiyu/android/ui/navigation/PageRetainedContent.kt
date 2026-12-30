@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.navigation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.synchronousTrace
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.WindowFramePerformance
@@ -124,13 +125,13 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
                 // Same loose minimums and logical top-start as a fillMaxSize Box.
                 val loose = constraints.copy(minWidth = 0, minHeight = 0)
                 if (children.size == 1) {
-                    val page = children.single().measure(loose)
+                    val page = ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_MEASURE) { children.single().measure(loose) }
                     measurement?.finish(flags)
                     layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
                         page.placeRelative(0, 0)
                     }
                 } else {
-                    val pages = children.map { it.measure(loose) }
+                    val pages = ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_MEASURE) { children.map { it.measure(loose) } }
                     measurement?.finish(flags)
                     val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
                     val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)

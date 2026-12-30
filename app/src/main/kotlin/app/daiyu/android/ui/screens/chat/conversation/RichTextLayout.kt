@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -75,7 +76,13 @@ internal class MovingParagraphs {
         style: TextStyle, constraints: Constraints, wrap: Boolean = true): TextLayoutResult {
         val key = ParagraphKey(text, style, constraints, wrap)
         val active = bound?.matches(env) == true
-        if (active) window[key]?.let { if (!it.multiParagraph.intrinsics.hasStaleResolvedFonts) return it }
+        if (active) window[key]?.let {
+            if (!it.multiParagraph.intrinsics.hasStaleResolvedFonts) {
+                ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.HIT)
+                return it
+            }
+        }
+        ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MISS)
         val layout = ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
             measurer.measure(text, style, softWrap = wrap, constraints = constraints)
         }
@@ -102,7 +109,7 @@ internal fun RetainedParagraph(viewport: MarkdownTableViewport, input: Annotated
     val anchor = rememberRichAnchor()
     Layout(content = {}, modifier = modifier.then(anchor.modifier).drawWithContent {
         drawContent()
-        anchor.layout?.let { drawText(it) }
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETAINED_DRAW) { anchor.layout?.let { drawText(it) } }
     }) { _, bounds ->
         val result = pool.layout(env, measurer, input, style, bounds, wrap)
         anchor.update(result)

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -434,9 +435,15 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         val margin = 96.dp.roundToPx()
         fun native(index: Int, mask: Int = -1): androidx.compose.ui.layout.Placeable {
             val gap = seats?.get(index)?.returning() ?: 0
-            if (gap > 0) clock?.warmReturn(gap)
-            val row = if (nativeRows == null) subcompose(index) { content(index) }.single().measure(incoming)
-                else subcompose(index, nativeRows.row(index, mask)).single().measure(incoming)
+            if (gap > 0) {
+                clock?.warmReturn(gap)
+                ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.RETURN_WARM)
+            }
+            val child = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
+                if (nativeRows == null) subcompose(index) { content(index) }.single()
+                else subcompose(index, nativeRows.row(index, mask)).single()
+            }
+            val row = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_MEASURE) { child.measure(incoming) }
             shortTrace?.short(ShortEvent.MEASURED)
             return row
         }
@@ -490,6 +497,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             val witnesses = if (pixels != null) boundaries.short?.witnesses(edges)
                 ?: (boundaries.edges as? ShortNativeEdges)?.witnesses(edges) else null
             layout(width, edges.last()) {
+                val frameProbe = ReplayFrameProbe.sink
+                val frameStart = if (frameProbe == null) 0L else System.nanoTime()
+                try {
                 // A placement-only scroll may see the retraction first. The measure
                 // read above also invalidates the old extent; don't place stale ink.
                 val current = visibility.value
@@ -586,9 +596,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             ScrollTextTiming.rowBand(top + edges[i], edges[i + 1] - edges[i], height, margin))
                         val rowStart = if (visits != null) System.nanoTime() else 0L
                         val row = rows[position].measure(incoming)
-                        if (visits != null) clock?.end(System.nanoTime() - rowStart)
+                        if (visits != null) clock?.finishRow(rowStart)
                         if (row.height != edges[i + 1] - edges[i] || row.width != width) changed = true
-                        row.placeRelative(0, edges[i])
+                        ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
                     }
                     capture?.tableEnd(ScrollTextTiming.TablePhase.BATCH_MEASURE_PLACE, span.size, layoutWall, layoutCpu)
                     boundaries.entry?.let { viewport.geometry.placed(it, changed) }
@@ -677,7 +687,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         deferred?.pending(true)
                     }
                     val row = native(i, mask)
-                    if (visits != null) clock?.end(System.nanoTime() - rowStart)
+                    if (visits != null) clock?.finishRow(rowStart)
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
                             !attached || !y.isFinite() -> ShortEvent.UNKNOWN
@@ -694,7 +704,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     placedRows++
                     if (mask == -1) mounted++
                     if (row.height != h || row.width != width) changed = true
-                    row.placeRelative(0, edges[i])
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
                     seats?.get(i)?.placed()
                 }
                 if (!changed) keepOmitted(first, detachedFrom)
@@ -702,6 +712,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
                 ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
+                } finally {
+                    if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
+                        frameProbe.region(ReplayFrameProbe.Area.TABLE_PASS, frameStart, System.nanoTime())
+                }
             }
         }
     }

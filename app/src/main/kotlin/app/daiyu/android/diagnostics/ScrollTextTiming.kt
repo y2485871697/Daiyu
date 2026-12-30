@@ -14,7 +14,11 @@ internal class ScrollTextTiming {
         FRESH("fresh_builds"), PRIOR("reuse_builds")
     }
     private val motion = java.util.concurrent.atomic.AtomicLongArray(Motion.values().size)
-    fun noteMotion(event: Motion, count: Int = 1) { motion.addAndGet(event.ordinal, count.toLong()) }
+    fun noteMotion(event: Motion, count: Int = 1) {
+        motion.addAndGet(event.ordinal, count.toLong())
+        if (event == Motion.HELD) ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.HELD)
+        if (event == Motion.FLUSH) ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.FLUSH)
+    }
     fun motionSnapshot() = LongArray(motion.length()) { motion.get(it) }
 
     enum class Part { PREPARE, CANDIDATE, NEXT_LINE, MEASURE, WORD_WRAP }
@@ -106,6 +110,15 @@ internal class ScrollTextTiming {
         }
         @Synchronized fun first(elapsed: Long) {
             if (threadId == Thread.currentThread().id) { calls++; ns += elapsed }
+        }
+        fun finishRow(start: Long) {
+            val until = System.nanoTime()
+            ReplayFrameProbe.sink?.region(when (slot / 4) {
+                0 -> ReplayFrameProbe.Area.ROW_INITIAL
+                1 -> ReplayFrameProbe.Area.ROW_CONTINUED
+                else -> ReplayFrameProbe.Area.ROW_RETURNED
+            }, start, until)
+            end(until - start)
         }
         @Synchronized fun end(elapsed: Long) {
             threadId = -1L

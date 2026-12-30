@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 
 import androidx.compose.foundation.layout.Box
@@ -133,7 +134,9 @@ internal fun WorkflowTimelineColumn(timeline: Boolean, content: @Composable () -
     Layout(content = {
         CompositionLocalProvider(LocalWorkflowTimelineLayout provides true) { content() }
     }, modifier = Modifier.clipToBounds().testTag("workflow-timeline-extent")) { measurables, constraints ->
-        val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+        val placeables = ReplayFrameProbe.timed(ReplayFrameProbe.Area.WORKFLOW_MEASURE) {
+            measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+        }
         val itemLayouts = measurables.map { it.layoutId as? WorkflowItemLayout }
         val naturalTops = IntArray(placeables.size)
         var naturalTop = 0

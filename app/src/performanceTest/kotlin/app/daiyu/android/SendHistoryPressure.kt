@@ -156,6 +156,7 @@ internal object SendHistoryPressure {
         private var gcLast = 0L
         private var gcLastCommitted = 0L
         @Volatile var privateProfile: PrivateVisitStats? = null
+        @Volatile var ledger: PrivateFrameLedger? = null
         @Synchronized private fun recordVisit() {
             if (!visiting) return
             val rt = Runtime.getRuntime()
@@ -166,6 +167,7 @@ internal object SendHistoryPressure {
             if (gc != null) {
                 val previous = gcCount
                 if (previous != null && gc > previous) {
+                    ledger?.collectionObserved()
                     gcWindows++
                     gcLow = minOf(gcLow, used)
                     gcLast = used

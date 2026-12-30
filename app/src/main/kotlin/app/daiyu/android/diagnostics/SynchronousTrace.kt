@@ -11,10 +11,13 @@ internal inline fun <T> synchronousTrace(
     sourceToken: BackPerformanceRecorder.Token? = captureBackPerformanceToken(),
     block: () -> T,
 ): T {
+    val probe = ReplayFrameProbe.sink
+    val probeStart = if (probe == null) 0L else System.nanoTime()
     val sample = try { BackPerformance.recorder.begin(name, sourceToken) } catch (_: Throwable) { null }
     var tracing = false
     try { Trace.beginSection(name); tracing = true } catch (_: Throwable) { }
     return try { block() } finally {
+        if (probe != null) ReplayFrameProbe.named(probe, name, probeStart, System.nanoTime())
         if (tracing) try { Trace.endSection() } catch (_: Throwable) { }
         try { BackPerformance.recorder.complete(sample) } catch (_: Throwable) { }
     }

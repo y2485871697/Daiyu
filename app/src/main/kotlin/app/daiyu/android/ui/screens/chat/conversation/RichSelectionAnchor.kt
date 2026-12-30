@@ -2,6 +2,7 @@
 
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.foundation.text.modifiers.SelectionController
 import androidx.compose.foundation.text.selection.LocalSelectionRegistrar
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -62,8 +63,14 @@ internal class RichAnchor(private val controller: SelectionController?) {
         layout?.let { text = it.layoutInput.text }
         getTextLayoutResult { out -> layout?.let { out.add(it) } ?: false }
     }.drawBehind { controller?.draw(this) }
-    fun register() { controller?.onPlaced() }
-    fun unregister() { controller?.onUnplaced() }
+    fun register() {
+        ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.REGISTER)
+        controller?.onPlaced()
+    }
+    fun unregister() {
+        ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.UNREGISTER)
+        controller?.onUnplaced()
+    }
     fun positioned(here: LayoutCoordinates) { controller?.updateLayoutCoordinates(here) }
 }
 

@@ -415,7 +415,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('SelectionContainer(state = state, modifier = Modifier.traceChatTextSelection(',
                       (BASE / 'ChatTextSelectionTrace.kt').read_text())
         helper = (BASE / 'MarkdownVisibility.kt').read_text()
-        self.assertIn('derivedStateOf { (parent.value - start).coerceIn(0, length) }', helper)
+        self.assertIn('derivedStateOf(structuralEqualityPolicy()) { (parent.value - start).coerceIn(0, length) }', helper)
 
     def test_selection_trace_is_passive_and_reads_registry_only_after_a_long_press(self):
         trace = (BASE / 'ChatTextSelectionTrace.kt').read_text()

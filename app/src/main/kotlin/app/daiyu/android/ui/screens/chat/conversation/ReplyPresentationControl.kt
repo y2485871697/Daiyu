@@ -235,6 +235,9 @@ internal class ReplyPresentationControl(
 
     fun lane(slot: Any, parser: MarkdownParserIdentity, epoch: Long, baseline: () -> List<MarkdownTypingSource>): ReplyTypingLane =
         lanes.getOrPut(LaneKey(slot, parser, epoch)) { ReplyTypingLane(baseline().toList()) }
+    // A lookup during a viewport handoff must not seed or create a typing lane.
+    fun leadingInk(slot: String, parser: MarkdownParserIdentity, epoch: Long, source: MarkdownTypingSource) =
+        lanes[LaneKey(slot, parser, epoch)]?.inks?.get(source.id)?.takeIf { it.settledLeading(source) }
     fun skipLane(slot: Any, reason: ReplyLaneSkip) {
         val skipped = lanes.keys.filter { it.slot == slot }
         skipped.forEach { key -> lanes.remove(key)?.let { lane ->

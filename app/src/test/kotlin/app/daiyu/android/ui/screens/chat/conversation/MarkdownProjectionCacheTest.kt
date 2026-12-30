@@ -19,6 +19,123 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownProjectionCacheTest {
+    @Test fun viewportCursorSurvivesOnlyCompatibleSingleBodyHandoffs() {
+        val original = MarkdownTypingSource("part", "abc")
+        val body = AssistantWorkflowContent(null, emptyList(), listOf(MessageContentUi.Text("part", "abc")))
+        assertEquals(original, body.singleViewportBody())
+        assertNull(body.copy(steps = body.body).singleViewportBody())
+        assertNull(body.copy(body = body.body + body.body).singleViewportBody())
+        assertNull(body.copy(pending = body.body).singleViewportBody())
+        assertNull(body.copy(leading = body.body).singleViewportBody())
+        val owner = ViewportBodyOwner()
+        val ink = MarkdownInk(3, original)
+        owner.acquire(ink)
+        owner.prepare(original.copy(text = "abcdef"))
+        assertTrue(ink.detached)
+        assertEquals(3, ink.feedbackFrontier)
+        assertEquals(0, ink.paintedLength(0))
+        assertFalse(ink.hasPaintedGlyph)
+        owner.prepare(original.copy(text = "abd"))
+        assertFalse(ink.detached)
+        owner.acquire(ink)
+        owner.prepare(original.copy(id = "other"))
+        assertFalse(ink.detached)
+        owner.acquire(ink)
+        val successor = ViewportBodyOwner()
+        successor.acquire(ink)
+        owner.release()
+        assertTrue(ink.detached)
+        successor.prepare(null)
+        assertFalse(ink.detached)
+        assertEquals(3.0, ink.position, 0.0)
+    }
+
+    @Test fun changingWorkflowKeepsOnlyExactSpentLeadingLane() {
+        val lead = MessageContentUi.Text("intro", "**前文**")
+        val thought = MessageContentUi.Reasoning(app.daiyu.android.domain.ReportedReasoning("thought", "想"))
+        val section = AssistantWorkflowContent(null, listOf(thought), emptyList(), leading = listOf(lead))
+        val source = checkNotNull(section.viewportLeading())
+        assertEquals(MarkdownTypingSource("intro", "**前文**"), source)
+        assertNull(section.singleViewportBody())
+        assertNull(section.copy(body = listOf(lead)).viewportLeading())
+        assertNull(section.copy(pending = listOf(lead)).viewportLeading())
+        assertNull(section.copy(leading = listOf(lead, lead)).viewportLeading())
+        assertNull(section.copy(sections = listOf(section)).viewportLeading())
+        assertNull(section.copy(steps = emptyList()).viewportLeading())
+        val parser = MarkdownParserIdentity(defaultMarkdownParser)
+        val ctl = ReplyPresentationControl("row", initiallyLive = true)
+        assertNull(ctl.leadingInk("body:row", parser, 7L, source))
+        val lane = ctl.lane("body:row", parser, 7L) { listOf(source) }
+        assertEquals(listOf(source), lane.baseline)
+        val ink = MarkdownInk(2, source)
+        lane.inks[source.id] = ink
+        assertSame(ink, ctl.leadingInk("body:row", parser, 7L, source))
+        assertNull(ctl.leadingInk("body:other", parser, 7L, source))
+        assertNull(ctl.leadingInk("body:row", parser, 8L, source))
+        assertNull(ctl.leadingInk("body:row", parser, 7L, source.copy(text = "前文")))
+        val owner = ViewportBodyOwner()
+        owner.acquire(ink, isLeading = true)
+        owner.offerLeading(source, "前文")
+        owner.prepare(source, isLeading = true)
+        assertTrue(ink.detached)
+        assertEquals("前文", owner.displayedLeading(source))
+        assertNull(owner.displayedLeading(source.copy(text = "**改文**")))
+        assertNull(owner.displayedLeading(source.copy(id = "answer")))
+        owner.prepare(source.copy(text = source.text + "后"), isLeading = true)
+        assertNull(owner.displayedLeading(source))
+        assertFalse(ink.detached)
+        owner.acquire(ink, isLeading = true)
+        owner.prepare(source)
+        assertFalse(ink.detached)
+        ink.targetLength(3)
+        assertNull(ctl.leadingInk("body:row", parser, 7L, source))
+        assertEquals(0, ink.paintedLength(0))
+        assertFalse(ink.hasPaintedGlyph)
+    }
+
+    @Test fun completedBlockBudgetDoesNotInvalidateOnAppendButRetractionStillDoes() {
+        val parent = mutableIntStateOf(15)
+        val budget = markdownVisibility(parent, 2, 8)
+        val observer = SnapshotStateObserver { it() }
+        var invalidations = 0
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observer.observeReads("placement", { invalidations++ }) { assertEquals(8, budget.value) }
+            parent.intValue = 300
+            Snapshot.sendApplyNotifications()
+            assertEquals(0, invalidations)
+            parent.intValue = 4
+            Snapshot.sendApplyNotifications()
+            assertEquals(1, invalidations)
+            assertEquals(2, budget.value)
+        } finally { observer.stop(); observer.clear() }
+    }
+
+    @Test fun completeStripRejectsFrontierLivePauseStopAndOutstandingInk() {
+        val ink = MarkdownInk(10)
+        val ctl = ReplyPresentationControl("row", initiallyLive = false)
+        val retained = ReplyPlayback(ctl, runtimePaused = false)
+        assertTrue(ink.staticStrip(0, 9, retained))
+        assertFalse(ink.staticStrip(0, 10, retained))
+        assertFalse(ink.staticStrip(1, Int.MAX_VALUE, retained))
+        assertFalse(ink.staticStrip(-1, 3, null))
+        assertFalse(ink.staticStrip(0, 3, retained.copy(runtimePaused = true)))
+        ink.targetLength(11)
+        assertFalse(ink.staticStrip(0, 3, null))
+        ink.targetLength(10)
+        ctl.observeLive()
+        assertFalse(ink.staticStrip(0, 3, retained))
+        ctl.finish()
+        assertTrue(ink.staticStrip(0, 3, retained))
+        ink.detached = true
+        assertFalse(ink.staticStrip(0, 3, retained))
+        ink.detached = false
+        ctl.stopAtVisible()
+        assertFalse(ink.staticStrip(0, 3, retained))
+        assertEquals(0, ink.paintedLength(0))
+    }
+
     @Test fun motionWindowIncludesBothPartialRowsButNotTheTouchingEdge() {
         val edges = intArrayOf(0, 12, 40, 55, 95)
         fun check(top: Float, first: Int, end: Int) {

@@ -46,6 +46,66 @@ internal class BackgroundMarkdown {
     }
 }
 
+// One existing lane, never a second worker. The collector owns the cursor even
+// when caught up or awaiting a strictly compatible append. Only advanceSection
+// spends time and it still verifies the exact input before every tick. Releasing
+// at every collectLatest cancellation would remount entire offscreen tables.
+internal class ViewportBodyOwner {
+    private var held: MarkdownInk? = null
+    private var leading = false
+    // Borrow only the exact displayed string we projected for the settled lead.
+    // No AST, second baseline or strong reference to an obsolete source.
+    private var input: java.lang.ref.WeakReference<String>? = null
+    private var output: java.lang.ref.WeakReference<String>? = null
+    fun offerLeading(source: MarkdownTypingSource, displayed: String) {
+        val ink = held ?: return
+        if (!leading || !ink.continuesViewport(this, source) || !ink.settledLeading(source) ||
+            ink.position != displayed.length.toDouble() || output?.get() === displayed && input?.get() === source.text) return
+        input = java.lang.ref.WeakReference(source.text)
+        output = java.lang.ref.WeakReference(displayed)
+    }
+    fun displayedLeading(source: MarkdownTypingSource): String? {
+        val ink = held ?: return null
+        if (!leading || input?.get() != source.text || !ink.continuesViewport(this, source) ||
+            !ink.settledLeading(source)) return null
+        return output?.get()?.takeIf { it.length.toDouble() == ink.position }
+    }
+    fun prepare(source: MarkdownTypingSource?, isLeading: Boolean = false) {
+        if (source == null || isLeading != leading || held?.continuesViewport(this, source) != true ||
+            isLeading && held?.settledLeading(source) != true) release()
+    }
+    fun acquire(ink: MarkdownInk, isLeading: Boolean = false) {
+        if (held !== ink || leading != isLeading) release()
+        leading = isLeading
+        held = ink
+        ink.claimViewport(this)
+    }
+    fun release() {
+        held?.releaseViewport(this)
+        held = null
+        input = null
+        output = null
+    }
+}
+
+internal fun AssistantWorkflowContent.singleViewportBody(): MarkdownTypingSource? {
+    if (work != null || steps.isNotEmpty() || pending.isNotEmpty() || leading.isNotEmpty()) return null
+    val item = body.singleOrNull() as? MessageContentUi.Text ?: return null
+    if (item.markdownWindow != null || item.text.isEmpty()) return null
+    return MarkdownTypingSource(item.itemId, item.text)
+}
+
+// A single immutable leading text has its own body lane before reasoning and
+// tools. Never keep a reasoning/tool cursor or an answer gated by those steps.
+internal fun AssistantWorkflowContent.viewportLeading(): MarkdownTypingSource? {
+    if (steps.isEmpty() || sections.isNotEmpty()) return null
+    val item = leading.singleOrNull() as? MessageContentUi.Text ?: return null
+    if (item.markdownWindow != null || item.text.isEmpty()) return null
+    fun sharesId(sibling: MessageContentUi) = sibling is MessageContentUi.Text && sibling.itemId == item.itemId
+    if (body.any(::sharesId) || pending.any(::sharesId) || steps.any(::sharesId)) return null
+    return MarkdownTypingSource(item.itemId, item.text)
+}
+
 /** Spends the retained ink cursor without a visible row or window frame. */
 @Composable
 internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualScope: WorkflowVisualScope,
@@ -110,6 +170,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
         var previousFrame = 0L
         val identity = MarkdownParserIdentity(parser)
         val prefix = visualScope.backgroundPrefix(playback.control, identity, epoch)
+        val owner = ViewportBodyOwner()
         var firstResume = true
         try {
             snapshotFlow {
@@ -129,6 +190,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 else null
                 playback.control.detachedProgress = progress
                 if (input == null) {
+                    owner.release()
                     markdown.clear()
                     previousInk = null
                     if (!currentViewportDetached()) viewportGate = null
@@ -160,6 +222,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
                 val (turn, part, requestComplete, detachedAtAcquire) = input
                 if (turn.stopRequested || !playback.control.pending(turn)) {
+                    owner.release()
                     previousInk = null
                     viewportDiagnostic(HC.VIEWPORT_REPLY_NO_PENDING)
                     HapticTrace.mark(HC.BACKGROUND_NO_PENDING)
@@ -172,12 +235,30 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 val source = part?.workflow ?: turn.workflowContent()
                 val activity = source.work?.controlActivity
                 if (activity == ToolActivityUi.PAUSED || activity == ToolActivityUi.PAUSING) {
+                    owner.release()
                     previousInk = null
                     viewportDiagnostic(HC.VIEWPORT_REPLY_PAUSED)
                     return@collectLatest
                 }
                 val sections = source.presentationSections()
+                // No carry-over across an Activity handoff, terminal, reconnect,
+                // interlude or section boundary. Only the first BODY can be kept.
+                val independent = if (viewportOwner && detachedAtAcquire && part == null && input.interlude == null &&
+                    turn.status == RunStatus.RUNNING && !turn.reasoningStopped && !requestComplete)
+                    sections.singleOrNull() else null
+                val leading = independent?.viewportLeading()
+                val continuous = leading ?: independent?.singleViewportBody()
+                owner.prepare(continuous, leading != null)
                 val rowKey = part?.turn?.listKey ?: key
+                if (leading != null && currentViewportDetached() && !currentPlayback.paused &&
+                    !playback.control.stopped && !playback.control.finished && currentRead(key) == turn) {
+                    // Bind the existing, fully spent leading lane before suspending for
+                    // a different part. No mutation of its source or advancement here.
+                    val slot = "body:${workflowSectionKey(rowKey, 0)}"
+                    val old = playback.control.leadingInk(slot, identity, epoch, leading)
+                    if (old == null) owner.release()
+                    else if (!old.detached) owner.acquire(old, isLeading = true)
+                }
                 suspend fun advanceSection(index: Int, section: AssistantWorkflowContent): Boolean {
                     val displayKey = workflowSectionKey(rowKey, index)
                     val sectionComplete = index < sections.lastIndex || requestComplete
@@ -207,7 +288,14 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     if (sources.isEmpty()) HapticTrace.mark(HC.BACKGROUND_WAIT)
                     // Use the same parser for a body part on either side of the viewport handoff.
                     val streamingPart = streamingBodyPart(part?.turn ?: turn, content, sectionComplete)
-                    val parserByIndex = sources.indices.groupBy { index ->
+                    // Only the default, non-streaming parser on the same effect,
+                    // slot, source and epoch. Do not put the finished introduction
+                    // back into a changing group of thought/answer inputs.
+                    val borrowed = if (leading != null && parser === defaultMarkdownParser &&
+                        sources.firstOrNull()?.kind == DetachedLane.BODY && sources.first().source == leading &&
+                        leading.id != streamingPart) owner.displayedLeading(leading) else null
+                    val from = if (borrowed == null) 0 else 1
+                    val parserByIndex = (from until sources.size).groupBy { index ->
                         val item = sources[index]
                         when {
                             item.kind == DetachedLane.BODY && item.source.id == streamingPart -> effectiveParser
@@ -216,6 +304,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         }
                     }
                     val display = Array(sources.size) { "" }
+                    if (borrowed != null) display[0] = borrowed
                     parserByIndex.forEach { (mode, indices) ->
                         val inputs = indices.map { sources[it].source }
                         val projected = markdown.project(displayKey, inputs, mode)
@@ -309,7 +398,22 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     }
                     progress?.let { it.acquisitions++ }
                     traceHandoff("acquire")
-                    next.forEach { it.ink.detached = true }
+                    val firstBody = next.firstOrNull()
+                    val keep = continuous != null && firstBody != null && firstBody.kind == DetachedLane.BODY &&
+                        sources.first().source == continuous && currentViewportDetached() &&
+                        !currentPlayback.paused && !playback.control.stopped && !playback.control.finished &&
+                        (if (leading == null) next.size == 1 && leadingCount == 0
+                         else leadingCount == 1 && firstBody.ink.settledLeading(leading) &&
+                             firstBody.ink.position == firstBody.text.length.toDouble())
+                    if (keep) {
+                        owner.acquire(checkNotNull(firstBody).ink, leading != null)
+                        if (leading != null && parser === defaultMarkdownParser && leading.id != streamingPart)
+                            owner.offerLeading(leading, display[0])
+                        for (i in 1 until next.size) next[i].ink.detached = true
+                    } else {
+                        owner.release()
+                        next.forEach { it.ink.detached = true }
+                    }
                     var before: Long? = null
                     suspend fun nextFrame(): Long = if (detachedAtAcquire) withFrameNanos { it }
                         else { delay(16); System.nanoTime() }
@@ -453,7 +557,12 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         }
                     } finally {
                         traceHandoff("release")
-                        next.forEach { it.ink.detached = false }
+                        if (!keep) next.forEach { it.ink.detached = false }
+                        else {
+                            for (i in 1 until next.size) next[i].ink.detached = false
+                            if (!currentViewportDetached() || currentPlayback.paused ||
+                                playback.control.stopped || playback.control.finished) owner.release()
+                        }
                         if (narrationTarget != null) motion?.pause(narrationTarget)
                     }
                     return false
@@ -481,6 +590,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 }
             }
         } finally {
+            owner.release()
             if (playback.control.detachedProgress === progress) playback.control.detachedProgress = null
             ticks.close()
         }

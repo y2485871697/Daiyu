@@ -104,7 +104,11 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('::detachedReplyOwnsCursor', chat)
         self.assertIn('tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null', chat)
-        self.assertIn('fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()', chat)
+        self.assertIn('val backgroundForRow by rememberUpdatedState(activityBackground)', chat)
+        owner = chat.split('val rowDetached by remember(detachedBody)', 1)[1].split('fun detachedReplyOwnsCursor()', 1)[0]
+        self.assertIn('derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy())', owner)
+        self.assertIn('detachedBody.value || backgroundForRow()', owner)
+        self.assertIn('fun detachedReplyOwnsCursor() = rowDetached', chat)
         self.assertIn('revealResetEpoch, background = activityBackground,', chat)
         body = (CHAT / 'BackgroundReplyBody.kt').read_text()
         self.assertIn('fun currentBackground() = currentViewportDetached() || activityBackground()', body)

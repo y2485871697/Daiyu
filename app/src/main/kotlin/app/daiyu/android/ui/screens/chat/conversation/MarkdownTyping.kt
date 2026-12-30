@@ -148,7 +148,7 @@ internal class MarkdownRevealBudgets(
 ) {
     private val parts = mutableMapOf<String, State<Int>>()
     fun visibility(id: String): State<Int> = parts.getOrPut(id) {
-        derivedStateOf {
+        derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
             val current = target.value
             val progress = frame.value
             current?.limit(id, if (progress.target === current) progress.visible else current.start) ?: 0

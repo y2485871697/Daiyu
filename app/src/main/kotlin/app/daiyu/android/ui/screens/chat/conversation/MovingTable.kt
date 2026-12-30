@@ -2,7 +2,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -92,13 +96,18 @@ internal class MovingLine(val height: Int, val cells: List<MovingCell>,
 // Only the placed subcomposition owns this strongly. No View, coordinates,
 // round-trip bitmap, recycled draw receipt, measured child or previous frame.
 internal class MovingStrip(val edges: IntArray, val first: Int, val end: Int, val mask: Int,
-    val lines: List<MovingLine>, private val owner: MovingTable,
+    val lines: List<MovingLine>,
 ) {
     val height = edges[end] - edges[first]
-    val content: @Composable () -> Unit = {
-        Spacer(Modifier.drawBehind { owner.draw(this, this@MovingStrip) })
-    }
 }
+
+// A completed reply can retain its Playback/control after clearance was
+// removed. Never interpret the presence (or absence) of that object alone as
+// live ink. No geometry publication and no shortcut at the last glyph.
+internal fun MarkdownInk.staticStrip(offset: Int, length: Int, playback: ReplyPlayback?): Boolean =
+    offset >= 0 && length > 0 && offset.toLong() + length < baselineEnd &&
+        playback?.control?.stopped != true && playback?.paused != true &&
+        staticBaseline(baselineEnd, playback) && !hasRemaining && pastTable(offset, length)
 
 internal class MovingTable(
     private val viewport: MarkdownTableViewport, private val table: MarkdownBlock.Table,
@@ -116,16 +125,26 @@ internal class MovingTable(
     private val dy = with(env.density) { 7.dp.roundToPx() }
     private val pixels = widths.toList()
     private val pool = viewport.paragraphs.bind(env)
+    // A row crossing the clip changes the draw input, not the composition.
+    // The one placed slot owns the strip; disposing it releases all its layouts.
+    private val placed = mutableStateOf<MovingStrip?>(null)
+    val content: @Composable () -> Unit = {
+        DisposableEffect(this@MovingTable) { onDispose { placed.value = null } }
+        Spacer(Modifier.drawBehind { placed.value?.let { draw(this, it) } })
+    }
+    fun place(strip: MovingStrip) { placed.value = strip }
     private var last: WeakReference<MovingStrip>? = null
+    private val past = derivedStateOf(structuralEqualityPolicy()) {
+        ink.detached && ink.pastTable(paintOffset, limit)
+    }
 
     // Never bridge the endpoint. A restored prefix or an unguarded playback
     // handoff alone is insufficient. A spent row still needs its own draw.
     fun allowed(): Boolean {
         if (selection.value || visibility.value < limit || paintOffset < 0 || limit !in 1..8192) return false
-        if (guard == null) return playback == null && paintOffset.toLong() + limit < ink.baselineEnd &&
-            ink.staticBaseline(ink.baselineEnd, null) && !ink.hasRemaining
+        if (guard == null) return ink.staticStrip(paintOffset, limit, playback)
         if (!routeDetached || playback == null || playback.paused || playback.control.stopped ||
-            playback.control.finished || !ink.detached || painted == null || !ink.pastTable(paintOffset, limit)) return false
+            playback.control.finished || painted == null || !past.value) return false
         val list = viewport.list() ?: return false
         return guard.detachedList(list)
     }
@@ -173,7 +192,7 @@ internal class MovingTable(
             lines.add(MovingLine(h, cells, markdownTableGridRects(pixels, h, paint.stroke, i != 0, rtl),
                 paintOffset + offsets[i][0]))
         }
-        return MovingStrip(edges, span.first, span.end, mask, lines, this).also { last = WeakReference(it) }
+        return MovingStrip(edges, span.first, span.end, mask, lines).also { last = WeakReference(it) }
     }
 
     fun draw(scope: DrawScope, strip: MovingStrip) = with(scope) {

@@ -1552,7 +1552,7 @@ private fun ChatMessageListContent(
         onDispose { }
     }
     val currentNestedTail by rememberUpdatedState(nestedTail)
-    val detachedBody = remember(listState, tailOwner, nestedTail) { derivedStateOf {
+    val detachedBody = remember(listState, tailOwner, nestedTail, lifecycle) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
         if (followBottom || !presentationActive || !pageActive || !scrollResumed || initialPositionPending || currentRetainingRows) false
         else {
             val layout = listState.layoutInfo
@@ -1649,7 +1649,15 @@ private fun ChatMessageListContent(
         (!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows &&
             tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null
     }
-    fun detachedReplyOwnsCursor() = detachedBody.value || activityBackground()
+    // While covered, the reader tracks each selected stream revision. Only the
+    // background collector needs those revisions; rows need the ownership edge.
+    val backgroundForRow by rememberUpdatedState(activityBackground)
+    val rowDetached by remember(detachedBody) {
+        derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            detachedBody.value || backgroundForRow()
+        }
+    }
+    fun detachedReplyOwnsCursor() = rowDetached
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
         // A lazy row can disappear while the Activity is still resumed. The same retained
         // lane must advance the entire workflow, not just visible answer/reasoning glyphs.

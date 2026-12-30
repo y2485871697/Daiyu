@@ -39,7 +39,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     private var documentEnd by mutableIntStateOf(start)
-    private val remaining = derivedStateOf { position < documentEnd }
+    private val remaining = derivedStateOf(structuralEqualityPolicy()) { position < documentEnd }
     val hasRemaining: Boolean get() = remaining.value
     fun targetLength(length: Int) { documentEnd = length }
 
@@ -244,10 +244,33 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
+    // The detached coroutine can outlive an individual parse. An older effect must
+    // not revoke a later effect's claim, even if both used the very same lane.
+    private var viewportOwner: Any? = null
+    fun claimViewport(owner: Any) {
+        viewportOwner = owner
+        detachedOwner = true
+    }
+    fun releaseViewport(owner: Any) {
+        if (viewportOwner === owner) detached = false
+    }
+    // An existing leading lane can be borrowed before the unrelated, changing
+    // workflow has been parsed. The real frontier, not a turn status or a source
+    // length, proves this. Never use this as a paint or terminal receipt.
+    fun settledLeading(next: MarkdownTypingSource): Boolean =
+        next.window == null && next.text.isNotEmpty() && source == next && documentEnd > 0 &&
+            position == documentEnd.toDouble() && layoutPosition == position && feedbackFrontier >= documentEnd
+
+    fun continuesViewport(owner: Any, next: MarkdownTypingSource): Boolean {
+        val prior = source ?: return false
+        return viewportOwner === owner && detached && prior.window == null && next.window == null &&
+            prior.id == next.id && prior.text.isNotEmpty() && (next.text === prior.text || next.text.startsWith(prior.text))
+    }
     private var detachedOwner by mutableStateOf(false)
     var detached: Boolean
         get() = detachedOwner
         set(value) {
+            viewportOwner = null
             detachedOwner = value
             if (!value) bodyBelowViewport(false)
         }

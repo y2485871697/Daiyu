@@ -66,7 +66,9 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         // Only after drain. Keep one primitive duration per sample in this interval;
         // materialize just the worst frame so its component costs stay paired.
         fun chatWindow(vsync: Int, total: Int, start: Long, end: Long, budget: Long,
-            log: (String) -> Unit): Frame? {
+            delays: PrivateFrameSites.Delays?, log: (String) -> Unit): Frame? {
+            val delay = ids.indexOf(FrameMetrics.UNKNOWN_DELAY_DURATION)
+            val draw = ids.indexOf(FrameMetrics.DRAW_DURATION)
             val samples = LongArray(countBetween(vsync, start, end))
             var used = 0
             var worst = -1
@@ -78,6 +80,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             for (i in 0 until size) {
                 if (value(i, vsync) !in start until end) continue
                 val duration = value(i, total)
+                delays?.add(value(i, vsync), duration, value(i, delay), value(i, draw))
                 if (duration < 0L) { streak = 0; continue }
                 samples[used++] = duration
                 if (duration > budget) over++
@@ -334,6 +337,17 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             val drag = ArrayList<Frame>()
             val window = ArrayList<Frame>()
             frames.navigation(vsync, total, down, from, end, drag, window)
+            // Sample the true release bands, not fixed spring-duration guesses.
+            fun delaySummary(group: Int, samples: List<Frame>) {
+                if (sites == null) return
+                val delays = sites.Delays(group, i)
+                val delay = ids.indexOf(FrameMetrics.UNKNOWN_DELAY_DURATION)
+                val draw = ids.indexOf(FrameMetrics.DRAW_DURATION)
+                for (frame in samples) delays.add(frame.values[vsync], frame.values[total],
+                    frame.values[delay], frame.values[draw])
+                delays.report(emit)
+            }
+            delaySummary(10 + phase, window)
             val costs = window.map { it.values[total] }.sorted()
             val early = window.filter { it.values[vsync] < from + 100_000_000L }
             val moving = window.filter { it.values[vsync] < from + 400_000_000L }
@@ -366,6 +380,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                     }
                     for (name in listOf("motion", "straddle", "after")) {
                         val frames = bands[name].orEmpty()
+                        delaySummary(when (name) { "motion" -> 21; "straddle" -> 22; else -> 23 }, frames)
                         log("nav_${name}_frames=${frames.size} nav_${name}_slow=${frames.count { it.values[total] > 32_000_000L }}")
                         frames.maxOfOrNull { it.values[total] }?.let { log("nav_${name}_peak_us=${it / 1000L}") }
                     }
@@ -482,7 +497,9 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                     log("${prefix}_first_n=${costs.getLong(at + 2)} ${prefix}_first_us=${costs.getLong(at + 3) / 1000L}")
                 }
             }
-            val peak = frames.chatWindow(vsync, total, start, end, budget, ::log)
+            val delays = if (sites != null && phase in 4..5) sites.Delays(phase, i) else null
+            val peak = frames.chatWindow(vsync, total, start, end, budget, delays, ::log)
+            delays?.report(emit)
             log("chat_missing=${if (peak == null) 1 else 0}")
             // Inclusive completed work (not mutually exclusive CPU or frame times).
             // Only fixed instrumentation counters; never export the replay row itself.

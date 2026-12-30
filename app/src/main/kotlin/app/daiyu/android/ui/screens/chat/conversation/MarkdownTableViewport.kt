@@ -411,7 +411,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val nativeRows = if (batch == null && count in 4..128)
         remember(count, content, seats) { NativeRowContent(count, content, seats) } else null
     val spent = if (detachedInk != null) remember(detachedInk, paintOffset, end) {
-        derivedStateOf { detachedInk.detached && detachedInk.pastTable(paintOffset, end) }
+        derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            detachedInk.detached && detachedInk.pastTable(paintOffset, end)
+        }
     } else null
     val clock = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
         ScrollTextTiming.replay?.rowClock else null
@@ -423,7 +425,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         with(density) { IntArray(widths.size) { widths[it].roundToPx() } }
     } else null
     val moving = if (horizontal != null && pixels != null && !pinEndpoint && paintOffset >= 0 &&
-        end in 1..8192 && (guard == null && playback == null || spent != null && deferred != null))
+        end in 1..8192 && (guard == null || spent != null && deferred != null))
         rememberMovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility,
             selection, guard, playback, horizontal.paint) else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
@@ -544,6 +546,29 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
                 }
+                // Avoid subscribing a wholly hidden table to horizontal scroll,
+                // fling/drag switches and every returning native slot. Inspect the
+                // physical clip and the real owners afresh on each placement. A
+                // protected cut is valid only if even row zero has no room.
+                if (!pinEndpoint && attached && top.isFinite() && top >= height.toFloat() + margin) {
+                    val host = checkNotNull(list)
+                    val fenced = guard != null && deferred != null && guard.protectsBelow(host, checkNotNull(here), 0)
+                    val away = !fenced && guard != null && deferred != null && spent?.value == true &&
+                        playback != null && !playback.paused && !playback.control.stopped &&
+                        !playback.control.finished && !selection.value && guard.detachedList(host)
+                    if (guard == null || fenced || away) {
+                        if (guard != null) {
+                            checkNotNull(deferred).pending(true)
+                            shortTrace?.short(ShortEvent.DEFERRED, count)
+                            if (away) {
+                                keepOmitted(0, 0)
+                                clock?.detachedSuffix(count)
+                            }
+                        }
+                        ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
+                        return@layout
+                    }
+                }
                 if (batch != null) {
                     val span = pinnedWindow(edges, top, height, margin)
                     val capture = ScrollTextTiming.replay
@@ -581,6 +606,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 val canClip = witnesses != null && pixels != null && horizontal != null &&
                     attached && top.isFinite() && !selection.value &&
                     (stableShort && guard == null && playback == null ||
+                        guard == null && moving?.allowed() == true ||
                         deferred != null && guard != null && spent?.value == true && playback != null &&
                         !playback.paused && !playback.control.stopped && !playback.control.finished &&
                         guard.detachedList(checkNotNull(list)))
@@ -605,7 +631,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             visits?.reset()
                             if (strip != null) {
                                 val bounds = Constraints.fixed(width, strip.height)
-                                subcompose(MovingStrip::class, strip.content).single().measure(bounds)
+                                moving.place(strip)
+                                subcompose(MovingStrip::class, moving.content).single().measure(bounds)
                                     .placeRelative(0, edges[span.first])
                             }
                             return@layout

@@ -307,7 +307,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val restored = ink != null && ink === LocalRestoredBodyInk.current && ink.baselineEnd == leafEnds.lastOrNull()
     SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
-    val visible = remember(admitted, ink, control) { derivedStateOf {
+    val visible = remember(admitted, ink, control) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
         ink?.layoutEnd(admitted.value, control?.stopped == true) ?: admitted.value
     } }
     val clearance = LocalStreamingTextClearance.current
@@ -1356,7 +1356,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             LocalStreamRowLayers.current
         val tableScroll = rememberScrollState()
         val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 1..32 &&
-            (stableShort || spentRows != null || beforeBaseline && guard == null && playback == null))
+            (stableShort || spentRows != null || beforeBaseline && guard == null))
             remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
                 ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
             } else null

@@ -10,6 +10,8 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
     private val stamps = LongArray(16384)
     private val sites = IntArray(stamps.size)
     private val roots = IntArray(stamps.size)
+    // One numeric category per existing sample. Never retain a frame or owner.
+    private val work = ByteArray(stamps.size)
     private var size = 0
     private var late = 0
     @Volatile private var done = false
@@ -24,6 +26,7 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
             val frames = ui.stackTrace
             val elapsed = System.nanoTime() - start
             if (elapsed > 8_000_000L) { late++; continue }
+            work[size] = workAt(frames).toByte()
             val root = frames.firstOrNull()?.className.orEmpty()
             roots[size] = when {
                 root == "android.os.MessageQueue" -> 1
@@ -48,12 +51,89 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
                     "PageBackGestures.kt" -> 22; "BackgroundReplyBody.kt" -> 23; "ChatComposerSurface.kt" -> 24
                     "ChatComposer.kt" -> 25; "ChatTopBar.kt" -> 26; "ChatViewportFrame.kt" -> 27
                     "MarkdownProjectionCache.kt" -> 28; "ToolPresentationCache.kt" -> 29; "ChatTimelineRows.kt" -> 30
+                    "MovingTable.kt" -> 31; "PageRetainedContent.kt" -> 32; "MarkdownTyping.kt" -> 33
+                    "ReplyPresentationControl.kt" -> 34; "AssistantWorkflowContent.kt" -> 35
                     else -> continue
                 }
                 sites[size] = file * 100000 + f.lineNumber.coerceIn(0, 99999)
                 break
             }
             stamps[size++] = start + elapsed / 2
+        }
+    }
+
+    // First recognizable call from the stack top. A nested composition inside
+    // a layout counts as composition. Waiting is a site, not a CPU estimate.
+    private fun workAt(frames: Array<StackTraceElement>): Int {
+        val top = frames.firstOrNull() ?: return 0
+        if (top.className == "android.os.MessageQueue" && top.methodName == "nativePollOnce") return 1
+        when (top.methodName) { "park", "wait", "sleep", "wait0" -> return 2 }
+        for (f in frames) {
+            val name = f.className
+            when {
+                name.startsWith("androidx.compose.runtime.") && (name.contains("Composer") ||
+                    name.contains("Recomposer") || name.contains("CompositionImpl")) -> return 3
+                name.startsWith("androidx.compose.ui.node.") && (f.methodName.startsWith("measure") ||
+                    f.methodName.startsWith("place") || f.methodName.startsWith("layout") ||
+                    f.methodName.startsWith("remeasure")) -> return 4
+                name == "android.view.ViewRootImpl" && f.methodName.startsWith("performTraversals") -> return 5
+                name == "android.view.ThreadedRenderer" || name == "android.graphics.HardwareRenderer" ||
+                    name.startsWith("androidx.compose.ui.") && f.methodName.startsWith("draw") -> return 6
+                name.startsWith("androidx.compose.ui.input.") || name == "android.view.InputEventReceiver" -> return 7
+                name == "android.view.Choreographer" && f.methodName == "doFrame" -> return 8
+            }
+        }
+        return 0
+    }
+
+    // Only after the listener drains and the sampler stops. Each sample counts
+    // at most once per window, even when delayed frame intervals overlap.
+    inner class Delays(private val group: Int, private val index: Int) {
+        private val included = java.util.BitSet(size)
+        private var valid = 0
+        private var missing = 0
+        private var delayOver = 0
+        private var restOver = 0
+        private var drawOver = 0
+        private var longest = 0L
+        private var streak = 0
+        private var maxStreak = 0
+        init { check(!worker.isAlive) }
+
+        fun add(start: Long, total: Long, delay: Long, draw: Long) {
+            if (total <= 32_000_000L) { streak = 0; return }
+            streak++
+            maxStreak = maxOf(maxStreak, streak)
+            if (draw > 32_000_000L) drawOver++
+            if (start <= 0L || delay !in 0L..total) { missing++; return }
+            valid++
+            if (delay > 32_000_000L) delayOver++
+            if (total - delay > 32_000_000L) restOver++
+            longest = maxOf(longest, delay)
+            if (delay == 0L) return
+            var i = stamps.binarySearch(start, 0, size).let { if (it < 0) it.inv() else it }
+            while (i < size && stamps[i] - start < delay) { included.set(i); i++ }
+        }
+
+        fun report(log: (String) -> Unit) {
+            val counts = IntArray(9)
+            val sitesInDelay = HashMap<Int, Int>()
+            var i = included.nextSetBit(0)
+            while (i >= 0) {
+                counts[work[i].toInt()]++
+                val site = sites[i]
+                if (site > 0) sitesInDelay[site] = (sitesInDelay[site] ?: 0) + 1
+                i = included.nextSetBit(i + 1)
+            }
+            log(buildString {
+                append("lag_group=$group lag_index=$index lag_valid=$valid lag_missing=$missing lag_streak=$maxStreak")
+                append(" lag_over=$delayOver lag_rest_over=$restOver lag_draw_over=$drawOver lag_max_us=${longest / 1000L}")
+                append(" lag_samples=${included.cardinality()}")
+                val labels = listOf("other", "poll", "wait", "compose", "layout", "traversal", "draw", "input", "frame")
+                for (j in counts.indices) append(" lag_${labels[j]}=${counts[j]}")
+                for ((j, item) in sitesInDelay.entries.sortedByDescending { it.value }.take(4).withIndex())
+                    append(" lag_site$j=${item.key} lag_n$j=${item.value}")
+            })
         }
     }
 

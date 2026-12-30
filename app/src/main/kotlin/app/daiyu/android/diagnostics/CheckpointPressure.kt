@@ -31,6 +31,10 @@ internal class CheckpointPressure {
         // Raw statements bypass CursorFactory. Observe a successful partial read only;
         // the statement, its bytes, and the selected row never enter this callback.
         fun firstSlab(category: Int, count: Int, total: Int) {}
+        // Distinct shape requests per edge pass vs completed native height probes.
+        // No row, cell, geometry or display text enters either observation.
+        fun shortEdgePass(shapes: Int) {}
+        fun shortHeightMeasured() {}
     }
     @Volatile internal var visitProbe: VisitProbe? = null
 

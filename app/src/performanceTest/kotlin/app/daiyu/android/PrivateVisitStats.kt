@@ -156,6 +156,11 @@ private class VisitEvidence : VisitProbe {
     }
     private var indexSlabStarts = 0L
     private var indexSlabFields = 0L
+    private var displaySlabFields = 0L
+    private var shortShapes = 0L
+    private var shortMeasures = 0L
+    @Synchronized override fun shortEdgePass(shapes: Int) { if (recording) shortShapes += shapes.toLong() }
+    @Synchronized override fun shortHeightMeasured() { if (recording) shortMeasures++ }
     override fun work(kind: VisitProbe.Work, delta: Int) {
         if (kind in sources) {
             if (delta > 0) {
@@ -217,13 +222,18 @@ private class VisitEvidence : VisitProbe {
         cards.fill(0L); cardsAtPeak.fill(0L)
         indexSlabStarts = 0L
         indexSlabFields = 0L
+        displaySlabFields = 0L
+        shortShapes = 0L; shortMeasures = 0L
         buckets.forEach { it.reset() }
         recording = true
     }
     @Synchronized override fun firstSlab(category: Int, count: Int, total: Int) {
-        if (recording && category == 3 && count in 1 until total && scope.get()?.peek() == VisitProbe.Work.INDEX_SCAN) {
-            indexSlabStarts++
-            indexSlabFields += total.toLong()
+        if (!recording || category != 3 || count !in 1 until total) return
+        // Decoder starts, not unique bytes. A budget restart counts twice.
+        when (scope.get()?.peek()) {
+            VisitProbe.Work.INDEX_SCAN -> { indexSlabStarts++; indexSlabFields += total.toLong() }
+            VisitProbe.Work.DISPLAY_TX -> displaySlabFields += total.toLong()
+            else -> Unit
         }
     }
     @Synchronized override fun field(category: Int, length: Long) {
@@ -254,6 +264,8 @@ private class VisitEvidence : VisitProbe {
                 }
                 for (i in fields.indices) if (fields[i] != 0L) add("wire_${categories[i]}=${fields[i]}")
                 add("index_slab_starts=$indexSlabStarts index_slab_field_bytes=$indexSlabFields")
+                add("display_slab_field_bytes=$displaySlabFields")
+                add("short_shapes=$shortShapes short_height_measures=$shortMeasures")
                 for (i in bytesBySource.indices) {
                     val name = sources.getOrNull(i)?.name?.lowercase(java.util.Locale.ROOT) ?: "unscoped"
                     if (bytesBySource[i] != 0L) add("allocated_${name}=${bytesBySource[i]} until_peak_${name}=${bytesBySourceAtPeak[i]}")

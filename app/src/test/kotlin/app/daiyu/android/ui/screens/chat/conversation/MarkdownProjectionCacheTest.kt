@@ -44,6 +44,36 @@ class MarkdownProjectionCacheTest {
         assertEquals(4, measured.size)
     }
 
+    @Test fun frozenShortMissReusesLiveHeightsButNotRowsAndTracksNewFonts() {
+        val cache = ShortTableCellHeights<Int> { a, b -> a == b }
+        val body = TextStyle.Default
+        val title = body.copy(fontWeight = FontWeight.Bold)
+        val columns = listOf(TableCellMetrics(90, title, body), TableCellMetrics(90, title, body))
+        val font = mutableIntStateOf(10)
+        var shaped = 0
+        val height = cache.bind(1) { { cell ->
+            shaped++
+            font.intValue + if (cell.style == title) 2 else if (cell.text == "BB") 8 else 0
+        } }
+        val first = listOf("Aa", "Aa", "BB", "Aa", "Aa", "Aa", "BB", "BB")
+        val live = exactEdges(3, 2, 1, height) { i, j ->
+            TableCellShape(90, if (i == 0) title else body, first[2 * i + j])
+        }
+        assertArrayEquals(intArrayOf(0, 13, 32, 43, 62), live)
+        val frozen = listOf("Aa", "Aa", "Aa", "Aa", "BB", "Aa", "BB", "BB")
+        val bound = cache.bind(1) { error("new resolver") }
+        val returning = derivedStateOf { frozenTableEdges(frozen, columns, 3, bound) }
+        assertArrayEquals(intArrayOf(0, 15, 28, 49, 70), returning.value)
+        assertEquals(3, shaped)
+        font.intValue = 13
+        Snapshot.sendApplyNotifications()
+        assertArrayEquals(intArrayOf(0, 18, 34, 58, 82), returning.value)
+        assertEquals(6, shaped)
+        val resized = columns.map { it.copy(width = 89) }
+        assertArrayEquals(returning.value, frozenTableEdges(frozen, resized, 3, bound))
+        assertEquals(9, shaped)
+    }
+
     @Test fun shortTableHeightHitsObserveFontChangesOnMountedAndReturningTables() {
         val font = mutableIntStateOf(10)
         val cache = ShortTableCellHeights<Int> { a, b -> a == b }

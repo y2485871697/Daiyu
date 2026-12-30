@@ -171,6 +171,46 @@ internal object SQLiteText {
             }?.let { return it.value }
             active()
         }
+        // A near scan above the compact projection cap used to copy every MiB
+        // through CursorWindow, sometimes twice on BudgetExceeded. The ordinary
+        // display fallback also did that even when reading the very same field.
+        // Pin one *raw* SQL copy per transaction. Keep the 8 MiB native projection
+        // limit: only the decoder's private input may be projected here.
+        val wideNear = displayProjection && onBudget != null && bound > 8L * CHUNK_BYTES
+        val displayRead = !displayProjection && !indexOnly && bound >= CHUNK_BYTES
+        if ((wideNear || displayRead) && android.os.Build.VERSION.SDK_INT < 35 &&
+            db !== replayLegacyDb && HistoryRange.canMapCopy) {
+            fun active() {
+                HistoryReadStop.checkActive()
+                if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+            }
+            // The ordinary caller supplies the size of the whole display row,
+            // not the size of history_segments. Measure inside this transaction.
+            rawMessageCopy(db, id, "history_segments", if (wideNear) bound else null, ::active, stats) { size, load ->
+                check(size.toLong() <= bound)
+                if (stats != null) stats.segmentStarts++
+                val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                probe?.field(3, size.toLong())
+                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = 3L, size = size.toLong()) {
+                    val slab = newSlab(64 * 1024, 3)
+                    fun pass(project: Boolean, parse: (java.io.Reader) -> T): T =
+                        readSlabs(size, slab, ::active, { offset, count ->
+                            load(slab, offset, count).also { n ->
+                                if (offset == 0 && n == count) probe?.firstSlab(3, n, size)
+                            }
+                        }, project, parse)
+                    val value = try { pass(wideNear, read) }
+                    catch (limit: NearDisplaySegments.BudgetExceeded) {
+                        active()
+                        // A new strict decoder at byte zero, never the projected bytes.
+                        pass(false, onBudget ?: throw limit)
+                    }
+                    if (stats != null) stats.mappedDisplayBytes += size.toLong()
+                    Streamed(value, null)
+                }
+            }?.let { return it.value }
+            active()
+        }
         val minimum = if (indexOnly) 64L * 1024 else CHUNK_BYTES.toLong()
         if (android.os.Build.VERSION.SDK_INT < 35 || db === replayLegacyDb || bound !in minimum..64L * CHUNK_BYTES)
             return readStream(db, "messages", "history_segments", "id", id, witnessLimit = 0,

@@ -255,6 +255,7 @@ internal class IndexReadStats(private val timing: Boolean = false) {
     var scannedSegments = 0
     // A row SELECT on the raw path or the initial cursor chunk on the legacy path.
     var segmentStarts = 0
+    var mappedDisplayBytes = 0L // Completed raw display reads, once even on a decoder restart.
     var mappedIndexBytes = 0L // Completed raw descriptor scans only, not projected display reads.
 
     fun start(): Long? = if (spans != null) System.nanoTime() else null

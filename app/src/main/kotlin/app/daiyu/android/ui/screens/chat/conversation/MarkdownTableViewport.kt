@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
+import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
 
@@ -118,6 +119,8 @@ internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (Ta
         }
         edges[i + 1] = edges[i] + tallest + inset
     }
+    if (rows < 128 && app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+        RuntimeDiagnostics.checkpointPressure?.visitProbe?.shortEdgePass(heights.size)
     // Count distinct shapes in this pass as before; only actual measures enter PREPARE.
     if (wall != 0L) shortTrace?.edges(heights.size, System.nanoTime() - wall)
     capture?.tableEnd(if (rows >= 128) ScrollTextTiming.TablePhase.LONG_EDGES
@@ -126,18 +129,31 @@ internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (Ta
 }
 
 // Keep the closure separate: the retained state must not capture the source table or viewport.
-private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = derivedStateOf {
-    val width = input.columns.size
-    exactEdges(input.cells.size / width - 1, width, input.inset, measurer::cellHeight) { i, j ->
-        val spec = input.columns[j]
-        TableCellShape(spec.width, if (i == 0) spec.header else spec.body, input.cells[i * width + j])
+internal fun frozenTableEdges(cells: List<String>, columns: List<TableCellMetrics>, inset: Int,
+    height: (TableCellShape) -> Int,
+): IntArray {
+    val width = columns.size
+    return exactEdges(cells.size / width - 1, width, inset, height) { i, j ->
+        val spec = columns[j]
+        TableCellShape(spec.width, if (i == 0) spec.header else spec.body, cells[i * width + j])
     }
+}
+
+private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = derivedStateOf {
+    frozenTableEdges(input.cells, input.columns, input.inset, measurer::cellHeight)
+}
+
+// A static short table can miss the two verified slots on every return. Rebuild
+// its own edges, but ask the same viewport cell observer used during live layout.
+// Neither the mounted row nor a previous table's offsets can satisfy this read.
+private fun pinnedEdges(input: PinnedTableInput, measurer: (TableCellShape) -> Int) = derivedStateOf {
+    frozenTableEdges(input.cells, input.columns, input.inset, measurer)
 }
 
 // Resolve once on actual window measurement, not on composition, selection or
 // lookahead. A changed derived value is a fresh computation, not a cache hit.
 private class ShortBoundaries(private val slot: ShortTableGeometry, private val input: PinnedTableInput,
-    private val measurer: TextMeasurer,
+    private val measurer: (TableCellShape) -> Int,
 ) : State<IntArray> {
     private var active: ShortTableGeometry.Entry? = null
     override val value: IntArray
@@ -185,33 +201,37 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
         }
         if (result != null) return result
     }
-    if (shortSlot != null) {
-        val measurer = rememberTextMeasurer(cacheSize = 0)
+    val height = if (table.rows.size in 3..127) {
         val resolver = LocalFontFamilyResolver.current
         val direction = LocalLayoutDirection.current
-        val config = android.content.res.Configuration(LocalConfiguration.current)
-        val result = remember(shortSlot, table, columns, measurer, inset, config, density.density, density.fontScale) {
-            val input = ShortTableGeometry.freeze(table, columns, inset, TableEnvironment(density, resolver, direction, config))
-            if (input == null) null else {
-                val short = ShortBoundaries(shortSlot, input, measurer)
-                TableBoundaries(short, short = short)
+        val environment = TableEnvironment(density, resolver, direction, LocalConfiguration.current)
+        val bound = shortHeights.bind(environment) {
+            val measurer = TextMeasurer(resolver, density, direction, cacheSize = 0)
+            val measure: (TableCellShape) -> Int = { cell ->
+                measurer.cellHeight(cell).also {
+                    if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+                        RuntimeDiagnostics.checkpointPressure?.visitProbe?.shortHeightMeasured()
+                }
             }
+            measure
         }
-        if (result != null) return result
-    }
+        if (shortSlot != null) {
+            // Binding identity already keys resolver, frozen configuration, density and direction.
+            val result = remember(shortSlot, table, columns, bound, inset) {
+                val input = ShortTableGeometry.freeze(table, columns, inset, environment)
+                if (input == null) null else {
+                    val short = ShortBoundaries(shortSlot, input, bound)
+                    TableBoundaries(short, short = short)
+                }
+            }
+            if (result != null) return result
+        }
+        bound
+    } else rememberTextMeasurer(cacheSize = 0)::cellHeight
     // Only the non-retained path can capture the selection. Shared geometry never
     // captures a trace from an earlier visit or charges cache hits as shaping.
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         table.rows.size < 128) LocalScrollTextOrigin.current?.landing else null
-    // Guarded/spent and over-budget short tables have no reusable row geometry.
-    // Share only exact plain-cell heights; offsets and maxima still belong to this pass.
-    val height = if (table.rows.size in 3..127) {
-        val resolver = LocalFontFamilyResolver.current
-        val direction = LocalLayoutDirection.current
-        shortHeights.bind(TableEnvironment(density, resolver, direction, LocalConfiguration.current)) {
-            TextMeasurer(resolver, density, direction, cacheSize = 0)::cellHeight
-        }
-    } else rememberTextMeasurer(cacheSize = 0)::cellHeight
     return remember(table, columns, inset, shortTrace, height) {
         TableBoundaries(derivedStateOf {
             exactEdges(table.rows.size, columns.size, inset, height, shortTrace) { i, j ->

@@ -53,6 +53,16 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('generation === edges', self.short)
         self.assertNotIn('tableDecision(', lookup)
 
+    def test_only_short_plain_heights_cross_from_live_to_static(self):
+        bind = self.viewport.split('val height = if (table.rows.size in 3..127)', 1)[1].split('} else rememberTextMeasurer', 1)[0]
+        self.assertIn('val bound = shortHeights.bind(environment)', bind)
+        self.assertIn('remember(shortSlot, table, columns, bound, inset)', bind)
+        self.assertIn('ShortBoundaries(shortSlot, input, bound)', bind)
+        self.assertIn('ShortTableGeometry.freeze(table, columns, inset, environment)', bind)
+        self.assertIn('frozenTableEdges(input.cells, input.columns, input.inset, measurer)', self.viewport)
+        self.assertIn('if (i == 0) spec.header else spec.body, cells[i * width + j]', self.viewport)
+        self.assertNotIn('TextLayoutResult', bind)
+
     def test_only_complete_native_placement_can_publish_and_selection_stays_eager(self):
         rows = self.viewport.split('SubcomposeLayout { incoming ->', 1)[1]
         eager, window = rows.split('val edges = boundaries.edges.value', 1)

@@ -339,6 +339,70 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
         }
     }
 
+    fun testWideDisplayBudgetRestartsFromZeroAndRejectsLateDamage() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,history_segments TEXT NOT NULL)")
+            val space = 8 * SQLiteText.CHUNK_BYTES
+            db.execSQL("INSERT INTO messages VALUES('m','[' || replace(hex(zeroblob($space / 2)), '0', ' ') || ']')")
+            db.beginTransaction()
+            try {
+                val bytes = space + 2L
+                val stats = IndexReadStats()
+                var projections = 0
+                var scans = 0
+                fun consume(source: java.io.Reader): Long {
+                    assertEquals('['.code, source.read())
+                    val part = CharArray(8192)
+                    var seen = 1L
+                    var last = ' '
+                    while (true) {
+                        val n = source.read(part)
+                        if (n == -1) break
+                        last = part[n - 1]
+                        seen += n
+                    }
+                    assertEquals(']', last)
+                    return seen
+                }
+                val result = SQLiteText.readSegments<Long>(db, "m", bytes, stats, displayProjection = true,
+                    onBudget = { scans++; consume(it) }) { reader ->
+                    projections++
+                    assertEquals('['.code, reader.read())
+                    throw NearDisplaySegments.BudgetExceeded()
+                }
+                assertEquals(bytes, checkNotNull(result))
+                assertEquals(1, projections); assertEquals(1, scans)
+                assertEquals(1, stats.segmentStarts)
+                val ordinary = IndexReadStats()
+                assertEquals(bytes, checkNotNull(SQLiteText.readSegments(db, "m", bytes + 500, ordinary, read = ::consume)))
+                Log.i("DaiyuHistoryIndexTiming", "fixture=wide bytes=$bytes mapped=${stats.mappedDisplayBytes} ordinary=${ordinary.mappedDisplayBytes}")
+                if (android.os.Build.VERSION.SDK_INT < 35 && HistoryRange.canMapCopy) {
+                    // Distinguish a genuinely unavailable descriptor from silently not using it.
+                    val supported = SQLiteText.rawMessageCopy(db, "m", "history_segments", bytes, {}) { _, _ -> true }
+                    if (supported == true) assertEquals(bytes, stats.mappedDisplayBytes)
+                }
+                if (stats.mappedDisplayBytes != 0L) {
+                    assertEquals(bytes, stats.mappedDisplayBytes)
+                    assertEquals(bytes, ordinary.mappedDisplayBytes)
+                }
+                var calls = 0
+                val nullable = SQLiteText.readSegments<String?>(db, "m", bytes, null) { calls++; consume(it); null }
+                assertNull(nullable); assertEquals(1, calls)
+                val cancelled = runCatching {
+                    SQLiteText.readSegments<Long>(db, "m", bytes, null, displayProjection = true,
+                        onBudget = { error("cancelled_consumer_restarted") }) { throw java.util.concurrent.CancellationException() }
+                }.exceptionOrNull()
+                assertTrue(cancelled is java.util.concurrent.CancellationException)
+                db.execSQL("UPDATE messages SET history_segments=CAST(history_segments || x'E2' AS TEXT)")
+                val broken = runCatching {
+                    SQLiteText.readSegments<Long>(db, "m", bytes + 1, null, displayProjection = true,
+                        onBudget = ::consume) { throw NearDisplaySegments.BudgetExceeded() }
+                }.exceptionOrNull()
+                assertTrue(broken is java.nio.charset.CharacterCodingException)
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testColdSegmentScanAndWarmReuseReportDisjointPhases() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +

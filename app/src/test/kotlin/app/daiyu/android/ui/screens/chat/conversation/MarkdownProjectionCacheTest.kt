@@ -19,6 +19,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownProjectionCacheTest {
+    @Test fun motionWindowIncludesBothPartialRowsButNotTheTouchingEdge() {
+        val edges = intArrayOf(0, 12, 40, 55, 95)
+        fun check(top: Float, first: Int, end: Int) {
+            val span = requireNotNull(movingRows(edges, top, 28))
+            assertEquals(first, span.first)
+            assertEquals(end, span.end)
+        }
+        check(-12f, 1, 2)
+        check(-11.75f, 0, 2)
+        check(-12.25f, 1, 3)
+        check(-95f, 4, 4)
+        check(28f, 0, 0)
+        assertNull(movingRows(edges, Float.NaN, 33))
+        assertNull(movingRows(edges, 1f, 0))
+    }
+
+    @Test fun streamingCheckpointKeepsExactTreeAndDisplayThroughEveryAppend() = runBlocking {
+        val docs = listOf(
+            "A **bold**\n\n|a|b|\n|---|---|\n|1|2|\n|3|4|\n\n# Next\n\ntext\n---\n\nend",
+            "- one\n\n  two\n\n- three\n\n> four\n>\n> five\n\ntitle\n===\n\n**more**",
+            "# t\n\n```text\nx\n\ny\n```\n\nbody\n\n    literal\n\n    more\n\nfinish",
+            "a\n\nheader\n\ntail\r\n\r\n[link](https://example.org)\n\nlast",
+            "intro\n\n# 中英\n\n| x | y |\n|:-|-:|\n|`a|b`|c|\n\n> quoted\n\ntail"
+        )
+        for (doc in docs) {
+            var previous: MarkdownProjection? = null
+            val cache = MarkdownProjectionCache(constrained = { false })
+            var borrowed = 0
+            for (n in 1..doc.length) {
+                val source = doc.take(n)
+                val next = projectMarkdown(listOf(source), streamingMarkdownParser, cache, previous)
+                val whole = MarkdownParser.parseStreaming(source)
+                assertEquals("at $n", whole, next.blocksAt(0))
+                assertEquals(markdownBlocksDisplayText(whole), next.displayTextAt(0))
+                val old = previous
+                if (old != null && old.streamingRoot != null && '\r' !in source) {
+                    for (i in 0 until old.streamingRoot.mark.blocks) {
+                        assertSame(old.blocksAt(0)!![i], next.blocksAt(0)!![i]); borrowed++
+                    }
+                }
+                if ('\r' in source) assertNull(next.streamingRoot)
+                previous = next
+            }
+            assertTrue(borrowed > 0)
+            val rewrite = projectMarkdown(listOf("not an append"), streamingMarkdownParser, cache, previous)
+            assertEquals(MarkdownParser.parseStreaming("not an append"), rewrite.blocksAt(0))
+            assertNull(rewrite.streamingRoot)
+            val settled = projectMarkdown(listOf(doc), defaultMarkdownParser, cache, previous)
+            assertEquals(MarkdownParser.parse(doc), settled.blocksAt(0))
+            assertNull(settled.streamingRoot)
+        }
+    }
+
     @Test fun columnClipKeepsBothEdgesAndANativeHeightWitnessIncludingBit31() {
         val widths = intArrayOf(100, 150, 110, 130, 90, 180)
         assertEquals(3, visibleTableColumns(widths, 0, 250))

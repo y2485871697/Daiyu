@@ -31,7 +31,8 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.diagnostics.SidebarLandingWork.Detail.Short as ShortEvent
 
-internal class MarkdownTableViewport(val list: () -> LayoutCoordinates?) {
+internal class MarkdownTableViewport(val moving: () -> Boolean = { false }, val list: () -> LayoutCoordinates?) {
+    val paragraphs = MovingParagraphs()
     val returns = ShortReturnBudget()
     val geometry = PinnedTableGeometry()
     val shortGeometry = ShortTableGeometry()
@@ -417,6 +418,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val pixels = if (horizontal != null && nativeRows != null) remember(widths, density.density) {
         with(density) { IntArray(widths.size) { widths[it].roundToPx() } }
     } else null
+    val moving = if (horizontal != null && pixels != null && !pinEndpoint && paintOffset >= 0 &&
+        end in 1..8192 && (guard == null && playback == null || spent != null && deferred != null))
+        rememberMovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility,
+            selection, guard, playback, horizontal.paint) else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
@@ -577,6 +582,32 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         guard.detachedList(checkNotNull(list)))
                 val visible = if (canClip && horizontal != null && pixels != null)
                     visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
+                // Replace only the dragging/kinetic display of a wholly spent table.
+                // Selection, a new press, loss of the live clearance proof or idle
+                // placement restores the ordinary native rows in this same pass.
+                if (moving != null && pixels != null && horizontal != null && attached && top.isFinite() &&
+                    !selection.value && viewport.moving() && !horizontal.scroll.isScrollInProgress &&
+                    (guard == null || canClip && deferred != null && spent?.value == true) &&
+                    (columns.size >= 4 && witnesses != null || width <= horizontal.outerWidth) && moving.allowed()) {
+                    val span = movingRows(edges, top, height)
+                    if (span != null) {
+                        val mask = visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth)
+                        val empty = span.first == span.end
+                        val strip = if (empty) null else moving.prepare(edges, span, mask, witnesses)
+                        if (empty || strip != null) {
+                            // The strip cannot publish sizes or release the final draw fence.
+                            // The ordinary below/above cuts still govern omitted live content.
+                            deferred?.pending(true)
+                            visits?.reset()
+                            if (strip != null) {
+                                val bounds = Constraints.fixed(width, strip.height)
+                                subcompose(MovingStrip::class, strip.content).single().measure(bounds)
+                                    .placeRelative(0, edges[span.first])
+                            }
+                            return@layout
+                        }
+                    }
+                }
                 var heldBelow = false
                 var clipped = false
                 var detachedFrom = count

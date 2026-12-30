@@ -237,7 +237,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('MarkdownBlocks(block.blocks, openLink, visibility, generationComplete, paintOffset)', leaf)
         self.assertIn('MarkdownInlineText(block.content, openLink, visibility = visibility,', leaf)
         self.assertEqual(2, leaf.count('paintOffset = paintOffset, inlineWidth = inlineWidth)'))
-        self.assertIn('MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width)', ui)
+        self.assertIn('MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width, prepared = plan)', ui)
         self.assertIn('MarkdownBlocks(item.blocks, openLink, visibility, generationComplete, paintOffset)', ui)
 
     def test_browsing_history_skips_speculative_tail_measurement_not_the_visible_text(self):

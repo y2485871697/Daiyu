@@ -9,7 +9,7 @@ import androidx.compose.runtime.derivedStateOf
 // including RTL. -1 always means mount everything (also for a 32-column table).
 internal val LocalNativeColumns = compositionLocalOf { -1 }
 
-internal class ShortTableColumns(val scroll: ScrollState, val outerWidth: Int)
+internal class ShortTableColumns(val scroll: ScrollState, val outerWidth: Int, val paint: TablePaint)
 
 // Heights and the cells that actually determine them must be from one snapshot.
 // A font change can alter the tallest cell without changing the row height.

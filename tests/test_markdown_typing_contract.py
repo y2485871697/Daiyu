@@ -353,7 +353,8 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertNotIn("renderInline", table)
         self.assertNotIn("IntrinsicSize", self.ui)
         for token in ["MarkdownText.tableColumnWidthEms(table.widthHeader ?: table.header)", "style.fontSize.toDp()", "remember(columnEms, em)",
-                      "table.header.size > 32", "markdownTableScroll(rememberScrollState())", "Row(modifier.drawWithCache", "rememberMarkdownVisibility(visibility, offsets[column], lengths[column])"]:
+                      "table.header.size > 32", "val tableScroll = rememberScrollState()", "markdownTableScroll(tableScroll)",
+                      "ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))", "Row(modifier.drawWithCache", "rememberMarkdownVisibility(visibility, offsets[column], lengths[column])"]:
             self.assertIn(token, table)
         hints = (APP / "MarkdownText.kt").read_text().split("internal fun tableCellWidthEm", 1)[1].split("internal fun renderInline", 1)[0]
         self.assertIn("var charactersLeft = 32", hints)

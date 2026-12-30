@@ -18,6 +18,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+// The owning projection already holds the exact text and immutable blocks.
+// Never retain its predecessor just to make an append cheaper.
+internal class StreamingRoot(val mark: MarkdownParser.RootMark, val displayed: Int)
+
 internal class MarkdownProjection(
     val sources: List<String>,
     val blocks: Map<String, List<MarkdownBlock>>,
@@ -26,6 +30,7 @@ internal class MarkdownProjection(
     val windows: List<MarkdownSourceWindow?> = emptyList(),
     val windowBlocks: Map<MarkdownSourceWindow, List<MarkdownBlock>> = emptyMap(),
     val windowDisplayText: Map<MarkdownSourceWindow, String> = windowBlocks.mapValues { markdownBlocksDisplayText(it.value) },
+    val streamingRoot: StreamingRoot? = null,
 ) {
     private var streamingTail: MarkdownProjection? = null
 
@@ -108,6 +113,8 @@ internal suspend fun projectMarkdown(
         val context = currentCoroutineContext()
         val blocks = linkedMapOf<String, List<MarkdownBlock>>()
         val windowBlocks = linkedMapOf<MarkdownSourceWindow, List<MarkdownBlock>>()
+        var restart: StreamingRoot? = null
+        var tailDisplay: String? = null
         sources.forEachIndexed { index, source ->
             currentCoroutineContext().ensureActive()
             val window = windows.getOrNull(index)
@@ -117,24 +124,49 @@ internal suspend fun projectMarkdown(
                 if (window !in windowBlocks) windowBlocks[window] = predecessor?.windowBlocks?.get(window)
                     ?: cached?.windowBlocks?.get(window) ?: windowMarkdownBlocks(window, parser)
             } else if (source !in blocks) {
+                val before = predecessor?.sources?.getOrNull(index)
+                val old = before?.let { predecessor?.blocks?.get(it) }
                 val parsed = predecessor?.blocks?.get(source) ?: cached?.blocks?.get(source) ?: cache.getBlocks(source, parser) ?: if (parser === defaultMarkdownParser) {
                     MarkdownParser.parse(source) { context.ensureActive() }
                 } else if (parser === streamingMarkdownParser) {
-                    MarkdownParser.parseStreaming(source) { context.ensureActive() }
+                    if (windowed || index != sources.lastIndex) MarkdownParser.parseStreaming(source) { context.ensureActive() }
+                    else {
+                        // Only the matching streaming parser, append predecessor and
+                        // last whole source can supply a mark. Never use it for slices.
+                        val priorText = before?.let { predecessor?.displayText?.get(it) }
+                        val prior = predecessor?.streamingRoot?.takeIf {
+                            before != null && old != null && index == predecessor.sources.lastIndex &&
+                                priorText != null && it.displayed in 0..priorText.length &&
+                                it.mark.blocks in 1..old.size && it.mark.start in 1 until before.length &&
+                                source.startsWith(before)
+                        }
+                        val (nodes, mark) = MarkdownParser.streamingSuffix(source, old, prior?.mark) { context.ensureActive() }
+                        if (mark != null) {
+                            val kept = prior?.mark?.blocks ?: 0
+                            tailDisplay = buildString {
+                                if (prior != null) append(checkNotNull(priorText), 0, prior.displayed)
+                                if (kept < mark.blocks) append(markdownBlocksDisplayText(nodes.subList(kept, mark.blocks)))
+                                restart = StreamingRoot(mark, length)
+                                append(markdownBlocksDisplayText(nodes.subList(mark.blocks, nodes.size)))
+                            }
+                        }
+                        nodes
+                    }
                 } else parser(source)
-                val old = predecessor?.let { it.sources.getOrNull(index)?.let(it.blocks::get) }
                 blocks[source] = reuseMarkdownBlocks(old, parsed)
             }
         }
         val display = blocks.mapValues { (source, ast) ->
-            cached?.displayText?.get(source) ?: predecessor?.displayText?.get(source) ?: markdownBlocksDisplayText(ast)
+            cached?.displayText?.get(source) ?: predecessor?.displayText?.get(source)
+                ?: tailDisplay?.takeIf { source == sources.last() } ?: markdownBlocksDisplayText(ast)
         }
         val windowText = windowBlocks.mapValues { (window, ast) ->
             predecessor?.windowDisplayText?.get(window) ?: cached?.windowDisplayText?.get(window)
                 ?: markdownBlocksDisplayText(ast)
         }
         MarkdownProjection(sources.toList(), blocks, parser, display,
-            windows = mappedWindows.toList(), windowBlocks = windowBlocks, windowDisplayText = windowText).also {
+            windows = mappedWindows.toList(), windowBlocks = windowBlocks, windowDisplayText = windowText,
+            streamingRoot = restart).also {
             if (startedAt != 0L) RuntimeDiagnostics.slow(Stage.REPLY_PARSE, startedAt, 100)
         }
     }

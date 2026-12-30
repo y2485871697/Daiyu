@@ -49,6 +49,8 @@ internal object MarkdownParser {
         fun trim(text: String): String = trace?.trim(text) ?: text.trim()
         fun join(lines: List<String>): String = trace?.join(lines) ?: lines.joinToString("\n")
         var openRootFence: String? = null
+        var restartLine = 0
+        var restartBlocks = 0
         private var remaining = 1024
         fun now() { checkCancelled?.invoke() }
         fun step() {
@@ -68,6 +70,37 @@ internal object MarkdownParser {
 
     fun parseStreaming(source: String, checkCancelled: () -> Unit): List<MarkdownBlock> =
         parseChecked(source, ParseCheck(checkCancelled, streaming = true))
+
+    // This is a parser checkpoint, not a search for blank lines in raw Markdown.
+    // Only the root loop can certify the end of a fence, list, table or quote.
+    // No source, AST or chain of preceding documents is retained in the mark.
+    internal class RootMark(val start: Int, val blocks: Int)
+
+    internal fun streamingSuffix(source: String, prefix: List<MarkdownBlock>?, mark: RootMark?,
+        checkCancelled: () -> Unit,
+    ): Pair<List<MarkdownBlock>, RootMark?> {
+        checkCancelled()
+        val cut = mark?.takeIf { prefix != null && it.blocks in 1..prefix.size && it.start in 1 until source.length }
+        val start = cut?.start ?: 0
+        val keep = cut?.blocks ?: 0
+        // A normalized CRLF document would need a separate raw offset map.
+        if (source.indexOf('\r', start) >= 0) return parseStreaming(source, checkCancelled) to null
+        val lines = source.substring(start).split('\n')
+        val state = ParseCheck(checkCancelled, streaming = true)
+        val next = blocks(lines, 0, state)
+        var restart = cut
+        if (state.restartBlocks > 0) {
+            var at = start
+            for (i in 0 until state.restartLine) { state.step(); at += lines[i].length + 1 }
+            restart = RootMark(at, keep + state.restartBlocks)
+        }
+        val result = if (keep == 0) next else ArrayList<MarkdownBlock>(keep + next.size).apply {
+            addAll(checkNotNull(prefix).subList(0, keep))
+            addAll(next)
+        }
+        checkCancelled()
+        return result to restart
+    }
 
     fun parseDocument(source: String, streaming: Boolean = false, checkCancelled: (() -> Unit)? = null): MarkdownSourceDocument {
         val trace = MarkdownSourceTrace(source)
@@ -172,6 +205,14 @@ internal object MarkdownParser {
             if (line.isBlank()) { i++; continue }
             // A temporary EOF dash can still become the next list item, not a Setext heading.
             if (pendingTail && !tailLineTerminated && i == lines.lastIndex && setext.matches(line)) break
+            // A real, terminated next root after a blank separator fixes the previous
+            // block's EOF lookahead, including a possible Setext or table delimiter.
+            // Never checkpoint at a temporary final newline or inside a container.
+            if (depth == 0 && pendingTail && result.isNotEmpty() && i in 1 until lines.lastIndex &&
+                lines[i - 1].isEmpty() && !line.first().isWhitespace()) {
+                cancel.restartLine = i
+                cancel.restartBlocks = result.size
+            }
             if (depth == 0) cancel.trace?.rootBlock(result.size, line)
             val opening = openingFence(line)
             if (opening != null) {

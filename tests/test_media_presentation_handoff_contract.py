@@ -193,7 +193,9 @@ class MediaPresentationHandoffContract(unittest.TestCase):
 
     def test_ready_images_use_asset_identity_without_weakening_operation_keys(self):
         source = (SRC / 'ui/screens/chat/attachments/ImageAttachments.kt').read_text()
-        self.assertIn('key(if (item is ImageAttachmentItem.Ready) item.attachment else item.key)', source)
+        strip = source.split('testTag("image_attachments_strip")', 1)[1].split('if (trailingChips != null)', 1)[0]
+        self.assertIn('items(state.items.size, key = { index -> (state.items[index] as? ImageAttachmentItem.Ready)?.attachment?.id ?: state.items[index].key.id })', strip)
+        self.assertIn('state.canRemove(item.key)', strip)
         self.assertIn('PreviewResult.Loading, item.attachment, maxEdge, attempt', source)
         self.assertIn('actions.onRemove(item.key)', source)
 

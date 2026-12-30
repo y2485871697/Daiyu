@@ -241,7 +241,8 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val guard = StreamingTextClearance()
         val publication = MarkdownPaintPublication().apply { active = true }
         var list: LayoutCoordinates? = null
-        val viewport = MarkdownTableViewport { list }
+        val moving = mutableStateOf(true)
+        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Box(Modifier.safeDrawingPadding()) {
@@ -263,6 +264,14 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                 }
             }
         } }
+        saveWide("drag")
+        ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        mainThread {
+            assertEquals(5, ink.paintedLength(offsets[0]))
+            assertEquals(0, ink.paintedLength(offsets[5]))
+            assertFalse(publication.ready)
+            moving.value = false
+        }
         saveWide("start")
         ui.onNodeWithText("alpha", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("omega", useUnmergedTree = true).assertDoesNotExist()
@@ -285,7 +294,8 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val blocks = MarkdownParser.parse(wide)
         val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)
         var list: LayoutCoordinates? = null
-        val viewport = MarkdownTableViewport { list }
+        val moving = mutableStateOf(true)
+        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
         val segments = ReplySegments { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -305,6 +315,9 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                 }
             }
         } }
+        saveWide("settled-drag")
+        ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        mainThread { moving.value = false }
         saveWide("settled")
         val first = ui.onNodeWithText("alpha", useUnmergedTree = true)
         first.assertIsDisplayed()

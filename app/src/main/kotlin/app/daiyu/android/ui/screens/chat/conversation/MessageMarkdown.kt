@@ -370,7 +370,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
 }
 
 private val LocalTableWrapProbes = staticCompositionLocalOf<TextMeasurer?> { null }
-private val LocalMarkdownPaintedText = staticCompositionLocalOf<MutableMap<Int, TextLayoutResult>?> { null }
+internal val LocalMarkdownPaintedText = staticCompositionLocalOf<MutableMap<Int, TextLayoutResult>?> { null }
 internal fun TextLayoutResult.completePaintBottom(available: Float, painted: Int): Float {
     if (available <= 0f || painted <= 0 || lineCount == 0 || layoutInput.text.isEmpty()) return 0f
     val last = minOf(getLineForOffset((painted - 1).coerceAtMost(layoutInput.text.length - 1)),
@@ -1355,9 +1355,10 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             paintOffset.toLong() + offsets.last().last() + cellLengths.last().last() > currentInk.baselineEnd &&
             LocalStreamRowLayers.current
         val tableScroll = rememberScrollState()
-        val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 4..32 &&
-            (stableShort || spentRows != null)) remember(tableScroll, outerWidth) {
-            ShortTableColumns(tableScroll, outerWidth)
+        val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 1..32 &&
+            (stableShort || spentRows != null || beforeBaseline && guard == null && playback == null))
+            remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
+            ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
         } else null
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)

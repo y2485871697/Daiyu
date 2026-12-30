@@ -96,6 +96,18 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             collector.reportChatWindows(motion.intervals, log, sites)
             collector.reportNavigation(motion.intervals, log, sites)
             collector.isolationWindows(motion.intervals, log)
+            // Entire action windows, not only samples overlapping the worst
+            // frame. A sample is not an exclusive attribution of CPU time.
+            for (i in 0 until motion.intervals.length()) {
+                val window = motion.intervals.getJSONObject(i)
+                val begin = window.getLong("start_ns")
+                sites.report(100, i, begin, window.getLong("end_ns") - begin, log)
+                val geometry = window.getJSONObject("short_geometry")
+                val edges = window.getJSONObject("table_clock").getJSONArray("SHORT_EDGES")
+                log("iso_grid=$i iso_height_hits=${geometry.getLong("hit")} iso_height_misses=${geometry.getLong("miss")} " +
+                    "iso_edges=${edges.getLong(0)} iso_edge_us=${edges.getLong(2) / 1000L} " +
+                    "iso_size_mismatch=${window.getJSONArray("table_rows").getLong(3)}")
+            }
         }
         check(collector.frameCount > 0 && collector.droppedReports == 0L && collector.overflow == 0L)
     }
@@ -106,12 +118,16 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val c = chats.first()
         val opening = load.opening()
         log("iso_mode=${load.ordinal} iso_live=${load.live} iso_units=${opening?.text?.length ?: 0}")
-        // Always start from a different page. This setup is outside the scored
-        // windows and does not warm the measured owner's generated content.
+        // Park on the same non-participant for every condition. A visible
+        // editor can adopt its in-flight text ticket on refresh; the replay's
+        // own callback acknowledges that ticket outside the editor. Never
+        // make the parking editor one of the 20 senders (even temporarily).
+        val parking = fixture.database.conversations().first { row -> chats.none { it.id == row.id } }
+        val pending = MainActivity::class.java.getDeclaredField("pendingTextSend").apply { isAccessible = true }
         SyntheticFrameCollector(driver, host.window).use { setup ->
             ComplexMotionReplay(host, driver, setup, true).use { motion ->
-                if (!main { motion.resendFocused(chats.last()) }) motion.switchPane(chats.last(), 0, false)
-                check(main { motion.resendFocused(chats.last()) })
+                if (!main { motion.resendFocused(parking) }) motion.switchPane(parking, 0, false)
+                check(main { motion.resendFocused(parking) })
             }
         }
         val evidence = JSONObject()
@@ -139,6 +155,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             }
             val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
             check(expected.size == load.live && ctl.activeRunOwners() == expected)
+            val editorIdle = main { pending.get(host) == null && ctl.textSendState() == null }
+            log("iso_editor_idle=${if (editorIdle) 1 else 0}")
+            check(editorIdle)
             val initial = progress()
             record(c)
             val latest = progress()

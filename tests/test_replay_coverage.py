@@ -157,6 +157,11 @@ class ReplayCoverageTest(unittest.TestCase):
             self.assertIn(token, isolation)
         for marker in ('private_pass=', 'diagnostic_pass=', 'paint_passed=', 'motion_passed=', 'System.gc('):
             self.assertNotIn(marker, isolation)
+        self.assertNotIn('chats.last()', isolation)
+        self.assertIn('chats.none { it.id == row.id }', isolation)
+        ordered = ['motion.switchPane(parking', 'for (lane in 1 until load.live)', 'start(0)',
+                   'pending.get(host) == null && ctl.textSendState() == null', 'check(editorIdle)', 'record(c)']
+        self.assertEqual(sorted(map(isolation.index, ordered)), list(map(isolation.index, ordered)))
         self.assertLess(isolation.index('collector.close()'), isolation.index('collector.isolationWindows('))
         motion = (base / 'ComplexMotionReplay.kt').read_text().split('fun isolationCycle(', 1)[1].split('fun cycle(', 1)[0]
         for token in ('repeat(2) { lap', 'drag(false, direction == 1, 85L)', 'row.getInt("lane_downs") == 4',

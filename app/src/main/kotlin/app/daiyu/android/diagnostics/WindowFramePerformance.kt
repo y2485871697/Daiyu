@@ -287,6 +287,8 @@ internal class WindowFramePerformance private constructor(
         if (geometryRows.size >= 64) flushGeometry()
     }
 
+    private val imeProgress = ImeProgressTrace()
+
     private fun reconcile() {
         sidebarRecording.value = resumed && !closed && store.state.value.enabled && !store.state.value.unavailable
         activity.window.decorView.removeCallbacks(heartbeat)
@@ -297,7 +299,10 @@ internal class WindowFramePerformance private constructor(
             ChatGeometryTrace.sink = if (log.captureEpoch() == null) null else { row ->
                 log.captureEpoch()?.let { epoch -> queueGeometry(epoch, row) }
             }
+            imeProgress.observe(activity.window, ChatGeometryTrace.sink != null &&
+                activity is app.daiyu.android.MainActivity)
         } else {
+            imeProgress.observe(activity.window, false)
             flushGeometry()
             looperProbe.update(null)
             ChatGeometryTrace.sink = null

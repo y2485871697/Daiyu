@@ -28,6 +28,13 @@ internal class DrawerImeGeometryTrace(private val event: String = "drawer_ime_ge
         if (!composerBottom.isFinite()) return
         val rootInsets = ViewCompat.getRootWindowInsets(view)
         val imeType = WindowInsetsCompat.Type.ime()
+        // Unlike the normal deduplicated geometry log, retain stationary pre-draws
+        // while the IME endpoints disagree. A missing draw is not a missing callback.
+        if (source != target && event == "drawer_ime_geometry") {
+            ChatGeometryTrace.sample("ime_compose_predraw", "ime_inset_px" to ime,
+                "ime_source_px" to source, "ime_target_px" to target,
+                "composer_bottom_px" to composerBottom, "navigation_inset_px" to nav)
+        }
         ChatGeometryTrace.record(event, "drawer_blocks_input" to drawerBlocksInput,
             "ime_inset_px" to ime, "ime_source_px" to source, "ime_target_px" to target,
             "navigation_inset_px" to nav, "root_ime_inset_px" to rootInsets?.getInsets(imeType)?.bottom,

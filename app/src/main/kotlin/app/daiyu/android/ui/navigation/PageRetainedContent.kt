@@ -128,14 +128,16 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
                     val page = ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_MEASURE) { children.single().measure(loose) }
                     measurement?.finish(flags)
                     layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height)) {
-                        page.placeRelative(0, 0)
+                        ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_PLACE) { page.placeRelative(0, 0) }
                     }
                 } else {
                     val pages = ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_MEASURE) { children.map { it.measure(loose) } }
                     measurement?.finish(flags)
                     val width = maxOf(constraints.minWidth, pages.maxOfOrNull { it.width } ?: 0)
                     val height = maxOf(constraints.minHeight, pages.maxOfOrNull { it.height } ?: 0)
-                    layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }
+                    layout(width, height) {
+                        ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_PLACE) { pages.forEach { it.placeRelative(0, 0) } }
+                    }
                 }
             }
         }

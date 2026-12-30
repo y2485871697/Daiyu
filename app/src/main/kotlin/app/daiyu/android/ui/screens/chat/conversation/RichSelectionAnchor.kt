@@ -65,13 +65,15 @@ internal class RichAnchor(private val controller: SelectionController?) {
     }.drawBehind { controller?.draw(this) }
     fun register() {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.REGISTER)
-        controller?.onPlaced()
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_BIND) { controller?.onPlaced() }
     }
     fun unregister() {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.UNREGISTER)
-        controller?.onUnplaced()
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_UNBIND) { controller?.onUnplaced() }
     }
-    fun positioned(here: LayoutCoordinates) { controller?.updateLayoutCoordinates(here) }
+    fun positioned(here: LayoutCoordinates) {
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_POSITION) { controller?.updateLayoutCoordinates(here) }
+    }
 }
 
 private data class AnchorElement(val anchor: RichAnchor) : ModifierNodeElement<AnchorNode>() {

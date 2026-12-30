@@ -85,7 +85,7 @@ internal class WorkflowNodeMotions(initial: List<MessageContentUi> = emptyList()
 }
 
 internal val LocalWorkflowNodeMotions = staticCompositionLocalOf<WorkflowNodeMotions?> { null }
-internal val LocalWorkflowNodeMotionEnabled = staticCompositionLocalOf { true }
+internal val LocalWorkflowNodeMotionEnabled = androidx.compose.runtime.compositionLocalOf { true }
 internal val LocalWorkflowMotionOwner = staticCompositionLocalOf<String?> { null }
 
 /** Count actual animation starts, not composition or a card merely entering the viewport. */
@@ -131,7 +131,8 @@ internal data class WorkflowLineMotion(
     val backfill: Boolean = false,
 )
 
-internal val LocalWorkflowLineMotion = staticCompositionLocalOf { WorkflowLineMotion() }
+// A new connector must not invalidate the entire retained markdown subtree.
+internal val LocalWorkflowLineMotion = androidx.compose.runtime.compositionLocalOf { WorkflowLineMotion() }
 
 // A publication can coalesce both batch edges. Accept the start only if this exact
 // active timeline was already mounted before it. Never store a step, status or timer.

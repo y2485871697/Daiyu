@@ -104,11 +104,13 @@ internal class MovingTable(
         else playback?.paused != true && playback?.control?.stopped != true && ink.pastTable(paintOffset, limit)
     }
 
-    fun line(i: Int, mask: Int, guarded: Boolean): MovingLine? =
-        ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_BUILD) { buildLine(i, mask, guarded) }
+    fun admitted(guarded: Boolean) = guarded == (guard != null) && complete.value
 
-    private fun buildLine(i: Int, mask: Int, guarded: Boolean): MovingLine? {
-        if (guarded != (guard != null) || !complete.value || width !in 1..32766 ||
+    fun line(i: Int, mask: Int): MovingLine? =
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_BUILD) { buildLine(i, mask) }
+
+    private fun buildLine(i: Int, mask: Int): MovingLine? {
+        if (width !in 1..32766 ||
             i == table.rows.size && nativeEndpoint) return null
         val row = if (i == 0) table.header else table.rows[i - 1]
         val cells = ArrayList<MovingCell>(minOf(mask.countOneBits(), widths.size))
@@ -208,10 +210,13 @@ internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: Markdow
     val density = LocalDensity.current
     val config = LocalConfiguration.current
     val measurer = rememberTextMeasurer(cacheSize = 0)
-    return remember(viewport, NavigationInput(table), columns, pixels, offsets, paintOffset, end, visibility, selection,
+    // A fresh parse of an unchanged, already admitted grid is not a new row plan.
+    // Compare the full table, never just its key, range, or dimensions.
+    val grid = rememberEqualNavigationInput(NavigationInput(table))
+    return remember(viewport, NavigationInput(grid), columns, pixels, offsets, paintOffset, end, visibility, selection,
         resolver, density, density.density, density.fontScale, direction, config, measurer,
         ink, guard, playback, paint) {
-        MovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility, selection,
+        MovingTable(viewport, grid, columns, pixels, offsets, paintOffset, end, visibility, selection,
             TableEnvironment(density, resolver, direction, config), measurer, ink, guard, playback, paint)
     }
 }

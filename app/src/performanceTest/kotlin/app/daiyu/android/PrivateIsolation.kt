@@ -113,7 +113,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         try {
             heap.privateProfile = stats
             motion.privateProfile = stats
-            if (ledger != null) main { ledger.attach() }
+            if (ledger != null) main { ledger.attach(host.window.decorView.viewTreeObserver) }
             stats.begin()
             heap.beginVisit()
             try { motion.isolationCycle(c, ::measure) }

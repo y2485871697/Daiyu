@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalConfiguration
@@ -328,7 +329,7 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val masks = IntArray(count) { -1 }
     fun current(index: Int) = slots[index]
-    fun row(index: Int, mask: Int): @Composable () -> Unit {
+    private fun row(index: Int, mask: Int): @Composable () -> Unit {
         if (masks[index] == mask) slots[index]?.let { return it }
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
@@ -338,6 +339,50 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
         masks[index] = mask
         slots[index] = render
         return render
+    }
+
+    // Build one native slot for the short window. The scratch arrays are private to this
+    // placement; the lambda handed to Compose must never read them. Kept rows stay in
+    // document order (including when the scroll direction reverses) and are NOT measured.
+    private val wanted: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
+    private val positions = IntArray(count)
+    val active = IntArray(count)
+    private var size = 0
+    private var previous: Array<(@Composable () -> Unit)?>? = null
+    private var batch: (@Composable () -> Unit)? = null
+
+    fun begin() {
+        wanted.fill(null)
+        size = 0
+    }
+    fun admit(index: Int, mask: Int) {
+        active[size++] = index
+        wanted[index] = row(index, mask)
+    }
+    fun retain(index: Int, existing: @Composable () -> Unit) { wanted[index] = existing }
+    fun position(index: Int) = positions[index]
+
+    fun window(): (@Composable () -> Unit)? {
+        val old = previous
+        var same = old != null
+        var n = 0
+        for (i in wanted.indices) {
+            val next = wanted[i]
+            if (old != null && old[i] !== next) same = false
+            if (next != null) positions[i] = n++
+        }
+        if (n == 0) return null
+        if (same) return checkNotNull(batch)
+        val frozen = wanted.copyOf()
+        val next: @Composable () -> Unit = {
+            for (i in frozen.indices) {
+                val entry = frozen[i] ?: continue
+                key(i) { entry() }
+            }
+        }
+        previous = frozen
+        batch = next
+        return next
     }
 }
 
@@ -433,19 +478,35 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
-        fun native(index: Int, mask: Int = -1): androidx.compose.ui.layout.Placeable {
+        fun returning(index: Int) {
             val gap = seats?.get(index)?.returning() ?: 0
             if (gap > 0) {
                 clock?.warmReturn(gap)
                 ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.RETURN_WARM)
             }
-            val child = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
-                if (nativeRows == null) subcompose(index) { content(index) }.single()
-                else subcompose(index, nativeRows.row(index, mask)).single()
+        }
+        fun composeWindow(): List<Measurable> {
+            val render = nativeRows?.window() ?: return emptyList()
+            return ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
+                subcompose(NativeRowContent::class, render)
             }
+        }
+        fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
+            val child = if (nativeRows == null) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
+                subcompose(index) { content(index) }.single()
+            } else group[nativeRows.position(index)]
             val row = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_MEASURE) { child.measure(incoming) }
             shortTrace?.short(ShortEvent.MEASURED)
             return row
+        }
+        // Selection, prefix retraction and ordinary scrolling share exactly the same keyed nodes.
+        fun eager(length: Int): List<androidx.compose.ui.layout.Placeable> {
+            if (nativeRows != null) {
+                nativeRows.begin()
+                repeat(length) { returning(it); nativeRows.admit(it, -1) }
+            }
+            val group = composeWindow()
+            return List(length) { native(it, group) }
         }
         // A stop can retract layoutEnd to the last real draw before the parent
         // recomposes. Anchor correction can synchronously remeasure this old tree.
@@ -453,7 +514,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         // A revoked endpoint must not be pinned or publish full-table geometry.
         fun prefix(limit: Int): List<androidx.compose.ui.layout.Placeable> {
             val hidden = offsets.indexOfFirst { limit <= it[0] }
-            return List(if (hidden < 0) count else hidden) { native(it) }
+            return eager(if (hidden < 0) count else hidden)
         }
         val admitted = visibility.value
         if (admitted < end || isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
@@ -481,7 +542,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             })
             if (!isLookingAhead) visits?.reset()
             val lookaheadPass = isLookingAhead
-            val all = if (admitted < end) prefix(admitted) else if (batch == null) List(count) { native(it) } else {
+            val all = if (admitted < end) prefix(admitted) else if (batch == null) eager(count) else {
                 val rows = subcompose(PinnedBatch::class, batch.rows(PinnedWindow(0, count, count)))
                 check(rows.size == count)
                 rows.map { it.measure(incoming) }
@@ -511,6 +572,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     return@layout
                 }
                 visits?.next()
+                nativeRows?.begin()
                 val here = coordinates
                 val list = viewport.list()
                 val attached = here != null && list != null && here.isAttached && list.isAttached &&
@@ -523,8 +585,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
                     if (seats == null || nativeRows == null || !attached || !top.isFinite() ||
                         prefixEnd == 0 && suffixStart == count || playback == null || guard == null ||
-                        spent?.value != true || playback.paused || playback.control.stopped ||
-                        playback.control.finished || selection.value || !guard.detachedList(checkNotNull(list))) return
+                        playback.paused || playback.control.stopped || playback.control.finished ||
+                        selection.value || !guard.detachedList(checkNotNull(list))) return
+                    // Sealed earlier parts leave the detached clock. They may retain *existing*
+                    // slots only under the same exact-source proof as their deferred suffix.
+                    if (spent?.value != true && (sealedBody == null || detachedInk == null || publication == null ||
+                        !sealedBody.permits(detachedInk, publication, paintOffset, end))) return
                     val reach = height.toFloat() + margin
                     if (top >= height + reach || top + edges.last() <= -reach) return
                     val start = if (clock != null) System.nanoTime() else 0L
@@ -532,7 +598,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     fun keep(i: Int) {
                         val existing = nativeRows.current(i) ?: return
                         if (seats[i].keep()) {
-                            subcompose(i, existing)
+                            nativeRows.retain(i, existing)
                             held++
                         }
                     }
@@ -544,7 +610,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         if (top + edges[i] >= height + reach) break
                         keep(i)
                     }
-                    clock?.kept(held, System.nanoTime() - start)
+                    if (clock != null) {
+                        // This is seat bookkeeping only. Shared composition is charged once.
+                        val until = System.nanoTime()
+                        clock.kept(held, until - start)
+                        ReplayFrameProbe.sink?.region(ReplayFrameProbe.Area.TABLE_KEEP, start, until)
+                    }
                 }
                 // Test the last edge once in the same placement pass. Edges are
                 // strictly increasing, so every preceding row also clears both
@@ -552,6 +623,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last(), list, top))) {
                     keepOmitted(count, count)
+                    composeWindow()
                     deferred?.pending(false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
@@ -572,6 +644,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             shortTrace?.short(ShortEvent.DEFERRED, count)
                             if (away) {
                                 keepOmitted(0, 0)
+                                composeWindow()
                                 clock?.detachedSuffix(count)
                             }
                         }
@@ -633,6 +706,17 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
                     guard == null || guard.whollyAboveViewport(here, bottom, list, top)
                 }
+                fun placeNative(i: Int, group: List<Measurable>) {
+                    val h = edges[i + 1] - edges[i]
+                    val y = top + edges[i]
+                    if (visits != null) clock?.begin(visits.admit(i), ScrollTextTiming.rowBand(y, h, height, margin))
+                    val rowStart = if (visits != null) System.nanoTime() else 0L
+                    val row = native(i, group)
+                    if (visits != null) clock?.finishRow(rowStart)
+                    if (row.height != h || row.width != width) changed = true
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
+                    seats?.get(i)?.placed()
+                }
                 for (i in first until count) {
                     val h = edges[i + 1] - edges[i]
                     val y = top + edges[i]
@@ -671,12 +755,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             deferred.pending(true)
                             heldBelow = true
                             shortTrace?.short(ShortEvent.DEFERRED, count - i)
+                            detachedFrom = i
                             if (clock != null) RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count - i)
                             break
                         }
                     }
-                    if (visits != null) clock?.begin(visits.admit(i), ScrollTextTiming.rowBand(y, h, height, margin))
-                    val rowStart = if (visits != null) System.nanoTime() else 0L
                     // Preserve the last row of a static table (including a possible
                     // baseline endpoint). A live clipped row keeps a publication
                     // blocker until full native rows have mounted again.
@@ -686,8 +769,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         clipped = true
                         deferred?.pending(true)
                     }
-                    val row = native(i, mask)
-                    if (visits != null) clock?.finishRow(rowStart)
+                    if (nativeRows != null) {
+                        returning(i)
+                        nativeRows.admit(i, mask)
+                    } else placeNative(i, emptyList())
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
                             !attached || !y.isFinite() -> ShortEvent.UNKNOWN
@@ -703,11 +788,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     }
                     placedRows++
                     if (mask == -1) mounted++
-                    if (row.height != h || row.width != width) changed = true
-                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
-                    seats?.get(i)?.placed()
                 }
-                if (!changed) keepOmitted(first, detachedFrom)
+                if (nativeRows != null) {
+                    keepOmitted(first, detachedFrom)
+                    val group = composeWindow()
+                    repeat(placedRows) { placeNative(nativeRows.active[it], group) }
+                }
                 if (!heldBelow && !clipped) deferred?.pending(false)
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true

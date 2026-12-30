@@ -6,6 +6,7 @@ import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.diagnostics.ChatScrollFrameContext
 import app.daiyu.android.diagnostics.chatScrollTrace
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ChatPresentationPhase
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
@@ -376,6 +377,26 @@ internal class StreamingTextClearance {
     private var geometry by mutableStateOf<Geometry?>(null)
     private var viewportGeometry by mutableStateOf<Geometry?>(null)
     private var positioned by mutableStateOf(false)
+    // A single synchronous descent of this body has one list clip. Don't carry the
+    // clip through another placement, a draw, a global callback or an anchor repair.
+    private var projecting: LayoutCoordinates? = null
+    private var projectedClip = Float.NaN
+    fun placeBody(host: LayoutCoordinates?, block: () -> Unit) {
+        val previous = projecting
+        val previousClip = projectedClip
+        projecting = host
+        projectedClip = Float.NaN
+        try { block() } finally {
+            projecting = previous
+            projectedClip = previousClip
+        }
+    }
+    private fun listClip(list: LayoutCoordinates): Float {
+        if (projecting === list && projectedClip.isFinite()) return projectedClip
+        val top = list.boundsInWindow().top - list.positionInWindow().y
+        if (projecting === list) projectedClip = top
+        return top
+    }
     private val typingOwners = mutableStateMapOf<Any, Unit>()
     private val lineSpace = mutableStateMapOf<Any, Int>()
 
@@ -493,8 +514,10 @@ internal class StreamingTextClearance {
         val list = current.list?.takeIf { it.isAttached } ?: return false
         if (current.viewport?.isAttached != true) return false
         val leaf = coordinates?.takeIf { it.isAttached } ?: return false
+        // Only tables pass the live host and a same-pass projection. Other observers
+        // must independently read their coordinate dependencies, even in this pass.
+        if (list === host && projectedTop.isFinite()) return projectedTop + height <= listClip(list)
         val visibleTop = list.boundsInWindow().top - list.positionInWindow().y
-        if (list === host && projectedTop.isFinite()) return projectedTop + height <= visibleTop
         return list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop
     }
 
@@ -778,7 +801,12 @@ internal fun StreamingTailContainer(
             // Position-dependent clipping is resolved after this item's current origin is placed.
             val height = if (state.bounded) minOf(state.contentHeight, currentViewportHeight) else body.height
             layout(body.width, height) {
-                body.placeRelative(0, -state.scrollOffset.roundToInt())
+                val y = -state.scrollOffset.roundToInt()
+                ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_PLACE) {
+                    if (trackViewport && preserveTextClearance) {
+                        state.textClearance.placeBody(listCoordinates()) { body.placeRelative(0, y) }
+                    } else body.placeRelative(0, y)
+                }
             }
         }
     }) { measurables, constraints ->

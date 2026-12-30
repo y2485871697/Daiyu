@@ -54,7 +54,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val LocalThoughtInk = androidx.compose.runtime.staticCompositionLocalOf { false }
-internal val LocalReasoningSourceWindows = androidx.compose.runtime.staticCompositionLocalOf<Map<String, app.daiyu.android.MarkdownSourceWindow>> { emptyMap() }
+internal val LocalReasoningSourceWindows = androidx.compose.runtime.compositionLocalOf<Map<String, app.daiyu.android.MarkdownSourceWindow>> { emptyMap() }
 
 private const val ReasoningDisclosureDurationMillis = 220
 

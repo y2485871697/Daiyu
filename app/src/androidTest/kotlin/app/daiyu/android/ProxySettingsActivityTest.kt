@@ -317,23 +317,23 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         assertTrue("Power track must not dim while busy", power.sameAs(track("proxy-power")))
         ui.runOnIdle { saving.value = false }
         follow("模型管理")
-        val on = "proxy-model:buddy:workbuddy:alpha"
-        val off = "proxy-model:buddy:workbuddy:beta"
+        val on = "proxy-power:alpha"
+        val off = "proxy-power:beta"
         val beforeOn = track(on)
         val beforeOff = track(off)
-        node(off).performClick()
+        node(on).performClick()
         ui.runOnIdle { saving.value = true }
         node(on).assertIsOn().assertIsNotEnabled()
         node(off).assertIsOff().assertIsNotEnabled()
-        assertTrue("Other switches must not dim", beforeOn.sameAs(track(on)))
-        assertTrue("Tapped switch must not dim", beforeOff.sameAs(track(off)))
+        assertTrue("Tapped switch must not dim", beforeOn.sameAs(track(on)))
+        assertTrue("Other switches must not dim", beforeOff.sameAs(track(off)))
         capture("models-saving")
         ui.runOnIdle { saving.value = false }
         node(on).assertIsEnabled().assertIsOn()
         node(off).assertIsEnabled().assertIsOff()
         assertTrue(beforeOn.sameAs(track(on)))
         assertTrue(beforeOff.sameAs(track(off)))
-        ui.runOnIdle { assertEquals(listOf("key", "model"), commands.map { it.first }) }
+        ui.runOnIdle { assertEquals(listOf("key", "model_power"), commands.map { it.first }) }
     }
     fun testNestedChannelsAndModels() {
         val appearance = mutableStateOf(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT))
@@ -359,12 +359,15 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         previousPage()
         follow("管理模型", "渠道详情")
         capture("models")
-        node("proxy-model:buddy:workbuddy:alpha").assertIsOn()
+        node("proxy-power:alpha").assertIsOn()
         ui.onNodeWithText("已关闭").performClick()
-        node("proxy-model:buddy:workbuddy:alpha").assertDoesNotExist()
+        node("proxy-power:alpha").assertDoesNotExist()
         assertNoPreviewControls()
         val light = pageLuminance(capture("closed"))
+        node("proxy-power:beta").assertIsOff().performClick()
+        ui.runOnIdle { assertTrue(commands.isEmpty()) }
         node("proxy-model:buddy:workbuddy:beta").assertIsOff().performClick()
+        closeOverlay()
         ui.runOnIdle { assertEquals(listOf("model" to "[\"buddy\",\"workbuddy:beta\",true]"), commands) }
         ui.runOnIdle { appearance.value = appearance.value.copy(themeMode = AppearanceThemeMode.DARK) }
         node("proxy-tab:2").assertIsSelected()
@@ -386,41 +389,72 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ))
         assertEquals(listOf("deepseek-v4-flash", "auto", "lab:v1"), state.models)
         assertEquals("vendor:beta", ProxyModelRoute(state.channels.first().provider, "vendor:beta", true).modelId)
+        val current = mutableStateOf(state)
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
-                    app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
+                    app.daiyu.android.ui.screens.settings.ProxyPages(current.value, {}) { op, value -> commands.add(op to value) }
                 }
             }
         }
         awaitUniqueTag("page:反代")
         follow("模型管理")
-        val group = "proxy-group:deepseek-v4-flash"
-        ui.onNodeWithText("deepseek-v4-flash").assertIsDisplayed()
-        ui.onNodeWithText("2/3").assertIsDisplayed()
+        val mid = "deepseek-v4-flash"
+        val group = "proxy-group:$mid"
+        val power = "proxy-power:$mid"
+        val buddy = "proxy-model:buddy:workbuddy:$mid"
+        val trae = "proxy-model:trae:trae:$mid"
+        ui.onNodeWithText(mid).assertIsDisplayed()
+        node(power).assertIsOn()
+        node(trae).assertDoesNotExist()
         ui.onNodeWithText("workbuddy:auto").assertDoesNotExist()
         ui.onNodeWithText("auto").assertIsDisplayed()
         ui.onNodeWithText("lab:v1").assertIsDisplayed()
         capture("models-grouped")
         node(group).performClick()
-        node("proxy-model:buddy:workbuddy:deepseek-v4-flash").assertIsOn()
-        val trae = node("proxy-model:trae:trae:deepseek-v4-flash").assertIsOff()
-        capture("models-expanded")
-        trae.performClick()
-        ui.runOnIdle { assertEquals(listOf("model" to "[\"trae\",\"trae:deepseek-v4-flash\",true]"), commands) }
+        node("chat-selection-sheet").assertIsDisplayed()
+        node(buddy).assertIsOn()
+        node(trae).assertIsOff()
+        capture("models-expanded", true)
+        node(buddy).performClick()
+        val changed = state.copy(channels = state.channels.map {
+            if (it.provider.id == "buddy") it.copy(closed = setOf("workbuddy:$mid")) else it
+        })
+        ui.runOnIdle {
+            assertEquals(listOf("model" to "[\"buddy\",\"workbuddy:$mid\",false]"), commands)
+            current.value = changed
+        }
+        node(buddy).assertIsOff()
+        closeOverlay()
+        node(power).assertIsOn().performClick()
+        ui.runOnIdle {
+            assertEquals("model_power" to "[\"$mid\",false]", commands.last())
+            current.value = changed.copy(pausedModels = setOf(mid))
+            assertFalse(mid in current.value.models)
+        }
+        node("chat-selection-sheet").assertDoesNotExist()
+        node(power).assertIsOff().performClick()
+        ui.runOnIdle {
+            assertEquals("model_power" to "[\"$mid\",true]", commands.last())
+            current.value = changed
+        }
         node(group).performClick()
+        node(buddy).assertIsOff()
+        node(trae).assertIsOff()
+        node("proxy-model:workbuddy:workbuddy:$mid").assertIsOn()
+        closeOverlay()
         node("proxy-tab:2").performClick()
         node(group).assertDoesNotExist()
-        node("proxy-model:workbuddy:workbuddy:default").assertIsOff()
+        node("proxy-power:default").assertIsOff()
         node("proxy-tab:1").performClick()
         node(group).assertExists()
         node("proxy-search").performTextReplacement("TRAE 国服")
         node(group).assertExists()
-        node("proxy-model:buddy:workbuddy:auto").assertDoesNotExist()
+        node("proxy-power:auto").assertDoesNotExist()
         node("proxy-search").performTextReplacement("workbuddy:auto")
         node(group).assertDoesNotExist()
-        node("proxy-model:buddy:workbuddy:auto").assertIsOn()
+        node("proxy-power:auto").assertIsOn()
     }
 
     fun testHomeCreditsBreakdown() {

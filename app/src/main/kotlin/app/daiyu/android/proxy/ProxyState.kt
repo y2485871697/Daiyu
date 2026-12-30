@@ -82,10 +82,11 @@ internal data class ProxyModelRoute(val provider: ProxyProvider, val rawId: Stri
         .ifEmpty { rawId }
 }
 
-internal class ProxyModelGroup(val id: String, val routes: List<ProxyModelRoute>) {
-    val openCount = routes.count { it.opened }
+internal class ProxyModelGroup(val id: String, val routes: List<ProxyModelRoute>, val paused: Boolean) {
+    val hasSelection = routes.any { it.opened }
+    val opened = !paused && hasSelection
     fun matches(query: String, filter: Int): Boolean {
-        if (filter == 1 && openCount == 0 || filter == 2 && openCount != 0) return false
+        if (filter == 1 && !opened || filter == 2 && opened) return false
         return query.isEmpty() || routes.any {
             it.provider.name.contains(query, true) || it.rawId.contains(query, true)
         }
@@ -100,15 +101,15 @@ internal data class ProxyState(
     val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
     val week: List<GatewayDay> = emptyList(),
     val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
-    val enabled: Boolean = running, val poolSettings: PoolSettings? = null,
+    val enabled: Boolean = running, val poolSettings: PoolSettings? = null, val pausedModels: Set<String> = emptySet(),
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
     val modelGroups by lazy {
         channels.filter { it.ready }.flatMap { c ->
             c.models.distinct().map { ProxyModelRoute(c.provider, it, it !in c.closed) }
-        }.groupBy { it.modelId }.map { (id, routes) -> ProxyModelGroup(id, routes) }
+        }.groupBy { it.modelId }.map { (id, routes) -> ProxyModelGroup(id, routes, id in pausedModels) }
     }
-    val models by lazy { modelGroups.filter { it.openCount > 0 }.map { it.id } }
+    val models by lazy { modelGroups.filter { it.opened }.map { it.id } }
     fun snapshot(json: JSONObject): ProxyState {
         fun JSONObject.strings(key: String) = getJSONArray(key).let { array -> List(array.length()) { array.getString(it) } }
         val catalog = json.getJSONArray("providers")
@@ -136,6 +137,7 @@ internal data class ProxyState(
                 CreditRun(row.getString("title"), row.getString("detail"))
             })
         return copy(automation = credit, running = true, status = "运行中", providers = providers,
+            pausedModels = if (json.has("paused_models")) json.strings("paused_models").toSet() else emptySet(),
             poolSettings = json.optJSONObject("policy_options")?.let { t ->
                 PoolSettings(t.getBoolean("expiry_first"), t.getInt("window_hours"), t.getInt("minimum"),
                     t.getInt("cooldown"), t.getBoolean("auto_renew"), t.getInt("ahead_days"))

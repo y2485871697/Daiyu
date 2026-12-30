@@ -53,7 +53,6 @@ private val muted: Color @Composable get() = MiuixTheme.colorScheme.onSurfaceVar
 private class Visit(val page: Panel, val id: String, initialQuery: String) {
     var query by mutableStateOf(initialQuery)
     var filter by mutableIntStateOf(0)
-    var expandedModel by mutableStateOf<String?>(null)
     var day by mutableIntStateOf(6)
     var position = 0 to 0
 }
@@ -74,6 +73,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
     val list = remember(visit) { LazyListState(visit.position.first, visit.position.second) }
     val channel = s.channels.find { it.provider.id == visit.id }
     var edit by remember { mutableStateOf<Edit?>(null) }
+    var modelSheet by remember(visit) { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<ProxyInfo?>(null) }
     fun open(next: Panel, id: String = "", query: String = "") {
         if (stack.last() !== visit) return
@@ -86,6 +86,9 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
         }
     }
     fun act(name: String, value: String = "") { if (!s.busy) submit(name, value) }
+    fun setRoute(route: ProxyModelRoute, on: Boolean) {
+        act("model", JSONArray().put(route.provider.id).put(route.rawId).put(on).toString())
+    }
     fun notify(message: String) = Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
     fun refresh() { if (s.enabled) act("refresh") else notify(s.status) }
     fun copyAddress() {
@@ -129,18 +132,20 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                             val rows = catalog.filter { it.matches(query, visit.filter) }
                             item {
                                 Column {
-                                    SettingsSearch(visit.query, { visit.query = it; visit.expandedModel = null }, "搜索模型或渠道", "proxy-search")
-                                    ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it; visit.expandedModel = null }
+                                    SettingsSearch(visit.query, { visit.query = it }, "搜索模型或渠道", "proxy-search")
+                                    ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it }
                                     ProxyHeading("模型列表", "${rows.size} 个")
                                 }
                             }
                             if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
                             items(rows.size, key = { i -> "model:${rows[i].id}" }) { index ->
                                 val group = rows[index]
-                                val expanded = visit.expandedModel == group.id
                                 ProxyListCell(index, rows.size) {
-                                    ProxyModelRow(group, expanded, s.busy, { visit.expandedModel = if (expanded) null else group.id }) { route, on ->
-                                        act("model", JSONArray().put(route.provider.id).put(route.rawId).put(on).toString())
+                                    ProxyModelRow(group, s.busy, { modelSheet = group.id }) { on ->
+                                        if (on && !group.hasSelection) {
+                                            // Never silently re-enable a previously excluded channel in a pool.
+                                            modelSheet = group.id
+                                        } else act("model_power", JSONArray().put(group.id).put(on).toString())
                                     }
                                 }
                             }
@@ -172,6 +177,11 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
             paste = if (login.pasteable) ({ link -> act("paste", link) }) else null,
             cancel = { act("cancel") }
         )
+    }
+    modelSheet?.let { id ->
+        val group = s.modelGroups.find { it.id == id }
+        if (group != null) ProxyModelChannelsSheet(group, s.busy, { modelSheet = null }, ::setRoute)
+        else LaunchedEffect(id) { modelSheet = null }
     }
     info?.let { ProxyInfoSheet(it, dismiss = { info = null }) }
     edit?.let { e ->

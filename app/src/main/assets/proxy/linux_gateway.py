@@ -107,11 +107,55 @@ def note_channel(doc):
         cell[0] = doc.channel_id
 
 
+def local_model_id(cid, raw):
+    lane = 'workbuddy' if cid == 'buddy' else cid
+    return raw.removeprefix(lane + ':') or raw
+
+
 class ModelPolicy:
     closed = {}
+    paused = frozenset()
+
+    def load_models(self, cfg):
+        self.closed = cfg.get('daiyu_closed', {})
+        self.paused = frozenset(cfg.get('daiyu_paused_models', []))
+
+    def set_model(self, op, value, catalog, load, save):
+        # Keep the master switch separate from exclusions, including across restarts.
+        cfg = load()
+        if op == 'model_power':
+            mid, opened = json.loads(value)
+            if not isinstance(opened, bool) or not any(local_model_id(c, raw) == mid
+                    for c, rows in catalog.items() for raw in rows):
+                raise ValueError('model')
+            paused = self.paused - {mid} if opened else self.paused | {mid}
+            cfg['daiyu_paused_models'] = sorted(paused)
+            save(cfg)
+            self.paused = paused
+        else:
+            cid, raw, opened = json.loads(value)
+            if raw not in catalog.get(cid, ()) or not isinstance(opened, bool):
+                raise ValueError('model')
+            disabled = set(self.closed.get(cid, ()))
+            if opened:
+                disabled.discard(raw)
+            else:
+                disabled.add(raw)
+            cfg['daiyu_closed'] = {**self.closed, cid: sorted(disabled)}
+            save(cfg)
+            self.closed = cfg['daiyu_closed']
+
+    def _blocked(self, model, doc=None):
+        return model in self.paused or (doc is not None and
+                self._route_id(doc, model) in self.closed.get(doc.channel_id, ()))
+
+    def _check_model(self, model, doc=None):
+        if self._blocked(model, doc):
+            from wbspy.upstream import UpstreamError
+            raise UpstreamError(403, 'model_disabled', '模型或渠道已关闭。')
 
     def _is_usable(self, doc, model, now=None, lane=None):
-        if model != '*' and self._route_id(doc, model) in self.closed.get(doc.channel_id, ()):
+        if model != '*' and self._blocked(model, doc):
             return False
         return super()._is_usable(doc, model, now, lane=lane)
 
@@ -121,18 +165,22 @@ class ModelPolicy:
             if doc.channel_id in self.disabled_channels():
                 continue
             for row in rows:
-                if row['id'] not in self.closed.get(doc.channel_id, ()):
+                if (local_model_id(doc.channel_id, row['id']) not in self.paused and
+                        row['id'] not in self.closed.get(doc.channel_id, ())):
                     seen.setdefault(row['id'], row)
         return list(seen.values())
 
     def _chat_safe(self, doc, body):
         # If all attempts fail, use the last account actually called, not a
         # model prefix shared by multiple regions or an account never used.
+        # A setting may change after reservation, including during failover.
+        self._check_model(body['model'], doc)
         note_channel(doc)
         return super()._chat_safe(doc, body)
 
-    def chat_failover(self, *args, **kwargs):
-        doc, response = super().chat_failover(*args, **kwargs)
+    def chat_failover(self, payload, *args, **kwargs):
+        self._check_model(payload['model'])
+        doc, response = super().chat_failover(payload, *args, **kwargs)
         note_channel(doc)
         return doc, response
 
@@ -206,7 +254,7 @@ def serve():
     # Old profiles may override renewal. Restore adapter defaults before workers start.
     for key in ('auto_renew', 'ahead_days'):
         pool.credit_book.options[key] = OPTIONS[key][0]
-    pool.closed = cfg.get('daiyu_closed', {})
+    pool.load_models(cfg)
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
     if not keyfile.exists():
@@ -308,7 +356,7 @@ def serve():
             if accounts:
                 rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(policy_options=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
+        return dict(paused_models=sorted(pool.paused), policy_options=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -413,20 +461,8 @@ def serve():
                             gateway.state.model_cached_at = 0.0
                             refresh()
                     result['authorization'] = status
-                elif op == 'model':
-                    cid, mid, opened = json.loads(value)
-                    if (cid not in providers or mid not in cache.get('models', {}).get(cid, set())
-                            or not isinstance(opened, bool)):
-                        raise ValueError('model')
-                    disabled = set(pool.closed.get(cid, []))
-                    if opened:
-                        disabled.discard(mid)
-                    else:
-                        disabled.add(mid)
-                    cfg = load_config()
-                    cfg['daiyu_closed'] = {**pool.closed, cid: sorted(disabled)}
-                    save_config(cfg)
-                    pool.closed = cfg['daiyu_closed']
+                elif op in ('model', 'model_power'):
+                    pool.set_model(op, value, cache.get('models', {}), load_config, save_config)
                     gateway.state.model_cached_at = 0.0
                 elif op in ('floor', 'threshold'):
                     if len(value) > 10 or not re.fullmatch(r'[0-9]+(?:\.[0-9]{1,2})?', value):

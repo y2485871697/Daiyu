@@ -1,14 +1,16 @@
 package app.daiyu.android.ui.screens.settings
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,35 +20,25 @@ import app.daiyu.android.proxy.ProxyModelGroup
 import app.daiyu.android.proxy.ProxyModelRoute
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun ProxyModelRow(group: ProxyModelGroup, expanded: Boolean, busy: Boolean,
-    toggle: () -> Unit, change: (ProxyModelRoute, Boolean) -> Unit) {
+internal fun ProxyModelRow(group: ProxyModelGroup, busy: Boolean, showChannels: () -> Unit, power: (Boolean) -> Unit) {
     val routes = group.routes
     val total = routes.size
-    @Composable fun routeSwitch(route: ProxyModelRoute) {
-        val provider = route.provider
-        SettingsSwitchRow(if (total == 1) group.id else provider.name, route.opened,
-            tag = "proxy-model:${provider.id}:${route.rawId}", busy = busy,
-            summary = if (total == 1) provider.name else null,
-            leading = if (total == 1) ({ ProxyIcon(ProxyArt.model, provider.tone()) }) else null) {
-            change(route, it)
-        }
-    }
-    if (total == 1) return routeSwitch(routes.single())
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    Column {
-        Row(Modifier.fillMaxWidth().testTag("proxy-group:${group.id}").semantics {
-            stateDescription = "已开放 ${group.openCount} 个渠道，共 $total 个，" + if (expanded) "已展开" else "已收起"
-        }.spaceTap(action = toggle).heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 14.dp),
+    Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).testTag("proxy-group:${group.id}").spaceTap(action = showChannels)
+            .heightIn(min = 64.dp).padding(start = 16.dp, end = 3.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            ProxyIcon(ProxyArt.model, ProxyTone.Violet)
+            ProxyIcon(ProxyArt.model, routes.singleOrNull()?.provider?.tone() ?: ProxyTone.Violet)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(group.id, style = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (total == 1) Text(routes.single().provider.name, color = muted, fontSize = 13.sp, lineHeight = 19.sp)
+                else BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 19.sp)
                     val measurer = rememberTextMeasurer()
                     val pair = routes.take(2).joinToString(" · ") { it.provider.name }
@@ -59,15 +51,29 @@ internal fun ProxyModelRow(group: ProxyModelGroup, expanded: Boolean, busy: Bool
                     }
                 }
             }
-            Text("${group.openCount}/$total", Modifier.padding(start = 8.dp, end = 4.dp), color = muted, fontSize = 13.sp)
-            Box(Modifier.settingsDisclosureRotation(expanded, 180f)) {
-                DaiyuIcon(DaiyuIcons.ChevronDown, null, tint = muted, size = 16.dp)
-            }
+            Spacer(Modifier.width(5.dp))
+            DaiyuIcon(DaiyuIcons.ChevronRight, "管理模型渠道", tint = muted, size = 17.dp)
         }
-        SettingsExpandableContent(expanded) {
-            Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 8.dp)
-                .background(muted.copy(alpha = .07f), RoundedCornerShape(17.dp))) {
-                routes.forEach { routeSwitch(it) }
+        Box(Modifier.size(48.dp).testTag("proxy-power:${group.id}").semantics {
+            contentDescription = "启用 ${group.id}"
+        }.toggleable(value = group.opened, role = Role.Switch, enabled = !busy, onValueChange = power),
+            contentAlignment = Alignment.Center) {
+            SettingsSwitch(group.opened, null, colors = settingsRowSwitchColors())
+        }
+    }
+}
+
+@Composable
+internal fun ProxyModelChannelsSheet(group: ProxyModelGroup, busy: Boolean, dismiss: () -> Unit,
+    change: (ProxyModelRoute, Boolean) -> Unit) {
+    ChatSelectionSheet(if (group.paused) "${group.id} · 已暂停" else group.id, onDismiss = dismiss,
+        showCloseButton = false, titleFontSize = 17.sp, plainSurface = true) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            group.routes.forEach { route ->
+                val provider = route.provider
+                SettingsSwitchRow(provider.name, route.opened, busy = busy,
+                    tag = "proxy-model:${provider.id}:${route.rawId}",
+                    leading = { ProxyIcon(ProxyArt.channel, provider.tone()) }) { change(route, it) }
             }
         }
     }

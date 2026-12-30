@@ -79,7 +79,7 @@ internal object ProxyRuntime {
                         g == null -> toast(app, "请先开启反代")
                         name in setOf("policy_expiry_first", "policy_window_hours", "policy_minimum", "policy_cooldown",
                             "credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
-                            "refresh", "add", "cancel", "paste", "clear", "model", "channel", "key", "strategy", "floor", "threshold") ->
+                            "refresh", "add", "cancel", "paste", "clear", "model", "model_power", "channel", "key", "strategy", "floor", "threshold") ->
                             exchange(app, g, name, value)
                     }
                 } catch (_: Exception) {

@@ -93,12 +93,13 @@ assert not filtered.models() and filtered._is_usable(docs[0], '*')
 # are real. Cross a worker boundary before sending the response on the parent task.
 class TransportPool:
     def _chat_safe(self, doc, body):
-        if body == 'fail':
+        if body['result'] == 'fail':
             raise ConnectionError('test transport')
         return object()
 
-    def chat_failover(self, picks):
-        for doc, body in picks:
+    def chat_failover(self, payload):
+        for doc, result in payload['picks']:
+            body = {'model': payload['model'], 'result': result}
             try:
                 return doc, self._chat_safe(doc, body)
             except ConnectionError:
@@ -121,7 +122,7 @@ async def check_attribution():
     async def asgi(scope, receive, send):
         picks, streaming, code = cases[scope['fixture']]
         try:
-            await asyncio.to_thread(pool.chat_failover, picks)
+            await asyncio.to_thread(pool.chat_failover, {'model': 'x', 'picks': picks})
             assert code == 200
         except ConnectionError:
             assert code != 200
@@ -175,7 +176,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 assert not data.get('error'), action
                 return data
             state = call('snapshot')
-            assert not state['channels'] and state['days'] == [0]*7
+            assert not state['channels'] and state['days'] == [0]*7 and state['paused_models'] == []
             assert state['policy_options']['expiry_first'] and state['policy_options']['ahead_days'] == 7
             assert call('policy_window_hours', '72')['policy_options']['window_hours'] == 72
             assert state['policy_options']['auto_renew'] and state['policy_options']['minimum'] == 321

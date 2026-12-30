@@ -30,5 +30,7 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(io.BytesIO(raw)) as a
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(archive.read(item))
-    subprocess.run([sys.executable, '-m', 'pytest', '-v', 'tests/test_daiyu_pool.py'],
+    (root / 'linux_gateway.py').write_bytes((assets / 'linux_gateway.py').read_bytes())
+    (root / 'tests/test_model_policy.py').write_bytes(Path(__file__).with_name('proxy_model_checks.py').read_bytes())
+    subprocess.run([sys.executable, '-m', 'pytest', '-v', 'tests'],
                    check=True, cwd=root, timeout=90, env={**os.environ, 'HOME': tmp, 'WBSPY_FTP_PORT': '0'})

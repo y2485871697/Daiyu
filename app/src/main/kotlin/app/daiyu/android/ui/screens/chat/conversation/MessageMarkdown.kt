@@ -1454,13 +1454,13 @@ private class SpentRow(
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
     private val seat: ShortRowSeat?,
 ) : ShortRowSeat.Owner {
-    private var aside by mutableStateOf(false)
+    private var parked by mutableStateOf(false)
 
     override fun setAside(hidden: Boolean) {
         // A skipped slot is not a draw. Its suffix already has a blocker or
         // its entire bottom is above the list. Re-arm before the blocker can
         // retire; even unchanged layouts need fresh, independent cell draws.
-        aside = hidden
+        parked = hidden
         drawn.fill(null)
         coordinates = null
         placedSpace = 0f
@@ -1495,7 +1495,7 @@ private class SpentRow(
 
     private fun placed(here: LayoutCoordinates) {
         Snapshot.withoutReadObservation {
-            if (aside) return@withoutReadObservation
+            if (parked) return@withoutReadObservation
             coordinates = here
             placedSpace = available()
             publication?.setPending(this, !published(placedSpace))
@@ -1509,20 +1509,20 @@ private class SpentRow(
                 MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true, published(space))
             },
             admit = { coordinates?.takeIf { it.isAttached }?.let(::placed) },
-            report = { if (!aside) publication?.setPending(this, !it) },
+            report = { if (!parked) publication?.setPending(this, !it) },
         )) }
-        DisposableEffect(this, seat) {
-            seat?.bind(this@SpentRow)
+        if (seat != null) DisposableEffect(this, seat) {
+            seat.bind(this@SpentRow)
+            onDispose { seat.unbind(this@SpentRow) }
+        }
+        DisposableEffect(this) {
             publication?.setPending(this@SpentRow, true)
             if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
                 app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.spentTableRow(native.size)
-            onDispose {
-                seat?.unbind(this@SpentRow)
-                publication?.setPending(this@SpentRow, false)
-            }
+            onDispose { publication?.setPending(this@SpentRow, false) }
         }
         return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
-            if (aside) return@drawWithContent
+            if (parked) return@drawWithContent
             drawingSpace = minOf(placedSpace, available())
             drawContent()
             Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }

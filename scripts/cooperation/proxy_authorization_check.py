@@ -126,6 +126,10 @@ with tempfile.TemporaryDirectory() as folder, patch.object(store, 'ROOT', Path(f
             book.record(w, c.credits())
     wb(174)
     assert book.summary(w,now)['used'] == 826
+    assert pool.credit_key(a) != pool.credit_key(w)
+    book.configure('expiry_first', 'true')
+    assert book.pick([w,a], now, 0, 0) is a
+    assert book.pick([w], now, 0, 0) is w
     clock.return_value += 86401
     book = CreditBook()
     assert not book.options['auto_renew'] and book.options['ahead_days'] == 1

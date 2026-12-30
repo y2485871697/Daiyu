@@ -169,10 +169,10 @@ internal fun ProxyChannels(s: ProxyState, trae: () -> Unit, detail: (String) -> 
                     leading = { ProxyIcon(ProxyArt.channel, c.provider.tone()) }, trailing = { ChannelStatus(c); ProxyArrow() })
             }
         }
-        if (s.trae != null) {
+        if (s.poolSettings != null) {
             SettingsSectionTitle("渠道设置")
             SettingsCard {
-                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "临期优先与 Token 自动续期", click = trae)
+                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "Token 自动续期与提前续期时间", click = trae)
             }
         }
     }
@@ -198,8 +198,8 @@ internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, lo
             if (c.accounts.none { it.status == "可用" }) Link("登录账号", ProxyArt.lock, ProxyTone.Gold, "立即登录", click = login)
             else Link("管理模型", ProxyArt.model, ProxyTone.Blue, "${c.models.size} 个", click = models)
             Link("账号池", ProxyArt.account, ProxyTone.Blue, "${c.accounts.size} 个账号", "查看账号、积分与可用状态", accounts)
-            if (c.provider.id == "trae" && s.trae != null)
-                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "临期优先与 Token 自动续期", click = trae)
+            if (c.provider.id == "trae" && s.poolSettings != null)
+                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "Token 自动续期与提前续期时间", click = trae)
             Link("连接诊断", ProxyArt.pulse, ProxyTone.Pink, click = health)
         }
     }
@@ -208,7 +208,7 @@ internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, lo
 private const val HOUR = 3_600_000L
 private fun creditDate(ms: Long) = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(ms))
 
-private fun AccountUsage.warning(now: Long): String? {
+private fun AccountUsage.warning(now: Long, unit: String): String? {
     val left = expiry - now
     if (left !in 1L..(168 * HOUR) || amount == "—") return null
     val time = when {
@@ -217,22 +217,22 @@ private fun AccountUsage.warning(now: Long): String? {
         left < 24 * HOUR -> "约 ${left / HOUR} 小时后"
         else -> java.text.SimpleDateFormat("M 月 d 日", java.util.Locale.CHINA).format(java.util.Date(expiry))
     }
-    return "$amount 积分 · ${time}到期"
+    return "$amount $unit · ${time}到期"
 }
 
-private fun ProxyAccount.info(channel: String, unit: String, balance: String, t: TraeSettings?): ProxyInfo {
+private fun ProxyAccount.info(channel: String, unit: String, balance: String, t: PoolSettings?): ProxyInfo {
     val now = System.currentTimeMillis()
     val u = usage
-    val warning = u.warning(now)
+    val warning = u.warning(now, unit)
     val rows = buildList {
         add("渠道" to channel); add("账号" to name); add("标识" to identity)
         add("剩余$unit" to balance); add("累计已用$unit" to u.used)
         if (u.expiry > now) {
             if (u.weekAmount != "—" && u.weekAmount != "0" && u.weekAmount != u.amount)
-                add("7 天内到期" to "${u.weekAmount} 积分")
-            add("最早到期" to if (warning != null) creditDate(u.expiry) else "${u.amount} 积分 · ${creditDate(u.expiry)}")
+                add("7 天内到期" to "${u.weekAmount} $unit")
+            add("最早到期" to if (warning != null) creditDate(u.expiry) else "${u.amount} $unit · ${creditDate(u.expiry)}")
         }
-        if (u.sampled > 0L) add("积分更新" to creditDate(u.sampled))
+        if (u.sampled > 0L) add("额度更新" to creditDate(u.sampled))
         add("状态" to status)
         if (t != null) {
             add("Token 到期" to if (u.tokenExpiry > 0L) creditDate(u.tokenExpiry) else "未知")
@@ -248,7 +248,7 @@ private fun ProxyAccount.info(channel: String, unit: String, balance: String, t:
 }
 
 @Composable
-internal fun ProxyAccounts(c: ProxyChannel?, trae: TraeSettings?, details: (ProxyInfo) -> Unit) {
+internal fun ProxyAccounts(c: ProxyChannel?, trae: PoolSettings?, details: (ProxyInfo) -> Unit) {
     val accounts = c?.accounts.orEmpty()
     val unit = when (c?.provider?.unit) { "tokens" -> "Token"; "dollars" -> "美元"; else -> "积分" }
     val balances = accounts.mapNotNull { it.credits.toBigDecimalOrNull() }
@@ -273,7 +273,7 @@ internal fun ProxyAccounts(c: ProxyChannel?, trae: TraeSettings?, details: (Prox
                             ProxyBadge(a.status, if (a.status == "可用") ProxyTone.Green else ProxyTone.Gold)
                         }
                         val now = System.currentTimeMillis()
-                        a.usage.warning(now)?.let { warning ->
+                        a.usage.warning(now, unit)?.let { warning ->
                             Text(warning, Modifier.padding(top = 4.dp), fontSize = 12.sp,
                                 color = if (a.usage.expiry - now <= 24 * HOUR) ProxyTone.Pink.color else ProxyTone.Gold.color)
                         }
@@ -291,10 +291,10 @@ internal fun ProxyAccounts(c: ProxyChannel?, trae: TraeSettings?, details: (Prox
 @Composable
 internal fun ProxyPolicy(s: ProxyState, choose: (String) -> Unit, floor: () -> Unit, lower: () -> Unit) {
     Column {
-        if (!s.running) SettingsSectionTitle("反代未开启")
+        SettingsSectionTitle(if (s.running) "同一模型 · 全部已启用渠道" else "反代未开启")
         SettingsCard {
             listOf("均衡分配", "优先级", "顺序轮换").forEachIndexed { i, policy ->
-                val description = listOf("优先使用近期负载较低的可用账号", "按账号优先级选择，余额偏低时切换", "在可用账号间依次分配请求")[i]
+                val description = listOf("优先使用正在处理请求较少的账号", "同等负载下按优先级选择，余额偏低时切换", "同等负载下在可用账号间依次轮换")[i]
                 SettingsRow(policy, if (s.running && !s.busy) ({ choose(policy) }) else null, description,
                     leading = { ProxyIcon(listOf(ProxyArt.channel, ProxyArt.route, ProxyArt.refresh)[i], listOf(ProxyTone.Teal, ProxyTone.Violet, ProxyTone.Blue)[i]) },
                     trailing = { if (s.strategy == policy) DaiyuIcon(ProxyArt.check, "已选", tint = ink, size = 20.dp) })

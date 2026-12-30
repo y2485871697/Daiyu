@@ -172,10 +172,10 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 return data
             state = call('snapshot')
             assert not state['channels'] and state['days'] == [0]*7
-            assert state['trae']['expiry_first'] and state['trae']['ahead_days'] == 7
-            assert call('trae_window_hours', '72')['trae']['window_hours'] == 72
-            assert not call('trae_auto_renew', 'false')['trae']['auto_renew']
-            assert call('snapshot')['trae']['window_hours'] == 72
+            assert state['policy_options']['expiry_first'] and state['policy_options']['ahead_days'] == 7
+            assert call('policy_window_hours', '72')['policy_options']['window_hours'] == 72
+            assert not call('trae_auto_renew', 'false')['policy_options']['auto_renew']
+            assert call('snapshot')['policy_options']['window_hours'] == 72
             registry, = Path(home).glob('.daiyu-proxy/runtime-*/wbspy/channels.py')
             import runpy
             channels = runpy.run_path(str(registry))['CHANNELS']
@@ -210,7 +210,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert call('credits_interval','20')['automation']['interval_minutes'] == 20
             assert call('credits_restart')['automation']['alive']
             assert not call('credits_enabled','false')['automation']['alive']
-            for action, value in [('trae_minimum','-1'),('trae_window_hours','169'),('trae_ahead_days','1.5'),('trae_auto_renew','1'),('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
+            for action, value in [('policy_minimum','-1'),('policy_window_hours','169'),('trae_ahead_days','1.5'),('trae_auto_renew','1'),('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
                 sock.sendall(json.dumps(dict(action=action,value=value)).encode()+b'\n')
                 assert json.loads(stream.readline())['error']
             assert call('strategy','优先级')['strategy'] == '优先级'

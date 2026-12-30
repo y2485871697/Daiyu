@@ -18,7 +18,7 @@ internal data class AccountUsage(
         }
     }
 }
-internal data class TraeSettings(
+internal data class PoolSettings(
     val expiryFirst: Boolean = true, val hours: Int = 48, val minimum: Int = 100,
     val cooldown: Int = 15, val autoRenew: Boolean = true, val ahead: Int = 7,
 )
@@ -61,7 +61,7 @@ internal data class ProxyState(
     val tokens: Long = 0, val stream: Long = 0, val logs: List<GatewayLog> = emptyList(),
     val week: List<GatewayDay> = emptyList(),
     val floor: String = "0", val threshold: String = "0", val pending: ProxyLogin? = null,
-    val enabled: Boolean = running, val trae: TraeSettings? = null,
+    val enabled: Boolean = running, val poolSettings: PoolSettings? = null,
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
     val models get() = channels.filter { it.ready }.flatMap { it.models - it.closed }
@@ -92,8 +92,8 @@ internal data class ProxyState(
                 CreditRun(row.getString("title"), row.getString("detail"))
             })
         return copy(automation = credit, running = true, status = "运行中", providers = providers,
-            trae = json.optJSONObject("trae")?.let { t ->
-                TraeSettings(t.getBoolean("expiry_first"), t.getInt("window_hours"), t.getInt("minimum"),
+            poolSettings = json.optJSONObject("policy_options")?.let { t ->
+                PoolSettings(t.getBoolean("expiry_first"), t.getInt("window_hours"), t.getInt("minimum"),
                     t.getInt("cooldown"), t.getBoolean("auto_renew"), t.getInt("ahead_days"))
             },
             channels = List(rows.length()) { index ->

@@ -97,6 +97,9 @@ internal class TraeBridge(private val listener: ServerSocket, proof: String) : C
         if (cancel.isCancelled) return
         val end = when (failure) {
             null -> "data: [DONE]\n\n"
+            "agent:4011", "agent:429", "agent:http:429" -> "error:rate\n"
+            "agent:content_security", "agent:access_rejected", "agent:context_too_long", "agent:4026",
+            "agent:compaction_required", "agent:http:400", "agent:http:413", "agent:http:422" -> "error:rejected\n"
             "agent:4008" -> "error:quota\n"
             "agent:401", "agent:http:401" -> "error:auth\n"
             else -> "error:upstream\n"

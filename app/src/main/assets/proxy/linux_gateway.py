@@ -18,8 +18,8 @@ import time
 import urllib.request
 import zipfile
 
-REV = '5b29d242fb6385f1d4427eee657fd5648f7330fa'
-DIGEST = 'c63457489f7402ae8481e08d3a791ef1b8ce84e353b66e9c1e9a5d182d52e5c4'
+REV = '9120d53179a12aaf7227a28a2595cabf4ba5fb13'
+DIGEST = '75a5705b7528911b214003190754cee1bb9610ade6d0c5e3062c7ae605435ea6'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
 ALPINE = Path('/etc/alpine-release').is_file()
@@ -182,7 +182,8 @@ def serve():
     from wbspy.channels import CHANNELS
     from wbspy.gateway import create_app
     from wbspy.login_session import LoginSessionManager
-    from wbspy.pool import AccountPool, _can_refresh
+    from wbspy.pool import _can_refresh
+    from wbspy.daiyu_pool import DaiyuPool
     from wbspy.credit_book import CreditBook
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
@@ -198,7 +199,7 @@ def serve():
     auto.setdefault('daily_at', '09:00')
     save_config(cfg)
     credits = Credits()
-    class LocalPool(ModelPolicy, AccountPool):
+    class LocalPool(ModelPolicy, DaiyuPool):
         pass
     pool = LocalPool(load_accounts())
     pool.credit_book = CreditBook()
@@ -304,7 +305,7 @@ def serve():
             if accounts:
                 rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
                                  models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
-        return dict(trae=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
+        return dict(policy_options=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
@@ -354,8 +355,9 @@ def serve():
                 break
             try:
                 result = {}
-                if op.startswith('trae_'):
-                    pool.credit_book.configure(op[5:], value)
+                if op in ('policy_expiry_first', 'policy_window_hours', 'policy_minimum', 'policy_cooldown',
+                          'trae_auto_renew', 'trae_ahead_days'):
+                    pool.credit_book.configure(op.partition('_')[2], value)
                 elif op.startswith('credits_'):
                     credits.action(op, value)
                 elif op == 'add':

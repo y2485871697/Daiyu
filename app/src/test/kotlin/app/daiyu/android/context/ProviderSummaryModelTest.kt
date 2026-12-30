@@ -710,6 +710,29 @@ class ProviderSummaryModelTest {
         }
     }
 
+    @Test fun guestBusyRequeuesBeforeFallbackButTerminalErrorsNeverThrottle() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
+        val busy = Connection("""{"error":{"type":"rate_limit_error","code":"daiyu_pool_busy"}}""", 429)
+        val original = resolver(config, busy).resolve(binding)!!
+        original.fallback = SummaryFallback { error("must not skip the pool queue") }
+        val healthy = Connection(chatSummary())
+        SummaryBatch(original.startDeadline(), ContextPreparationCancellation(), 1).use { batch ->
+            val worker = batch.requests(original) { resolver(config, healthy).resolve(binding)!! }
+            assertEquals(checkpointText(), worker.complete(request(), 200L))
+            assertEquals(2, worker.attempts)
+        }
+        for ((status, code) in listOf(502 to "upstream_interrupted", 503 to "no_available_accounts", 429 to "insufficient_quota")) {
+            val wire = Connection("""{"error":{"type":"daiyu_pool_error","code":"$code"}}""", status)
+            val bound = resolver(config, wire).resolve(binding)!!
+            SummaryBatch(bound.startDeadline(), ContextPreparationCancellation(), 1).use { batch ->
+                val worker = batch.requests(bound) { error("terminal error was requeued") }
+                val failure = assertThrows(ModelRequestException::class.java) { worker.complete(request(), 200L) }
+                assertFalse(failure.reconnectableSummary())
+                assertEquals(1, wire.posts)
+            }
+        }
+    }
+
     @Test fun singleRequestUsesTheSameThrottleQueueWithFreshAdmission() {
         val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
         for (replay in listOf(false, true)) {

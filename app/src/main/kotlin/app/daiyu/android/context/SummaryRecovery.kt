@@ -9,7 +9,7 @@ internal fun ModelRequestException.reconnectableSummary(): Boolean {
     val d = diagnostic ?: return false
     val t = d.transport ?: return false
     if (t.requestKind != ModelRequestKind.POST || t.localDisconnectRequested || t.completionReceived ||
-        d.providerCode == ProviderErrorCode.INSUFFICIENT_QUOTA) return false
+        d.providerCode == ProviderErrorCode.INSUFFICIENT_QUOTA || d.providerDetail?.type == "daiyu_pool_error") return false
     // Some gateways open SSE before admitting the POST. Only the exact queue code on
     // the first frame counts; never retry based on prose, a generic 5xx or a later frame.
     if (t.phase == ModelTransportPhase.DECODING) {

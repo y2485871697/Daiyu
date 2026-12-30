@@ -27,6 +27,13 @@ jobs:
       - env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: test "$GITHUB_SHA" = "$EXPECTED_SHA" && python3 scripts/cooperation/proxy_smoke.py
+      - name: 同模型跨渠道分配、临期优先和压缩准入协议
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pool"
+          . "$RUNNER_TEMP/pool/bin/activate"
+          python -m pip install --require-hashes -r app/src/main/assets/proxy/requirements.lock
+          python -m pip install --constraint <(cut -d' ' -f1 app/src/main/assets/proxy/requirements.lock) pytest==8.4.2 httpx==0.28.1
+          python scripts/cooperation/proxy_pool_checks.py
   bootstrap:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -75,8 +82,9 @@ jobs:
         run: |
           python3 scripts/verify_boundaries.py
           ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
-          ./gradlew --no-daemon --build-cache --console=plain :app:testDebugUnitTest --tests 'app.daiyu.android.ui.screens.settings.SettingsPresentationTest' :app:assembleDebug :app:assembleDebugAndroidTest
+          ./gradlew --no-daemon --build-cache --console=plain :app:testDebugUnitTest --tests 'app.daiyu.android.ui.screens.settings.SettingsPresentationTest' --tests 'app.daiyu.android.context.ProviderSummaryModelTest.guestBusyRequeuesBeforeFallbackButTerminalErrorsNeverThrottle' --tests 'app.daiyu.android.context.ProviderSummaryModelTest.batchRequeuesHttpThrottleWithFreshAdmissionButDoesNotReplayStreamFailure' --tests 'app.daiyu.android.context.ProviderSummaryModelTest.firstFrameQueueRefusalRequeuesOnlyTheRejectedShard' :app:assembleDebug :app:assembleDebugAndroidTest
           grep -E 'tests="[1-9]' app/build/test-results/testDebugUnitTest/TEST-*.SettingsPresentationTest.xml
+          grep -F 'guestBusyRequeuesBeforeFallbackButTerminalErrorsNeverThrottle' app/build/test-results/testDebugUnitTest/TEST-*.ProviderSummaryModelTest.xml
       - name: 准备临时模拟器
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -170,3 +178,4 @@ jobs:
             restart-*.txt
             restart-setting.png
             app/build/test-results/testDebugUnitTest/TEST-*.SettingsPresentationTest.xml
+            app/build/test-results/testDebugUnitTest/TEST-*.ProviderSummaryModelTest.xml

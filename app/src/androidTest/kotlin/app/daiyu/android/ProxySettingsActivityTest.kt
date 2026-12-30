@@ -171,7 +171,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
             providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L,
             week = days.map { GatewayDay(it / 2, it * 100, mapOf("buddy" to it), mapOf("buddy" to 325L)) },
-            strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
+            poolSettings = PoolSettings(), strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
                 GatewayLog("09:03:21", "本机网关", 503, 52)))
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
@@ -219,7 +219,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             ProxyAccount("初遇", "可用", "2000", "••••074e"))
         val channel = ProxyChannel(provider, true, accounts, listOf("trae:alpha"))
         val state = ProxyState(running = true, status = "运行中", channels = listOf(channel),
-            providers = listOf(provider), days = List(7) { 0L }, trae = TraeSettings())
+            providers = listOf(provider), days = List(7) { 0L }, poolSettings = PoolSettings())
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
             activity.setContent {
@@ -233,9 +233,14 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("trae-entry")
         follow("TRAE 国服设置", "渠道管理")
         capture("trae-settings")
-        reveal("settings-switch:临期优先", "TRAE 国服设置").performClick()
+        ui.onNodeWithText("临期优先").assertDoesNotExist()
         reveal("settings-switch:Token 自动续期", "TRAE 国服设置").performClick()
-        follow("临期范围", "TRAE 国服设置")
+        previousPage()
+        previousPage()
+        follow("分配策略")
+        reveal("settings-switch:临期优先", "分配策略").performClick()
+        ui.onNodeWithText("手动选号保护").assertDoesNotExist()
+        follow("临期范围", "分配策略")
         capture("trae-range", true)
         node("proxy-number").performTextReplacement("23")
         ui.onNodeWithText("保存").performClick()
@@ -243,8 +248,9 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         node("proxy-number").performTextReplacement("72")
         ui.onNodeWithText("保存").performClick()
         ui.waitForIdle()
-        assertEquals(listOf("trae_expiry_first" to "false", "trae_auto_renew" to "false", "trae_window_hours" to "72"), commands)
+        assertEquals(listOf("trae_auto_renew" to "false", "policy_expiry_first" to "false", "policy_window_hours" to "72"), commands)
         previousPage()
+        follow("渠道管理")
         follow("TRAE", "渠道管理")
         capture("trae-detail")
         follow("账号池", "渠道详情")

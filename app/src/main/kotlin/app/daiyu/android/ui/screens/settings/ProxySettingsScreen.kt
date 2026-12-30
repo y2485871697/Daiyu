@@ -53,6 +53,7 @@ private val muted: Color @Composable get() = MiuixTheme.colorScheme.onSurfaceVar
 private class Visit(val page: Panel, val id: String, initialQuery: String) {
     var query by mutableStateOf(initialQuery)
     var filter by mutableIntStateOf(0)
+    var expandedModel by mutableStateOf<String?>(null)
     var day by mutableIntStateOf(6)
     var position = 0 to 0
 }
@@ -123,25 +124,23 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                         }
                         Panel.ACCOUNTS -> item { ProxyAccounts(channel, s.poolSettings) { info = it } }
                         Panel.MODELS -> {
-                            val catalog = s.channels.filter { it.ready }.flatMap { c -> c.models.map { c to it } }
-                            val rows = catalog.filter { (c, model) ->
-                                "${c.name} $model".contains(visit.query.trim(), true) &&
-                                    (visit.filter == 0 || (visit.filter == 2) == (model in c.closed))
-                            }
+                            val catalog = s.modelGroups
+                            val query = visit.query.trim()
+                            val rows = catalog.filter { it.matches(query, visit.filter) }
                             item {
                                 Column {
-                                    SettingsSearch(visit.query, { visit.query = it }, "搜索模型或渠道", "proxy-search")
-                                    ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it }
+                                    SettingsSearch(visit.query, { visit.query = it; visit.expandedModel = null }, "搜索模型或渠道", "proxy-search")
+                                    ProxyTabs(listOf("全部", "已开放", "已关闭"), visit.filter) { visit.filter = it; visit.expandedModel = null }
                                     ProxyHeading("模型列表", "${rows.size} 个")
                                 }
                             }
                             if (rows.isEmpty()) item { ProxyBlank(if (catalog.isEmpty()) "请先启用一个可用渠道" else "没有符合条件的模型", ProxyArt.model) }
-                            items(rows.size, key = { i -> "model:${rows[i].first.provider.id}:${rows[i].second}" }) { index ->
-                                val (c, model) = rows[index]
+                            items(rows.size, key = { i -> "model:${rows[i].id}" }) { index ->
+                                val group = rows[index]
+                                val expanded = visit.expandedModel == group.id
                                 ProxyListCell(index, rows.size) {
-                                    SettingsSwitchRow(model, model !in c.closed, tag = "proxy-model:${c.provider.id}:$model", busy = s.busy,
-                                        summary = c.name, leading = { ProxyIcon(ProxyArt.model, c.provider.tone()) }) { on ->
-                                        act("model", JSONArray().put(c.provider.id).put(model).put(on).toString())
+                                    ProxyModelRow(group, expanded, s.busy, { visit.expandedModel = if (expanded) null else group.id }) { route, on ->
+                                        act("model", JSONArray().put(route.provider.id).put(route.rawId).put(on).toString())
                                     }
                                 }
                             }

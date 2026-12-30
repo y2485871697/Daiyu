@@ -76,6 +76,22 @@ internal data class GatewayLog(val time: String, val source: String, val code: I
     val success get() = authIssue == null && code in 200..299
 }
 internal data class GatewayDay(val stream: Long, val tokens: Long, val channels: Map<String, Long>, val latency: Map<String, Long>)
+// Equivalent to the guest's _route_id. Strip one owning lane only, never a model namespace.
+internal data class ProxyModelRoute(val provider: ProxyProvider, val rawId: String, val opened: Boolean) {
+    val modelId: String = rawId.removePrefix(if (provider.id == "buddy") "workbuddy:" else "${provider.id}:")
+        .ifEmpty { rawId }
+}
+
+internal class ProxyModelGroup(val id: String, val routes: List<ProxyModelRoute>) {
+    val openCount = routes.count { it.opened }
+    fun matches(query: String, filter: Int): Boolean {
+        if (filter == 1 && openCount == 0 || filter == 2 && openCount != 0) return false
+        return query.isEmpty() || routes.any {
+            it.provider.name.contains(query, true) || it.rawId.contains(query, true)
+        }
+    }
+}
+
 internal data class ProxyState(
     val automation: CreditStatus? = null,
     val running: Boolean = false, val busy: Boolean = false, val status: String = "未开启",
@@ -87,7 +103,12 @@ internal data class ProxyState(
     val enabled: Boolean = running, val poolSettings: PoolSettings? = null,
 ) {
     val address get() = "http://127.0.0.1:$port/v1"
-    val models get() = channels.filter { it.ready }.flatMap { it.models - it.closed }
+    val modelGroups by lazy {
+        channels.filter { it.ready }.flatMap { c ->
+            c.models.distinct().map { ProxyModelRoute(c.provider, it, it !in c.closed) }
+        }.groupBy { it.modelId }.map { (id, routes) -> ProxyModelGroup(id, routes) }
+    }
+    val models by lazy { modelGroups.filter { it.openCount > 0 }.map { it.id } }
     fun snapshot(json: JSONObject): ProxyState {
         fun JSONObject.strings(key: String) = getJSONArray(key).let { array -> List(array.length()) { array.getString(it) } }
         val catalog = json.getJSONArray("providers")

@@ -374,6 +374,55 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         previousPage()
         awaitUniqueTag("page:渠道详情")
     }
+    fun testGroupedModelRoutes() {
+        fun channel(id: String, name: String, models: List<String>, closed: Set<String> = emptySet()) =
+            ProxyChannel(ProxyProvider(id, name, "browser", "网页授权", "credits"), true,
+                listOf(ProxyAccount("示例", "可用", "100")), models, closed)
+        val state = ProxyState(running = true, status = "运行中", days = List(7) { 0L }, channels = listOf(
+            channel("buddy", "WorkBuddy 国内版", listOf("workbuddy:deepseek-v4-flash", "workbuddy:auto", "workbuddy:lab:v1")),
+            channel("trae", "TRAE 国服", listOf("trae:deepseek-v4-flash", "trae:lab:v1"), setOf("trae:deepseek-v4-flash")),
+            channel("workbuddy", "WorkBuddy 国际版", listOf("workbuddy:deepseek-v4-flash", "workbuddy:default"), setOf("workbuddy:default")),
+            channel("cline", "Cline", listOf("cline:deepseek-v4-flash")).copy(enabled = false),
+        ))
+        assertEquals(listOf("deepseek-v4-flash", "auto", "lab:v1"), state.models)
+        assertEquals("vendor:beta", ProxyModelRoute(state.channels.first().provider, "vendor:beta", true).modelId)
+        val commands = mutableListOf<Pair<String, String>>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyPages(state, {}) { op, value -> commands.add(op to value) }
+                }
+            }
+        }
+        awaitUniqueTag("page:反代")
+        follow("模型管理")
+        val group = "proxy-group:deepseek-v4-flash"
+        ui.onNodeWithText("deepseek-v4-flash").assertIsDisplayed()
+        ui.onNodeWithText("2/3").assertIsDisplayed()
+        ui.onNodeWithText("workbuddy:auto").assertDoesNotExist()
+        ui.onNodeWithText("auto").assertIsDisplayed()
+        ui.onNodeWithText("lab:v1").assertIsDisplayed()
+        capture("models-grouped")
+        node(group).performClick()
+        node("proxy-model:buddy:workbuddy:deepseek-v4-flash").assertIsOn()
+        val trae = node("proxy-model:trae:trae:deepseek-v4-flash").assertIsOff()
+        capture("models-expanded")
+        trae.performClick()
+        ui.runOnIdle { assertEquals(listOf("model" to "[\"trae\",\"trae:deepseek-v4-flash\",true]"), commands) }
+        node(group).performClick()
+        node("proxy-tab:2").performClick()
+        node(group).assertDoesNotExist()
+        node("proxy-model:workbuddy:workbuddy:default").assertIsOff()
+        node("proxy-tab:1").performClick()
+        node(group).assertExists()
+        node("proxy-search").performTextReplacement("TRAE 国服")
+        node(group).assertExists()
+        node("proxy-model:buddy:workbuddy:auto").assertDoesNotExist()
+        node("proxy-search").performTextReplacement("workbuddy:auto")
+        node(group).assertDoesNotExist()
+        node("proxy-model:buddy:workbuddy:auto").assertIsOn()
+    }
+
     fun testHomeCreditsBreakdown() {
         fixture(withCreditChart = true)
         ui.onNodeWithText("今日请求").assertIsDisplayed()

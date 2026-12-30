@@ -72,16 +72,31 @@ internal fun historyTailProgress(before: Message, next: Message): Boolean {
         before.role != Message.ASSISTANT_ROLE || next.role != before.role || before.error != next.error ||
         before.createdAt != next.createdAt || before.protocolItems != next.protocolItems ||
         before.reportedReasoning != next.reportedReasoning ||
-        before.historySegments.size != next.historySegments.size || !appendsText(before.blocks, next.blocks)) return false
-    if (before.historySegments.isEmpty()) return true
+        before.historySegments.size != next.historySegments.size) return false
+    if (before.historySegments.isEmpty()) return appendsText(before.blocks, next.blocks)
     val last = before.historySegments.lastIndex
     for (i in 0 until last) if (before.historySegments[i] != next.historySegments[i]) return false
     val a = before.historySegments[last]
     val b = next.historySegments[last]
-    return a.messageId == before.id && b.messageId == a.messageId && a.role == before.role && b.role == a.role &&
-        a.createdAt == b.createdAt && a.protocolItems == b.protocolItems && a.reportedReasoning == b.reportedReasoning &&
-        a.blocks.lastOrNull() == before.blocks.last() && b.blocks.lastOrNull() == next.blocks.last() &&
-        appendsText(a.blocks, b.blocks)
+    if (a.messageId != before.id || b.messageId != a.messageId || a.role != before.role || b.role != a.role ||
+        a.createdAt != b.createdAt || a.protocolItems != b.protocolItems) return false
+    // RunnerHistorySegments keeps public thought deltas only in the segment,
+    // never in the physical message's body. A new step, final, correction,
+    // moved block boundary or clock transition must still reach the page.
+    if (a.reportedReasoning != b.reportedReasoning) {
+        val old = a.reportedReasoning
+        val now = b.reportedReasoning
+        if (old.isEmpty() || old.size != now.size || before.blocks != next.blocks || a.blocks != b.blocks) return false
+        for (i in 0 until old.lastIndex) if (old[i] != now[i]) return false
+        val prior = old.last()
+        val tail = now.last()
+        return prior.blockOffset == a.blocks.size && tail.blockOffset == prior.blockOffset &&
+            prior.itemId == tail.itemId && prior.activeSinceNanos != null &&
+            prior.activeSinceNanos == tail.activeSinceNanos && prior.elapsedMillis == tail.elapsedMillis &&
+            prior.text.isNotBlank() && tail.text.length > prior.text.length && tail.text.startsWith(prior.text)
+    }
+    return appendsText(before.blocks, next.blocks) && a.blocks.lastOrNull() == before.blocks.last() &&
+        b.blocks.lastOrNull() == next.blocks.last() && appendsText(a.blocks, b.blocks)
 }
 
 private fun appendsText(before: List<MessageBlock>, next: List<MessageBlock>): Boolean {

@@ -35,6 +35,37 @@ class StreamingHistoryRefreshTest {
         assertFalse(historyTailProgress(a, ab.copy(protocolItems = listOf("receipt"))))
     }
 
+    @Test fun onlyAnAlreadyRunningFinalThoughtCanAppendAtTheSameClockAndBoundary() {
+        val answer = MessageId("reply")
+        val blocks = listOf(MessageBlock.Text("opening", "前面的表格"))
+        val step = ReportedReasoning("r", "核对", 5L, 100L, 1)
+        val longer = step.copy(text = "核对进度")
+        fun packet(vararg thought: ReportedReasoning) = Message(answer, ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, blocks, RunStatus.RUNNING, historySegments = listOf(
+                MessageHistorySegment(answer, Message.ASSISTANT_ROLE, blocks, reportedReasoning = thought.toList())))
+        val a = packet(step)
+        val b = packet(longer)
+        assertTrue(historyTailProgress(a, b))
+        assertFalse(historyTailProgress(packet(), a))
+        assertFalse(historyTailProgress(a, packet(step, longer.copy(itemId = "new"))))
+        assertFalse(historyTailProgress(a, b.copy(blocks = blocks + MessageBlock.Text("new", "text"))))
+        for (changed in listOf(longer.copy(itemId = "new"), longer.copy(activeSinceNanos = null),
+            longer.copy(activeSinceNanos = 101L), longer.copy(elapsedMillis = 6L), longer.copy(blockOffset = 0),
+            longer.copy(text = "修订进度"))) assertFalse(historyTailProgress(a, packet(changed)))
+        assertFalse(historyTailProgress(packet(step.copy(blockOffset = 0)), packet(longer.copy(blockOffset = 0))))
+        assertFalse(historyTailProgress(packet(step.copy(activeSinceNanos = null)), packet(longer.copy(activeSinceNanos = null))))
+        val shown = checkNotNull(ChatTurnMapper.BackgroundTail().project(a))
+        val slot = HistoryMotionStream.Reading(shown) { true }
+        val stream = HistoryMotionStream("c", 5L) { _, _ -> }
+        stream.start(slot)
+        assertTrue(stream.offer("c", 5L, shown, a, b))
+        assertEquals(step, shown.reportedReasoning.single())
+        assertEquals(longer, slot.latest?.reportedReasoning?.single())
+        assertFalse(stream.offer("c", 5L, shown, a, packet(step.copy(text = "核对状态"))))
+        assertFalse(stream.offer("c", 5L, shown, a, packet(longer.frozen(500L))))
+        stream.end(slot)
+    }
+
     @Test fun historyMotionBindsOneExactTailAndOnlyTheDetachedCursorGetsTheNewVersion() {
         fun packet(body: String) = Message(MessageId("a"), ConversationId("c"), RunId("r"),
             Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", body)), RunStatus.RUNNING)

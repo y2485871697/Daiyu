@@ -18,8 +18,8 @@ import time
 import urllib.request
 import zipfile
 
-REV = '9120d53179a12aaf7227a28a2595cabf4ba5fb13'
-DIGEST = '75a5705b7528911b214003190754cee1bb9610ade6d0c5e3062c7ae605435ea6'
+REV = 'cbd9a84fd5488e2f0dd71ad68fa2cba8205daf5f'
+DIGEST = '2c0f62baff5473369ee3a1152636ee74e5b7f472ac38cc459b20375823eba3c0'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
 ALPINE = Path('/etc/alpine-release').is_file()

@@ -3,13 +3,21 @@ package app.daiyu.android.context
 import app.daiyu.android.domain.*
 import java.util.concurrent.atomic.AtomicReferenceArray
 
-/** Only an interrupted summary stream or an explicit pre-stream rejection. An SSE error,
- * local close, completed response, or quota exhaustion is not a reconnect signal. */
+/** Only interrupted summary streams and explicit admission refusals can reconnect.
+ * Local closes, completed responses, quota exhaustion and other SSE errors cannot. */
 internal fun ModelRequestException.reconnectableSummary(): Boolean {
     val d = diagnostic ?: return false
     val t = d.transport ?: return false
     if (t.requestKind != ModelRequestKind.POST || t.localDisconnectRequested || t.completionReceived ||
         d.providerCode == ProviderErrorCode.INSUFFICIENT_QUOTA) return false
+    // Some gateways open SSE before admitting the POST. Only the exact queue code on
+    // the first frame counts; never retry based on prose, a generic 5xx or a later frame.
+    if (t.phase == ModelTransportPhase.DECODING) {
+        return t.cause == ModelTransportCause.PROVIDER_REJECTION && t.responseHeadersSeen &&
+            t.sseFrames == 1L && !t.partialFrame && !t.eofSeen && d.httpStatus == null &&
+            (failure == ModelFailure.SERVER || failure == ModelFailure.RATE_LIMIT) &&
+            d.providerDetail?.code == "local_queue_timeout"
+    }
     if (t.phase == ModelTransportPhase.WAITING_HEADERS && t.sseFrames == 0L && t.cause == ModelTransportCause.HTTP) {
         return (failure == ModelFailure.RATE_LIMIT && d.httpStatus == 429) ||
             (failure == ModelFailure.SERVER && (d.httpStatus ?: 0) in 502..504)

@@ -653,6 +653,63 @@ class ProviderSummaryModelTest {
         assertEquals(1, healthy.posts)
     }
 
+    private val queueRefusal = """data: {"error":{"code":"local_queue_timeout","type":"server_error"}}""" + "\n\n"
+
+    @Test fun firstFrameQueueRefusalRequeuesOnlyTheRejectedShard() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
+        val ready = java.util.concurrent.CyclicBarrier(4)
+        val wires = List(4) { i ->
+            Connection(if (i == 2) queueRefusal else chatSummary(), onRead = { ready.await(5, TimeUnit.SECONDS) })
+        } + Connection(chatSummary())
+        val admitted = java.util.concurrent.atomic.AtomicInteger()
+        fun admit() = resolver(config, wires[admitted.getAndIncrement()]).resolve(binding)!!
+        val original = admit()
+        SummaryBatch(original.startDeadline(), ContextPreparationCancellation(), 4).use { batch ->
+            val workers = List(4) { batch.requests(original, ::admit) }
+            assertEquals(List(4) { checkpointText() }, batch.map(workers) { it.complete(request(), 200L) })
+            assertEquals(listOf(1, 1, 2, 1), workers.map { it.attempts })
+        }
+        assertEquals(5, admitted.get())
+        assertEquals(List(5) { 1 }, wires.map { it.posts })
+    }
+
+    @Test fun queueRefusalDoesNotReplayPartialOutputGenericErrorsOrQuota() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
+        for (stream in listOf(
+            chatChunk(JSONObject().put("content", "partial")) + queueRefusal,
+            """data: {"error":{"message":"local_queue_timeout","type":"server_error"}}""" + "\n\n",
+            queueRefusal.replace("server_error", "insufficient_quota"),
+            queueRefusal.replace("server_error", "permission_error"),
+        )) {
+            val wire = Connection(stream)
+            val model = resolver(config, wire).resolve(binding)!!
+            SummaryBatch(model.startDeadline(), ContextPreparationCancellation(), 1).use { batch ->
+                val worker = batch.requests(model) { error("unexpected replay") }
+                assertThrows(ModelRequestException::class.java) { worker.complete(request(), 200L) }
+                assertEquals(1, worker.attempts)
+            }
+            assertEquals(1, wire.posts)
+        }
+    }
+
+    @Test fun queueRefusalRemainsBoundedWithAndWithoutFallback() {
+        val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
+        for (hasFallback in listOf(true, false)) {
+            val wires = mutableListOf<Connection>()
+            fun admit() = resolver(config, Connection(queueRefusal).also { wires.add(it) }).resolve(binding)!!
+            val original = admit()
+            if (hasFallback) original.fallback = SummaryFallback { error("only the owner can switch routes") }
+            SummaryBatch(original.startDeadline(), ContextPreparationCancellation(), 1).use { batch ->
+                val worker = batch.requests(original, ::admit)
+                val failure = assertThrows(ModelRequestException::class.java) { worker.complete(request(), 200L) }
+                assertEquals("local_queue_timeout", failure.diagnostic?.providerDetail?.code)
+                assertEquals(if (hasFallback) 2 else 3, worker.attempts)
+                assertEquals(worker.attempts, wires.size)
+                assertTrue(wires.all { it.posts == 1 })
+            }
+        }
+    }
+
     @Test fun singleRequestUsesTheSameThrottleQueueWithFreshAdmission() {
         val config = configuration(ProviderProtocol.CHAT_COMPLETIONS)
         for (replay in listOf(false, true)) {

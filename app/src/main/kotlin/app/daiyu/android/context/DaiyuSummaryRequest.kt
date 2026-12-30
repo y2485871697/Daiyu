@@ -93,6 +93,8 @@ internal class DaiyuSummaryRequest(
                             val limit = when {
                                 bound.fallback == null -> 2
                                 failure.failure == ModelFailure.NETWORK -> 1
+                                // A first-frame queue refusal gets one reduced-width attempt before fallback.
+                                failure.diagnostic?.transport?.phase == ModelTransportPhase.DECODING -> 1
                                 else -> 0 // pre-stream HTTP rejection: prefer the next configured route
                             }
                             requeue = reconnects < limit && (failure.diagnostic?.retryAfterMillis ?: 0L) < deadline.remainingMillis()

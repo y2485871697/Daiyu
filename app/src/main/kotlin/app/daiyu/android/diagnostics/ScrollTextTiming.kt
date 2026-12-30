@@ -6,6 +6,17 @@ internal const val CHAT_SCROLL_STALL_US = 30_000L
 
 /** Short, non-nested text measurements. The main thread writes; the frame worker reads by vsync. */
 internal class ScrollTextTiming {
+    // Replay boundaries sample deltas, never content, row keys or ownership IDs.
+    // Count actual worker entries after locking; stack samples are not invocations.
+    enum class Motion(val field: String) {
+        OFFER("offered"), HELD("coalesced"), FLUSH("flushed"),
+        STATIC("static_rows"), LIVE("live_rows"), PANE("pane_builds"),
+        FRESH("fresh_builds"), PRIOR("reuse_builds")
+    }
+    private val motion = java.util.concurrent.atomic.AtomicLongArray(Motion.values().size)
+    fun noteMotion(event: Motion, count: Int = 1) { motion.addAndGet(event.ordinal, count.toLong()) }
+    fun motionSnapshot() = LongArray(motion.length()) { motion.get(it) }
+
     enum class Part { PREPARE, CANDIDATE, NEXT_LINE, MEASURE, WORD_WRAP }
     enum class MeasurePath(val label: String) { INK_ONLY("ink_only"), CLEARANCE("clearance") }
     enum class InputChange(val label: String) { FIRST_LAYOUT("first_layout"), CHANGED_TEXT("changed_text"), SAME_TEXT("same_text") }

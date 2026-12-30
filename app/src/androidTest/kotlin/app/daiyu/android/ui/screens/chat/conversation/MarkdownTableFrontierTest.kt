@@ -290,6 +290,48 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         saveWide("follow")
     }
 
+    fun testRestoredEndpointKeepsLastRowNativeDuringMotion() {
+        val blocks = MarkdownParser.parse(source)
+        val table = blocks.single() as MarkdownBlock.Table
+        val offsets = markdownTableCellOffsets(table)
+        val ink = MarkdownInk(markdownBlockLength(table))
+        var list: LayoutCoordinates? = null
+        val moving = mutableStateOf(true)
+        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalTableHistory provides true, LocalMarkdownInk provides ink) {
+                            Box { ParsedMessageMarkdown(source, blocks) }
+                        }
+                    }, modifier = Modifier.size(340.dp, 320.dp).clipToBounds().testTag("wide-clip")
+                        .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                    }
+                }
+            }
+        } }
+        saveWide("endpoint-motion")
+        // The prefix really drew, but has no cell nodes. The complete last row
+        // is still native, including the only leaf that can acknowledge the end.
+        ui.onNodeWithText("准备", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("恢复", useUnmergedTree = true).assertIsDisplayed()
+        val last = ui.onNodeWithText("就绪", useUnmergedTree = true)
+        last.assertIsDisplayed()
+        val id = last.fetchSemanticsNode().id
+        mainThread {
+            assertEquals(2, ink.paintedLength(offsets[1][0]))
+            assertEquals(2, ink.paintedLength(offsets.last().last()))
+            moving.value = false
+        }
+        saveWide("endpoint-idle")
+        ui.onNodeWithText("准备", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(id, last.fetchSemanticsNode().id)
+    }
+
     fun testRestoredWideColumnsExpandForFirstSelectionWithoutReplacingTarget() {
         val blocks = MarkdownParser.parse(wide)
         val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)

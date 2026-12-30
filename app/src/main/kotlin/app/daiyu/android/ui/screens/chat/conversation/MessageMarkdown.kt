@@ -1356,7 +1356,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             LocalStreamRowLayers.current
         val tableScroll = rememberScrollState()
         val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 1..32 &&
-            (stableShort || spentRows != null || beforeBaseline && guard == null))
+            (stableShort || spentRows != null || (beforeBaseline || compact) && guard == null))
             remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
                 ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
             } else null

@@ -27,7 +27,14 @@ internal class ShortNativeEdges(count: Int, compute: (IntArray) -> IntArray) : S
 // frame, so rounding the clip inward cannot drop visible text. Invalid inputs
 // fall back to the original entire row, never a guessed set of columns.
 internal fun visibleTableColumns(widths: IntArray, scroll: Int, viewport: Int): Int {
-    if (widths.size !in 4..32 || viewport <= 0 || scroll < 0) return -1
+    if (widths.size !in 4..32) return -1
+    return movingColumnMask(widths, scroll, viewport)
+}
+
+// A moving strip shapes ALL cells when there is no tallest-cell witness. Its
+// paint mask is separate: even a two-column table can be wider than the clip.
+internal fun movingColumnMask(widths: IntArray, scroll: Int, viewport: Int): Int {
+    if (widths.size !in 1..32 || viewport <= 0 || scroll < 0) return -1
     val end = scroll.toLong() + viewport
     var x = 0L
     var mask = 0

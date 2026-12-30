@@ -424,7 +424,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val pixels = if (horizontal != null && nativeRows != null) remember(widths, density.density) {
         with(density) { IntArray(widths.size) { widths[it].roundToPx() } }
     } else null
-    val moving = if (horizontal != null && pixels != null && !pinEndpoint && paintOffset >= 0 &&
+    val moving = if (horizontal != null && pixels != null && paintOffset >= 0 &&
         end in 1..8192 && (guard == null || spent != null && deferred != null))
         rememberMovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility,
             selection, guard, playback, horizontal.paint) else null
@@ -612,21 +612,23 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         guard.detachedList(checkNotNull(list)))
                 val visible = if (canClip && horizontal != null && pixels != null)
                     visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
-                // Replace only the dragging/kinetic display of a wholly spent table.
-                // Selection, a new press, loss of the live clearance proof or idle
-                // placement restores the ordinary native rows in this same pass.
+                // A horizontal height witness is an optimization, NOT evidence of
+                // cursor ownership. Narrow tables have no witnesses: validate all
+                // cell heights in prepare(), and paint only the actual clip.
                 if (moving != null && pixels != null && horizontal != null && attached && top.isFinite() &&
                     !selection.value && viewport.moving() && !horizontal.scroll.isScrollInProgress &&
-                    (guard == null || canClip && deferred != null && spent?.value == true) &&
-                    (columns.size >= 4 && witnesses != null || width <= horizontal.outerWidth) && moving.allowed()) {
-                    val span = movingRows(edges, top, height)
-                    if (span != null) {
-                        val mask = visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth)
+                    (guard == null || deferred != null) && moving.allowed()) {
+                    val activeRows = movingRows(edges, top, height)
+                    if (activeRows != null) {
+                        val last = count - 1
+                        val span = if (moving.nativeEndpoint) MotionRows(minOf(activeRows.first, last),
+                            minOf(activeRows.end, last)) else activeRows
+                        val mask = movingColumnMask(pixels, horizontal.scroll.value, horizontal.outerWidth)
                         val empty = span.first == span.end
                         val strip = if (empty) null else moving.prepare(edges, span, mask, witnesses)
                         if (empty || strip != null) {
-                            // The strip cannot publish sizes or release the final draw fence.
-                            // The ordinary below/above cuts still govern omitted live content.
+                            // No size publication for a strip. Omitted live cells
+                            // retain paint debt until real native leaves return.
                             deferred?.pending(true)
                             visits?.reset()
                             if (strip != null) {
@@ -634,6 +636,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                                 moving.place(strip)
                                 subcompose(MovingStrip::class, moving.content).single().measure(bounds)
                                     .placeRelative(0, edges[span.first])
+                            }
+                            if (moving.nativeEndpoint && (pinEndpoint || segmentNearViewport(top + edges[last],
+                                    edges[count] - edges[last], height, margin))) {
+                                val endpoint = native(last)
+                                if (endpoint.width != width || endpoint.height != edges[count] - edges[last]) mismatch.value = true
+                                endpoint.placeRelative(0, edges[last])
                             }
                             return@layout
                         }
@@ -695,7 +703,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     // Preserve the last row of a static table (including a possible
                     // baseline endpoint). A live clipped row keeps a publication
                     // blocker until full native rows have mounted again.
-                    val mask = if (visible == -1 || (stableShort || pinEndpoint) && i == count - 1) -1
+                    val mask = if (visible == -1 || (stableShort || pinEndpoint || moving?.nativeEndpoint == true) && i == count - 1) -1
                         else nativeTableColumns(visible, checkNotNull(witnesses)[i], columns.size)
                     if (mask != -1 && !clipped) {
                         clipped = true

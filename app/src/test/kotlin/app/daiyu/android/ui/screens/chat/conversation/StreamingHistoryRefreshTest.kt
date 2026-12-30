@@ -6,6 +6,70 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingHistoryRefreshTest {
+    @Test fun motionCoalescesOnlyMirroredLastTextAndNeverRewindsAnUnpublishedAppend() {
+        val id = MessageId("answer")
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("t"), "progress", "{}"), "ok")
+        val head = MessageHistorySegment(id, Message.ASSISTANT_ROLE, listOf(tool))
+        fun live(body: String): Message {
+            val text = MessageBlock.Text("last", body)
+            return Message(id, ConversationId("chat"), RunId("run"), Message.ASSISTANT_ROLE,
+                listOf(tool, text), RunStatus.RUNNING, historySegments = listOf(head, head.copy(blocks = listOf(text))))
+        }
+        val a = live("a")
+        val ab = live("ab")
+        assertTrue(historyTailProgress(a, ab))
+        assertTrue(historyTailProgress(a.copy(historySegments = emptyList()), ab.copy(historySegments = emptyList())))
+        assertFalse(historyTailProgress(ab, live("ac")))
+        assertFalse(historyTailProgress(a, a))
+        val plain = a.copy(historySegments = emptyList())
+        assertFalse(historyTailProgress(plain, plain.copy(blocks = plain.blocks + MessageBlock.Text("new", "added"))))
+        assertFalse(historyTailProgress(plain, plain.copy(blocks = listOf(tool, MessageBlock.Text("other", "ab")))))
+        assertFalse(historyTailProgress(a, ab.copy(id = MessageId("another"))))
+        assertFalse(historyTailProgress(a, ab.copy(historySegments = a.historySegments)))
+        assertFalse(historyTailProgress(a, ab.copy(historySegments = ab.historySegments + head)))
+        assertFalse(historyTailProgress(a, ab.copy(historySegments = listOf(head.copy(protocolItems = listOf("new")), ab.historySegments.last()))))
+        assertFalse(historyTailProgress(a, ab.copy(blocks = listOf(tool.copy(result = "changed"), ab.blocks.last()))))
+        assertFalse(historyTailProgress(a, ab.copy(status = RunStatus.STOPPED)))
+        assertFalse(historyTailProgress(a, ab.copy(reportedReasoning = listOf(ReportedReasoning("r", "step")))))
+        assertFalse(historyTailProgress(a, ab.copy(runId = RunId("other"))))
+        assertFalse(historyTailProgress(a, ab.copy(protocolItems = listOf("receipt"))))
+    }
+
+    @Test fun historyMotionBindsOneExactTailAndOnlyTheDetachedCursorGetsTheNewVersion() {
+        fun packet(body: String) = Message(MessageId("a"), ConversationId("c"), RunId("r"),
+            Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", body)), RunStatus.RUNNING)
+        val a = packet("a")
+        val ab = packet("ab")
+        val shown = checkNotNull(ChatTurnMapper.BackgroundTail().project(a))
+        val events = mutableListOf<Boolean>()
+        var moving = true
+        val stream = HistoryMotionStream("c", 8L) { _, active -> events.add(active) }
+        val first = HistoryMotionStream.Reading(shown) { moving }
+        val other = HistoryMotionStream.Reading(shown) { moving }
+        assertFalse(stream.offer("c", 8L, shown, a, ab))
+        stream.start(first)
+        assertFalse(stream.offer("other", 8L, shown, a, ab))
+        assertFalse(stream.offer("c", 9L, shown, a, ab))
+        assertFalse(stream.offer("c", 8L, shown.copy(), a, ab))
+        assertTrue(stream.offer("c", 8L, shown, a, ab))
+        assertEquals("a", shown.finalText)
+        assertEquals("ab", first.latest?.finalText)
+        assertFalse(stream.offer("c", 8L, shown, a, packet("ac")))
+        assertTrue(stream.offer("c", 8L, shown, a, packet("abc")))
+        assertEquals("abc", first.latest?.finalText)
+        stream.end(first)
+        assertEquals("abc", first.latest?.finalText)
+        stream.start(other)
+        assertTrue(stream.offer("c", 8L, shown, a, ab))
+        stream.reset()
+        assertNull(other.latest)
+        stream.end(first)
+        moving = false
+        assertFalse(stream.offer("c", 8L, shown, a, ab))
+        stream.end(other)
+        assertEquals(listOf(true, false, true, false), events)
+    }
+
     @Test fun onlyCompleteCurrentArchiveCanOwnTheLiveTailPrefix() {
         val owner = ConversationId("active")
         val run = RunId("current")

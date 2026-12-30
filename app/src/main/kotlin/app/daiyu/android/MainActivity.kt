@@ -170,6 +170,7 @@ import app.daiyu.android.ui.screens.chat.ManageChatsScreen
 import app.daiyu.android.ui.screens.chat.FirstChatModeDialog
 import app.daiyu.android.ui.screens.chat.FirstGestureGuide
 import app.daiyu.android.ui.screens.chat.conversation.*
+import app.daiyu.android.diagnostics.ScrollTextTiming.Motion as HistoryMotionEvent
 import app.daiyu.android.ui.screens.settings.*
 import app.daiyu.android.ui.screens.search.ConversationSearchScreen
 import app.daiyu.android.ui.app.SearchHistoryDialog
@@ -2393,6 +2394,40 @@ class MainActivity : ComponentActivity() {
     private class DeferredStream(val owner: ConversationId, val editor: Long, val version: Long)
     private var deferredStream: DeferredStream? = null
     private var playbackRevision by mutableStateOf(0L)
+    private var readingStream: HistoryMotionStream? = null
+    // A stop, tool, selection or other full publication supersedes the deferred
+    // delta. A cancelled effect must not flush a newer gesture or another editor.
+    private fun bindReadingStream(source: HistoryMotionStream, active: Boolean) {
+        if (active) {
+            if (source.conversation == selected?.id?.value && source.editor == editorGeneration)
+                readingStream = source
+            return
+        }
+        if (readingStream !== source) return
+        readingStream = null
+        val batch = deferredStream ?: return
+        if (batch.owner.value != source.conversation || batch.editor != source.editor) return
+        window.decorView.post {
+            // A returning page already owns a catch-up at transition idle.
+            if (chatReturnRefresh != null || readingStream != null || deferredStream !== batch) return@post
+            if (activityUsable() && voiceForeground && retainedPage == "chat" && streamPending() && selectionReady) {
+                app.daiyu.android.diagnostics.ScrollTextTiming.replay?.noteMotion(HistoryMotionEvent.FLUSH)
+                refresh(batch)
+            }
+        }
+    }
+    private fun offerReadingStream(owner: ConversationId): Boolean {
+        val stream = readingStream ?: return false
+        app.daiyu.android.diagnostics.ScrollTextTiming.replay?.noteMotion(HistoryMotionEvent.OFFER)
+        if (retainedPage != "chat" || sidebarVisible || !selectionReady || !voiceForeground ||
+            chatReturnRefresh != null || pendingTextSend != null || continuingVoiceCall() ||
+            controller.dataBusy || !controller.ready || inlineMessageEditor != null ||
+            chatState.submissionPreview != null || chatState.conversationKey != owner.value) return false
+        val before = controlOwner ?: return false
+        val next = controller.activeFor(owner) ?: return false
+        if (!controller.isRunUnfenced(next) || controller.runState(next)?.pauseRequested == true) return false
+        return stream.offer(owner.value, editorGeneration, chatState.turns.lastOrNull(), before, next)
+    }
     private fun chatBodyVisibleOn(route: String) = when (route) {
         "balance-settings", "pet-settings", "pet-model-settings", "vision-settings", "manage",
         "conversation-search", "message-search", "usage", "permission-check",
@@ -2415,6 +2450,12 @@ class MainActivity : ComponentActivity() {
         // Keep the live drawer, sheets, accessibility and active voice surfaces current.
         if ((!voiceForeground || !chatBodyVisibleOn(route) || chatReturnRefresh != null) &&
             !continuingVoiceCall() && pendingTextSend == null && selectionReady) {
+            if (!streamPending() || revision > (deferredStream?.version ?: -1L))
+                deferredStream = DeferredStream(owner, editorGeneration, revision)
+            return
+        }
+        if (offerReadingStream(owner)) {
+            app.daiyu.android.diagnostics.ScrollTextTiming.replay?.noteMotion(HistoryMotionEvent.HELD)
             if (!streamPending() || revision > (deferredStream?.version ?: -1L))
                 deferredStream = DeferredStream(owner, editorGeneration, revision)
             return
@@ -3297,6 +3338,9 @@ class MainActivity : ComponentActivity() {
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
                                         presentationRetention = controller.replyPresentationRetention,
                                         activityReturns = chatActivityReturns,
+                                        historyMotionStream = remember(pageState.conversationKey, pageGeneration) {
+                                            pageState.conversationKey?.let { HistoryMotionStream(it, pageGeneration, ::bindReadingStream) }
+                                        },
                                         onViewportCheckpoint = { bookmark ->
                                             val owner = pageState.conversationKey
                                             if (owner != null && routeActive && presented && !sidebarVisible &&
@@ -6784,6 +6828,11 @@ class MainActivity : ComponentActivity() {
         onPreview: ((IndexedChatHistory) -> Unit)?, previous: IndexedChatHistory?): IndexedChatHistory {
         val tracing = ChatGeometryTrace.active
         val archiveTrace = sidebarArchiveTrace.get()
+        app.daiyu.android.diagnostics.ScrollTextTiming.replay?.noteMotion(when {
+            onPreview != null -> HistoryMotionEvent.PANE
+            previous != null -> HistoryMotionEvent.PRIOR
+            else -> HistoryMotionEvent.FRESH
+        })
         val zone = java.time.ZoneId.systemDefault()
         var near: IndexedChatHistory? = null
         // Keep four-row transfer/transaction bounds. Between offers prepare only
@@ -9992,6 +10041,7 @@ class MainActivity : ComponentActivity() {
     private fun refresh() { refresh(null) }
     private fun refresh(stream: DeferredStream?) { app.daiyu.android.diagnostics.synchronousTrace("daiyu.chat.refresh") {
         if (!activityUsable()) return
+        readingStream?.reset()
         resumeContextManagementPage(contextManagementPage, contextManagementEntryEpoch)
         childStopChoice = controller.childStopChoice()
         refreshUnknownBranchOutcome()
@@ -11048,7 +11098,13 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val sources = ChatTurnMapper.sourceMessages(turn, shown.map { it.second })
+        // An in-flight append is not part of the displayed window yet. Overlay
+        // only the matching physical owner for copy, without flushing the page,
+        // adopting a cursor projection, or consuming the pending refresh.
+        val liveRows = if (streamPending() && turn is ChatTurnUi.Assistant && turn === turns.lastOrNull())
+            overlayLiveRows(shown, controller.activeFor(selected?.id)) else null
+        val sources = if (liveRows == null) ChatTurnMapper.sourceMessages(turn, shown.map { it.second })
+            else ChatTurnMapper.sourceMessages(turn, liveRows.map { it.second })
         val first = sources.firstOrNull() ?: return
         val text = copyableImageHostText(first.copy(blocks = sources.flatMap { it.blocks })) ?: return
         (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("代鱼消息", text))

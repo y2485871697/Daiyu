@@ -118,6 +118,7 @@ internal class MovingTable(
     private val ink: MarkdownInk, private val guard: StreamingTextClearance?,
     private val playback: ReplyPlayback?, private val routeDetached: Boolean,
     private val painted: MutableMap<Int, TextLayoutResult>?, private val paint: TablePaint,
+    private val sealedBody: SealedTableBody?, private val publication: MarkdownPaintPublication?,
 ) {
     private val rtl = env.direction == LayoutDirection.Rtl
     private val width = widths.sum()
@@ -138,18 +139,26 @@ internal class MovingTable(
         ink.detached && ink.pastTable(paintOffset, limit)
     }
 
-    // Never bridge the endpoint. A restored prefix or an unguarded playback
-    // handoff alone is insufficient. A spent row still needs its own draw.
+    // A fully restored table can end exactly on the baseline. Its last row
+    // stays native; the grant only covers the strict prefix before that row.
+    val nativeEndpoint = guard == null && paintOffset.toLong() + limit == ink.baselineEnd.toLong()
+    private val prefix = if (nativeEndpoint) offsets.last().first() else limit
+
+    // Recheck both ownership and the exact publication on placement AND draw.
+    // A sealed earlier part has left the detached loop; its own ink must not
+    // pretend to be the live cursor. Neither permission issues a draw receipt.
     fun allowed(): Boolean {
         if (selection.value || visibility.value < limit || paintOffset < 0 || limit !in 1..8192) return false
-        if (guard == null) return ink.staticStrip(paintOffset, limit, playback)
+        if (guard == null) return ink.staticStrip(paintOffset, prefix, playback)
         if (!routeDetached || playback == null || playback.paused || playback.control.stopped ||
-            playback.control.finished || painted == null || !past.value) return false
+            playback.control.finished || painted == null || publication == null) return false
+        if (!past.value && sealedBody?.permits(ink, publication, paintOffset, limit) != true) return false
         val list = viewport.list() ?: return false
         return guard.detachedList(list)
     }
 
     fun prepare(edges: IntArray, span: MotionRows, mask: Int, witnesses: IntArray?): MovingStrip? {
+        if (nativeEndpoint && span.end >= edges.lastIndex) return null
         if (width !in 1..32766 || edges[span.end] - edges[span.first] !in 1..8190) return null
         val old = last?.get()?.takeIf { it.edges === edges && it.mask == mask }
         if (old != null && old.first == span.first && old.end == span.end && old.lines.all { it.current() }) return old
@@ -198,6 +207,8 @@ internal class MovingTable(
     fun draw(scope: DrawScope, strip: MovingStrip) = with(scope) {
         // A pause, stop or return to follow can land between placement and draw.
         if (!allowed()) return@with
+        ScrollTextTiming.replay?.noteMotion(if (guard == null) ScrollTextTiming.Motion.STATIC
+            else ScrollTextTiming.Motion.LIVE, strip.lines.size)
         for (index in strip.lines.indices) {
             val line = strip.lines[index]
             val y = strip.edges[strip.first + index] - strip.edges[strip.first]
@@ -229,6 +240,8 @@ internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: Markdow
     val ink = LocalMarkdownInk.current ?: return null
     val detached = LocalReplyCursorDetached.current
     val painted = LocalMarkdownPaintedText.current
+    val sealedBody = if (guard == null) null else LocalSealedTableBody.current
+    val publication = if (guard == null) null else LocalMarkdownPaintPublication.current
     val direction = LocalLayoutDirection.current
     val resolver = LocalFontFamilyResolver.current
     val density = LocalDensity.current
@@ -236,8 +249,8 @@ internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: Markdow
     val measurer = rememberTextMeasurer(cacheSize = 0)
     return remember(viewport, NavigationInput(table), columns, pixels, offsets, paintOffset, end, visibility, selection,
         resolver, density, density.density, density.fontScale, direction, config, measurer,
-        ink, guard, playback, detached, painted, paint) {
+        ink, guard, playback, detached, painted, paint, sealedBody, publication) {
         MovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility, selection,
-            TableEnvironment(density, resolver, direction, config), measurer, ink, guard, playback, detached, painted, paint)
+            TableEnvironment(density, resolver, direction, config), measurer, ink, guard, playback, detached, painted, paint, sealedBody, publication)
     }
 }

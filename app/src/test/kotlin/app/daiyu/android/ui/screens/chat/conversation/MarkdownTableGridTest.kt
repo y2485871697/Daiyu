@@ -8,6 +8,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun narrowMotionSeparatesPaintFromNativeHeightEvidence() {
+        val widths = intArrayOf(110, 90, 150)
+        assertEquals(-1, visibleTableColumns(widths, 110, 90))
+        assertEquals(2, movingColumnMask(widths, 110, 90))
+        assertEquals(3, movingColumnMask(widths, 109, 91))
+        assertEquals(6, movingColumnMask(widths, 110, 91))
+        assertEquals(-1, movingColumnMask(widths, 0, 350))
+        assertEquals(-1, nativeTableColumns(2, 0, widths.size))
+        assertEquals(1, movingColumnMask(intArrayOf(96, 96), 0, 96))
+        assertEquals(2, movingColumnMask(intArrayOf(96, 96), 96, 96))
+    }
+
     private fun plain(text: String) = listOf(MarkdownInline.Text(text))
 
     @Test fun batchesTablesAndDeduplicatesOnlyEqualPlainCellInputs() {

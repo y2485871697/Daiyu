@@ -1403,7 +1403,9 @@ private fun ChatMessageListContent(
         !reopenedControl.pauseRequested && !reopenedControl.stopped && !reopenedControl.finished
     var interlude by remember(reopenedControl, reopenedSnapshot) { mutableStateOf<ReopenedInterlude?>(null) }
     var reopenBaselineApplied by remember(reopenedControl, reopenedSnapshot) { mutableStateOf(false) }
-    if (restoreOnEntry && !reopenBaselineApplied && reopenedSnapshot != null && reopenedControl != null) {
+    // Check the one-shot latch at commit, not in list composition. Setting it
+    // must wake the waiting reply, not traverse the list a second time on UP.
+    if (restoreOnEntry && reopenedSnapshot != null && reopenedControl != null) {
         val control = reopenedControl
         SideEffect {
             if (!reopenBaselineApplied) {
@@ -1551,6 +1553,7 @@ private fun ChatMessageListContent(
         appliedRows.commit(rowBasis, rowViewports, workflowAdmissions)
         onDispose { }
     }
+    var historyGestureObserved by remember { mutableStateOf(false) }
     val currentNestedTail by rememberUpdatedState(nestedTail)
     val detachedBody = remember(listState, tailOwner, nestedTail, lifecycle) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
         if (followBottom || !presentationActive || !pageActive || !scrollResumed || initialPositionPending || currentRetainingRows) false
@@ -1659,6 +1662,26 @@ private fun ChatMessageListContent(
     }
     fun detachedReplyOwnsCursor() = rowDetached
     if (tailAssistant != null && replyPlayback != null && replyPlayback.control.matches(tailAssistant)) {
+        // Do not hold the visible frontier. Require an actual vertical gesture
+        // plus a viewport of unread space in a mounted tail, or a whole item
+        // between the clip and the unmounted reply. !follow alone is not enough.
+        val reading = rememberHistoryReading(tailAssistant) {
+            if (exploration || !pageInputOwned || !historyGestureObserved || !detachedBody.value ||
+                revisionExit != null || regeneration != null || submissionPreview != null ||
+                replyPlayback.paused || replyPlayback.control.stopped ||
+                replyPlayback.control.finished || tailAssistant.status != RunStatus.RUNNING ||
+                !(listState.isScrollInProgress || currentNestedTail.scroller?.isScrollInProgress == true)) false
+            else {
+                val layout = listState.layoutInfo
+                val height = layout.viewportSize.height
+                val row = layout.visibleItemsInfo.firstOrNull { it.key == tailAssistant.listKey }
+                height > 0 && layout.totalItemsCount == tailIndex + 1 && currentTailKey == tailAssistant.listKey &&
+                    (if (row != null) {
+                        row.offset.toLong() + row.size - layout.viewportEndOffset >= height ||
+                            currentNestedTail.bounded && currentNestedTail.maxOffset - currentNestedTail.scrollOffset >= height
+                    } else (layout.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < tailIndex - 1)
+            }
+        }
         // A lazy row can disappear while the Activity is still resumed. The same retained
         // lane must advance the entire workflow, not just visible answer/reasoning glyphs.
         BackgroundReplyBody(tailAssistant.listKey, replyPlayback, workflowAdmissions.scope(tailAssistant.listKey, false),
@@ -1666,7 +1689,9 @@ private fun ChatMessageListContent(
             read = { key ->
                 if (activityBackground()) actions.readBackgroundReply(key)
                 else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&
-                    it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }
+                    it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }?.let { shown ->
+                    if (reading != null && reading.tail === shown) reading.latest ?: shown else shown
+                }
                 else null
             },
             onAdvance = { key, reasoning ->
@@ -1680,7 +1705,7 @@ private fun ChatMessageListContent(
             },
             viewportDetached = { detachedBody.value },
             requestComplete = tailAssistant.listKey in actions.replyAdmissionKeys,
-            interlude = interlude,
+            readInterlude = { interlude },
             livePart = { current ->
                 if (reconnects.isEmpty()) null
                 else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
@@ -2802,7 +2827,6 @@ private fun ChatMessageListContent(
             }
     }
     var historyScrollForward by remember { mutableStateOf<Boolean?>(null) }
-    var historyGestureObserved by remember { mutableStateOf(false) }
     val appearance = LocalAppearanceSettings.current
     val navigationAvailable by rememberUpdatedState(appearance.messageNavigationEnabled && historyReady &&
         pageActive && pageInputOwned && presentationActive && scrollResumed && !initialPositionPending &&
@@ -4326,7 +4350,8 @@ private fun ChatMessageListContent(
                             LocalChatBottomFollowIntent provides followIntentState,
                             LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
-                            LocalReopenedInterlude provides interlude.takeIf { playback != null && playback.control === reopenedControl },
+                            LocalReopenedInterlude provides (if (playback != null && playback.control === reopenedControl)
+                                interlude else null),
                             LocalToolCardPaintFeedback provides { callId, header ->
                                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                                 if (!waitingForBaseline && list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&

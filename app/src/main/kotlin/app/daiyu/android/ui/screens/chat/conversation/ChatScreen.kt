@@ -405,6 +405,7 @@ internal fun DaiyuChatScreen(
     mediaParameters: MediaParameterState? = null,
     modelPickerVisible: () -> Boolean = { false },
     activityReturns: ChatActivityReturns? = null,
+    historyMotionStream: HistoryMotionStream? = null,
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
@@ -744,7 +745,8 @@ internal fun DaiyuChatScreen(
                 // The message slot has a single measured root. Never insert a welcome row into
                 // the indexed list or let the animation intercept taps, scrolling or send.
                 Box(Modifier.fillMaxSize()) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalDeliveryCard provides deliveryCard) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalDeliveryCard provides deliveryCard,
+                    LocalHistoryMotionStream provides historyMotionStream) {
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .traceChatTextSelection(ChatSelectionSurface.LIST)
                     .onGloballyPositioned { headerGeometry.messages = it }

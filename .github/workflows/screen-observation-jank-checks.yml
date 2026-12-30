@@ -87,6 +87,9 @@ jobs:
                           'test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope')
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'navigation-motion':
               patterns = ('test_page_back_gesture_contract.py', 'test_page_back_repeat_contract.py',
+                          'test_chat_return_refresh_contract.py', 'test_chat_resume_scroll_contract.py',
+                          'test_short_geometry_contract.py', 'test_markdown_table_style_contract.py',
+                          'test_background_reply_cursor_contract.py',
                           'test_sidebar_switch_diagnostics_contract.py',
                           'test_markdown_body_visibility_contract.py', 'test_workflow_visibility_funnel.py',
                           'test_streaming_occlusion_contract.py',
@@ -166,6 +169,7 @@ jobs:
                      app.daiyu.android.ui.screens.chat.conversation.MarkdownPreparationCompositionTest
                      app.daiyu.android.ui.screens.chat.conversation.ToolPresentationCacheTest
                      app.daiyu.android.ui.screens.chat.conversation.StreamingHistoryRefreshTest
+                     app.daiyu.android.ui.screens.chat.conversation.MarkdownTableGridTest
                      app.daiyu.android.diagnostics.NavigationFrameBandTest
                      app.daiyu.android.storage.SQLiteTextChunksTest
                      app.daiyu.android.VideoChatHostTest app.daiyu.android.VideoHostDraftStoreTest)
@@ -206,7 +210,8 @@ jobs:
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'navigation-motion':
               expected = {'PageBackMotionTest', 'FramePerformanceLogTest', 'ChatMenuIsolationCompositionTest', 'MarkdownRevealTest',
                           'MarkdownRevealHapticsTest', 'MarkdownPreparationCompositionTest',
-                          'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'NavigationFrameBandTest', 'SQLiteTextChunksTest',
+                          'ToolPresentationCacheTest', 'StreamingHistoryRefreshTest', 'MarkdownTableGridTest',
+                          'NavigationFrameBandTest', 'SQLiteTextChunksTest',
                           'VideoChatHostTest', 'VideoHostDraftStoreTest'}
           if os.environ['SCREEN_JANK_CHECK_SCOPE'] == 'interaction-readiness':
               expected = {'DialogMotionSpecTest', 'BottomSheetActionTest', 'PageBackMotionTest'}

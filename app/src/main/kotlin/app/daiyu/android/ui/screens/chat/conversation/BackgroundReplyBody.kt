@@ -114,8 +114,10 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
     requestComplete: Boolean,
     viewportDetached: () -> Boolean = { false },
     interlude: ReopenedInterlude? = null,
+    readInterlude: () -> ReopenedInterlude? = { interlude },
     livePart: (ChatTurnUi.Assistant) -> ReconnectPart? = { null }) {
-    val currentInterlude by rememberUpdatedState(interlude)
+    // Observe the handoff inside the detached collector, not at list scope.
+    val currentInterlude by rememberUpdatedState(readInterlude)
     val parser = LocalMarkdownParser.current
     val traceHost = WindowFramePerformance.forContext(LocalContext.current)
     val activityBackground by rememberUpdatedState(background)
@@ -180,7 +182,7 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                 // Activity background playback must still start without a composition frame.
                 if ((if (away) viewportOwner else activityBackground()) && !currentPlayback.paused &&
                     !playback.control.finished && !playback.control.stopped) currentRead(key)?.let {
-                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away, currentInterlude)
+                    BackgroundReplyInput(it, currentLivePart(it), currentRequestComplete, away, currentInterlude())
                 } else null
             }.collectLatest { input ->
                 // Count ownership changes instead of logging every stream chunk or frame. A new

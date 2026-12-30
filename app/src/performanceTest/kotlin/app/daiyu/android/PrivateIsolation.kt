@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import android.app.Instrumentation
 import android.os.Debug
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
@@ -78,9 +79,12 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val initialUsed = rt.totalMemory() - rt.freeMemory()
         val before = counters()
         val initial = progress()
+        val timing = checkNotNull(ScrollTextTiming.replay)
+        val work = timing.motionSnapshot()
         val start = System.nanoTime()
         action()
         val elapsed = System.nanoTime() - start
+        val observed = timing.motionSnapshot()
         val finalUsed = rt.totalMemory() - rt.freeMemory()
         val after = counters()
         heap.sampleBoundary()
@@ -93,6 +97,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         log(buildString {
             append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
             append(" iso_before=$initialUsed iso_after=$finalUsed")
+            for (event in ScrollTextTiming.Motion.values()) {
+                append(" iso_${event.field}=${observed[event.ordinal] - work[event.ordinal]}")
+            }
             for (i in fields.indices) if (before[i] >= 0L && after[i] >= before[i]) {
                 append(" iso_${fields[i].replace('-', '_')}=${after[i] - before[i]}")
             }

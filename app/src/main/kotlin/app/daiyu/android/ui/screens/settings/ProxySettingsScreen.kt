@@ -169,8 +169,11 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
     }
     val dismiss = { edit = null }
     s.pending?.let { login ->
-        ProxyLoginSheet(login, s.busy, { act("cancel") },
-            if (login.hint.contains("127.0.0.1:18080")) ({ link -> act("paste", link) }) else null)
+        ProxyLoginSheet(
+            login, s.busy,
+            paste = if (login.hint.contains("127.0.0.1:18080")) ({ link -> act("paste", link) }) else null,
+            cancel = { act("cancel") }
+        )
     }
     info?.let { ProxyInfoSheet(it, dismiss = { info = null }) }
     edit?.let { e ->

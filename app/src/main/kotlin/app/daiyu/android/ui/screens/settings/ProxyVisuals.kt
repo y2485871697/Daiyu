@@ -115,7 +115,7 @@ internal fun ProxyProviderSheet(providers: List<ProxyProvider>, dismiss: () -> U
 }
 
 @Composable
-internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, cancel: () -> Unit, paste: ((String) -> Unit)? = null) {
+internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, paste: ((String) -> Unit)? = null, cancel: () -> Unit) {
     var link by rememberSaveable { mutableStateOf("") }
     val pasteable = paste != null
     ChatSelectionSheet(login.name, onDismiss = cancel, showCloseButton = false,

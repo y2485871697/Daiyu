@@ -198,6 +198,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert '127.0.0.1:18080' in auth['hint']
             assert 'code_challenge' not in auth['url']
             assert 'code_verifier_session' not in auth['url']
+            assert 'sharecode' not in auth['url'].lower()
             sock.sendall(json.dumps(dict(action='paste', value='http://localhost/authorize?code=' + 'x'*5000 + '&state=wrong')).encode()+b'\n')
             assert json.loads(stream.readline()) == {'error': True, 'auth_issue': 'session', 'auth_http': 0}
             assert call('snapshot')['logs'][0]['auth_issue'] == 'session'

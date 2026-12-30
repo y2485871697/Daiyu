@@ -29,7 +29,7 @@ def _legacy_trae_url(url):
     the RefreshToken ExchangeToken request.
     """
     parts = urlsplit(url)
-    blocked = {'code_challenge', 'code_challenge_method', 'code_verifier_session'}
+    blocked = {'code_challenge', 'code_challenge_method', 'code_verifier_session', 'sharecode'}
     pairs = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
              if _key_name(key) not in blocked]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
@@ -38,8 +38,10 @@ def _legacy_trae_url(url):
 def trae_callback(query):
     from wbspy.login_flows.trae import _parse_callback
     params = dict(parse_qsl(query, keep_blank_values=False, max_num_fields=40, errors='strict'))
-    # The reference app extracts refreshToken (or RefreshToken inside userJwt)
-    # and never submits an authorization-code envelope to ExchangeToken.
+    # The reference app extracts refreshToken (or RefreshToken inside
+    # userJwt/user_jwt) and never submits an authorization-code envelope.
+    if 'user_jwt' in params and 'userJwt' not in params:
+        params['userJwt'] = params['user_jwt']
     try:
         parsed = _parse_callback(params)
     except (ValueError, TypeError, json.JSONDecodeError):

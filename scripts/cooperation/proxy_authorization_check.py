@@ -58,6 +58,7 @@ auth = login.start(catalog['trae'])
 assert '127.0.0.1:18080' in auth['hint']
 assert 'code_challenge' not in auth['url']
 assert 'code_verifier_session' not in auth['url']
+assert 'sharecode' not in auth['url'].lower()
 try:
     sessions.paste_trae(login.ticket, {'state':'unrelated', 'code':'example'})
     raise AssertionError('unrelated login accepted')
@@ -84,6 +85,10 @@ for query in (
         pass
 assert trae_callback(urlencode({'refresh_token': 'safe', 'code': '{}'})) == {'refresh_token': 'safe'}
 assert trae_callback(urlencode({'userJwt': '{"RefreshToken":"safe"}', 'code': '{}'})) == {
+    'userJwt': '{"RefreshToken":"safe"}'
+}
+assert trae_callback(urlencode({'user_jwt': '{"RefreshToken":"safe"}', 'code': '{}'})) == {
+    'user_jwt': '{"RefreshToken":"safe"}',
     'userJwt': '{"RefreshToken":"safe"}'
 }
 

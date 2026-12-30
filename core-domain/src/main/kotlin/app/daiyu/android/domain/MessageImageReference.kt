@@ -31,7 +31,6 @@ data class MessageImageReference(
     companion object {
         const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
         const val MAX_PIXELS = 40_000_000L
-        const val MAX_IMAGES = 8
         const val MAX_MESSAGE_BYTES = 64L * 1024 * 1024
         private val ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val SHA256 = Regex("[0-9a-f]{64}")
@@ -68,7 +67,6 @@ object MessageImages {
                 if (owner == null) owner = expected(ref)
                 require(ref.owner == owner) { "Image reference belongs to another message" }
                 val ids = seen ?: HashSet<String>().also { seen = it }
-                require(ids.size < MessageImageReference.MAX_IMAGES)
                 require(ids.add(ref.id)) { "Duplicate message image" }
                 total += ref.bytes
                 require(total <= MessageImageReference.MAX_MESSAGE_BYTES)

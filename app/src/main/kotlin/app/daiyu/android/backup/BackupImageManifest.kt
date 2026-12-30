@@ -19,6 +19,7 @@ internal object BackupImageManifest {
     const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
     class References {
+        private val totals = mutableMapOf<MessageImageOwner, Long>()
         private val owners = linkedMapOf<MessageImageOwner, LinkedHashMap<String, MessageImageReference>>()
         private var count = 0
 
@@ -58,8 +59,11 @@ internal object BackupImageManifest {
                 val previous = images.put(block.reference.id, block.reference)
                 require(previous == null || previous == block.reference) { "同一图片身份内容冲突" }
                 if (previous == null) { count++; require(count <= MAX_ENTRIES) { "图片清单数量超限" } }
-                require(images.size <= MessageImageReference.MAX_IMAGES)
-                require(images.values.sumOf { it.bytes.toLong() } <= MessageImageReference.MAX_MESSAGE_BYTES)
+                if (previous == null) {
+                    val total = totals.getOrDefault(owner, 0L) + block.reference.bytes
+                    require(total <= MessageImageReference.MAX_MESSAGE_BYTES)
+                    totals[owner] = total
+                }
             }
         }
 

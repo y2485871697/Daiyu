@@ -41,7 +41,7 @@ class ImageAttachmentStore(
         return synchronized(gate) {
             checkImageCancellation(isCancelled)
             val current = listLocked(owner)
-            if (current.size >= limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
+            limits.maxImages?.let { if (current.size >= it) fail(ImageAttachmentFailure.TOO_MANY) }
             if (current.sumOf { image -> image.bytes.toLong() } + bytes.size > limits.maxDraftBytes) {
                 fail(ImageAttachmentFailure.TOO_LARGE)
             }
@@ -94,7 +94,7 @@ class ImageAttachmentStore(
         val references = attachments.toList()
         checkImageCancellation(isCancelled)
         if (references.isNotEmpty() && !imageInputSupported) fail(ImageAttachmentFailure.MODEL_UNSUPPORTED)
-        if (references.size > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
+        limits.maxImages?.let { if (references.size > it) fail(ImageAttachmentFailure.TOO_MANY) }
         if (references.map { it.id }.toSet().size != references.size) fail(ImageAttachmentFailure.CORRUPT)
         if (references.sumOf { it.bytes.toLong() } > limits.maxDraftBytes) fail(ImageAttachmentFailure.TOO_LARGE)
         references.map {

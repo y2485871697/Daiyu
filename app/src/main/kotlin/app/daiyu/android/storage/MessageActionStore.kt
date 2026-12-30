@@ -464,7 +464,7 @@ internal class MessageActionStore(private val database: ConversationDatabase,
         require(draftOwner.conversationId == user.conversationId.value && added.all { it.owner == draftOwner })
         val original = user.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference }
         val limits = app.daiyu.android.media.ImageAttachmentLimits()
-        require(original.size + added.size <= limits.maxImages) { "每条消息最多8张图片" }
+        limits.maxImages?.let { require(original.size.toLong() + added.size <= it) { "图片数量超限" } }
         require(original.sumOf { it.bytes.toLong() } + added.sumOf { it.bytes.toLong() } <= limits.maxDraftBytes) {
             "图片总大小超过限制"
         }

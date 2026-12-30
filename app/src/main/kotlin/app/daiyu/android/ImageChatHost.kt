@@ -77,6 +77,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
     }
 
     // These jobs terminate individually. We deliberately do not cancel receipt/file cleanup on close.
+    private val imageImportDispatcher = Dispatchers.IO.limitedParallelism(2)
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var storageFailed by mutableStateOf(false)
     private val sessions = mutableMapOf<String?, Session>()
@@ -239,7 +240,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
         if (closed || !visible || target !== session || target.abandoned) {
             target.attachments.cancelSelection(request); return
         }
-        if (uris.size > request.remaining) {
+        if (request.remaining != null && uris.size > request.remaining) {
             target.attachments.cancelSelection(request)
             notice("图片数量超出剩余名额，请重新选择"); return
         }
@@ -248,7 +249,7 @@ internal class ImageChatHost private constructor(controller: ChatController) {
             val signal = CancellationSignal()
             target.imports[key] = signal
             val previewLease = lease
-            io.launch {
+            io.launch(imageImportDispatcher) {
                 var imported: ImageAttachment? = null
                 var failure = ImageAttachmentFailure.SOURCE_UNAVAILABLE
                 try { imported = controller.imageAttachments.import(target.owner, uri, signal) }

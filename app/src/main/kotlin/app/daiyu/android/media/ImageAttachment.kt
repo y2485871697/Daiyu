@@ -58,13 +58,13 @@ class FrozenImageAttachment private constructor(val attachment: ImageAttachment,
 data class ImageAttachmentLimits(
     val maxImageBytes: Int = 10 * 1024 * 1024,
     val maxPixels: Long = 40_000_000,
-    val maxImages: Int = 8,
+    val maxImages: Int? = null,
     val maxDraftBytes: Long = 24L * 1024 * 1024,
 ) {
     init {
         require(maxImageBytes in 1..(20 * 1024 * 1024))
         require(maxPixels in 1..40_000_000)
-        require(maxImages in 1..8)
+        require(maxImages == null || maxImages > 0)
         require(maxDraftBytes in 1..(64L * 1024 * 1024))
     }
 }

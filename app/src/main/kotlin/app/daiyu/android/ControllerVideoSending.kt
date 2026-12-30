@@ -36,7 +36,7 @@ internal class MixedVideoImages(val conversation: String?, val owner: ImageAttac
     val images: List<ImageAttachment> = java.util.Collections.unmodifiableList(images.toList())
     init {
         require(conversation == null || conversation == owner.conversationId)
-        require(this.images.size in 1..8 && this.images.all { it.owner == owner })
+        require(this.images.isNotEmpty() && this.images.all { it.owner == owner })
     }
     val contentKey = imageContentKey(images.map { imageWire(it.id, it.mime, it.bytes, it.sha256, it.width, it.height) })
     val key = videoDigest(JSONArray().put(owner.conversationId).put(owner.draftId).put(revision).put(contentKey).toString())

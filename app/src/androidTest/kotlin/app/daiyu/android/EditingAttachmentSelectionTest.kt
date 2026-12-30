@@ -136,11 +136,32 @@ class EditingAttachmentSelectionTest : InstrumentationTestCase() {
         assertUntouched(f, changed)
     }
 
-    fun testRemovingOriginalReleasesEightImageCapacityAndCopiesOnlyRetainedAtSave() {
+    fun testFifteenOriginalsReachWorkspaceInOrder() {
+        val f = fresh(15)
+        val host = File(f.app.filesDir, "workspace").apply { mkdirs() }.canonicalFile
+        val adapter = ControllerImageFiles(f.app.filesDir, ControllerMessageImages(f.db, f.assets))
+        val rows = listOf(f.user)
+        fun project() = adapter.project(rows, rows, host, "/workspace") { false }.single()
+        val result = project()
+        assertEquals(f.user.blocks, result.blocks.dropLast(1))
+        val text = (result.blocks.last() as MessageBlock.Text).text
+        var cursor = -1
+        f.refs.forEachIndexed { i, ref ->
+            val name = "图片-${i + 1}-${ref.id}.png"
+            val pos = text.indexOf(name)
+            assertTrue(text, pos > cursor)
+            cursor = pos
+            assertTrue(File(host, "导入文件/$name").readBytes().contentEquals(f.bytes))
+        }
+        assertEquals(result, project())
+        assertEquals(15, File(host, "导入文件").listFiles()!!.size)
+    }
+
+    fun testNinthImageAndRetainedSubsetAtSave() {
         val f = fresh(8); val before = f.history()
         val owner = ImageAttachmentOwner(f.conversation.id.value, "edit-visit")
         val added = f.drafts.import(owner, f.bytes.inputStream())
-        assertTrue(runCatching { f.store.prepareRegeneration(f.target, "edited", listOf(added)) }.isFailure)
+        assertEquals(9, f.store.prepareRegeneration(f.target, "edited", listOf(added)).user.blocks.filterIsInstance<MessageBlock.Image>().size)
         val kept = f.refs.drop(1)
         val revision = f.store.prepareRegeneration(f.target, "", listOf(added), retainedImages = kept)
         val refs = revision.user.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference }
@@ -156,7 +177,7 @@ class EditingAttachmentSelectionTest : InstrumentationTestCase() {
         assertUntouched(f, before)
     }
 
-    fun testDraftCapacityTracksRemainingOriginalsAndRejectsLateOversizedPicker() {
+    fun testDraftAllowsAdditionalSelectionWithEightOriginals() {
         val f = fresh(8)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = mutableListOf<String>()
@@ -165,18 +186,13 @@ class EditingAttachmentSelectionTest : InstrumentationTestCase() {
             scope, {}, { reports.add(it) })
         try {
             main {
-                assertNull(draft.select())
-                draft.setRetainedImageCount(7)
                 val request = requireNotNull(draft.select())
-                // A returned picker is revalidated with the current count, not its admission count.
-                draft.setRetainedImageCount(8)
-                draft.picked(request, listOf(android.net.Uri.parse("content://unused/not-imported")))
-                assertNull(draft.attachments.state.value.selection)
-                assertTrue(draft.attachments.state.value.items.isEmpty())
+                draft.setRetainedImageCount(15)
+                draft.cancelSelection(request)
                 draft.setRetainedImageCount(0)
                 val next = requireNotNull(draft.select())
                 draft.cancelSelection(next)
-                assertEquals(2, reports.size)
+                assertTrue(reports.isEmpty())
             }
             assertOriginalAssets(f)
         } finally {

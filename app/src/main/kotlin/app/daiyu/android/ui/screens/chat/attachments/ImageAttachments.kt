@@ -113,12 +113,18 @@ fun ImageAttachments(
         modifier.fillMaxWidth().then(if (compact) Modifier.padding(horizontal = 13.dp, vertical = 6.dp) else Modifier)
             .testTag("image_attachments"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.image_attachments_title, state.ready.size, state.maxImages),
+            Text(stringResource(R.string.image_attachments_title, state.ready.size),
                 modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary)
             TextButton(text = stringResource(R.string.image_attachments_select),
                 onClick = { actions.onSelect(state.draft) }, enabled = enabled && state.canSelect,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("image_attachments_select"))
+        }
+        val failed = state.items.filterIsInstance<ImageAttachmentItem.Failed>()
+        if (failed.isNotEmpty()) {
+            val reasons = failed.map { it.failure }.distinct().map { failureText(it) }.distinct()
+            StatusText(stringResource(R.string.image_batch_failed, failed.size, reasons.joinToString("；")),
+                "image_batch_failed")
         }
         if (state.selection != null) {
             StatusText(stringResource(R.string.image_attachments_selecting), "image_attachments_selecting")
@@ -127,14 +133,13 @@ fun ImageAttachments(
             Text(stringResource(R.string.image_attachments_empty), style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary, modifier = Modifier.padding(bottom = 4.dp))
         } else if (state.items.isNotEmpty() || trailingChips != null) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("image_attachments_strip"),
+            androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth().testTag("image_attachments_strip"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.items.forEachIndexed { index, item ->
-                    key(if (item is ImageAttachmentItem.Ready) item.attachment else item.key) {
-                        AttachmentTile(item, numberOffset + index + 1, enabled && state.canRemove(item.key), actions, loadPreview, compact)
-                    }
+                items(state.items.size, key = { index -> (state.items[index] as? ImageAttachmentItem.Ready)?.attachment?.id ?: state.items[index].key.id }) { index ->
+                    val item = state.items[index]
+                    AttachmentTile(item, numberOffset + index + 1, enabled && state.canRemove(item.key), actions, loadPreview, compact)
                 }
-                trailingChips?.invoke()
+                if (trailingChips != null) item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { trailingChips() } }
             }
         }
     }

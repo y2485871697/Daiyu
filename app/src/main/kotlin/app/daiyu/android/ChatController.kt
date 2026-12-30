@@ -1022,7 +1022,7 @@ class ChatController internal constructor(private val application:Application,
         }
     }
     private val videoJournal by lazy { ControllerVideoJournal(application.getSharedPreferences("video-send-identities", 0)) }
-    private val messageVideoFiles by lazy { ControllerVideoFiles(database, videoAttachments.store, messageImages) }
+    private val messageVideoFiles by lazy { ControllerVideoFiles(database, videoAttachments.store, messageImages, application.filesDir) }
     private val messageVideos by lazy { ControllerMessageVideos(database, videoAttachments.store, messageImages) }
     // The editor owns one unaccepted preparation; accepted upload authority follows the run.
     // Like mainRuns, this map is accessed only under the Controller monitor.

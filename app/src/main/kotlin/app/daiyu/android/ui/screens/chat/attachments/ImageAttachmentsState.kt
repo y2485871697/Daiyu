@@ -25,7 +25,7 @@ data class ImageAttachmentSelection internal constructor(
     val draft: ImageAttachmentDraft,
     internal val session: String,
     val id: String,
-    val remaining: Int,
+    val remaining: Int?,
 )
 
 sealed interface ImageAttachmentItem {
@@ -54,12 +54,12 @@ data class ImageAttachmentsUiState internal constructor(
     val selection: ImageAttachmentSelection? = null,
     val preview: ImageAttachmentItemKey? = null,
     val submission: ImageAttachmentSubmission? = null,
-    val maxImages: Int = 8,
+    val maxImages: Int? = null,
 ) {
     val ready: List<ImageAttachmentItem.Ready> get() = items.filterIsInstance<ImageAttachmentItem.Ready>()
     val isImporting: Boolean get() = items.any { it is ImageAttachmentItem.Importing }
-    val canSelect: Boolean get() = selection == null && items.size < maxImages
-    val canSubmit: Boolean get() = ready.isNotEmpty() && !isImporting && selection == null && submission == null
+    val canSelect: Boolean get() = selection == null && (maxImages == null || items.size < maxImages)
+    val canSubmit: Boolean get() = items.isNotEmpty() && items.all { it is ImageAttachmentItem.Ready } && selection == null && submission == null
     fun canRemove(key: ImageAttachmentItemKey): Boolean =
         items.any { it.key == key } && submission?.items?.none { it.key == key } != false
 }
@@ -86,7 +86,7 @@ class ImageAttachmentsState(
         ImageAttachmentItemKey(draft, session, UUID.randomUUID().toString())
 
     private fun initialState(draft: ImageAttachmentDraft, attachments: List<ImageAttachment>): ImageAttachmentsUiState {
-        require(attachments.size <= limits.maxImages)
+        limits.maxImages?.let { require(attachments.size <= it) }
         require(attachments.map { it.id }.distinct().size == attachments.size)
         require(attachments.all {
             it.owner == draft.owner && it.bytes > 0 && it.bytes <= limits.maxImageBytes &&
@@ -110,7 +110,7 @@ class ImageAttachmentsState(
     fun requestSelection(expectedDraft: ImageAttachmentDraft = mutableState.value.draft): ImageAttachmentSelection? {
         val current = mutableState.value
         if (current.draft != expectedDraft || !current.canSelect) return null
-        val request = ImageAttachmentSelection(current.draft, session, UUID.randomUUID().toString(), limits.maxImages - current.items.size)
+        val request = ImageAttachmentSelection(current.draft, session, UUID.randomUUID().toString(), limits.maxImages?.minus(current.items.size))
         mutableState.value = current.copy(selection = request)
         return request
     }
@@ -132,7 +132,7 @@ class ImageAttachmentsState(
     fun beginImport(request: ImageAttachmentSelection, count: Int): List<ImageAttachmentItemKey> {
         val current = mutableState.value
         if (current.selection != request) return emptyList()
-        require(count in 0..request.remaining)
+        require(count >= 0 && (request.remaining == null || count <= request.remaining))
         val keys = List(count) { itemKey(current.draft) }
         mutableState.value = current.copy(selection = null, items = current.items + keys.map { ImageAttachmentItem.Importing(it) })
         return keys

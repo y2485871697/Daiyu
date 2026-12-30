@@ -170,7 +170,7 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('appendEditImages(edited, addedImages)', store)
         self.assertIn('val id = MessageId(java.util.UUID.randomUUID().toString())', store)
         self.assertIn('images.restore(owner, refs, contents)', store)
-        self.assertIn('original.size + added.size <= limits.maxImages', store)
+        self.assertIn('limits.maxImages?.let { require(original.size.toLong() + added.size <= it)', store)
         self.assertIn('imageInputSupported = true, isCancelled = cancelled', store)
         controller = (SRC / 'ChatController.kt').read_text()
         self.assertIn('if (action == MessageAction.SAVE_EDIT) editImages else emptyList()', controller)
@@ -244,8 +244,11 @@ class MessageComposerEditContract(unittest.TestCase):
         self.assertIn('if (editImageRemovalCurrent() && video in editor.videos)', main)
         self.assertIn('if (editImageRemovalCurrent()) additionActions.onRemove(key)', main)
         host = (SRC / 'MessageEditImageDraft.kt').read_text()
-        self.assertIn('retainedImageCount + attachments.state.value.items.size >= 8', host)
-        self.assertIn('8 - retainedImageCount - attachments.state.value.items.size', host)
+        self.assertIn('attachments.requestSelection()', host)
+        self.assertNotIn('8 - retainedImageCount', host)
+        state = (SRC / 'ui/screens/chat/attachments/ImageAttachmentsState.kt').read_text()
+        self.assertIn('items.all { it is ImageAttachmentItem.Ready }', state)
+        self.assertIn('val maxImages: Int? = null', (SRC / 'media/ImageAttachment.kt').read_text())
         count_update = host.split('fun setRetainedImageCount(', 1)[1].split('private val signals', 1)[0]
         for forbidden in ('source.import', 'source.store', '.remove(', '.clear('):
             self.assertNotIn(forbidden, count_update)

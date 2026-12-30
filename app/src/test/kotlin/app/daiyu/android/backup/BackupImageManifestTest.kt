@@ -62,8 +62,10 @@ class BackupImageManifestTest {
 
     @Test fun perOwnerLimitAlsoAppliesAcrossRepeatedArchiveSnapshots() {
         val expected = BackupImageManifest.References()
-        repeat(MessageImageReference.MAX_IMAGES) { expected.addArchive(listOf(message(reference(id = it)))) }
-        reject { expected.addArchive(listOf(message(reference(id = MessageImageReference.MAX_IMAGES)))) }
+        repeat(15) { expected.addArchive(listOf(message(reference(id = it)))) }
+        assertEquals(15, expected.all().size)
+        repeat(3) { expected.addArchive(listOf(message(reference(id = 20 + it).copy(bytes = MessageImageReference.MAX_IMAGE_BYTES)))) }
+        reject { expected.addArchive(listOf(message(reference(id = 24).copy(bytes = MessageImageReference.MAX_IMAGE_BYTES)))) }
     }
 
     @Test fun encodedManifestHasABoundIndependentOfPackageBlobLimit() {

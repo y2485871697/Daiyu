@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="image_attachments_title">图片附件 %1$d / %2$d</string>
+    <string name="image_attachments_title">图片附件 %1$d 张</string>
+    <string name="image_batch_failed">%1$d 张导入失败：%2$s。请移除失败项后再发送</string>
     <string name="image_attachments_select">选择图片</string>
     <string name="image_attachments_empty">可选择多张图片，发送前可预览或移除</string>
     <string name="image_attachments_selecting">正在选择图片…</string>

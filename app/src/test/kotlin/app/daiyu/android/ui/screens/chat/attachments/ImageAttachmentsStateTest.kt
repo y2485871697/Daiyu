@@ -18,10 +18,18 @@ class ImageAttachmentsStateTest {
         slots(state).single().also { assertTrue(state.importSucceeded(it, image(id))) }
     private fun ids(state: ImageAttachmentsState) = state.state.value.ready.map { it.attachment.id }
 
+    @Test fun largeSelectionKeepsPickerOrder() {
+        val state = ImageAttachmentsState(draft)
+        val keys = slots(state, 15)
+        for (i in keys.indices.reversed()) assertTrue(state.importSucceeded(keys[i], image("photo-$i")))
+        assertEquals(keys.indices.map { "photo-$it" }, ids(state))
+        assertNotNull(state.beginSubmission())
+    }
+
     @Test fun multiSelectionHasOrderedSlotsAndIndependentOutOfOrderResults() {
         val state = ImageAttachmentsState(draft)
         val request = requireNotNull(state.requestSelection())
-        assertEquals(8, request.remaining)
+        assertNull(request.remaining)
         assertNull(state.requestSelection())
         assertFalse(state.state.value.canSubmit)
         val slots = state.beginImport(request, 3)
@@ -33,7 +41,7 @@ class ImageAttachmentsStateTest {
         assertEquals(listOf("first", "third"), ids(state))
         assertFalse(state.state.value.isImporting)
         assertTrue(state.state.value.items[1] is ImageAttachmentItem.Failed)
-        assertTrue(state.state.value.canSubmit)
+        assertFalse(state.state.value.canSubmit)
         assertFalse(state.importSucceeded(slots[0], image("duplicate-callback")))
         assertFalse(state.importFailed(slots[0], ImageAttachmentFailure.STORAGE))
         assertTrue(state.beginImport(request, 1).isEmpty())
@@ -177,6 +185,8 @@ class ImageAttachmentsStateTest {
         val key = state.beginImport(request, 1).single()
         assertNull(state.beginSubmission())
         state.importFailed(key, ImageAttachmentFailure.INVALID_IMAGE)
+        assertNull(state.beginSubmission())
+        state.remove(key)
         assertNotNull(state.beginSubmission())
     }
 

@@ -281,6 +281,27 @@ class ImageAttachmentsUiTest : WiredActivityTestCase() {
         assertEquals(0, fixture.opens.get())
     }
 
+    fun testLargeBatchShowsFailureAndBlocksPartialSend() {
+        val holder = ImageAttachmentsState(draft)
+        val keys = holder.beginImport(requireNotNull(holder.requestSelection()), 15)
+        keys.indices.reversed().forEach { i ->
+            if (i == 0) holder.importFailed(keys[i], ImageAttachmentFailure.TOO_LARGE)
+            else holder.importSucceeded(keys[i], image("photo-$i"))
+        }
+        showComposer(holder)
+        node("image_batch_failed").assertIsDisplayed()
+        node("chat-send").assertIsNotEnabled()
+        val bitmap = captureScreenNode(node("image_attachments")).asAndroidBitmap()
+        instrumentation.targetContext.openFileOutput("image-batch.png", 0).use {
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+        node("image_attachments_remove:${keys.first().id}").performClick()
+        awaitVisualIdle()
+        node("image_batch_failed").assertDoesNotExist()
+        node("chat-send").assertIsEnabled()
+        assertEquals((1..14).map { "photo-$it" }, holder.state.value.ready.map { it.attachment.id })
+    }
+
     fun testCompactImportFailureRemainsRemovableAndSelectionCancelHasNoEmptyPanel() {
         val holder = ImageAttachmentsState(draft)
         showComposer(holder)

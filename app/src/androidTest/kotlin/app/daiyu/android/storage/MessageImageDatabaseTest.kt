@@ -107,7 +107,6 @@ class MessageImageDatabaseTest : android.test.AndroidTestCase() {
                 owner = good.reference.owner.copy(messageId = assistant.id.value)))
             val invalid = listOf(
                 listOf(wrongConversation), listOf(wrongMessage), listOf(good, good),
-                List(MessageImageReference.MAX_IMAGES + 1) { image(plain) },
                 List(4) { image(plain, MessageImageReference.MAX_IMAGE_BYTES) })
             for (blocks in invalid) {
                 rejected { database.send(plain.copy(blocks = blocks), assistant, newConversation) }
@@ -119,10 +118,10 @@ class MessageImageDatabaseTest : android.test.AndroidTestCase() {
         }
     }
 
-    fun testMaximumImageCountAndAggregateBytesAreAcceptedAsMetadata() {
+    fun testManyImagesAndAggregateBytesAreAcceptedAsMetadata() {
         val id = database.create("default").id
         val (plain, assistant) = pair(id)
-        val user = plain.copy(blocks = List(MessageImageReference.MAX_IMAGES) { image(plain, 8 * 1024 * 1024) })
+        val user = plain.copy(blocks = List(16) { image(plain, 4 * 1024 * 1024) })
         database.send(user, assistant)
         reopen()
         assertEquals(user, database.messages(id).first().second)
@@ -180,16 +179,6 @@ class MessageImageDatabaseTest : android.test.AndroidTestCase() {
             { it.getJSONArray("blocks").getJSONObject(0).getJSONObject("reference").put("version", 2); Unit },
             { it.getJSONArray("blocks").getJSONObject(0).getJSONObject("reference").put("id", "../bad"); Unit },
             { val blocks = it.getJSONArray("blocks"); blocks.put(JSONObject(blocks.getJSONObject(0).toString())); Unit },
-            { message ->
-                val prototype = message.getJSONArray("blocks").getJSONObject(0)
-                val blocks = JSONArray()
-                repeat(MessageImageReference.MAX_IMAGES + 1) {
-                    val block = JSONObject(prototype.toString())
-                    block.getJSONObject("reference").put("id", UUID.randomUUID().toString())
-                    blocks.put(block)
-                }
-                message.put("blocks", blocks); Unit
-            },
             { message ->
                 val prototype = message.getJSONArray("blocks").getJSONObject(0)
                 val blocks = JSONArray()

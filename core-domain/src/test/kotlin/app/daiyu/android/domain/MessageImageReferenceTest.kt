@@ -53,7 +53,7 @@ class MessageImageReferenceTest {
         rejected { MessageHistory.expand(listOf(message(listOf(image)).copy(conversationId = ConversationId("other")))) }
         rejected { MessageHistory.validate(listOf(message(listOf(image, image)))) }
         MessageHistory.validate(listOf(message((0 until 8).map { MessageBlock.Image(reference(it)) })))
-        rejected { MessageHistory.validate(listOf(message((0 until 9).map { MessageBlock.Image(reference(it)) }))) }
+        MessageHistory.validate(listOf(message((0 until 15).map { MessageBlock.Image(reference(it)) })))
         rejected {
             MessageHistory.validate(listOf(message((0 until 4).map {
                 MessageBlock.Image(reference(it).copy(bytes = MessageImageReference.MAX_IMAGE_BYTES))
@@ -64,7 +64,7 @@ class MessageImageReferenceTest {
     @Test fun unsegmentedExpansionValidatesImageLimitsWithoutReplacingValidHistory() {
         val image = MessageBlock.Image(reference())
         rejected { MessageHistory.expand(listOf(message(listOf(image, image)))) }
-        rejected { MessageHistory.expand(listOf(message((0 until 9).map { MessageBlock.Image(reference(it)) }))) }
+        MessageHistory.expand(listOf(message((0 until 15).map { MessageBlock.Image(reference(it)) })))
         rejected {
             MessageHistory.expand(listOf(message((0 until 4).map {
                 MessageBlock.Image(reference(it).copy(bytes = MessageImageReference.MAX_IMAGE_BYTES))

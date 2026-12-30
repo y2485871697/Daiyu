@@ -16,13 +16,9 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
     val attachments = ImageAttachmentsState(ImageAttachmentDraft(owner, 0))
     private var live = true
     private val originals = MessageMediaOriginals()
-    private var retainedImageCount = originalCount.also { require(it in 0..8) }
-    // The host supplies only a count, never message-owned assets. Removing an original
-    // releases capacity immediately; picker returns are checked against the current count.
-    fun setRetainedImageCount(count: Int) {
-        require(count in 0..8)
-        if (live) retainedImageCount = count
-    }
+    init { require(originalCount >= 0) }
+    fun setRetainedImageCount(count: Int) { require(count >= 0) }
+    private val imageImportDispatcher = Dispatchers.IO.limitedParallelism(2)
     private val signals = mutableSetOf<CancellationSignal>()
     val ready get() = attachments.state.value.ready.map { it.attachment }
     val blocked get() = attachments.state.value.let { it.selection != null || it.isImporting ||
@@ -34,17 +30,11 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
         }
     }
     fun select(): ImageAttachmentSelection? {
-        if (!live || retainedImageCount + attachments.state.value.items.size >= 8) {
-            report("每条消息最多8张图片"); return null
-        }
+        if (!live) return null
         return attachments.requestSelection().also { changed() }
     }
     fun picked(selection: ImageAttachmentSelection, uris: List<Uri>) {
-        if (!live || uris.size > 8 - retainedImageCount - attachments.state.value.items.size) {
-            attachments.cancelSelection(selection)
-            if (live) { report("每条消息最多8张图片"); changed() }
-            return
-        }
+        if (!live) { attachments.cancelSelection(selection); return }
         val keys = attachments.beginImport(selection, uris.size)
         changed()
         keys.zip(uris).forEach { (key, uri) ->
@@ -53,7 +43,7 @@ internal class MessageEditImageDraft(conversation: String, originalCount: Int,
                 var imported: ImageAttachment? = null
                 var adopted = false
                 try {
-                    imported = withContext(Dispatchers.IO) { source.import(owner, uri, signal) }
+                    imported = withContext(imageImportDispatcher) { source.import(owner, uri, signal) }
                     if (live) adopted = attachments.importSucceeded(key, imported)
                 } catch (failure: ImageAttachmentException) {
                     if (live) attachments.importFailed(key, failure.failure)

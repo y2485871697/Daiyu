@@ -81,7 +81,7 @@ class MessageImageAssetStore(
         io {
             checkImageCancellation(isCancelled)
             val snapshot = frozen.toList()
-            if (snapshot.size > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
+            limits.maxImages?.let { if (snapshot.size > it) fail(ImageAttachmentFailure.TOO_MANY) }
             val references = snapshot.map {
                 val image = it.attachment
                 if (image.owner != draftOwner) fail(ImageAttachmentFailure.OWNER_MISMATCH)
@@ -250,7 +250,7 @@ class MessageImageAssetStore(
         mediaDirectory(root, owner.directoryName() + suffix, create)
 
     private fun validateReferences(owner: MessageImageOwner, references: List<MessageImageReference>) {
-        if (references.size > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
+        limits.maxImages?.let { if (references.size > it) fail(ImageAttachmentFailure.TOO_MANY) }
         references.forEach {
             if (it.owner != owner) fail(ImageAttachmentFailure.OWNER_MISMATCH)
             validateImageMetadata(it.asAttachment(), limits)
@@ -305,7 +305,7 @@ class MessageImageAssetStore(
             put("sourceConversation", manifest.draftOwner.conversationId) }
         .put("message", manifest.owner.messageId)
         .put("images", JSONArray().also { array -> manifest.references.forEach { array.put(it.json()) } })
-        .toString().toByteArray(Charsets.UTF_8)
+        .toString().toByteArray(Charsets.UTF_8).also { if (it.size > MAX_MANIFEST) fail(ImageAttachmentFailure.TOO_LARGE) }
 
     private fun readManifest(owner: MessageImageOwner, directory: File): Manifest {
         try {
@@ -317,7 +317,7 @@ class MessageImageAssetStore(
             // Store the message owner even for an empty image batch.
             if (json.getString("message") != owner.messageId) fail(ImageAttachmentFailure.OWNER_MISMATCH)
             val images = json.getJSONArray("images")
-            if (images.length() > limits.maxImages) fail(ImageAttachmentFailure.TOO_MANY)
+            limits.maxImages?.let { if (images.length() > it) fail(ImageAttachmentFailure.TOO_MANY) }
             val references = List(images.length()) { MessageImageReference.decode(images.getJSONObject(it)) }
             validateReferences(owner, references)
             return Manifest(owner, draft, references)
@@ -394,6 +394,6 @@ class MessageImageAssetStore(
 
     private companion object {
         const val MANIFEST = "manifest.json"
-        const val MAX_MANIFEST = 64 * 1024
+        const val MAX_MANIFEST = 4 * 1024 * 1024
     }
 }

@@ -175,7 +175,6 @@ class ArchiveImageCodecTest {
             val first = image(targetId, 1)
             val invalid = listOf(
                 "duplicate" to listOf(first, first),
-                "count" to (1..MessageImageReference.MAX_IMAGES + 1).map { image(targetId, it) },
                 "aggregate bytes" to (1..4).map { image(targetId, it, MessageImageReference.MAX_IMAGE_BYTES) }
             )
             invalid.forEach { (label, blocks) ->
@@ -192,9 +191,9 @@ class ArchiveImageCodecTest {
     }
 
     @Test
-    fun exactCountAndAggregateByteCeilingsAreAccepted() {
+    fun manyImagesAndExactAggregateByteCeilingAreAccepted() {
         val base = row()
-        val atCount = base.copy(blocks = (1..MessageImageReference.MAX_IMAGES).map { image(base.id.value, it) })
+        val atCount = base.copy(blocks = (1..15).map { image(base.id.value, it) })
         val atBytes = base.copy(blocks = (1..4).map { image(base.id.value, it, 16 * 1024 * 1024) })
         listOf(atCount, atBytes).forEach { expected ->
             assertEquals(listOf(expected), ArchiveCodec.decode(ArchiveCodec.encode(listOf(expected))))

@@ -158,7 +158,11 @@ internal fun videoFileModelHistory(rows: List<Message>, files: List<ControllerVi
  * Video blocks follow the same history as the other message content.
  */
 internal class ControllerVideoFiles(private val database: ConversationDatabase,
-    private val assets: VideoAssetStore, private val images: ControllerMessageImages) {
+    private val assets: VideoAssetStore, private val images: ControllerMessageImages, filesDir: File? = null) {
+    private val originals = filesDir?.let { ControllerImageFiles(it, images) }
+    private fun withOriginals(raw: List<Message>, projected: List<Message>, workspace: ConversationWorkspaceRun,
+        cancelled: () -> Boolean): List<Message> = originals?.project(raw, projected, workspace.resolved.hostDirectory,
+            workspace.resolved.guestDirectory ?: "/workspace", cancelled) ?: projected
     private val history = ControllerVideoHistory(database)
 
     fun wrapLive(delegate: ModelPort, provider: ProviderSnapshot, conversation: ConversationId,
@@ -184,11 +188,11 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
         workspace: ConversationWorkspaceRun, cancelled: () -> Boolean): List<Message> {
         val users = MessageHistory.expand(raw).filter { it.role == Message.USER_ROLE }
         val inputs = users.flatMap { it.inlineVideoInputs() }
-        if (inputs.isEmpty()) return projected
+        if (inputs.isEmpty()) return withOriginals(raw, projected, workspace, cancelled)
         val files = ControllerVideoFileExporter(assets, workspace.resolved.hostDirectory,
             workspace.resolved.guestDirectory ?: "/workspace").export(inputs, cancelled)
         check(!cancelled())
-        return if (files.isEmpty()) projected else videoFileModelHistory(projected, files)
+        return withOriginals(raw, if (files.isEmpty()) projected else videoFileModelHistory(projected, files), workspace, cancelled)
     }
 
     fun preflight(snapshot: ControllerVideoHistorySnapshot, provider: ProviderSnapshot, user: Message,
@@ -250,7 +254,7 @@ internal class ControllerVideoFiles(private val database: ConversationDatabase,
             }
             DatabaseTransactions { database.readableDatabase }.run { history.assertCurrent(it, snapshot) }
             check(!cancelled()) { "video_file_cancelled" }
-            val projected = plan.modelHistory()
+            val projected = withOriginals(rows, plan.modelHistory(), workspace, cancelled)
             val imagePlan = plan.images.withAppendedUserText(projected)
             val session = if (imagePlan.hasImages) delegate.open(projected, definitions, imagePlan)
                 else delegate.open(projected, definitions)

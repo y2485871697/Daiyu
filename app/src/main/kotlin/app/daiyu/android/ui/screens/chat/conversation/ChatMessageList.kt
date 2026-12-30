@@ -1323,6 +1323,14 @@ private fun ChatMessageListContent(
     }
     val composerVisualGap = tailClearance + pendingReplyGap +
         (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
+    // A standalone progress item reclaims only the excess list gap. Keep the full
+    // list gap before an interactive send error so its entire hit target stays in its item.
+    val standaloneGap = if (localSendFailureKey != null) ChatTurnSpacing else TimelineNoticeGap
+    fun gapAfterTurn(last: Boolean): Dp = when {
+        !last || replacementSpace.placeholderKey != null -> ChatTurnSpacing
+        tailCompressions.isNotEmpty() || localSendFailureKey != null -> standaloneGap
+        else -> composerVisualGap
+    }
     val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })
     val currentDragging by rememberUpdatedState(dragging)
     val appliedRows = remember(revealResetEpoch) { AppliedChatRows() }
@@ -4201,7 +4209,9 @@ private fun ChatMessageListContent(
                     IndexedHistoryRow(indexedHistory, index, actions, imageLoader, toolContent,
                         exact, speechMessageId, speechPreparingMessageId, onTurnComposed, turnExtras, replySegments,
                         if (promotedFloor != null && index == promotedFloor.index) promotedFloor.applyTo(edge) else edge,
-                        pages = archivePages, landing = landingWork?.detail) {
+                        pages = archivePages, landing = landingWork?.detail,
+                        trailingGap = if (indexedHistory.continuedAfter(index)) ArchiveTurnSpacing
+                            else gapAfterTurn(index == indexedPrefixSize - 1 && turnKeys.isEmpty())) {
                         if (scrollRequest != null && scrollRequest.serial == it) {
                             consumedScrollSerial = it
                             if (scrollRequest.snapToTarget) RuntimeDiagnostics.historySearchJump(HC.HISTORY_HIT_POSITIONED, it)
@@ -4376,18 +4386,8 @@ private fun ChatMessageListContent(
                         }
                     }
                     val activeNotices = compressionAfter[turn.listKey].orEmpty()
-                    val lastDivider = entries.lastOrNull { it.showsDivider() }
-                    val externalGap = if (turn.listKey != currentTailKey || replacementSpace.placeholderKey != null)
-                        ChatTurnSpacing else composerVisualGap
-                    entries.forEach { entry ->
-                        val trailingGap = if (entry is ChatTimelineEntry.Compression && entry === lastDivider && activeNotices.isEmpty())
-                            externalGap else 0.dp
-                        key(entry.id) { ChatTimelineDivider(entry, trailingGap = trailingGap,
-                            boundary = if (entry === firstCompression) boundary else null) }
-                    }
-                    activeNotices.forEachIndexed { index, activity ->
-                        val gap = if (index == activeNotices.lastIndex) externalGap else 0.dp
-                        key(activity.id) { CompressionProgressNotice(activity, externalGapDelta = gap) }
+                    if (entries.isNotEmpty() || activeNotices.isNotEmpty()) {
+                        TurnTimelineNotices(entries, gapAfterTurn(isTailRow), activeNotices, firstCompression, boundary)
                     }
                     composition?.end(composeStart)
                 }
@@ -4463,12 +4463,12 @@ private fun ChatMessageListContent(
                     if (turnSpacing && (tailCompressions.isNotEmpty() || localSendFailureKey != null)) ArchiveBoundaryGap()
                 }
             }
-            val betweenProgressGap = 14.dp
             tailCompressions.forEachIndexed { index, activity ->
                 val hasPrecedingItem = index > 0 || turnKeys.isNotEmpty() || indexedPrefixSize > 0 ||
                     replacementSpace.placeholderKey != null
-                val precedingGap = if (hasPrecedingItem) betweenProgressGap else 0.dp
-                val followingGap = if (index == tailCompressions.lastIndex) composerVisualGap else betweenProgressGap
+                val precedingGap = if (hasPrecedingItem) standaloneGap else 0.dp
+                val followingGap = if (index == tailCompressions.lastIndex && localSendFailureKey == null)
+                    composerVisualGap else standaloneGap
                 item(key = "chat-context-compressing:${activity.id}", contentType = "compression") {
                     // Lazy item alpha would clip the part drawn in the reclaimed gap. Fade the
                     // full-size child instead, after the outer layout has adjusted its position.
@@ -4476,15 +4476,18 @@ private fun ChatMessageListContent(
                     LaunchedEffect(entrance) { entrance.animateTo(1f, androidx.compose.animation.core.tween(180)) }
                     CompressionProgressNotice(activity, Modifier.onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached && currentTailKey == "chat-context-compressing:${activity.id}") scheduleFollowClearance()
-                    }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap) else Modifier)
-                        .graphicsLayer { alpha = entrance.value },
-                        externalGapDelta = followingGap - precedingGap)
+                    }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(standaloneGap) else Modifier)
+                        .graphicsLayer { alpha = entrance.value }
+                        .padding(noticePadding(precedingGap, followingGap)))
                     if (turnSpacing && (index < tailCompressions.lastIndex || localSendFailureKey != null)) ArchiveBoundaryGap()
                 }
             }
             if (visibleLocalSendFailure != null && localSendFailureKey != null) {
                 item(key = localSendFailureKey, contentType = "local-send-failure") {
-                    ChatFailureDivider(visibleLocalSendFailure.id, visibleLocalSendFailure.details)
+                    val precedingGap = if (tailIndex > 0 || replacementSpace.placeholderKey != null) ChatTurnSpacing else 0.dp
+                    Box(Modifier.padding(noticePadding(precedingGap, composerVisualGap))) {
+                        ChatFailureDivider(visibleLocalSendFailure.id, visibleLocalSendFailure.details)
+                    }
                 }
             }
         }
@@ -5255,10 +5258,14 @@ private fun AssistantTurnSection(
             onWorkflowSettled = { workflowSettled.value = it }, streamingPart = streamingPart,
             observedLive = observedLive, imageOffset = imageOffset, settledHistory = showSettledHistory,
             awaitingReceivedBody = awaitingReceivedBody, successorWaiting = successorWaiting)
-        if (!turn.error.isNullOrBlank()) {
-            ChatFailureDivider(turn.listKey, turn.error)
+        if (!turn.error.isNullOrBlank() || turn.cleanupUnconfirmed) {
+            // SectionPaintColumn already contributes 10dp on either side.
+            Column(Modifier.padding(noticePadding(10.dp, 10.dp)),
+                verticalArrangement = Arrangement.spacedBy(TimelineNoticeGap)) {
+                if (!turn.error.isNullOrBlank()) ChatFailureDivider(turn.listKey, turn.error)
+                if (turn.cleanupUnconfirmed) ChatCleanupDivider(turn.listKey)
+            }
         }
-        if (turn.cleanupUnconfirmed) ChatCleanupDivider(turn.listKey)
         if (actionsVisible || reserveHistoryActionSlot) ReplyActionSlot(actions) { actions ->
             MessageActionBar(actionTurn.actionKey, actions, timestamp = actionTurn.timestamp,
                 modifier = Modifier.onSizeChanged { actionSlotHeightPx = it.height }.then(

@@ -182,7 +182,12 @@ private fun ReconnectBody(
                     workflowContent = part.workflow, preparing = preparing,
                     onTerminalDrawn = { terminalDrawn.recordReconnectReceipt(receipt, it) })
             }
-            part.after.forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
+            // ReconnectColumn inserts a gap before each nonempty child, including
+            // adjacent cuts. Only the final visible notice needs bottom padding.
+            val last = part.after.lastOrNull { it.showsDivider() }
+            part.after.forEach { entry -> key(entry.id) {
+                ChatTimelineDivider(entry, padding = noticePadding(10.dp, 10.dp, last = entry === last))
+            } }
         } }
     }
 }

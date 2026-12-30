@@ -16,6 +16,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.CompressionActivity
 import app.daiyu.android.ui.haptics.clickable
@@ -32,14 +34,44 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+// Use the same clear space before, between and after visible notices. A parent
+// may already supply part (or all) of a gap, e.g. LazyColumn or the composer.
+internal val TimelineNoticeGap = 18.dp
+
+internal fun noticePadding(leadingGap: Dp, trailingGap: Dp, last: Boolean = true): PaddingValues {
+    val gap = maxOf(TimelineNoticeGap, leadingGap, trailingGap)
+    return PaddingValues(top = gap - leadingGap, bottom = if (last) gap - trailingGap else 0.dp)
+}
+
+// Keep the line, label, icon and progress indicator on one common center. Long
+// progress labels can still grow; never clip them to a fixed height.
 @Composable
-internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: Modifier = Modifier,
-    externalGapDelta: Dp = 0.dp) {
+private fun Modifier.noticeSlot() = heightIn(min = with(LocalDensity.current) {
+    22.sp.toDp().coerceAtLeast(20.dp)
+})
+
+@Composable
+internal fun TurnTimelineNotices(
+    entries: List<ChatTimelineEntry>, trailingGap: Dp,
+    active: List<CompressionActivity> = emptyList(),
+    firstCompression: ChatTimelineEntry? = null, boundary: CompressionBoundaryTrace? = null,
+) {
+    if (active.isEmpty() && entries.none { it.showsDivider() }) return
+    Column(Modifier.fillMaxWidth().padding(noticePadding(0.dp, trailingGap)),
+        verticalArrangement = Arrangement.spacedBy(maxOf(TimelineNoticeGap, trailingGap))) {
+        entries.forEach { entry ->
+            key(entry.id) { ChatTimelineDivider(entry, boundary = if (entry === firstCompression) boundary else null) }
+        }
+        active.forEach { activity ->
+            key(activity.id) { CompressionProgressNotice(activity) }
+        }
+    }
+}
+
+@Composable
+internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: Modifier = Modifier) {
     val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"
     val label = "${activity.agentLabel} • $status"
-    // Keep stacked notices compact and only add the padding needed to balance the outside gaps.
-    val top = (4.dp + externalGapDelta / 2f).coerceAtLeast(externalGapDelta.coerceAtLeast(0.dp))
-    val bottom = top - externalGapDelta
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     val diagnostic = if (!trace.active) Modifier else {
         val owner = remember(activity.id) { trace.newId() }
@@ -56,11 +88,11 @@ internal fun CompressionProgressNotice(activity: CompressionActivity, modifier: 
         }
     }
     Row(modifier.fillMaxWidth().testTag("chat-context-compressing").then(diagnostic)
-        .padding(start = 20.dp, end = 20.dp, top = top, bottom = bottom), verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = 20.dp).noticeSlot(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
         Text(label, Modifier.padding(start = 8.dp).boundaryPaint(activity.id, label), style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            textAlign = TextAlign.Center, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
 
@@ -86,7 +118,7 @@ internal fun ChatTimelineEntry.showsDivider(): Boolean = when (this) {
 }
 
 @Composable
-internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.dp,
+internal fun ChatTimelineDivider(entry: ChatTimelineEntry, padding: PaddingValues = PaddingValues(0.dp),
     boundary: CompressionBoundaryTrace? = null, nowMs: () -> Long = SystemClock::elapsedRealtime) {
     if (!entry.showsDivider()) return
     val supplied = (entry as? ChatTimelineEntry.Reconnect)?.elapsedMs ?: 0L
@@ -129,7 +161,7 @@ internal fun ChatTimelineDivider(entry: ChatTimelineEntry, trailingGap: Dp = 0.d
     }
     val model = (entry as? ChatTimelineEntry.Compression)?.model
     TimelineNotice(entry.id, label, title, hasDetails, entry is ChatTimelineEntry.Compression, summary,
-        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "", trailingGap, boundary)
+        if (entry is ChatTimelineEntry.Compression) model?.displayLabel ?: "压缩模型：未记录" else "", padding, boundary)
 }
 
 @Composable
@@ -146,7 +178,7 @@ internal fun ChatFailureDivider(id: String, details: String) {
 
 @Composable
 private fun TimelineNotice(id: String, label: String, title: String, hasDetails: Boolean,
-    compression: Boolean, summary: () -> String, compressorLabel: String = "", trailingGap: Dp = 0.dp,
+    compression: Boolean, summary: () -> String, compressorLabel: String = "", padding: PaddingValues = PaddingValues(0.dp),
     boundary: CompressionBoundaryTrace? = null) {
     var showDetails by remember(id) { mutableStateOf(false) }
     val openDetails: () -> Unit = { showDetails = true }
@@ -154,10 +186,6 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val traceOwner = remember(id) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val coordinates = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
-    // The following list spacing (or composer clearance) is already outside this row.
-    // Rebalance it without shrinking the existing gap or moving the click target independently.
-    val bottom = (10.dp - trailingGap / 2f).coerceAtLeast(0.dp)
-    val top = bottom + trailingGap
     Row(Modifier.fillMaxWidth().onGloballyPositioned { coordinates[0] = it; boundary?.divider = it }
         .drawWithContent {
             drawContent()
@@ -169,7 +197,7 @@ private fun TimelineNotice(id: String, label: String, title: String, hasDetails:
                     "visible_top_px" to placed?.boundsInWindow()?.top,
                     "visible_bottom_px" to placed?.boundsInWindow()?.bottom)
             }
-        }.testTag("timeline:$id").padding(top = top, bottom = bottom),
+        }.testTag("timeline:$id").padding(padding).noticeSlot(),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(.5.dp).background(line).testTag("timeline-line-left:$id"))
         Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (!hasDetails) Modifier else Modifier.clickable(

@@ -135,7 +135,7 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('compressionAfter[turn.listKey]', listing)
         self.assertIn('tailCompressions.forEachIndexed', listing)
         self.assertIn('val index = currentTailIndex', listing)
-        item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('externalGapDelta =', 1)[0]
+        item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('if (turnSpacing && (index < tailCompressions.lastIndex', 1)[0]
         self.assertNotIn('animateItem(', item)
         self.assertIn('remember(activity.id)', item)
         self.assertIn('entrance.animateTo(1f, androidx.compose.animation.core.tween(180))', item)
@@ -152,21 +152,41 @@ class ChatTimelineContractTest(unittest.TestCase):
         placement = source('timeline/CompressionPlacement.kt')
         self.assertIn('copy(anchor = previous.anchor)', placement)
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
-        self.assertIn('key(activity.id) { CompressionProgressNotice(activity, externalGapDelta = gap) }', listing)
+        self.assertIn('TurnTimelineNotices(entries, gapAfterTurn(isTailRow), activeNotices', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
+        self.assertIn('key(activity.id) { CompressionProgressNotice(activity) }', divider)
         self.assertIn('val status = if (activity.waiting) "等待压缩" else "正在压缩上下文"', divider)
 
     def test_compression_progress_accounts_for_space_outside_the_notice(self):
         listing = source('ui/screens/chat/conversation/ChatMessageList.kt')
         self.assertIn('val composerVisualGap = tailClearance + pendingReplyGap +', listing)
         self.assertIn('if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp', listing)
-        self.assertIn('ChatTurnSpacing else composerVisualGap', listing)
+        self.assertIn('!last || replacementSpace.placeholderKey != null -> ChatTurnSpacing', listing)
+        self.assertIn('tailCompressions.isNotEmpty() || localSendFailureKey != null -> standaloneGap', listing)
+        self.assertIn('else -> composerVisualGap', listing)
         self.assertIn('tailHasCompressionProgress -> 4.dp', listing)
         self.assertIn('else -> ChatTailClearance', listing)
-        self.assertIn('if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(betweenProgressGap)', listing)
-        self.assertIn('externalGapDelta = followingGap - precedingGap', listing)
+        self.assertIn('if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(standaloneGap)', listing)
+        self.assertIn('index == tailCompressions.lastIndex && localSendFailureKey == null', listing)
+        self.assertIn('noticePadding(precedingGap, followingGap)', listing)
+        self.assertIn('noticePadding(precedingGap, composerVisualGap)', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
-        self.assertIn('val bottom = top - externalGapDelta', divider)
+        self.assertIn('maxOf(TimelineNoticeGap, leadingGap, trailingGap)', divider)
+        self.assertIn('top = gap - leadingGap, bottom = if (last) gap - trailingGap else 0.dp', divider)
+
+    def test_external_gap_belongs_to_the_visible_stack_not_the_final_compression(self):
+        chat = 'ui/screens/chat/conversation/'
+        listing = source(chat + 'ChatMessageList.kt')
+        self.assertNotIn('entry === lastDivider', listing)
+        self.assertIn('TurnTimelineNotices(entries, gapAfterTurn(isTailRow)', listing)
+        self.assertIn('TurnTimelineNotices(entries, if (ordinal == content.turns.lastIndex) trailingGap else ArchiveTurnSpacing)',
+                      source(chat + 'IndexedHistoryRow.kt'))
+        divider = source(chat + 'ChatTimelineDivider.kt')
+        group = divider.split('internal fun TurnTimelineNotices(', 1)[1].split('internal fun CompressionProgressNotice(', 1)[0]
+        self.assertIn('if (active.isEmpty() && entries.none { it.showsDivider() }) return', group)
+        self.assertEqual(1, group.count('noticePadding('))
+        self.assertLess(group.index('noticePadding('), group.index('entries.forEach'))
+        self.assertLess(group.index('entries.forEach'), group.index('active.forEach'))
 
     def test_timeline_lines_use_readable_theme_foreground_at_the_existing_half_dp_height(self):
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
@@ -175,8 +195,9 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertEqual(2, divider.count('Modifier.weight(1f).height(.5.dp).background(line)'))
         self.assertIn('val color = MiuixTheme.colorScheme.onSurfaceVariantSummary', divider)
         status_divider = divider.split('internal fun ChatTimelineDivider(', 1)[1]
-        self.assertIn('.testTag("timeline:$id").padding(top = top, bottom = bottom)', status_divider)
-        self.assertIn('val top = bottom + trailingGap', status_divider)
+        self.assertIn('.testTag("timeline:$id").padding(padding).noticeSlot()', status_divider)
+        self.assertIn('.padding(horizontal = 20.dp).noticeSlot()', divider)
+        self.assertNotIn('trailingGap', status_divider)
         self.assertNotIn('.padding(horizontal = 20.dp', status_divider)
         self.assertIn('style = MiuixTheme.textStyles.footnote2, color = color', divider)
 

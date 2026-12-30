@@ -191,7 +191,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                     Box(Modifier.fillMaxWidth().height(24.dp).testTag("before-compression"))
-                    ChatTimelineDivider(entry, trailingGap = gap)
+                    TurnTimelineNotices(listOf(entry), trailingGap = gap)
                     Spacer(Modifier.height(gap))
                     Box(Modifier.fillMaxWidth().height(24.dp).testTag("after-compression"))
                 }
@@ -201,6 +201,116 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             val after = bounds("after-compression").top
             val line = bounds("timeline-line-left:${entry.id}")
             assertEquals((before + after) / 2f, line.center.y, 2f)
+        }
+    }
+
+    private fun noticeBounds(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
+        .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+    private fun lineCenter(id: String): Float {
+        val left = noticeBounds("timeline-line-left:$id")
+        val right = noticeBounds("timeline-line-right:$id")
+        val label = ui.onNode(noticeLabel(id), useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals("left/right $id", left.center.y, right.center.y, 1f)
+        assertEquals("line/label $id", left.center.y, label.center.y, 1.5f)
+        return left.center.y
+    }
+
+    private fun noticeLabel(id: String) = hasAnyAncestor(hasTestTag("timeline:$id")) and
+        SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text)
+
+    private fun saveNotices(name: String) {
+        val image = ui.onNodeWithTag("notice-fixture").captureToImage().asAndroidBitmap()
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/notices").apply { mkdirs() }
+        java.io.File(dir, "$name.png").outputStream().use { out ->
+            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+        }
+    }
+
+    fun testMixedNoticesStayCenteredAsVisibleRowsChange() {
+        val compression = ChatTimelineEntry.Compression("first", anchor, 1, "摘要", null, 4, null, null)
+        val reconnect = ChatTimelineEntry.Reconnect("retry", anchor, 2, "failed", 1000, "NETWORK", 0, "model")
+        val hidden = listOf(compression.copy(id = "zero", messages = 0), reconnect.copy(id = "hidden", noticeVisible = false))
+        val entries = listOf(compression, reconnect, ChatTimelineEntry.ContextLimit("limit", anchor, 3, 50, 40, 30),
+            ChatTimelineEntry.Stopped("stop", anchor, 4))
+        for (gap in listOf(ChatTurnSpacing, ArchiveTurnSpacing)) {
+            var count by mutableStateOf(0)
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Column(Modifier.fillMaxWidth().statusBarsPadding().background(MiuixTheme.colorScheme.background)
+                    .padding(horizontal = 14.dp).testTag("notice-fixture")) {
+                    Box(Modifier.fillMaxWidth().height(12.dp).testTag("above"))
+                    TurnTimelineNotices(entries.take(count) + hidden, gap)
+                    Spacer(Modifier.height(gap))
+                    Box(Modifier.fillMaxWidth().height(12.dp).testTag("below"))
+                }
+            } } }
+            val before = noticeBounds("above").bottom
+            assertEquals("invisible notices took space", with(ui.density) { gap.roundToPx().toFloat() },
+                noticeBounds("below").top - before, 1f)
+            var previous = emptyList<Float>()
+            for (size in listOf(1, 2, 4, 1)) {
+                mainThread { count = size }
+                val centers = entries.take(size).map { lineCenter(it.id) }
+                val after = noticeBounds("below").top
+                assertEquals("outside gaps $size/$gap", centers.first() - before, after - centers.last(), 2f)
+                previous.zip(centers).forEach { (old, new) -> assertEquals("existing line shifted", old, new, 1f) }
+                centers.zipWithNext().forEach { (a, b) -> assertEquals(centers[1] - centers[0], b - a, 1f) }
+                ui.onNodeWithTag("timeline:zero").assertDoesNotExist()
+                ui.onNodeWithTag("timeline:hidden").assertDoesNotExist()
+                if (size == 4 && gap == ChatTurnSpacing) saveNotices("mixed")
+                previous = centers
+            }
+        }
+    }
+
+    fun testStackedFailuresAndProgressCenterAboveComposerAcrossLazyBoundary() {
+        val failed = ChatTimelineEntry.Compression("failed-1", anchor, 1, "", null, 0, null, null, failure = "第一次失败")
+        val entries = listOf(failed, failed.copy(id = "failed-2", created = 2, failure = "第二次失败"))
+        val turns = List(7) { ChatTurnUi.User("older-$it", "先前的问题") } +
+            ChatTurnUi.Assistant("reply", listKey = anchor.listKey, status = RunStatus.FAILED,
+                finalText = "正在核对处理结果。", error = "请求未完成", cleanupUnconfirmed = true)
+        for (mode in listOf("anchored", "standalone", "send-failure")) {
+            val notice = CompressionActivity("active", anchor.conversationId, 4, null,
+                anchor = if (mode == "anchored") anchor else null)
+            val local = if (mode == "send-failure") LocalSendFailure("local", "未发送") else null
+            mainThread { activity.setContent { AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.fillMaxWidth().statusBarsPadding()) {
+                    ChatConversationLayers(Modifier.width(360.dp).height(400.dp).testTag("notice-fixture"), messages = { inset ->
+                        ChatMessageList(turns, ChatScreenActions(), scrollRequest = ChatScrollRequest(1),
+                            composerBottomInset = inset, timeline = entries, compressionActivity = notice,
+                            localSendFailure = local, turnExtras = {
+                                Box(Modifier.fillMaxWidth().height(1.dp).testTag("reply-end"))
+                            })
+                    }, composer = {
+                        Box(Modifier.fillMaxWidth().padding(top = ChatComposerVisualTopInset)) {
+                            Box(Modifier.fillMaxWidth().height(48.dp).background(MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                .copy(alpha = .08f)).testTag("composer-top"))
+                        }
+                    })
+                }
+            } } }
+            awaitUniqueTag("chat-context-compressing")
+            ui.mainClock.advanceTimeBy(400)
+            awaitVisualIdle()
+            saveNotices(mode)
+            val before = noticeBounds("reply-end").bottom
+            val after = noticeBounds("composer-top").top
+            val centers = entries.map { lineCenter(it.id) } + ui.onNodeWithText("主代理 • 正在压缩上下文")
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.y +
+                if (local == null) emptyList() else listOf(lineCenter("request-error:local"))
+            assertEquals("outside gaps $mode $centers", centers.first() - before, after - centers.last(), 2f)
+            centers.zipWithNext().forEach { (a, b) ->
+                assertEquals("uneven spacing $mode $centers", centers[1] - centers[0], b - a, 2f)
+            }
+            if (mode == "anchored") {
+                val error = lineCenter("request-error:${anchor.listKey}")
+                val cleanup = lineCenter("cleanup-warning:${anchor.listKey}")
+                assertEquals("reply notices", centers[1] - centers[0], cleanup - error, 2f)
+                ui.onNode(hasAnyAncestor(hasTestTag("timeline:failed-2")) and hasClickAction()).performClick()
+                ui.onNodeWithText("第二次失败").assertIsDisplayed()
+                ui.onNodeWithTag("timeline-close").performClick()
+            }
         }
     }
 

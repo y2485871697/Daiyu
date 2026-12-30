@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
@@ -89,7 +90,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null,
-    landing: SidebarLandingWork.Detail? = null, onTargetPlaced: (Long) -> Unit) {
+    landing: SidebarLandingWork.Detail? = null, trailingGap: Dp = ChatTurnSpacing, onTargetPlaced: (Long) -> Unit) {
     val dispatch = navigationDetail(NavigationStage.INDEXED_DISPATCH)
     // Revoke callbacks and media in the same composition, even when the turn
     // loop skips. This state must not follow a recycled slot to another row.
@@ -116,7 +117,7 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     // doesn't by itself change the history request or placement. Keep those
     // in a skippable scope, not behind a second publication or a delayed effect.
     IndexedHistoryBody(history, index, bindings, request, speechKey, speechPreparingKey,
-        onComposed, extras, replySegments, modifier, pages, landing, onTargetPlaced)
+        onComposed, extras, replySegments, modifier, pages, landing, trailingGap, onTargetPlaced)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -125,7 +126,7 @@ private fun IndexedHistoryBody(history: IndexedChatHistory, index: Int, bindings
     request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?,
     onComposed: ((String) -> Unit)?, turnExtras: State<@Composable (ReplySnapshotKey) -> Unit>,
     replySegments: ReplySegments?, modifier: Modifier, pages: ArchiveRenderPages?,
-    landing: SidebarLandingWork.Detail?, onTargetPlaced: (Long) -> Unit) {
+    landing: SidebarLandingWork.Detail?, trailingGap: Dp, onTargetPlaced: (Long) -> Unit) {
     ChatPageHostProbe.sampleRebuild?.invoke("indexedBody")
     val rowWork = navigationDetail(NavigationStage.INDEXED_ROW)
     val content = checkNotNull(history.content(index))
@@ -175,7 +176,7 @@ private fun IndexedHistoryBody(history: IndexedChatHistory, index: Int, bindings
     }
     IndexedHistoryTurns(NavigationInput(content), bindings, details, markdown, plan, unplanned, parts, fallback,
         mount, landing, target, requester, speechKey, speechPreparingKey, onComposed,
-        turnExtras, replySegments, modifier)
+        turnExtras, replySegments, modifier, trailingGap)
     if (pages != null && timing != null) {
         LaunchedEffect(history, pages, index) {
             pages.reportMount(index, plan != null, timing, mount, markdown != null, replySegments != null, parts.size)
@@ -195,7 +196,7 @@ private fun IndexedHistoryTurns(
     unplanned: UnplannedArchiveRow?, parts: Map<String, ReconnectParts>, fallback: Map<String, List<ChatTimelineEntry>>,
     mount: ScrollTextTiming.IndexedMount, landing: SidebarLandingWork.Detail?, target: Int,
     requester: BringIntoViewRequester?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
-    turnExtras: State<@Composable (ReplySnapshotKey) -> Unit>, replySegments: ReplySegments?, modifier: Modifier,
+    turnExtras: State<@Composable (ReplySnapshotKey) -> Unit>, replySegments: ReplySegments?, modifier: Modifier, trailingGap: Dp,
 ) {
     val work = navigationDetail(NavigationStage.INDEXED_TURNS)
     val timing = ScrollTextTiming.active?.draws
@@ -229,7 +230,9 @@ private fun IndexedHistoryTurns(
                         }
                     }
                 }
-                fallback[turn.listKey].orEmpty().forEach { entry -> key(entry.id) { ChatTimelineDivider(entry) } }
+                fallback[turn.listKey]?.let { entries ->
+                    TurnTimelineNotices(entries, if (ordinal == content.turns.lastIndex) trailingGap else ArchiveTurnSpacing)
+                }
             }
         } }
     }

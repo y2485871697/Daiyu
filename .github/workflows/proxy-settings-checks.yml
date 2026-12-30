@@ -159,7 +159,7 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-credits-tooltip.png > proxy-credits-tooltip.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-login.png > proxy-trae-login.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-entry.png > proxy-trae-entry.png
-            adb exec-out run-as app.daiyu.android cat files/proxy-trae-settings.png > proxy-trae-settings.png
+            adb exec-out run-as app.daiyu.android cat files/proxy-trae-range-error.png > proxy-trae-range-error.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-range.png > proxy-trae-range.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-detail.png > proxy-trae-detail.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-accounts.png > proxy-trae-accounts.png

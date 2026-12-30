@@ -1,25 +1,15 @@
 package app.daiyu.android.ui.screens.settings
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.CreditStatus
-import app.daiyu.android.ui.app.DaiyuPalette
-import app.daiyu.android.ui.components.managedInput
-import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -27,7 +17,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (String, String) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val ready = auto != null && !busy && !auto.running
-    val accent = DaiyuPalette.switchTrack
     Column(Modifier.fillMaxWidth().testTag("proxy-credits")) {
         SettingsCard {
             SettingsSwitchRow("自动签到", auto?.enabled == true, auto != null, "proxy-auto", busy = !ready,
@@ -61,38 +50,30 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
         }
     }
     if (editing && auto != null) {
-        val context = LocalContext.current
         var daily by remember { mutableStateOf(auto.mode == "daily") }
         var interval by remember { mutableStateOf(auto.minutes.toString()) }
         var time by remember { mutableStateOf(auto.daily) }
-        ChatSelectionSheet("托管节奏", onDismiss = { editing = false }, showCloseButton = false,
-            titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
-                ProxyAction("保存", ready) {
-                    val error = when {
-                        daily && !Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(time) -> "请输入 00:00–23:59 的时间"
-                        !daily && (interval.toIntOrNull() ?: 0) !in 5..1440 -> "间隔需在 5–1440 分钟之间"
-                        else -> null
-                    }
-                    if (error != null) Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
-                    else {
+        var error by remember(daily) { mutableStateOf("") }
+        SettingsValueSheet("托管节奏", if (daily) "执行时间" else "轮询间隔", if (daily) time else interval,
+            "credits-value", if (daily) auto.zone else "分钟",
+            keyboardType = if (daily) KeyboardType.Text else KeyboardType.Number,
+            enabled = ready, error = error, onDismiss = { editing = false },
+            onValueChange = { text ->
+                if (daily && text.length <= 5 && text.all { it.isDigit() || it == ':' }) time = text
+                if (!daily && text.length <= 4 && text.all(Char::isDigit)) interval = text
+                error = ""
+            }, onSave = {
+                when {
+                    daily && !Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(time) -> error = "请输入 00:00–23:59 的时间"
+                    !daily && (interval.toIntOrNull() ?: 0) !in 5..1440 -> error = "间隔需在 5–1440 分钟之间"
+                    else -> {
                         editing = false
                         if (daily) submit("credits_daily", time) else submit("credits_interval", interval)
                     }
                 }
             }) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                listOf("固定间隔轮询", "每日定点").forEachIndexed { index, name ->
-                    SettingsRow(name, { daily = index == 1 }, trailing = { StorageCheck(daily == (index == 1)) })
-                }
-                Text(if (daily) "执行时间 · ${auto.zone}（HH:mm）" else "轮询间隔（分钟）",
-                    Modifier.padding(12.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
-                BasicTextField(if (daily) time else interval, { text ->
-                    if (daily && text.length <= 5 && text.all { it.isDigit() || it == ':' }) time = text
-                    if (!daily && text.length <= 4 && text.all(Char::isDigit)) interval = text
-                }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = if (daily) KeyboardType.Text else KeyboardType.Number),
-                    modifier = Modifier.managedInput().fillMaxWidth().testTag("credits-value")
-                        .background(accent.copy(.1f), RoundedCornerShape(14.dp)).padding(16.dp),
-                    textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface))
+            listOf("固定间隔轮询", "每日定点").forEachIndexed { index, name ->
+                SettingsRow(name, { daily = index == 1 }, trailing = { StorageCheck(daily == (index == 1)) })
             }
         }
     }

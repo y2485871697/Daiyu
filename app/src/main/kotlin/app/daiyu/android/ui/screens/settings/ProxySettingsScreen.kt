@@ -10,11 +10,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.*
 import app.daiyu.android.ui.components.WithoutPressRipple
-import app.daiyu.android.ui.components.managedInput
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.navigation.PageBackHandler
@@ -43,12 +37,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import org.json.JSONArray
 
 private enum class Panel(val title: String) {
-    HOME("反代"), TRAE("TRAE 国服设置"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
+    HOME("反代"), CHANNELS("渠道管理"), DETAIL("渠道详情"), ACCOUNTS("账号池"), MODELS("模型管理"),
     CREDITS("积分自动化"), POLICY("分配策略"), ACCESS("接入设置"), USAGE("用量统计"), LOGS("运行日志"), HEALTH("连接诊断")
 }
 private enum class Edit(val title: String, val op: String = "", val range: IntRange? = null, val unit: String = "积分") {
     WINDOW("临期范围", "policy_window_hours", 24..168, "小时"), MINIMUM("最低临期积分", "policy_minimum", 0..100000),
-    COOLDOWN("切换冷却", "policy_cooldown", 5..120, "分钟"), AHEAD("提前续期", "trae_ahead_days", 1..7, "天"),
+    COOLDOWN("切换冷却", "policy_cooldown", 5..120, "分钟"),
     ADD("添加渠道"), PORT("监听端口", "port"), FLOOR("停用阈值", "floor"), THRESHOLD("降级阈值", "threshold"),
     SCOPE("仅本机访问"), DOCS("接口说明"), CLEAR("清空运行日志？"), ADDRESS("本机接口地址")
 }
@@ -121,14 +115,11 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                 }) {
                     when (page) {
                         Panel.HOME -> item(key = "proxy-home") { ProxyHome(s, { act("toggle") }, { open(it) }, ::copyAddress) { act("key") } }
-                        Panel.CHANNELS -> item { ProxyChannels(s, { open(Panel.TRAE) }) { open(Panel.DETAIL, it) } }
-                        Panel.TRAE -> item {
-                            PoolOptions(s, true, { if (!s.busy) edit = it }, ::act)
-                        }
+                        Panel.CHANNELS -> item { ProxyChannels(s) { open(Panel.DETAIL, it) } }
                         Panel.DETAIL -> item {
                             ProxyDetail(s, channel, { act("channel", visit.id) }, ::add,
                                 { if (channel?.enabled == true) open(Panel.MODELS, query = channel.name) else notify("请先启用此渠道") },
-                                { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) }, { open(Panel.TRAE) })
+                                { open(Panel.ACCOUNTS, visit.id) }, { open(Panel.HEALTH) })
                         }
                         Panel.ACCOUNTS -> item { ProxyAccounts(channel, s.poolSettings) { info = it } }
                         Panel.MODELS -> {
@@ -159,7 +150,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
                         Panel.POLICY -> item {
                             Column {
                                 ProxyPolicy(s, { act("strategy", it) }, { edit = Edit.FLOOR }, { edit = Edit.THRESHOLD })
-                                if (s.running && s.poolSettings != null) PoolOptions(s, false, { if (!s.busy) edit = it }, ::act)
+                                if (s.running && s.poolSettings != null) PoolOptions(s, { if (!s.busy) edit = it }, ::act)
                             }
                         }
                         Panel.ACCESS -> item {
@@ -203,7 +194,7 @@ internal fun ProxyPages(s: ProxyState, onBack: () -> Unit, modifier: Modifier = 
 }
 
 @Composable
-private fun PoolOptions(s: ProxyState, renewal: Boolean, edit: (Edit) -> Unit, act: (String, String) -> Unit) {
+private fun PoolOptions(s: ProxyState, edit: (Edit) -> Unit, act: (String, String) -> Unit) {
     val t = s.poolSettings ?: return ProxyBlank("请先开启反代", ProxyArt.channel)
     @Composable fun option(e: Edit, value: Int, summary: String? = null) {
         SettingsRow(e.title, { edit(e) }, summary, trailing = {
@@ -211,25 +202,15 @@ private fun PoolOptions(s: ProxyState, renewal: Boolean, edit: (Edit) -> Unit, a
             ProxyArrow()
         })
     }
-    if (!renewal) {
-        SettingsSectionTitle("额度到期")
-        SettingsCard {
-            SettingsSwitchRow("临期优先", t.expiryFirst, busy = s.busy,
-                summary = "三种策略均适用。新分配时，负载相同则优先使用额度最早到期的账号。",
-                leading = { ProxyIcon(ProxyArt.gear, ProxyTone.Gold) }) { act("policy_expiry_first", it.toString()) }
-            if (t.expiryFirst) {
-                option(Edit.WINDOW, t.hours)
-                option(Edit.MINIMUM, t.minimum, "按各渠道最早到期的一批剩余额度计算")
-                option(Edit.COOLDOWN, t.cooldown)
-            }
-        }
-    } else {
-        SettingsSectionTitle("登录凭证")
-        SettingsCard {
-            SettingsSwitchRow("Token 自动续期", t.autoRenew, busy = s.busy,
-                summary = "反代运行时自动续期，不改变积分到期时间。",
-                leading = { ProxyIcon(ProxyArt.lock, ProxyTone.Teal) }) { act("trae_auto_renew", it.toString()) }
-            if (t.autoRenew) option(Edit.AHEAD, t.ahead)
+    SettingsSectionTitle("额度到期")
+    SettingsCard {
+        SettingsSwitchRow("临期优先", t.expiryFirst, busy = s.busy,
+            summary = "三种策略均适用。新分配时，负载相同则优先使用额度最早到期的账号。",
+            leading = { ProxyIcon(ProxyArt.gear, ProxyTone.Gold) }) { act("policy_expiry_first", it.toString()) }
+        if (t.expiryFirst) {
+            option(Edit.WINDOW, t.hours)
+            option(Edit.MINIMUM, t.minimum, "按各渠道最早到期的一批剩余额度计算")
+            option(Edit.COOLDOWN, t.cooldown)
         }
     }
 }
@@ -241,40 +222,29 @@ private fun ProxyNumberSheet(e: Edit, s: ProxyState, dismiss: () -> Unit, save: 
         Edit.WINDOW -> s.poolSettings?.hours?.toString().orEmpty()
         Edit.MINIMUM -> s.poolSettings?.minimum?.toString().orEmpty()
         Edit.COOLDOWN -> s.poolSettings?.cooldown?.toString().orEmpty()
-        Edit.AHEAD -> s.poolSettings?.ahead?.toString().orEmpty()
         Edit.PORT -> s.port.toString(); Edit.FLOOR -> s.floor; else -> s.threshold
     }) }
     var error by remember(e) { mutableStateOf("") }
-    ChatSelectionSheet(e.title, onDismiss = dismiss, showCloseButton = false,
-        titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, footer = {
-            ProxyAction("保存", !s.busy && (port != s.running)) {
-                when {
-                    e.range != null && (!number.matches(Regex("[0-9]{1,6}")) || (number.toIntOrNull() ?: -1) !in e.range) ->
-                        error = "请输入 ${e.range.first} 至 ${e.range.last} 之间的整数"
-                    port && (!number.matches(Regex("[0-9]{4,5}")) || (number.toIntOrNull() ?: 0) !in 1024..65535) -> error = "请输入 1024 至 65535 之间的整数"
-                    !port && !number.matches(Regex("[0-9]+([.][0-9]{1,2})?")) -> error = "请填写非负数，最多两位小数"
-                    else -> save(number)
-                }
-            }
-        }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
-            Text(when (e) {
-                Edit.WINDOW -> "未来 24 至 168 小时内到期的积分参与优先分配。"
-                Edit.MINIMUM -> "按各渠道原有额度单位计算，不换算。范围 0 至 100000。"
-                Edit.COOLDOWN -> "5 至 120 分钟内保持临期偏好。账号忙或不可用时仍会换号。"
-                Edit.AHEAD -> "在 Token 到期前 1 至 7 天自动续期。不会延长积分有效期。"
-                Edit.PORT -> "使用 1024 至 65535 的整数。修改后请重新复制接口地址。"
-                Edit.FLOOR -> "余额小于或等于此值时视为耗尽。"
-                else -> "仅优先级模式有效。余额低于此值时优先切换，填 0 关闭。"
-            }, color = muted, fontSize = 14.sp)
-            Text(if (port) "端口号" else e.unit, Modifier.padding(vertical = 10.dp), color = tint, fontSize = 13.sp)
-            BasicTextField(number, { if (it.length <= 10) { number = it; error = "" } },
-                modifier = Modifier.testTag("proxy-number").managedInput().fillMaxWidth().background(tint.copy(.09f), RoundedCornerShape(16.dp)).padding(18.dp),
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = if (port || e.range != null) KeyboardType.Number else KeyboardType.Decimal),
-                textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface))
-            if (error.isNotEmpty()) Text(error, Modifier.padding(top = 8.dp), color = ProxyTone.Pink.color, fontSize = 13.sp)
-        }
+    val label = when (e) {
+        Edit.WINDOW -> "范围"
+        Edit.MINIMUM -> "最低值"
+        Edit.COOLDOWN -> "冷却时间"
+        Edit.PORT -> "端口号"
+        else -> "阈值"
     }
+    SettingsValueSheet(e.title, label, number, "proxy-number", if (port) "" else e.unit,
+        keyboardType = if (port || e.range != null) KeyboardType.Number else KeyboardType.Decimal,
+        enabled = !s.busy && (port != s.running), error = error, onDismiss = dismiss,
+        onValueChange = { if (it.length <= 10) { number = it; error = "" } },
+        onSave = {
+            when {
+                e.range != null && (!number.matches(Regex("[0-9]{1,6}")) || (number.toIntOrNull() ?: -1) !in e.range) ->
+                    error = "请输入 ${e.range.first} 至 ${e.range.last} 之间的整数"
+                port && (!number.matches(Regex("[0-9]{4,5}")) || (number.toIntOrNull() ?: 0) !in 1024..65535) -> error = "请输入 1024 至 65535 之间的整数"
+                !port && !number.matches(Regex("[0-9]+([.][0-9]{1,2})?")) -> error = "请填写非负数，最多两位小数"
+                else -> save(number)
+            }
+        })
 }
 
 @Composable

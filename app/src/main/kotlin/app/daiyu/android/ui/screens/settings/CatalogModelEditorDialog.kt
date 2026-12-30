@@ -47,6 +47,7 @@ import app.daiyu.android.ui.components.managedInput
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
+import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -203,6 +204,37 @@ internal fun CatalogModelEditorDialog(initial: CatalogModelEdit, isNew: Boolean,
 }
 
 @Composable
+internal fun SettingsValueSheet(
+    title: String, label: String, value: String, tag: String, unit: String,
+    keyboardType: KeyboardType, enabled: Boolean, error: String, onDismiss: () -> Unit,
+    onValueChange: (String) -> Unit, onSave: () -> Unit, beforeField: @Composable () -> Unit = {},
+) {
+    val dark = LocalAppearanceDark.current
+    val accent = resolveAppearanceActions(dark)
+    val colors = MiuixTheme.colorScheme.copy(primary = accent.primary, onPrimary = accent.onPrimary)
+    MiuixTheme(colors = colors) {
+        ChatSelectionSheet(title, onDismiss = onDismiss, showCloseButton = false, plainSurface = true,
+            titleFontSize = 17.sp, titleStart = {
+                CatalogEditorAction(DaiyuIcons.Close, "取消", "dialog-cancel", colors.onSurfaceVariantSummary,
+                    enabled = true, saving = false, onClick = onDismiss)
+            }, titleEnd = {
+                CatalogEditorAction(DaiyuIcons.Check, "保存", "dialog-confirm", colors.primary,
+                    enabled = enabled, saving = false, onClick = onSave)
+            }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 5.dp)) {
+                beforeField()
+                CatalogModelField(label, value, enabled, if (dark) colors.surfaceContainerHigh else Color(0xFFF6F6F9),
+                    placeholder = "", tag = tag, keyboardType = keyboardType, imeAction = ImeAction.Done,
+                    suffix = if (unit.isEmpty()) null else ({
+                        Text(unit, Modifier.padding(end = 9.dp), fontSize = 14.sp, color = colors.onSurfaceVariantSummary)
+                    }), onValueChange = onValueChange)
+                if (error.isNotEmpty()) Text(error, Modifier.padding(top = 8.dp), color = colors.error, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun CatalogEditorAction(icon: ImageVector, label: String, tag: String, tint: Color,
     enabled: Boolean, saving: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(modifier.size(48.dp).clip(CircleShape).testTag(tag).semantics {
@@ -216,7 +248,7 @@ private fun CatalogEditorAction(icon: ImageVector, label: String, tag: String, t
 
 @Composable
 private fun CatalogModelField(label: String, value: String, enabled: Boolean, fill: Color, placeholder: String,
-    title: String = label, readOnly: Boolean = false,
+    title: String = label, readOnly: Boolean = false, tag: String = "settings-field:$label",
     keyboardType: KeyboardType = KeyboardType.Text, imeAction: ImeAction = ImeAction.Next,
     suffix: @Composable (() -> Unit)? = null, onValueChange: (String) -> Unit,
 ) {
@@ -228,7 +260,7 @@ private fun CatalogModelField(label: String, value: String, enabled: Boolean, fi
         readOnly = readOnly, textStyle = MiuixTheme.textStyles.body1.copy(fontSize = 14.sp,
             color = if (enabled && !readOnly) colors.onSurface else muted),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
-        modifier = Modifier.managedInput().fillMaxWidth().testTag("settings-field:$label")
+        modifier = Modifier.managedInput().fillMaxWidth().testTag(tag)
             .semantics { contentDescription = label }.onFocusChanged { focused = it.isFocused }
             .clip(shape).background(fill)
             .then(if (focused && !readOnly) Modifier.border(1.3.dp, colors.primary.copy(alpha = .6f), shape) else Modifier),

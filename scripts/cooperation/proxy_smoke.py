@@ -1,4 +1,4 @@
-"""CI: run the actual bundled guest on empty ephemeral HOME, without login."""
+"""CI: run the actual bundled guest on ephemeral HOME, without login."""
 import asyncio, base64, gzip, json, os, socket, subprocess, sys, tempfile, urllib.request, urllib.error
 from pathlib import Path
 
@@ -151,6 +151,10 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
     server.bind(('127.0.0.1', 0))
     server.listen(1)
     server.settimeout(15)
+    # Simulate an upgrade from the former user-configurable renewal policy.
+    book = Path(home) / '.daiyu-proxy/profile/.wbspy/credit-book.json'
+    book.parent.mkdir(parents=True)
+    book.write_text(json.dumps({'trae': {'auto_renew': False, 'ahead_days': 2, 'minimum': 321}}))
     proc = subprocess.Popen([sys.executable, '-I', '-c', bootstrap, '18178', str(server.getsockname()[1]), bootstrap],
                             stdout=subprocess.PIPE, text=True, env={'HOME':home, 'PATH':os.environ['PATH']})
     try:
@@ -174,7 +178,9 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert not state['channels'] and state['days'] == [0]*7
             assert state['policy_options']['expiry_first'] and state['policy_options']['ahead_days'] == 7
             assert call('policy_window_hours', '72')['policy_options']['window_hours'] == 72
-            assert not call('trae_auto_renew', 'false')['policy_options']['auto_renew']
+            assert state['policy_options']['auto_renew'] and state['policy_options']['minimum'] == 321
+            saved = json.loads(book.read_text())['trae']
+            assert saved['auto_renew'] and saved['ahead_days'] == 7 and saved['minimum'] == 321
             assert call('snapshot')['policy_options']['window_hours'] == 72
             registry, = Path(home).glob('.daiyu-proxy/runtime-*/wbspy/channels.py')
             import runpy
@@ -221,7 +227,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert call('credits_interval','20')['automation']['interval_minutes'] == 20
             assert call('credits_restart')['automation']['alive']
             assert not call('credits_enabled','false')['automation']['alive']
-            for action, value in [('policy_minimum','-1'),('policy_window_hours','169'),('trae_ahead_days','1.5'),('trae_auto_renew','1'),('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
+            for action, value in [('policy_minimum','-1'),('policy_window_hours','169'),('trae_ahead_days','2'),('trae_auto_renew','false'),('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
                 sock.sendall(json.dumps(dict(action=action,value=value)).encode()+b'\n')
                 assert json.loads(stream.readline())['error']
             assert call('strategy','优先级')['strategy'] == '优先级'

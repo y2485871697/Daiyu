@@ -184,7 +184,7 @@ def serve():
     from wbspy.login_session import LoginSessionManager
     from wbspy.pool import _can_refresh
     from wbspy.daiyu_pool import DaiyuPool
-    from wbspy.credit_book import CreditBook
+    from wbspy.credit_book import CreditBook, OPTIONS
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
     providers = chat_catalog(CHANNELS)
@@ -203,6 +203,9 @@ def serve():
         pass
     pool = LocalPool(load_accounts())
     pool.credit_book = CreditBook()
+    # Old profiles may override renewal. Restore adapter defaults before workers start.
+    for key in ('auto_renew', 'ahead_days'):
+        pool.credit_book.options[key] = OPTIONS[key][0]
     pool.closed = cfg.get('daiyu_closed', {})
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
@@ -368,8 +371,7 @@ def serve():
                 diagnostic = 'callback' if op == 'paste' else 'poll'
             try:
                 result = {}
-                if op in ('policy_expiry_first', 'policy_window_hours', 'policy_minimum', 'policy_cooldown',
-                          'trae_auto_renew', 'trae_ahead_days'):
+                if op in ('policy_expiry_first', 'policy_window_hours', 'policy_minimum', 'policy_cooldown'):
                     pool.credit_book.configure(op.partition('_')[2], value)
                 elif op.startswith('credits_'):
                     credits.action(op, value)

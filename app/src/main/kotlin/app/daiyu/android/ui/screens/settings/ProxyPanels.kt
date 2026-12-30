@@ -156,7 +156,7 @@ private fun ProxyChannel.hits(s: ProxyState): String {
 }
 
 @Composable
-internal fun ProxyChannels(s: ProxyState, trae: () -> Unit, detail: (String) -> Unit) {
+internal fun ProxyChannels(s: ProxyState, detail: (String) -> Unit) {
     Column {
         if (s.running) ProxyTotals("${s.channels.count { it.ready }}" to "可用渠道", "${s.models.size}" to "开放模型",
             "${s.channels.count { it.needsAttention }}" to "待配置")
@@ -169,18 +169,12 @@ internal fun ProxyChannels(s: ProxyState, trae: () -> Unit, detail: (String) -> 
                     leading = { ProxyIcon(ProxyArt.channel, c.provider.tone()) }, trailing = { ChannelStatus(c); ProxyArrow() })
             }
         }
-        if (s.poolSettings != null) {
-            SettingsSectionTitle("渠道设置")
-            SettingsCard {
-                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "Token 自动续期与提前续期时间", click = trae)
-            }
-        }
     }
 }
 
 @Composable
 internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, login: () -> Unit, models: () -> Unit,
-                         accounts: () -> Unit, health: () -> Unit, trae: () -> Unit) {
+                         accounts: () -> Unit, health: () -> Unit) {
     if (c == null) return ProxyBlank("暂无渠道数据", ProxyArt.channel)
     val latency = s.week.lastOrNull()?.latency?.get(c.provider.id)
     Column {
@@ -198,8 +192,6 @@ internal fun ProxyDetail(s: ProxyState, c: ProxyChannel?, toggle: () -> Unit, lo
             if (c.accounts.none { it.status == "可用" }) Link("登录账号", ProxyArt.lock, ProxyTone.Gold, "立即登录", click = login)
             else Link("管理模型", ProxyArt.model, ProxyTone.Blue, "${c.models.size} 个", click = models)
             Link("账号池", ProxyArt.account, ProxyTone.Blue, "${c.accounts.size} 个账号", "查看账号、积分与可用状态", accounts)
-            if (c.provider.id == "trae" && s.poolSettings != null)
-                Link("TRAE 国服设置", ProxyArt.gear, ProxyTone.Violet, summary = "Token 自动续期与提前续期时间", click = trae)
             Link("连接诊断", ProxyArt.pulse, ProxyTone.Pink, click = health)
         }
     }

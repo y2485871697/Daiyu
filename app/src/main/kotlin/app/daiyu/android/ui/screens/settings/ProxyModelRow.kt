@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,7 +31,7 @@ internal fun ProxyModelRow(group: ProxyModelGroup, expanded: Boolean, busy: Bool
         SettingsSwitchRow(if (total == 1) group.id else provider.name, route.opened,
             tag = "proxy-model:${provider.id}:${route.rawId}", busy = busy,
             summary = if (total == 1) provider.name else null,
-            leading = { ProxyIcon(if (total == 1) ProxyArt.model else ProxyArt.channel, provider.tone()) }) {
+            leading = if (total == 1) ({ ProxyIcon(ProxyArt.model, provider.tone()) }) else null) {
             change(route, it)
         }
     }
@@ -45,10 +46,17 @@ internal fun ProxyModelRow(group: ProxyModelGroup, expanded: Boolean, busy: Bool
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(group.id, style = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(routes.take(2).joinToString(" · ") { it.provider.name }, Modifier.weight(1f, fill = false),
-                        color = muted, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (total > 2) Text("+${total - 2}", Modifier.padding(start = 5.dp), color = muted, fontSize = 13.sp)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 19.sp)
+                    val measurer = rememberTextMeasurer()
+                    val pair = routes.take(2).joinToString(" · ") { it.provider.name }
+                    val full = if (total > 2) "$pair  +${total - 2}" else pair
+                    val shown = if (measurer.measure(full, style, softWrap = false).size.width <= constraints.maxWidth) 2 else 1
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (shown == 2) pair else routes.first().provider.name, Modifier.weight(1f, fill = false),
+                            color = muted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (total > shown) Text("  +${total - shown}", color = muted, style = style, maxLines = 1)
+                    }
                 }
             }
             Text("${group.openCount}/$total", Modifier.padding(start = 8.dp, end = 4.dp), color = muted, fontSize = 13.sp)
@@ -56,8 +64,9 @@ internal fun ProxyModelRow(group: ProxyModelGroup, expanded: Boolean, busy: Bool
                 DaiyuIcon(DaiyuIcons.ChevronDown, null, tint = muted, size = 16.dp)
             }
         }
-        SettingsExpandableContent(expanded, Modifier.padding(start = 32.dp, end = 12.dp, bottom = 8.dp)) {
-            Column(Modifier.background(muted.copy(alpha = .07f), RoundedCornerShape(17.dp))) {
+        SettingsExpandableContent(expanded) {
+            Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 8.dp)
+                .background(muted.copy(alpha = .07f), RoundedCornerShape(17.dp))) {
                 routes.forEach { routeSwitch(it) }
             }
         }

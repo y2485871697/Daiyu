@@ -49,7 +49,7 @@ internal object HarnessCompactionPrompt {
             "Record each fact once; omit completed routine steps and superseded detail before dropping active constraints or unresolved work."
     }
 
-    const val preamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint."
+    const val preamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the checkpoint as the authoritative working state for completed work and current task state. Start directly from the checkpoint's Next Step without restating it or describing the handoff. Do not read archived history by default; only read the narrowest relevant slice when a required fact is missing, facts conflict, or exact original text is needed for the requested edit. Never reread or revalidate settled work merely because the context was compacted."
 }
 
 /** Leave room for headings and wrapping without setting a truncating transport limit. */

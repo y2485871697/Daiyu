@@ -19,11 +19,11 @@ internal object ScopedContextTools {
             val hint = when (name) {
                 "context_archive_page" -> {
                     if (preparedArchiveId == null || !scope.allowsArchive(conversationId)) return@mapNotNull null
-                    "；省略archive_id时读取宿主本轮准备的档案；显式ID仍按原授权校验"
+                    "；默认不要因上下文压缩而回读；仅在摘要缺少必要事实、存在冲突或确需精确原文时读取；省略archive_id时读取宿主本轮准备的档案；显式ID仍按原授权校验"
                 }
                 "read_compacted_history" -> {
                     if (!scope.allowsArchive(conversationId)) return@mapNotNull null
-                    "档案可能是累积前缀，优先查最新引用；archive_id 可带 context-checkpoint:。" +
+                    "默认不要因上下文压缩而回读；仅在摘要缺少必要事实、存在冲突或确需精确原文时读取最小范围。档案可能是累积前缀，优先查最新引用；archive_id 可带 context-checkpoint:。" +
                         "筛选页即使为空也按 next_offset 续查；回读时只传 archive_id、index 命中的 offset 和 limit=1"
                 }
                 "context_usage" -> "；省略branch_id时使用当前会话；两个ID均省略时读取本轮任务；" +

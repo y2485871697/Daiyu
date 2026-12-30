@@ -505,6 +505,48 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
         log("edit_max_us=${durations.last() / 1000L}")
     }
 
+    // One short, private diagnostic lap only. Match the regular navigation band
+    // (including frames crossing release), never callback labels or return time.
+    fun isolationWindows(intervals: JSONArray, emit: (String) -> Unit) {
+        check(closed && !thread.isAlive)
+        val vsync = ids.indexOf(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val total = ids.indexOf(FrameMetrics.TOTAL_DURATION)
+        for (i in 0 until intervals.length()) {
+            val row = intervals.getJSONObject(i)
+            val kind = row.getString("kind")
+            val start = row.getLong("start_ns")
+            val end = row.getLong("end_ns")
+            val action = if (kind == "release") row.getLong("release_ns") else start
+            val drag = ArrayList<Frame>()
+            val sample = if (kind == "release" || kind == "settings_enter") ArrayList<Frame>().also {
+                frames.navigation(vsync, total, row.optLong("drag_ns", start), action, end, drag, it)
+            } else frames.slice(vsync, start, end)
+            val valid = sample.count { it.values[total] >= 0L }
+            val stalls = sample.count { it.values[total] >= 1_000_000_000L }
+            val dragStalls = drag.count { it.values[total] >= 1_000_000_000L }
+            emit("iso_index=$i iso_valid=$valid iso_invalid=${sample.size - valid} iso_stalls=$stalls iso_drag_stalls=$dragStalls " +
+                "iso_moves=${row.getLong("moving_draws")} iso_shift=${row.optInt("shifted_downs")} " +
+                "iso_outputs=${row.optInt("control_lanes", -1)} iso_early=${row.optInt("control_early", -1)}")
+            // Whole gesture + settling work, not attributed exclusively to the
+            // release band. Keep navigation counters comparable to chat work.
+            check(row.getBoolean("work_owned"))
+            val text = row.getJSONObject("completed_text")
+            val draw = row.getJSONObject("completed_draw")
+            val queue = row.optJSONArray("max_queue_ms")
+            val grid = row.getJSONArray("table_rows")
+            emit(buildString {
+                append("iso_work=$i iso_placements=${grid.getLong(0)} iso_candidates=${grid.getLong(1)} iso_mounted=${grid.getLong(2)}")
+                if (queue != null && queue.length() > 0) append(" iso_queue_ms=${(0 until queue.length()).maxOf { queue.getLong(it) }}")
+                for (group in listOf(text, draw)) for (key in group.keys()) {
+                    val pair = group.getJSONArray(key)
+                    val label = key.lowercase(java.util.Locale.ROOT)
+                    append(" iso_${label}_n=${pair.getLong(0)} iso_${label}_us=${pair.getLong(1) / 1000L}")
+                }
+            })
+            check(valid > 0 && valid == sample.size)
+        }
+    }
+
     fun framesBetween(startNs: Long, endNs: Long): Int {
         check(closed)
         val index = metrics.keys.indexOf("intended_vsync_timestamp_ns")

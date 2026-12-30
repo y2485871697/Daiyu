@@ -50,6 +50,9 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
         @Volatile var archiveSeen = false
         var definitions = 0
         @Volatile var imagePlanVerified = false
+        // Only the local isolation fixture can supply an offline opening event.
+        // The normal workflow and its timer, including tools, remain unchanged.
+        @Volatile var isolationOpening: IsolationOpening? = null
         val entered = CountDownLatch(1)
         val drained = CountDownLatch(1)
         val emitted = AtomicInteger()
@@ -62,7 +65,16 @@ internal class ControlledPerformanceModel(val workflow: Boolean = false, val exp
                     if (cancelled.count == 0L) return
                     inNext = true
                 }
-                try { stream.next(outputs, sink, cancelled, emitted) }
+                try {
+                    isolationOpening?.let { opening ->
+                        check(outputs.isEmpty())
+                        isolationOpening = null
+                        sink(ModelEvent.TextDelta("isolation-opening", opening.text))
+                        opening.delivered.countDown()
+                        if (opening.finish) return
+                    }
+                    stream.next(outputs, sink, cancelled, emitted)
+                }
                 finally { synchronized(this) {
                     inNext = false
                     if (cancelled.count == 0L) drained.countDown()

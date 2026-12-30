@@ -139,6 +139,31 @@ class ReplayCoverageTest(unittest.TestCase):
         self.assertIn('until("private_focus")', body)
         self.assertIn('send_verified=${window.verifiedRows.get()}', body)
 
+    def test_local_isolation_has_no_path_to_a_sweep_verdict(self):
+        base = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
+        source = (base / 'StorageSessionPressureTest.kt').read_text()
+        guard = source.split('val isolation = args.getString("privateIsolation")', 1)[1].split('runPrivate(', 1)[0]
+        for check in ('handset == null', 'args.getString("privateChatDigest") != null', 'plan == null',
+                      'args.getString("privateEditOnly") == null', 'args.getString("privateSweep") == null',
+                      'args.getString("privateChatLocalOnly") == "true"', 'IsolationLoad.entries.single'):
+            self.assertIn(check, guard)
+        path = source.split('if (isolation != null) {', 1)[1].split('if (InstrumentationRegistry', 1)[0]
+        self.assertLess(path.index('PrivateIsolation('), path.index('return'))
+        isolation = (base / 'PrivateIsolation.kt').read_text()
+        for token in ('HISTORY("history_v1", 0)', 'LITERAL("literal_v1", 0)', 'SETTLED("settled_v1", 0)',
+                      'ONE("one_v1", 1)', 'TWENTY("twenty_v1", 20)', 'val c = chats.first()',
+                      'row.status == RunStatus.COMPLETED', 'expected.size == load.live', 'ctl.activeRunOwners() == expected',
+                      'sessions.all { it.drained.count == 0L }', 'runtime_history_frames=0', 'isolation_recorded=1'):
+            self.assertIn(token, isolation)
+        for marker in ('private_pass=', 'diagnostic_pass=', 'paint_passed=', 'motion_passed=', 'System.gc('):
+            self.assertNotIn(marker, isolation)
+        self.assertLess(isolation.index('collector.close()'), isolation.index('collector.isolationWindows('))
+        motion = (base / 'ComplexMotionReplay.kt').read_text().split('fun isolationCycle(', 1)[1].split('fun cycle(', 1)[0]
+        for token in ('repeat(2) { lap', 'drag(false, direction == 1, 85L)', 'row.getInt("lane_downs") == 4',
+                      'segment("settings_enter", 900)', 'target = .40f', 'target = .65f'):
+            self.assertIn(token, motion)
+        self.assertNotIn('while (', motion)
+
     def test_collection_samples_must_belong_to_a_real_window(self):
         row = next(s for s in self.stages if s['stage'] == 'visit_heap')
         row.update(gc_low_bytes=90, gc_last_bytes=100, gc_last_committed=150)

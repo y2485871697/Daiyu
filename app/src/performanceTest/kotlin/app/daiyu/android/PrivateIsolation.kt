@@ -1,0 +1,163 @@
+package app.daiyu.android
+
+import android.app.Instrumentation
+import android.os.Debug
+import app.daiyu.android.domain.Conversation
+import app.daiyu.android.domain.Message
+import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.domain.RunStatus
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+// Each condition gets a fresh disposable database from the same device-local
+// bundle. No lane or body carry-over. The argument chooses no file or owner.
+internal enum class IsolationLoad(val argument: String, val live: Int) {
+    HISTORY("history_v1", 0), LITERAL("literal_v1", 0), SETTLED("settled_v1", 0),
+    ONE("one_v1", 1), TWENTY("twenty_v1", 20);
+
+    fun opening(): IsolationOpening? {
+        if (this == HISTORY) return null
+        val rich = RichReplayData.stream(0).joinToString("").repeat(3)
+        // Literal control: same text units and line breaks, inert punctuation.
+        // Not pixel-equivalent; report actual travel and completed layouts too.
+        val body = if (this != LITERAL) rich else buildString(rich.length) {
+            for (ch in rich) append(if (ch in "|#*>`-") (ch.code + 0xfee0).toChar() else ch)
+        }
+        check(body.length == rich.length && body.length in 1..65536)
+        return IsolationOpening(body, live == 0)
+    }
+}
+
+internal class IsolationOpening(val text: String, val finish: Boolean) {
+    val delivered = CountDownLatch(1)
+}
+
+/** Fixed-dose comparisons, never an alternative to the motion or paint gates. */
+internal class PrivateIsolation(private val driver: Instrumentation, private val host: MainActivity,
+    private val fixture: PerformanceFixture, private val log: (String) -> Unit) {
+    private val ctl = fixture.controller
+    private val sessions = ArrayList<ControlledPerformanceModel.Session>()
+    private val owners = ArrayList<Message>()
+    private val heap = SendHistoryPressure.HeapInterval()
+    private val fields = listOf("bytes-allocated", "gc-count", "gc-time", "blocking-gc-count")
+    private fun <T> main(block: () -> T) = syntheticMain(driver, block)
+    private fun until(done: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+        while (!done()) { check(System.nanoTime() < deadline); Thread.sleep(25L) }
+    }
+    private fun counters() = LongArray(fields.size) { Debug.getRuntimeStat("art.gc.${fields[it]}")?.toLongOrNull() ?: -1L }
+    private fun progress() = IntArray(sessions.size) { i ->
+        val s = sessions[i]
+        val w = checkNotNull(s.stream)
+        s.emitted.get() + w.thinking.get() + w.produced.get()
+    }
+    private fun measure(step: Int, action: () -> Unit) {
+        val before = counters()
+        val initial = progress()
+        val start = System.nanoTime()
+        action()
+        val elapsed = System.nanoTime() - start
+        val after = counters()
+        val latest = progress()
+        val advancing = initial.indices.count { latest[it] > initial[it] }
+        val front = if (initial.isEmpty()) 0 else latest.last() - initial.last()
+        val body = sessions.lastOrNull()?.emitted?.get() ?: 0
+        log(buildString {
+            append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
+            for (i in fields.indices) if (before[i] >= 0L && after[i] >= before[i]) {
+                append(" iso_${fields[i].replace('-', '_')}=${after[i] - before[i]}")
+            }
+        })
+    }
+    private fun record(c: Conversation) {
+        val collector = SyntheticFrameCollector(driver, host.window)
+        val stats = PrivateVisitStats(heap::sampleBoundary)
+        val sites = PrivateFrameSites(stats)
+        val motion = ComplexMotionReplay(host, driver, collector, true)
+        try {
+            heap.privateProfile = stats
+            motion.privateProfile = stats
+            stats.begin()
+            heap.beginVisit()
+            try { motion.isolationCycle(c, ::measure) }
+            finally {
+                val sample = heap.endVisit(0, 0)
+                log("iso_peak=${sample.getLong("max_bytes")} iso_samples=${sample.getInt("samples")}")
+                stats.finish(log)
+            }
+        } finally {
+            heap.privateProfile = null
+            try { sites.close() } finally {
+                try { stats.close() } finally { try { motion.close() } finally { collector.close() } }
+            }
+            log("collector_frames=${collector.frameCount} collector_drop=${collector.droppedReports} collector_overflow=${collector.overflow}")
+            sites.summary(log)
+            collector.reportChatWindows(motion.intervals, log, sites)
+            collector.reportNavigation(motion.intervals, log, sites)
+            collector.isolationWindows(motion.intervals, log)
+        }
+        check(collector.frameCount > 0 && collector.droppedReports == 0L && collector.overflow == 0L)
+    }
+    fun run(load: IsolationLoad, chats: List<Conversation>,
+        start: (Int, (ControlledPerformanceModel.Session) -> Unit) -> ControlledPerformanceModel.Session) {
+        check(chats.size == 20 && ctl.activeRunOwners().isEmpty())
+        check(main { android.animation.ValueAnimator.areAnimatorsEnabled() })
+        val c = chats.first()
+        val opening = load.opening()
+        log("iso_mode=${load.ordinal} iso_live=${load.live} iso_units=${opening?.text?.length ?: 0}")
+        // Always start from a different page. This setup is outside the scored
+        // windows and does not warm the measured owner's generated content.
+        SyntheticFrameCollector(driver, host.window).use { setup ->
+            ComplexMotionReplay(host, driver, setup, true).use { motion ->
+                if (!main { motion.resendFocused(chats.last()) }) motion.switchPane(chats.last(), 0, false)
+                check(main { motion.resendFocused(chats.last()) })
+            }
+        }
+        val evidence = JSONObject()
+        heap.start()
+        try {
+            // Admit the selected chat last so its body doesn't grow while other
+            // histories are prepared. Background traffic is the unmodified replay.
+            for (lane in 1 until load.live) {
+                sessions.add(start(lane) {})
+                owners.add(checkNotNull(ctl.activeFor(chats[lane].id)))
+            }
+            if (opening != null) {
+                val selected = start(0) { it.isolationOpening = opening }
+                check(opening.delivered.await(45, TimeUnit.SECONDS))
+                if (opening.finish) {
+                    until { ctl.activeRunOwners().isEmpty() }
+                    val row = fixture.database.messages(c.id, limit = 1).single().second
+                    check(row.status == RunStatus.COMPLETED && row.role == Message.ASSISTANT_ROLE)
+                    check(row.blocks.filterIsInstance<MessageBlock.Text>().joinToString("") { it.text } == opening.text)
+                } else {
+                    sessions.add(selected)
+                    owners.add(checkNotNull(ctl.activeFor(c.id)))
+                    until { checkNotNull(selected.stream).thinking.get() > 0 }
+                }
+            }
+            val expected = owners.map { Triple(it.conversationId, it.id, it.runId) }.toSet()
+            check(expected.size == load.live && ctl.activeRunOwners() == expected)
+            val initial = progress()
+            record(c)
+            val latest = progress()
+            check(ctl.activeRunOwners() == expected)
+            log("iso_active=${expected.size} iso_progress=${initial.indices.count { latest[it] > initial[it] }}")
+            if (load.live > 0) check(latest.last() > initial.last())
+        } finally {
+            try {
+                for (owner in owners) main { check(ctl.stop(owner)) }
+                until { ctl.activeRunOwners().isEmpty() && sessions.all { it.drained.count == 0L } }
+                check(fixture.database.readableDatabase.compileStatement("SELECT count(*) FROM runtime_history_frames")
+                    .use { it.simpleQueryForLong() } == 0L)
+                log("runtime_history_frames=0")
+                log("frames_drained=1")
+            } finally {
+                heap.end(evidence, "iso_all")
+                log("iso_all_peak=${evidence.getLong("iso_all_peak")}")
+            }
+        }
+        log("isolation_recorded=1")
+    }
+}

@@ -183,13 +183,18 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
             args.getString("privateChatDigest") == null))
         val handset = args.getString("privateHandsetStage")
         if (handset != null) require(handset == "once_v1" && args.getString("privateChatDigest") != null)
+        val isolation = args.getString("privateIsolation")?.let { name ->
+            require(handset == null && args.getString("privateChatDigest") != null && plan == null &&
+                args.getString("privateEditOnly") == null && args.getString("privateSweep") == null)
+            IsolationLoad.entries.single { it.argument == name }
+        }
         args.getString("privateChatDigest")?.let { hash ->
             check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
             check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
             val single = args.getString("privateSweep")
             require(single == null || (single == "once20_v1" && plan == null && args.getString("privateEditOnly") == null))
             if (handset != null) HandsetHistoryInput.stage(instrumentation, hash)
-            runPrivate(PrivateChatReplay(hash), plan, single != null)
+            runPrivate(PrivateChatReplay(hash), plan, single != null, isolation)
             return
         }
         require(args.getString("privateSweep") == null)
@@ -480,7 +485,8 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
         }
     }
     // Supplement only: no seed(), no archive substitution, no synthetic acceptance artifact.
-    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan?, singleSweep: Boolean) {
+    private fun runPrivate(input: PrivateChatReplay, plan: MixedVisitPlan?, singleSweep: Boolean,
+        isolation: IsolationLoad?) {
         val target = instrumentation.targetContext
         val app = target.applicationContext as ChatApplication
         val original = main { app.controller }
@@ -550,6 +556,13 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 }
             }
             log("focus_ready=1")
+            if (isolation != null) {
+                phase = "isolation"
+                PrivateIsolation(instrumentation, activity, f, ::log).run(isolation, chats) { lane, prepare ->
+                    start(f, chats[lane], model, lane, privateProbe = true, onSessionCreated = prepare)
+                }
+                return
+            }
             if (InstrumentationRegistry.getArguments().getString("privateEditOnly") == "true") {
                 phase = "edit"
                 val heap = SendHistoryPressure.HeapInterval()
@@ -867,7 +880,7 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 val item = cause ?: return@repeat
                 val sources = listOf("PrivateEditReplay.kt", "PrivateChatReplay.kt", "StorageSessionPressureTest.kt",
                     "ReleaseSyntheticPerformanceTest.kt", "ComplexMotionReplay.kt", "PopupReplay.kt", "WorkflowPaintProbe.kt",
-                    "MixedVisitPlan.kt", "RuntimeRowCheck.kt", "ProjectedHistoryCheck.kt", "SyntheticFrameCollector.kt")
+                    "MixedVisitPlan.kt", "RuntimeRowCheck.kt", "ProjectedHistoryCheck.kt", "SyntheticFrameCollector.kt", "PrivateIsolation.kt")
                 val local = item.stackTrace.firstOrNull { frame -> frame.fileName in sources }
                 log("fault_source=${sources.indexOf(local?.fileName) + 1}")
                 log("fault_line=${local?.lineNumber?.coerceAtLeast(0) ?: 0}")

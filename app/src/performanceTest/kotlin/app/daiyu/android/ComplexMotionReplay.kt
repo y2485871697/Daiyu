@@ -536,6 +536,42 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             WorkflowReplay.navigationDelta = null; outputWindow = null; childSource = 0
         }
     }
+    // Diagnostic only: constant stroke count, not a distance-based retry. The
+    // normal cycle still enforces its own distance, velocity and paint gates.
+    fun isolationCycle(c: Conversation, measure: (Int, () -> Unit) -> Unit) {
+        check(rich && !expanded && workflow == null && privateProfile != null)
+        measure(1) { switchPane(c, 0, resend = false) }
+        await("isolation_focus") { main { resendFocused(c) } }
+        repeat(2) { lap ->
+            repeat(2) { direction ->
+                measure(2 + 5 * lap + direction) {
+                    segment(if (direction == 0) "long_older" else "long_newer", 850) {
+                        repeat(4) {
+                            drag(false, direction == 1, 85L)
+                            Thread.sleep(220)
+                        }
+                    }
+                }
+                val row = intervals.getJSONObject(intervals.length() - 1)
+                check(row.getInt("strokes") == 4 && row.getInt("lane_downs") == 4)
+            }
+            measure(4 + 5 * lap) {
+                segment("settings_enter", 900) { main { settingsReady = false; enter.invoke(host, "settings") } }
+            }
+            check(main { page.invoke(host) == "settings" })
+            measure(5 + 5 * lap) {
+                target = .40f
+                segment("release", 950) { drag(true, false, 340L, target, 150L) }
+            }
+            check(main { page.invoke(host) == "settings" })
+            measure(6 + 5 * lap) {
+                target = .65f
+                segment("release", 950) { drag(true, false, 340L, target, 150L) }
+            }
+            check(main { resendFocused(c) })
+        }
+    }
+
     fun cycle(c: Conversation, round: Int, lane: Int) {
         switchPane(c, round, resend = false)
         if (expanded) {

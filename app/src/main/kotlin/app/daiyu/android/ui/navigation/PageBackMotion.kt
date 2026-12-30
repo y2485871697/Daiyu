@@ -31,6 +31,7 @@ internal open class PageBackReleaseMotion(progress: Float) {
 internal class PageBackCompletionMotion(scope: CoroutineScope, progress: Float, velocity: Float,
     val diagnosticToken: BackPerformanceRecorder.Token? = captureBackPerformanceToken()) : PageBackReleaseMotion(progress) {
     private val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        val endTap = app.daiyu.android.diagnostics.ChatGeometryTrace.replayMotionEnd
         BackPerformance.mark(BackPerformanceRecorder.Event.MOTION_START, diagnosticToken)
         var first = true
         try {
@@ -41,6 +42,7 @@ internal class PageBackCompletionMotion(scope: CoroutineScope, progress: Float, 
                     BackPerformance.mark(BackPerformanceRecorder.Event.MOTION_FIRST_TICK, diagnosticToken)
                 }
             }
+            endTap?.invoke()
             BackPerformance.mark(BackPerformanceRecorder.Event.MOTION_FINISHED, diagnosticToken)
         } catch (cancelled: CancellationException) {
             BackPerformance.mark(BackPerformanceRecorder.Event.MOTION_CANCELLED, diagnosticToken)

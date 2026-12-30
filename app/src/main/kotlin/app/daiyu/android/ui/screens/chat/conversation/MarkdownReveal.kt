@@ -35,8 +35,38 @@ internal fun markdownBlockLength(block: MarkdownBlock): Int = when (block) {
 }.coerceAtLeast(1)
 
 /** Stop at each native text leaf so the following leaf cannot outrun its draw receipt. */
-internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = buildList {
+internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = collectLeafEnds(blocks, null, null)
+
+// Immutable root slots and leaf stops are produced by the same visit. Reuse
+// only an identical leading AST, never a length match or a source prefix.
+internal class BodyRevealPlan(val slots: List<Triple<MarkdownBlock, Int, Int>>, val ends: List<Int>)
+internal class AppliedBodyPlan { var latest: BodyRevealPlan? = null }
+
+internal fun bodyRevealPlan(blocks: List<MarkdownBlock>, previous: BodyRevealPlan?): BodyRevealPlan {
+    val slots = ArrayList<Triple<MarkdownBlock, Int, Int>>(blocks.size)
+    return BodyRevealPlan(slots, collectLeafEnds(blocks, slots, previous))
+}
+
+private fun collectLeafEnds(blocks: List<MarkdownBlock>, slots: MutableList<Triple<MarkdownBlock, Int, Int>>?,
+    previous: BodyRevealPlan?,
+): List<Int> = buildList {
     var offset = 0
+    var shared = 0
+    if (slots != null && previous != null) {
+        while (shared < minOf(previous.slots.size, blocks.size)) {
+            val slot = previous.slots[shared]
+            if (slot.first !== blocks[shared]) break
+            slots.add(slot)
+            offset += slot.third
+            shared++
+        }
+        if (shared != 0) {
+            // Copy references, not a subList retaining a succession of old bodies.
+            val stop = previous.ends.binarySearch(offset)
+            check(stop >= 0)
+            for (i in 0..stop) add(previous.ends[i])
+        }
+    }
     fun leaf(length: Int) {
         offset += length.coerceAtLeast(1)
         add(offset)
@@ -56,7 +86,12 @@ internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = buildLis
         }
         if (offset == before) leaf(1)
     }
-    blocks.forEach(::visit)
+    for (i in shared until blocks.size) {
+        val start = offset
+        val block = blocks[i]
+        visit(block)
+        slots?.add(Triple(block, start, offset - start))
+    }
 }
 
 /** Cell offsets stay row-major even when the renderer splits a wide table into groups. */

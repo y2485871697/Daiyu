@@ -73,17 +73,24 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
             var longest = -1L
             var over = 0
             var slow = 0
+            var streak = 0
+            var longestStreak = 0
             for (i in 0 until size) {
                 if (value(i, vsync) !in start until end) continue
                 val duration = value(i, total)
-                if (duration < 0L) continue
+                if (duration < 0L) { streak = 0; continue }
                 samples[used++] = duration
                 if (duration > budget) over++
-                if (duration > 32_000_000L) slow++
+                if (duration > 32_000_000L) {
+                    slow++
+                    streak++
+                    longestStreak = maxOf(longestStreak, streak)
+                } else streak = 0
                 if (duration > longest) { longest = duration; worst = i }
             }
             log("chat_frames=$used chat_invalid=${samples.size - used} chat_over=$over chat_slow=$slow")
             if (worst < 0) return null
+            log("chat_slow_streak=$longestStreak")
             java.util.Arrays.sort(samples, 0, used)
             log("chat_pninetyfive_us=${samples[(95 * used + 99) / 100 - 1] / 1000L} " +
                 "chat_pninetynine_us=${samples[(99 * used + 99) / 100 - 1] / 1000L} chat_max_us=${longest / 1000L}")
@@ -342,6 +349,27 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 log("nav_drag_frames=${drag.size}")
                 log("nav_drag_slow=${drag.count { it.values[total] > 32_000_000L }}")
                 drag.maxOfOrNull { it.values[total] }?.let { log("nav_drag_peak_us=${it / 1000}") }
+            }
+            if (phase == 3) {
+                val finished = row.optLong("motion_end_ns", 0L)
+                // Samples that span the completion callback have a separate bin.
+                // No synthetic cutoff for cancelled or unobserved motion.
+                if (finished <= from || finished > end) log("nav_finish_missing=1") else {
+                    log("nav_finish_missing=0 nav_finish_us=${(finished - from) / 1000L}")
+                    val bands = window.groupBy {
+                        val start = it.values[vsync]
+                        when {
+                            start >= finished -> "after"
+                            it.values[total] > finished - start -> "straddle"
+                            else -> "motion"
+                        }
+                    }
+                    for (name in listOf("motion", "straddle", "after")) {
+                        val frames = bands[name].orEmpty()
+                        log("nav_${name}_frames=${frames.size} nav_${name}_slow=${frames.count { it.values[total] > 32_000_000L }}")
+                        frames.maxOfOrNull { it.values[total] }?.let { log("nav_${name}_peak_us=${it / 1000L}") }
+                    }
+                }
             }
             val crossing = window.filter { it.values[vsync] < from }
             log("nav_cross_frames=${crossing.size}")

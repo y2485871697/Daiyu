@@ -116,6 +116,7 @@ internal class ShortTableCellHeights<E : Any>(
 
 internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (TableCellShape) -> Int,
     shortTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null,
+    witnesses: IntArray? = null,
     shape: (Int, Int) -> TableCellShape,
 ): IntArray {
     val capture = ScrollTextTiming.replay
@@ -128,6 +129,10 @@ internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (Ta
         for (j in 0 until columns) {
             val cell = shape(i, j)
             val height = heights.getOrPut(cell) { measure(cell) }
+            if (witnesses != null && height >= tallest) {
+                val bit = 1 shl j
+                witnesses[i] = if (height == tallest) witnesses[i] or bit else bit
+            }
             tallest = maxOf(tallest, height)
         }
         edges[i + 1] = edges[i] + tallest + inset
@@ -143,10 +148,10 @@ internal inline fun exactEdges(rows: Int, columns: Int, inset: Int, measure: (Ta
 
 // Keep the closure separate: the retained state must not capture the source table or viewport.
 internal fun frozenTableEdges(cells: List<String>, columns: List<TableCellMetrics>, inset: Int,
-    height: (TableCellShape) -> Int,
+    height: (TableCellShape) -> Int, witnesses: IntArray? = null,
 ): IntArray {
     val width = columns.size
-    return exactEdges(cells.size / width - 1, width, inset, height) { i, j ->
+    return exactEdges(cells.size / width - 1, width, inset, height, witnesses = witnesses) { i, j ->
         val spec = columns[j]
         TableCellShape(spec.width, if (i == 0) spec.header else spec.body, cells[i * width + j])
     }
@@ -159,9 +164,10 @@ private fun pinnedEdges(input: PinnedTableInput, measurer: TextMeasurer) = deriv
 // A static short table can miss the two verified slots on every return. Rebuild
 // its own edges, but ask the same viewport cell observer used during live layout.
 // Neither the mounted row nor a previous table's offsets can satisfy this read.
-private fun pinnedEdges(input: PinnedTableInput, measurer: (TableCellShape) -> Int) = derivedStateOf {
-    frozenTableEdges(input.cells, input.columns, input.inset, measurer)
-}
+private fun pinnedEdges(input: PinnedTableInput, measurer: (TableCellShape) -> Int): State<IntArray> =
+    if (input.columns.size in 4..32) ShortNativeEdges(input.cells.size / input.columns.size) { witnesses ->
+        frozenTableEdges(input.cells, input.columns, input.inset, measurer, witnesses)
+    } else derivedStateOf { frozenTableEdges(input.cells, input.columns, input.inset, measurer) }
 
 // Resolve once on actual window measurement, not on composition, selection or
 // lookahead. A changed derived value is a fresh computation, not a cache hit.
@@ -179,6 +185,8 @@ private class ShortBoundaries(private val slot: ShortTableGeometry, private val 
             ScrollTextTiming.replay?.shortGeometryLookup(old?.agrees(edges) == true)
             return edges
         }
+
+    fun witnesses(edges: IntArray) = (active?.edges as? ShortNativeEdges)?.witnesses(edges)
 
     fun placed(edges: IntArray, mounted: Int, mismatch: Boolean) {
         slot.placed(checkNotNull(active), edges, mounted, mismatch)
@@ -246,14 +254,15 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         table.rows.size < 128) LocalScrollTextOrigin.current?.landing else null
     return remember(table, columns, inset, shortTrace, height) {
-        TableBoundaries(derivedStateOf {
-            exactEdges(table.rows.size, columns.size, inset, height, shortTrace) { i, j ->
+        fun measure(witnesses: IntArray?) =
+            exactEdges(table.rows.size, columns.size, inset, height, shortTrace, witnesses) { i, j ->
                 val row = if (i == 0) table.header else table.rows[i - 1]
                 val spec = columns[j]
                 TableCellShape(checkNotNull(spec.innerPx), if (i == 0) spec.header else spec.body,
                     (row[j].single() as MarkdownInline.Text).text)
             }
-        })
+        TableBoundaries(if (table.rows.size in 3..127 && columns.size in 4..32)
+            ShortNativeEdges(table.rows.size + 1, ::measure) else derivedStateOf { measure(null) })
     }
 }
 
@@ -311,13 +320,16 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
     val seats: Array<ShortRowSeat>? = null,
 ) {
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
-    fun row(index: Int): @Composable () -> Unit {
-        slots[index]?.let { return it }
+    private val masks = IntArray(count) { -1 }
+    fun current(index: Int) = slots[index]
+    fun row(index: Int, mask: Int): @Composable () -> Unit {
+        if (masks[index] == mask) slots[index]?.let { return it }
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
-            if (seat == null) content(index)
-            else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat) { content(index) }
+            androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
+                LocalNativeColumns provides mask) { content(index) }
         }
+        masks[index] = mask
         slots[index] = render
         return render
     }
@@ -361,6 +373,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
     offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
+    horizontal: ShortTableColumns? = null,
     content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
@@ -400,15 +413,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val visits = if (clock != null && count <= 32768) remember(clock, boundaries) {
         ScrollTextTiming.RowVisits(count)
     } else null
+    val density = LocalDensity.current
+    val pixels = if (horizontal != null && nativeRows != null) remember(widths, density.density) {
+        with(density) { IntArray(widths.size) { widths[it].roundToPx() } }
+    } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
-        fun native(index: Int): androidx.compose.ui.layout.Placeable {
+        fun native(index: Int, mask: Int = -1): androidx.compose.ui.layout.Placeable {
             val gap = seats?.get(index)?.returning() ?: 0
             if (gap > 0) clock?.warmReturn(gap)
             val row = if (nativeRows == null) subcompose(index) { content(index) }.single().measure(incoming)
-                else subcompose(index, nativeRows.row(index)).single().measure(incoming)
+                else subcompose(index, nativeRows.row(index, mask)).single().measure(incoming)
             shortTrace?.short(ShortEvent.MEASURED)
             return row
         }
@@ -459,6 +476,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             }
         } else {
             val edges = boundaries.edges.value
+            val witnesses = if (pixels != null) boundaries.short?.witnesses(edges)
+                ?: (boundaries.edges as? ShortNativeEdges)?.witnesses(edges) else null
             layout(width, edges.last()) {
                 // A placement-only scroll may see the retraction first. The measure
                 // read above also invalidates the old extent; don't place stale ink.
@@ -490,8 +509,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     val start = if (clock != null) System.nanoTime() else 0L
                     var held = 0
                     fun keep(i: Int) {
+                        val existing = nativeRows.current(i) ?: return
                         if (seats[i].keep()) {
-                            subcompose(i, nativeRows.row(i))
+                            subcompose(i, existing)
                             held++
                         }
                     }
@@ -546,8 +566,21 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     }
                     return@layout
                 }
+                // A real horizontal scroll invalidates this placement, not composition
+                // of the entire reply. Only static baselines or strictly spent cells
+                // with BOTH detached owners may omit fully clipped siblings.
+                val canClip = witnesses != null && pixels != null && horizontal != null &&
+                    attached && top.isFinite() && !selection.value &&
+                    (stableShort && guard == null && playback == null ||
+                        deferred != null && guard != null && spent?.value == true && playback != null &&
+                        !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                        guard.detachedList(checkNotNull(list)))
+                val visible = if (canClip && horizontal != null && pixels != null)
+                    visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
                 var heldBelow = false
+                var clipped = false
                 var detachedFrom = count
+                var placedRows = 0
                 var mounted = 0
                 var changed = false
                 val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
@@ -597,7 +630,16 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     }
                     if (visits != null) clock?.begin(visits.admit(i), ScrollTextTiming.rowBand(y, h, height, margin))
                     val rowStart = if (visits != null) System.nanoTime() else 0L
-                    val row = native(i)
+                    // Preserve the last row of a static table (including a possible
+                    // baseline endpoint). A live clipped row keeps a publication
+                    // blocker until full native rows have mounted again.
+                    val mask = if (visible == -1 || (stableShort || pinEndpoint) && i == count - 1) -1
+                        else nativeTableColumns(visible, checkNotNull(witnesses)[i], columns.size)
+                    if (mask != -1 && !clipped) {
+                        clipped = true
+                        deferred?.pending(true)
+                    }
+                    val row = native(i, mask)
                     if (visits != null) clock?.end(System.nanoTime() - rowStart)
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
@@ -612,16 +654,17 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             if (area == ShortEvent.ABOVE) shortTrace.short(ShortEvent.GUARD_ABOVE)
                         }
                     }
-                    mounted++
+                    placedRows++
+                    if (mask == -1) mounted++
                     if (row.height != h || row.width != width) changed = true
                     row.placeRelative(0, edges[i])
                     seats?.get(i)?.placed()
                 }
                 if (!changed) keepOmitted(first, detachedFrom)
-                if (!heldBelow) deferred?.pending(false)
+                if (!heldBelow && !clipped) deferred?.pending(false)
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
-                ScrollTextTiming.replay?.tablePlacement(count, mounted, changed, guard != null)
+                ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
             }
         }
     }

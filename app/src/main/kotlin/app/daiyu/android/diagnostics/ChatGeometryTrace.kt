@@ -13,6 +13,9 @@ internal object ChatGeometryTrace {
     @Volatile internal var replayIconEntry: (((() -> Unit)?) -> Unit)? = null
     @Volatile internal var replaySettingsReady: ((Boolean) -> Unit)? = null
     @Volatile internal var replayRelease: ((Float, Float, Boolean) -> Unit)? = null
+    // Captured by the specific release motion on creation. Normal completion only;
+    // this is neither the destination's ready time nor a presentation fence.
+    @Volatile internal var replayMotionEnd: (() -> Unit)? = null
     // Synthetic observation only. None of these stages is a successful draw.
     internal enum class PaintStage {
         ATTACH, DETACH, PLACED, UNLOCATED, EMPTY, CLIPPED, NO_INK,

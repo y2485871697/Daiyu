@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -296,7 +297,13 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val admitted = visibility ?: rememberUpdatedState(visibleCharacters)
     val ink = LocalMarkdownInk.current
     val fixed = ink?.archiveProse?.takeIf { it.blocks === blocks }
-    val leafEnds = fixed?.ends ?: remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
+    val plan = if (fixed == null && blocks != null && blocks.size > 1 && ink != null) {
+        val committed = remember { AppliedBodyPlan() }
+        val next = remember(NavigationInput(blocks)) { bodyRevealPlan(blocks, committed.latest) }
+        SideEffect { committed.latest = next }
+        next
+    } else null
+    val leafEnds = fixed?.ends ?: plan?.ends ?: remember(blocks) { blocks?.let(::markdownLeafEnds).orEmpty() }
     val restored = ink != null && ink === LocalRestoredBodyInk.current && ink.baselineEnd == leafEnds.lastOrNull()
     SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
@@ -339,7 +346,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
                 ScrollTextTiming.active?.inlineWidthComposition()
                 val width = constraints.maxWidth
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width)
+                    MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width, prepared = plan)
                 }
             }
         } else {
@@ -354,7 +361,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
             val selection = if (eligible) remember(blocks) { mutableStateOf(false) } else null
             CompositionLocalProvider(LocalTableSelection provides selection) {
                 Column(modifier.prepareSegmentSelection(selection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MarkdownBlocks(blocks, openLink, visible, generationComplete, selection = selection)
+                    MarkdownBlocks(blocks, openLink, visible, generationComplete, selection = selection, prepared = plan)
                 }
             }
         }
@@ -972,9 +979,10 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
     paintOffset: Int = 0,
     inlineWidth: Int? = null,
     selection: State<Boolean>? = null,
+    prepared: BodyRevealPlan? = null,
 ) {
     val fixed = LocalMarkdownInk.current?.archiveProse?.takeIf { it.blocks === blocks && it.slots.isNotEmpty() }
-    val slots = fixed?.slots ?: rememberMarkdownBlockSlots(blocks)
+    val slots = fixed?.slots ?: prepared?.slots ?: rememberMarkdownBlockSlots(blocks)
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
         if (selection != null && (block is MarkdownBlock.Paragraph || block is MarkdownBlock.Heading)) {
@@ -1140,8 +1148,14 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     visibility: State<Int>, cellOffsets: List<List<Int>>? = null, paintOffset: Int = 0,
 ) {
     // Offsets and reveal budgets must agree. Walk each cell's inline tree only once.
-    val cellLengths = remember(table) { markdownTableCellLengths(table) }
-    val offsets = cellOffsets ?: remember(table) { markdownTableCellOffsets(table, cellLengths) }
+    val plan = if (cellOffsets == null && table.header.size in 1..32 && table.rows.size in 1..127) {
+        val committed = remember { AppliedTableRows() }
+        val next = remember(NavigationInput(table)) { tableRevealRows(table, committed.latest) }
+        SideEffect { committed.latest = next }
+        next
+    } else null
+    val cellLengths = plan?.lengths ?: remember(table) { markdownTableCellLengths(table) }
+    val offsets = cellOffsets ?: plan?.offsets ?: remember(table) { markdownTableCellOffsets(table, cellLengths) }
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0][0] } }
     if (!shown.value) return
     if (table.header.size > 32) {
@@ -1340,16 +1354,21 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             // never the current cursor, so advancing ink cannot rebuild the row tree.
             paintOffset.toLong() + offsets.last().last() + cellLengths.last().last() > currentInk.baselineEnd &&
             LocalStreamRowLayers.current
+        val tableScroll = rememberScrollState()
+        val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 4..32 &&
+            (stableShort || spentRows != null)) remember(tableScroll, outerWidth) {
+            ShortTableColumns(tableScroll, outerWidth)
+        } else null
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
-            .markdownTableScroll(rememberScrollState())) {
+            .markdownTableScroll(tableScroll)) {
             if (windowed) {
                 // Only pinned, plain, fully admitted history cells have an independent
                 // static end here. Keep this proof local to the table, not the reply.
                 // ClearanceText still acknowledges each real native draw, including the last.
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                        visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset) { rowIndex ->
+                        visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal) { rowIndex ->
                         val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
@@ -1402,6 +1421,8 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
     val gridTap = ScrollTextTiming.replay?.measureTap
     val spent = if (spentInk != null && visibility.value - offsets.last() >= lengths.last())
         rememberSpentRow(spentInk, row, columns, offsets, paintOffset, rowIndex == 0) else null
+    val mask = if (restored && columns.size in 4..32) LocalNativeColumns.current else -1
+    if (mask != -1 && spent != null) SideEffect { spent.omitted(mask) }
     Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)
@@ -1415,30 +1436,37 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         }
     }.then(spent?.admission() ?: Modifier)) {
         row.forEachIndexed { column, cell ->
-            val spec = columns[column]
-            val cellStyle = if (rowIndex == 0) spec.header else spec.body
-            val plain = if (restored) cell.singleOrNull() as? MarkdownInline.Text else null
-            if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
-                // width + padding already give BasicText the exact inner width. No extra
-                // Box or fillMaxWidth node per fully restored plain cell on a cold mount.
-                if (spent == null) ClearanceText(remember(plain.text) { AnnotatedString(plain.text) },
-                    paintOffset + offsets[column], spec.modifier, cellStyle)
-                else spent.Cell(column, remember(plain.text) { AnnotatedString(plain.text) },
-                    paintOffset + offsets[column], spec.modifier, cellStyle)
-            } else if (restored && plain == null && cell.isNotEmpty() &&
-                visibility.value - offsets[column] >= lengths[column] &&
-                (LocalRestoredBodyInk.current?.baselineEnd ?: 0) - paintOffset - offsets[column] >= lengths[column]) {
-                // Cold history can mount several tables in one measure. The entire styled
-                // cell is already admitted: no per-cell reveal state or nested layout Boxes.
-                // Keep native spans and the same precise link touch targets as normal prose.
-                MarkdownInlinePrefix(rememberInlineBody(cell, openLink), null, lengths[column],
-                    paintOffset + offsets[column], spec.modifier, cellStyle)
-            } else {
-                // Keep the container for partial prefixes, empty cells and live ink.
-                Box(spec.modifier) {
-                    val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
-                    MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
-                        tableCell = true, inlineWidth = spec.innerPx, visibility = budget, paintOffset = paintOffset + offsets[column])
+            // Retain logical positions and selectable node identity through expansion.
+            // A spacer supplies width only; a real tallest cell still sizes each Row.
+            key(column) {
+                if ((mask and (1 shl column)) == 0) Spacer(Modifier.width(widths[column]))
+                else {
+                    val spec = columns[column]
+                    val cellStyle = if (rowIndex == 0) spec.header else spec.body
+                    val plain = if (restored) cell.singleOrNull() as? MarkdownInline.Text else null
+                    if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
+                        // width + padding already give BasicText the exact inner width. No extra
+                        // Box or fillMaxWidth node per fully restored plain cell on a cold mount.
+                        if (spent == null) ClearanceText(remember(plain.text) { AnnotatedString(plain.text) },
+                            paintOffset + offsets[column], spec.modifier, cellStyle)
+                        else spent.Cell(column, remember(plain.text) { AnnotatedString(plain.text) },
+                            paintOffset + offsets[column], spec.modifier, cellStyle)
+                    } else if (restored && plain == null && cell.isNotEmpty() &&
+                        visibility.value - offsets[column] >= lengths[column] &&
+                        (LocalRestoredBodyInk.current?.baselineEnd ?: 0) - paintOffset - offsets[column] >= lengths[column]) {
+                        // Cold history can mount several tables in one measure. The entire styled
+                        // cell is already admitted: no per-cell reveal state or nested layout Boxes.
+                        // Keep native spans and the same precise link touch targets as normal prose.
+                        MarkdownInlinePrefix(rememberInlineBody(cell, openLink), null, lengths[column],
+                            paintOffset + offsets[column], spec.modifier, cellStyle)
+                    } else {
+                        // Keep the container for partial prefixes, empty cells and live ink.
+                        Box(spec.modifier) {
+                            val budget = rememberMarkdownVisibility(visibility, offsets[column], lengths[column])
+                            MarkdownInlineText(cell, openLink, Modifier.fillMaxWidth(), cellStyle,
+                                tableCell = true, inlineWidth = spec.innerPx, visibility = budget, paintOffset = paintOffset + offsets[column])
+                        }
+                    }
                 }
             }
         }
@@ -1473,6 +1501,16 @@ private class SpentRow(
     private var coordinates by mutableStateOf<LayoutCoordinates?>(null)
     private var placedSpace by mutableStateOf(0f)
     private var drawingSpace = 0f
+
+    fun omitted(mask: Int) {
+        // No stale acknowledgements when the scroll direction changes. Keep
+        // painted[] solely for the ordinary, already-drawn prefix fallback.
+        for (column in native.indices) if ((mask and (1 shl column)) == 0) {
+            native[column] = null
+            drawn[column] = null
+        }
+        publication?.setPending(this, true)
+    }
 
     private fun available(): Float {
         val here = coordinates?.takeIf { it.isAttached } ?: return 0f

@@ -19,6 +19,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -213,6 +217,103 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         mainThread { assertFalse(publication.ready); mounted.value = false }
         ui.waitForIdle()
         mainThread { assertEquals(0, viewport.returns.held); assertTrue(publication.ready) }
+    }
+
+    private val wide = "|head|b|c|d|e|right|\n|---|---|---|---|---|---|\n" +
+        "|alpha|beta|charlie|delta|echo|omega|\n|next|2|3|4|5|tail|\n|last|B|C|D|E|end|\n\nDone."
+
+    private fun saveWide(name: String) {
+        ui.waitForIdle()
+        val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/table-guard")
+        check(dir.isDirectory || dir.mkdirs())
+        val image = captureScreenNode(ui.onNodeWithTag("wide-clip"))
+        File(dir, "wide-$name.png").outputStream().use {
+            check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    fun testDetachedWideColumnsOweRealDrawsOnHorizontalScrollAndFollow() {
+        val blocks = MarkdownParser.parse(wide)
+        val end = markdownBlocksDisplayText(blocks).length
+        val offsets = markdownTableCellOffsets(blocks.first() as MarkdownBlock.Table)[1]
+        val ink = MarkdownInk(0).apply { restorePrefix(end); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("wide", true), false)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                            LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                            LocalMarkdownPaintPublication provides publication) {
+                            Box { ParsedMessageMarkdown(wide, blocks) }
+                        }
+                    }, modifier = Modifier.size(300.dp, 360.dp).clipToBounds().testTag("wide-clip")
+                        .background(MiuixTheme.colorScheme.background).onPlaced {
+                            list = it
+                            guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                        }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                    }
+                }
+            }
+        } }
+        saveWide("start")
+        ui.onNodeWithText("alpha", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("omega", useUnmergedTree = true).assertDoesNotExist()
+        mainThread {
+            assertEquals(5, ink.paintedLength(offsets[0])); assertEquals(0, ink.paintedLength(offsets[5]))
+            assertFalse(publication.ready)
+        }
+        ui.onNodeWithTag("markdown-table", true).performSemanticsAction(SemanticsActions.ScrollBy) { it(10000f, 0f) }
+        ui.waitUntil(5_000) { ink.paintedLength(offsets[5]) == 5 }
+        saveWide("end")
+        ui.onNodeWithText("omega", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        mainThread { assertFalse(publication.ready); ink.detached = false }
+        ui.waitUntil(5_000) { publication.ready }
+        ui.onNodeWithText("alpha", useUnmergedTree = true).assertExists()
+        saveWide("follow")
+    }
+
+    fun testRestoredWideColumnsExpandForFirstSelectionWithoutReplacingTarget() {
+        val blocks = MarkdownParser.parse(wide)
+        val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        val segments = ReplySegments { list }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalReplySegments provides segments, LocalEarlierHistory provides true) {
+                            val reveal = rememberMarkdownReveal(listOf(MarkdownTypingSource("final", wide)),
+                                projection, streaming = false, terminal = true, streamSnapshot = true)
+                            Box { RevealedMessageMarkdown(wide, blocks, reveal, "final", bodyPaintFeedback = true) }
+                        }
+                    }, modifier = Modifier.size(300.dp, 360.dp).clipToBounds().testTag("wide-clip")
+                        .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                    }
+                }
+            }
+        } }
+        saveWide("settled")
+        val first = ui.onNodeWithText("alpha", useUnmergedTree = true)
+        first.assertIsDisplayed()
+        ui.onNodeWithText("omega", useUnmergedTree = true).assertDoesNotExist()
+        val target = first.fetchSemanticsNode().id
+        first.performTouchInput { longClick() }
+        ui.waitForIdle()
+        ui.onNodeWithText("omega", useUnmergedTree = true).assertExists()
+        assertEquals(target, first.fetchSemanticsNode().id)
     }
 
     fun testShortReturnBudgetHasNoAdmissionOrCrossSlotTransfer() {

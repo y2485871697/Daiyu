@@ -25,7 +25,7 @@ class ShortGeometryContract(unittest.TestCase):
                       'paintOffset.toLong() + end <= it.baselineEnd', 'it.staticBaseline(it.baselineEnd, null)',
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
-        self.assertIn('guard, playback, pinned, stableShort, paintOffset)', self.message)
+        self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal)', self.message)
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -70,7 +70,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('List(count) { native(it) }', eager)
         self.assertIn('subcompose(index) { content(index) }.single().measure(incoming)', eager)
         native = window.split('var mounted = 0', 1)[1]
-        order = ['pinEndpoint && i == count - 1', 'val row = native(i)', 'mounted++',
+        order = ['pinEndpoint && i == count - 1', 'val row = native(i, mask)', 'if (mask == -1) mounted++',
                  'row.height != h || row.width != width', 'row.placeRelative(0, edges[i])',
                  'boundaries.short?.placed(edges, mounted, changed)', 'if (changed) mismatch.value = true']
         positions = [native.index(item) for item in order]
@@ -89,15 +89,15 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('restored = compact || pinned || spentPrefix', self.message)
         for token in ('count in 4..128 && !pinEndpoint && guard != null', 'onDispose { deferred.pending(false) }',
                       'y >= height.toFloat() + margin', 'val fenced = guard.protectsBelow(', 'deferred.pending(true)',
-                      'if (!heldBelow) deferred?.pending(false)', 'if (!lookaheadPass) deferred?.pending(false)'):
+                      'if (!heldBelow && !clipped) deferred?.pending(false)', 'if (!lookaheadPass) deferred?.pending(false)'):
             self.assertIn(token, self.viewport)
         self.assertLess(self.viewport.index('row.placeRelative(0, edges[i])', self.viewport.index('var heldBelow = false')),
-                        self.viewport.index('if (!heldBelow) deferred?.pending(false)'))
+                        self.viewport.index('if (!heldBelow && !clipped) deferred?.pending(false)'))
         for token in ('acknowledgeDraw(', 'paintPosition(', 'reportDraw(', 'baselineDraw('):
             self.assertNotIn(token, self.viewport)
 
     def test_detached_cut_requires_live_owner_and_keeps_the_paint_debt(self):
-        cut = self.viewport.split('val detachedInk =', 1)[1].split('if (!heldBelow)', 1)[0]
+        cut = self.viewport.split('val detachedInk =', 1)[1].split('if (!heldBelow && !clipped)', 1)[0]
         for token in ('deferred != null && playback != null && paintOffset >= 0',
                       'LocalReplyCursorDetached.current', 'detachedInk.detached && detachedInk.pastTable(paintOffset, end)',
                       'val detached = !fenced && spent?.value == true', '!playback.paused && !playback.control.stopped',
@@ -111,6 +111,21 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('positioned && geometry == null && placed.list === list && list.isAttached', guard)
         self.assertIn('placed.viewport?.isAttached == true', guard)
         self.assertIn('placed.listHeight == list.size.height', guard)
+
+    def test_clipped_row_still_requires_native_height_and_holds_paint_debt(self):
+        window = self.viewport.split('val canClip =', 1)[1].split('boundaries.short?.placed', 1)[0]
+        for check in ('!selection.value', 'stableShort && guard == null && playback == null',
+                      'deferred != null && guard != null && spent?.value == true',
+                      '!playback.paused && !playback.control.stopped && !playback.control.finished',
+                      'guard.detachedList(checkNotNull(list))', 'horizontal.scroll.value',
+                      'nativeTableColumns(visible, checkNotNull(witnesses)[i]',
+                      'if (mask == -1) mounted++', 'if (!heldBelow && !clipped) deferred?.pending(false)'):
+            self.assertIn(check, window)
+        gate = window.split('if (mask != -1 && !clipped)', 1)[1].split('val row = native(i, mask)', 1)[0]
+        self.assertIn('deferred?.pending(true)', gate)
+        self.assertIn('if ((mask and (1 shl column)) == 0) Spacer(Modifier.width(widths[column]))', self.message)
+        self.assertIn('drawn[column] = null', self.message)
+        self.assertIn('native[column] = null', self.message)
 
     def test_separate_measurement_and_check_groups(self):
         timing = (MAIN / 'diagnostics/ScrollTextTiming.kt').read_text()

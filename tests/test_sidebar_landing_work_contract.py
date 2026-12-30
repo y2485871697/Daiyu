@@ -106,7 +106,7 @@ stGuardBelow stGuardAbove stSlot stSpent stDeferred stBelow stUnknown stEdgeN st
         viewport = (chat / 'MarkdownTableViewport.kt').read_text()
         self.assertIn('if (!shown.value) return', table.split('private fun MarkdownTableRow(', 1)[1].split('ShortEvent.MOUNT', 1)[0])
         self.assertIn('guard.whollyAboveViewport(here, edges[i + 1]))) continue', viewport)
-        self.assertLess(viewport.index('val row = native(i)'), viewport.index('shortTrace.short(ShortEvent.GUARD_BELOW)'))
+        self.assertLess(viewport.index('val row = native(i, mask)'), viewport.index('shortTrace.short(ShortEvent.GUARD_BELOW)'))
         self.assertIn('shortTrace?.edges(heights.size, System.nanoTime() - wall)', viewport)
         self.assertIn('detail?.nativeText(end - start', (SRC / 'diagnostics/ScrollTextTiming.kt').read_text())
 

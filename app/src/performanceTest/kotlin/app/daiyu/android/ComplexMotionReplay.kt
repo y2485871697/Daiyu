@@ -95,6 +95,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
     @Volatile private var outputWindow: OutputWindow? = null
     private val releases = listOf(.12f, .25f, .40f, .48f, .52f, .65f, .80f, .90f)
     @Volatile private var releaseNs = 0L
+    @Volatile private var motionEndNs = 0L
     @Volatile private var released: Triple<Float, Float, Boolean>? = null
     // Keep the original frame stream and deadlines. Measure the same inclusive text,
     // draw and table slices in the default rich cloud run as in the expanded run.
@@ -135,7 +136,11 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
                 if (!fromFinger) inertia.addAndGet((y * 1000).toLong())
             }
             ChatGeometryTrace.replayRelease = { ratio, speed, commit ->
-                releaseNs = System.nanoTime()
+                val token = System.nanoTime()
+                releaseNs = token
+                ChatGeometryTrace.replayMotionEnd = if (!commit) null else ({
+                    if (releaseNs == token && motionEndNs == 0L) motionEndNs = System.nanoTime()
+                })
                 if (WorkflowReplay.navigationDelta != null) outputWindow = OutputWindow(releaseNs)
                 released = Triple(ratio, speed, commit)
             }
@@ -159,6 +164,7 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             ChatGeometryTrace.replaySettingsReady = null
             ChatGeometryTrace.replayScroll = null
             ChatGeometryTrace.replayRelease = null
+            ChatGeometryTrace.replayMotionEnd = null
         }
         observer.close()
     }
@@ -227,6 +233,8 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
         if (release) {
             gestureStart = 0L
             releaseNs = 0L
+            motionEndNs = 0L
+            ChatGeometryTrace.replayMotionEnd = null
         }
         if (child || control) {
             if (child) await("child_source_not_ready") { readyPage == childSource }
@@ -340,6 +348,9 @@ internal class ComplexMotionReplay(private val host: MainActivity, private val d
             if (control || child) check(observed)
             if (observed) row.put("drag_ns", gestureStart).put("release_ns", releaseNs)
             else row.put("release_evidence_missing", true)
+            ChatGeometryTrace.replayMotionEnd = null
+            val finished = motionEndNs
+            if (observed && finished > releaseNs && finished <= end) row.put("motion_end_ns", finished)
         }
         if (control) {
             val window = checkNotNull(outputWindow)

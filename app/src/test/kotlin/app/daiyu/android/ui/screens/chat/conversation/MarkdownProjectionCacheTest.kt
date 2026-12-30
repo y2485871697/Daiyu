@@ -19,6 +19,71 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownProjectionCacheTest {
+    @Test fun columnClipKeepsBothEdgesAndANativeHeightWitnessIncludingBit31() {
+        val widths = intArrayOf(100, 150, 110, 130, 90, 180)
+        assertEquals(3, visibleTableColumns(widths, 0, 250))
+        assertEquals(7, visibleTableColumns(widths, 1, 250))
+        assertEquals(6, visibleTableColumns(widths, 100, 260))
+        assertEquals(48, visibleTableColumns(widths, 490, 270))
+        assertEquals(-1, visibleTableColumns(widths, 0, 760))
+        assertEquals(-1, visibleTableColumns(widths, 760, 10))
+        assertEquals(-1, visibleTableColumns(widths, 0, 0))
+        assertEquals(-1, visibleTableColumns(widths, -1, 150))
+        assertEquals(-1, visibleTableColumns(IntArray(33) { 100 }, 0, 80))
+        assertEquals(Int.MIN_VALUE, visibleTableColumns(IntArray(32) { 10 }, 310, 10))
+        assertEquals(3, nativeTableColumns(3, 10, 6))
+        assertEquals(11, nativeTableColumns(3, 24, 6))
+        assertEquals(Int.MIN_VALUE or 1, nativeTableColumns(1, Int.MIN_VALUE, 32))
+        assertEquals(-1, nativeTableColumns(31, 32, 6))
+        assertEquals(-1, nativeTableColumns(3, 0, 6))
+        assertEquals(-1, nativeTableColumns(3, 64, 6))
+    }
+
+    @Test fun equalHeightsAfterFontResolutionCannotReuseAStaleWitness() {
+        val high = mutableIntStateOf(3)
+        val state = ShortNativeEdges(2) { bits ->
+            exactEdges(1, 5, 4, { if (it.text.toInt() == high.intValue) 24 else 12 }, witnesses = bits) { i, j ->
+                TableCellShape(100, TextStyle.Default, if (i == 0) j.toString() else "7")
+            }
+        }
+        val first = state.value
+        assertArrayEquals(intArrayOf(0, 28, 44), first)
+        assertArrayEquals(intArrayOf(8, 31), state.witnesses(first))
+        high.intValue = 1
+        val next = state.value
+        assertArrayEquals(first, next)
+        assertNull(state.witnesses(first))
+        assertArrayEquals(intArrayOf(2, 31), state.witnesses(next))
+    }
+
+    @Test fun appliedPrefixReusesOnlySameBlocksAndSamePositionTableRows() {
+        val root = "# Title\n\nHi **there**\n\n|A|B|C|D|\n|---|---|---|---|\n|A|B|C|D|\n|1|2|3|4|\n|5|6|7|8|"
+        val first = MarkdownParser.parse(root)
+        val old = bodyRevealPlan(first, null)
+        val prior = tableRevealRows(first.last() as MarkdownBlock.Table, null)
+        val parsed = MarkdownParser.parse("$root\n|9|10|11|12|\n\nNext")
+        val next = reuseMarkdownBlocks(first, parsed)
+        assertEquals(parsed, next)
+        val plan = bodyRevealPlan(next, old)
+        assertSame(old.slots[0], plan.slots[0]); assertSame(old.slots[1], plan.slots[1])
+        assertEquals(markdownLeafEnds(parsed), plan.ends)
+        assertEquals(parsed.map(::markdownBlockLength), plan.slots.map { it.third })
+        val table = next.filterIsInstance<MarkdownBlock.Table>().single()
+        val rows = tableRevealRows(table, prior)
+        for (i in prior.offsets.indices) {
+            assertSame(prior.offsets[i], rows.offsets[i]); assertSame(prior.lengths[i], rows.lengths[i])
+        }
+        val revised = table.copy(rows = listOf(table.rows.first().map { listOf(app.daiyu.android.MarkdownInline.Text("longer")) }) + table.rows.drop(1))
+        val changed = tableRevealRows(revised, rows)
+        assertEquals(markdownTableCellOffsets(revised), changed.offsets)
+        assertNotSame(rows.offsets[2], changed.offsets[2])
+        assertSame(rows.lengths[2], changed.lengths[2])
+        val hidden = revised.copy(headerVisible = false)
+        assertEquals(markdownTableCellOffsets(hidden), tableRevealRows(hidden, changed).offsets)
+        val replacement = MarkdownParser.parse("> changed\n\n- item\n- more\n\n---")
+        assertEquals(markdownLeafEnds(replacement), bodyRevealPlan(replacement, plan).ends)
+    }
+
     @Test fun sealedTableNeedsCurrentCompleteOwnerAndStrictlyEarlierFeedback() {
         val source = MarkdownTypingSource("part", "0123456789")
         val ink = MarkdownInk(10, source)

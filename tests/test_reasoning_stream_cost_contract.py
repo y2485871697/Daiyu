@@ -104,7 +104,8 @@ class ReasoningStreamCostContract(unittest.TestCase):
         host = source.split('private fun MarkdownBlocks(', 1)[1].split('private fun MarkdownBlockBody(', 1)[0]
         render, fallback = host.split('private fun rememberMarkdownBlockSlots(', 1)
         self.assertIn('it.blocks === blocks && it.slots.isNotEmpty()', render)
-        self.assertIn('val slots = fixed?.slots ?: rememberMarkdownBlockSlots(blocks)', render)
+        self.assertIn('remember(NavigationInput(blocks)) { bodyRevealPlan(blocks, committed.latest) }', source)
+        self.assertIn('val slots = fixed?.slots ?: prepared?.slots ?: rememberMarkdownBlockSlots(blocks)', render)
         # Block-list memoization must key the immutable list by its actual
         # publication identity; structural-equal handoffs must not retain old ASTs.
         self.assertIn('val slots = remember(NavigationInput(blocks))', fallback)

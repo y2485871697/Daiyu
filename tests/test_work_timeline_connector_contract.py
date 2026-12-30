@@ -109,9 +109,14 @@ class WorkTimelineConnectorContractTest(unittest.TestCase):
         self.assertEqual(1, show.count('dismissDesktopEducationTooltip('))
         self.assertNotIn('desktopEducationDismissed', source)
         held = source.split('private fun heldPixels(', 1)[1].split('private fun distance(', 1)[0]
-        self.assertIn('captureScreenNode(ui.onNodeWithTag("motion-raster"))', held)
+        self.assertIn('advance: Boolean = true', held)
+        self.assertIn('captureScreenNode(ui.onNodeWithTag("motion-raster"), advanceAnimationClock = advance)', held)
+        late = source.split('fun testLateTerminalReadDoesNotClipAlreadyPaintedCommand()', 1)[1].split('fun testExistingToolReceiptUpdateDoesNotReplayItsBody()', 1)[0]
+        self.assertIn('heldPixels("terminal-$frame", advance = false)', late)
+        self.assertIn('repeat(44) { frame ->', late)
+        self.assertIn('bodyInk(p, tag) > before * .5f', late)
         self.assertNotIn('dismissDesktopEducationTooltip(', held)
-        pending = source.split('fun testNewPendingToolAndFastCompletionShareActualArrival()', 1)[1].split('fun testExistingToolReceiptUpdateDoesNotReplayItsBody()', 1)[0]
+        pending = source.split('fun testNewPendingToolAndFastCompletionShareActualArrival()', 1)[1].split('fun testLateTerminalReadDoesNotClipAlreadyPaintedCommand()', 1)[0]
         reasoning = source.split('private fun verifyHeldReasoningArrival(', 1)[1].split('fun testMixedLiveToolReasoningToolReasoningWaitsForEachFrontier()', 1)[0]
         for body, setup, capture in ((pending, 'show(incoming = arrival, baseline = false)', 'heldPixels("held-pending")'),
                                      (reasoning, 'show(thought = true, incoming = arrival, baseline = false)', 'heldPixels(if (terminal)')):

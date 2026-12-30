@@ -1257,6 +1257,13 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             }
         val beforeBaseline = fullyShown && paintOffset.toLong() + end < checkNotNull(currentInk).baselineEnd
         val windowed = fullyShown && (compact || pinned || spentPrefix || beforeBaseline)
+        // Only full plain rows strictly behind BOTH cursors. No promotion when
+        // the live cursor crosses a mounted table, no dependency on later ticks.
+        val spentRows = if (windowed && guard != null && (spentPrefix || beforeBaseline) &&
+            columns.size in 1..32 && LocalReplayThought.current == null &&
+            remember(currentInk, paintOffset, end) {
+                Snapshot.withoutReadObservation { checkNotNull(currentInk).pastTable(paintOffset, end) }
+            }) currentInk else null
         // Earlier cells may also window during a live reply. Only borrow geometry for
         // a static baseline using the same fully admitted native plain-cell path.
         val stableShort = windowed && table.rows.size in 3..127 && (compact || pinned) &&
@@ -1347,14 +1354,9 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
                             firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
-                            // Full spent plain cells use the same input as exactEdges, not a new
-                            // partial word-wrap plan on remount. ClearanceText still owns paint.
-                            // A stop can synchronously mount every earlier row. Before the
-                            // immutable baseline a complete plain cell needs neither a
-                            // derived prefix nor an inline wrap plan. The row still reads
-                            // live visibility per cell; a retraction takes the partial path.
+                            // Retractions, pauses and the active endpoint keep their ordinary leaves.
                             modifier = Modifier, restored = compact || pinned || spentPrefix || beforeBaseline,
-                            shortTrace = shortTrace)
+                            shortTrace = shortTrace, spentInk = spentRows)
                     }
                 }
             } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
@@ -1389,6 +1391,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
     openLink: (String) -> Unit, gridStroke: Int, gridColor: Color, headerBackground: Color,
     firstVisibleRow: Boolean, paintOffset: Int, modifier: Modifier, restored: Boolean,
     shortTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail?,
+    spentInk: MarkdownInk? = null,
 ) {
     val shown = remember(visibility, offsets) { derivedStateOf { visibility.value > offsets[0] } }
     if (!shown.value) return
@@ -1397,6 +1400,8 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         onDispose { }
     }
     val gridTap = ScrollTextTiming.replay?.measureTap
+    val spent = if (spentInk != null && visibility.value - offsets.last() >= lengths.last())
+        rememberSpentRow(spentInk, row, columns, offsets, paintOffset, rowIndex == 0) else null
     Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)
@@ -1408,7 +1413,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
             }
             gridTap?.tableGridDrawn(paintOffset + offsets[0])
         }
-    }) {
+    }.then(spent?.admission() ?: Modifier)) {
         row.forEachIndexed { column, cell ->
             val spec = columns[column]
             val cellStyle = if (rowIndex == 0) spec.header else spec.body
@@ -1416,8 +1421,10 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
             if (plain != null && plain.text.isNotEmpty() && visibility.value - offsets[column] >= lengths[column]) {
                 // width + padding already give BasicText the exact inner width. No extra
                 // Box or fillMaxWidth node per fully restored plain cell on a cold mount.
-                ClearanceText(remember(plain.text) { AnnotatedString(plain.text) }, paintOffset + offsets[column],
-                    spec.modifier, cellStyle)
+                if (spent == null) ClearanceText(remember(plain.text) { AnnotatedString(plain.text) },
+                    paintOffset + offsets[column], spec.modifier, cellStyle)
+                else spent.Cell(column, remember(plain.text) { AnnotatedString(plain.text) },
+                    paintOffset + offsets[column], spec.modifier, cellStyle)
             } else if (restored && plain == null && cell.isNotEmpty() &&
                 visibility.value - offsets[column] >= lengths[column] &&
                 (LocalRestoredBodyInk.current?.baselineEnd ?: 0) - paintOffset - offsets[column] >= lengths[column]) {
@@ -1435,6 +1442,125 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
                 }
             }
         }
+    }
+}
+
+// A closed row has no future line, fractional glyph or feedback tick to schedule.
+// It still owes one native draw per cell. All cells in this path are top-aligned
+// with the same 7.dp padding; the tallest one must NOT block its shorter siblings.
+private class SpentRow(
+    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val publication: MarkdownPaintPublication?, private val playback: ReplyPlayback?,
+    private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
+) {
+    private val native = arrayOfNulls<TextLayoutResult>(count)
+    private val drawn = arrayOfNulls<TextLayoutResult>(count)
+    private var coordinates by mutableStateOf<LayoutCoordinates?>(null)
+    private var placedSpace by mutableStateOf(0f)
+    private var drawingSpace = 0f
+
+    private fun available(): Float {
+        val here = coordinates?.takeIf { it.isAttached } ?: return 0f
+        return (guard.availableHeight(here) - inset).coerceIn(0f, here.size.height.toFloat())
+    }
+
+    private fun published(space: Float): Boolean {
+        var bottom = 0
+        var complete = true
+        for (i in native.indices) {
+            val layout = native[i] ?: return false
+            val height = layout.size.height
+            bottom = maxOf(bottom, height)
+            if (drawn[i] !== layout || height > space + .01f) complete = false
+        }
+        // Same upper-edge exemption as ClearanceText. This is publication
+        // only: no advance of painted ends, feedback, or the draw cursor.
+        return complete || guard.whollyAboveViewport(coordinates, inset + bottom)
+    }
+
+    private fun placed(here: LayoutCoordinates) {
+        Snapshot.withoutReadObservation {
+            coordinates = here
+            placedSpace = available()
+            publication?.setPending(this, !published(placedSpace))
+        }
+    }
+
+    @Composable fun admission(): Modifier {
+        val inputs = remember(this) { mutableStateOf(MarkdownAdmissionInputs(
+            read = {
+                val space = available()
+                MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true, published(space))
+            },
+            admit = { coordinates?.takeIf { it.isAttached }?.let(::placed) },
+            report = { publication?.setPending(this, !it) },
+        )) }
+        DisposableEffect(this) {
+            publication?.setPending(this@SpentRow, true)
+            if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+                app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.spentTableRow(native.size)
+            onDispose { publication?.setPending(this@SpentRow, false) }
+        }
+        return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
+            drawingSpace = minOf(placedSpace, available())
+            drawContent()
+            Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
+        }.then(MarkdownAdmissionObserver(LocalView.current, inputs))
+    }
+
+    @Composable fun Cell(column: Int, input: AnnotatedString, offset: Int, modifier: Modifier, style: TextStyle) {
+        val origin = LocalScrollTextOrigin.current
+        val epoch = LocalSelectionSignal.current?.recovery?.epoch
+        val leaf = modifier.layout { measurable, constraints ->
+            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.CLEARANCE, input.length,
+                constraints.maxWidth, offset, origin, { native[column].measureInputChange(input) }) {
+                measurable.measure(constraints)
+            }
+            layout(child.width, child.height) { child.placeRelative(0, 0) }
+        }.drawWithContent {
+            val actual = native[column] ?: return@drawWithContent
+            if (actual.layoutInput.text != input) return@drawWithContent
+            if (playback?.paused == true || playback?.control?.stopped == true ||
+                actual.size.height > drawingSpace + .01f) {
+                // A guard can move between placement and draw. Never reveal an
+                // unpainted glyph or give a clipped cell a new draw receipt.
+                val old = drawn[column] ?: painted[offset]
+                if (old != null && old.canPaintPrefixOf(actual)) {
+                    val limit = minOf(old.layoutInput.text.length, ink.paintedLength(offset))
+                    val bottom = actual.completePaintBottom(drawingSpace, limit)
+                    if (bottom > 0f) clipRect(bottom = bottom) { this@drawWithContent.drawContent() }
+                }
+                return@drawWithContent
+            }
+            ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
+                drawContent()
+                ink.spentCellDraw(offset, input.length)
+                if (origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, input.length)
+            }
+            if (drawn[column] !== actual) {
+                drawn[column] = actual
+                painted[offset] = actual
+            }
+        }
+        key(this, epoch) {
+            BasicText(input, leaf.traceSelectionLeaf(input, offset, "clearance"), style,
+                onTextLayout = { native[column] = it })
+        }
+    }
+}
+
+@Composable
+private fun rememberSpentRow(ink: MarkdownInk, row: List<List<MarkdownInline>>, columns: List<MarkdownTableColumn>,
+    offsets: List<Int>, paintOffset: Int, header: Boolean): SpentRow? {
+    val guard = LocalStreamingTextClearance.current ?: return null
+    val painted = LocalMarkdownPaintedText.current ?: return null
+    val playback = LocalReplyPlayback.current
+    if (playback?.paused == true || playback?.control?.stopped == true) return null
+    val publication = LocalMarkdownPaintPublication.current
+    val density = LocalDensity.current
+    return remember(ink, guard, publication, playback, painted, row, columns, offsets, paintOffset, header,
+        density.density, density.fontScale, LocalLayoutDirection.current, LocalFontFamilyResolver.current) {
+        SpentRow(ink, guard, publication, playback, painted, with(density) { 7.dp.roundToPx() }, row.size)
     }
 }
 

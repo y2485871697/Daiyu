@@ -171,6 +171,13 @@ class ReplayCoverageTest(unittest.TestCase):
                       'iso_used=', 'iso_committed=', 'iso_native=', 'iso_pss_kib=', 'iso_before=', 'iso_after='):
             self.assertIn(token, isolation)
         self.assertEqual(sorted(map(isolation.index, ordered)), list(map(isolation.index, ordered)))
+        stats = (base / 'PrivateVisitStats.kt').read_text()
+        for token in ('if (actionSamples > 0)', 'iso_cost=', 'iso_spent_rows=', 'iso_spent_cells=',
+                      'iso_index_fields=', 'iso_display_fields=', 'iso_index_buffers=', 'iso_display_buffers=',
+                      'iso_checkpoint_buffers=', 'iso_all_buffers=', 'iso_action_peak='):
+            self.assertIn(token, stats)
+        self.assertLess(isolation.index('stats.openAction()'), isolation.index('        action()'))
+        self.assertLess(isolation.index('        action()'), isolation.index('stats.closeAction(step, counts)'))
         self.assertLess(isolation.index('collector.close()'), isolation.index('collector.isolationWindows('))
         motion = (base / 'ComplexMotionReplay.kt').read_text().split('fun isolationCycle(', 1)[1].split('fun cycle(', 1)[0]
         for token in ('repeat(2) { lap', 'drag(false, direction == 1, 85L)', 'row.getInt("lane_downs") == 4',

@@ -36,6 +36,7 @@ internal class CheckpointPressure {
         fun shortEdgePass(shapes: Int) {}
         fun shortHeightMeasured() {}
         fun sealedTableSuffix(rows: Int) {}
+        fun spentTableRow(cells: Int) {}
         fun visibleToolTurn(preparationNs: Long, totalNs: Long) {}
     }
     @Volatile internal var visitProbe: VisitProbe? = null

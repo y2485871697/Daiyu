@@ -72,6 +72,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
     }
     private fun measure(step: Int, action: () -> Unit) {
         val rt = Runtime.getRuntime()
+        val stats = checkNotNull(heap.privateProfile)
+        val counts = stats.openAction()
+        heap.sampleBoundary()
         val initialUsed = rt.totalMemory() - rt.freeMemory()
         val before = counters()
         val initial = progress()
@@ -80,10 +83,13 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val elapsed = System.nanoTime() - start
         val finalUsed = rt.totalMemory() - rt.freeMemory()
         val after = counters()
+        heap.sampleBoundary()
+        val cost = stats.closeAction(step, counts)
         val latest = progress()
         val advancing = initial.indices.count { latest[it] > initial[it] }
         val front = if (initial.isEmpty()) 0 else latest.last() - initial.last()
         val body = sessions.lastOrNull()?.emitted?.get() ?: 0
+        log(cost)
         log(buildString {
             append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
             append(" iso_before=$initialUsed iso_after=$finalUsed")

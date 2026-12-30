@@ -145,6 +145,59 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         mainThread { assertTrue(publication.ready) }
     }
 
+    fun testSpentRowWaitsForTheTallCellWithoutHidingItsShortSibling() {
+        val tall = "换行检查".repeat(16)
+        val text = "|短列|$tall|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n结束"
+        val blocks = MarkdownParser.parse(text)
+        val table = blocks.first() as MarkdownBlock.Table
+        val offsets = markdownTableCellOffsets(table).first()
+        val end = markdownBlocksDisplayText(blocks).length
+        val ink = MarkdownInk(0).apply { restorePrefix(end) }
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        var pulses = 0
+        ink.onGlyphDrawn = { pulses += it }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 54.dp.roundToPx() }
+                Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                            LocalMarkdownPaintPublication provides publication) {
+                            Box { ParsedMessageMarkdown(text, blocks) }
+                        }
+                    }, modifier = Modifier.size(320.dp, 420.dp).clipToBounds().onPlaced {
+                        if (list == null) guard.update(it, it, 0, it.size.height - cut, it.size.height,
+                            protect = true, clampToViewport = true)
+                        list = it
+                    }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                    }
+                }
+            }
+        } }
+        ui.waitForIdle()
+        ui.onNodeWithText("短列", useUnmergedTree = true).assertIsDisplayed()
+        mainThread {
+            assertEquals(2, ink.paintedLength(offsets[0]))
+            assertEquals(0, ink.paintedLength(offsets[1]))
+            assertTrue(ink.diagnosticDrawCursor < end.toDouble())
+            assertFalse(publication.ready)
+            val here = checkNotNull(list)
+            // No text or position change: the clearance observer alone must re-arm the row.
+            guard.update(here, here, 0, 0, here.size.height, protect = false, clampToViewport = false)
+        }
+        ui.waitUntil(5_000) { publication.ready && ink.diagnosticDrawCursor == end.toDouble() }
+        mainThread {
+            assertEquals(tall.length, ink.paintedLength(offsets[1]))
+            assertEquals(0, pulses)
+        }
+    }
+
     fun testKeptWindowRemeasuresOnlyCurrentNativePrefix() {
         val table = MarkdownParser.parse(source).single() as MarkdownBlock.Table
         val offsets = markdownTableCellOffsets(table)

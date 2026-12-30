@@ -155,6 +155,15 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         recordFirstGlyph(offset, length)
     }
 
+    // Only after this native cell drew, and strictly before both frontiers. The
+    // current endpoint, stop position, feedback and partial glyphs still use the
+    // ordinary leaf path. Reading the moving suffix must not invalidate this row.
+    fun spentCellDraw(offset: Int, length: Int) = Snapshot.withoutReadObservation {
+        if (!pastSpentRange(offset, length)) return@withoutReadObservation
+        paintPosition(offset, length, stopped = false, cursor = layoutPosition)
+        recordFirstGlyph(offset, length)
+    }
+
     private fun recordFirstGlyph(offset: Int, whole: Int) {
         val end = offset + whole
         if (whole > 0 && firstGlyphCursor == null) {

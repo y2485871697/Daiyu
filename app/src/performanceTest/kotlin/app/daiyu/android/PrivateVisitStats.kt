@@ -74,7 +74,37 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
         evidence.begin()
         start = counters()
     }
-    fun sample(used: Long) {
+    // Isolation only; reuse the 20ms sampler, never restart the visit or overall window.
+    private var actionPeak = 0L
+    private var actionSamples = 0
+    private var action = false
+    @Synchronized fun openAction(): LongArray {
+        check(!action)
+        actionPeak = 0L
+        actionSamples = 0
+        val start = evidence.actionCounts()
+        action = true
+        return start
+    }
+    @Synchronized fun closeAction(step: Int, start: LongArray): String {
+        check(action)
+        action = false
+        val counts = evidence.actionCounts()
+        for (i in counts.indices) counts[i] -= start[i]
+        return buildString {
+            append("iso_cost=$step iso_samples_action=$actionSamples")
+            if (actionSamples > 0) append(" iso_action_peak=$actionPeak")
+            append(" iso_spent_rows=${counts[0]} iso_spent_cells=${counts[1]}")
+            append(" iso_index_fields=${counts[2]} iso_display_fields=${counts[3]}")
+            append(" iso_index_buffers=${counts[4]} iso_display_buffers=${counts[5]} iso_checkpoint_buffers=${counts[6]}")
+            append(" iso_all_buffers=${counts[7]} iso_card_ui=${counts[8]} iso_card_bg=${counts[9]}")
+        }
+    }
+    @Synchronized fun sample(used: Long) {
+        if (action) {
+            actionSamples++
+            actionPeak = maxOf(actionPeak, used)
+        }
         val slot = stage
         if (used > peaks[slot]) peaks[slot] = used
         var overlapping = false
@@ -159,6 +189,17 @@ private class VisitEvidence : VisitProbe {
     private var displaySlabFields = 0L
     private var shortShapes = 0L
     private var shortMeasures = 0L
+    private var spentRows = 0L
+    private var spentCells = 0L
+    @Synchronized override fun spentTableRow(cells: Int) {
+        if (recording) { spentRows++; spentCells += cells.toLong() }
+    }
+    // Mounts, not draws; logical field lengths include decoder restarts; only
+    // named NEW_ buffers, by innermost caller, not total allocation or live bytes.
+    @Synchronized fun actionCounts(): LongArray = longArrayOf(spentRows, spentCells,
+        indexSlabFields, displaySlabFields, bytesBySource[sources.indexOf(VisitProbe.Work.INDEX_SCAN)],
+        bytesBySource[sources.indexOf(VisitProbe.Work.DISPLAY_TX)],
+        bytesBySource[sources.indexOf(VisitProbe.Work.CHECKPOINT)], buffers.sum(), cards[1], cards[3])
     private var sealedCuts = 0L
     private var sealedRows = 0L
     // All visible tool turns returning during this visit, not attributed to a single lane.
@@ -236,6 +277,7 @@ private class VisitEvidence : VisitProbe {
         indexSlabFields = 0L
         displaySlabFields = 0L
         shortShapes = 0L; shortMeasures = 0L
+        spentRows = 0L; spentCells = 0L
         sealedCuts = 0L; sealedRows = 0L
         toolTurns = 0L; toolPrep = 0L; toolTotal = 0L
         buckets.forEach { it.reset() }

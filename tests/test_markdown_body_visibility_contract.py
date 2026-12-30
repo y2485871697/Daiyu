@@ -342,6 +342,29 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('bodyEnd - drawnBottom', line_space)
 
 
+    def test_spent_table_row_keeps_independent_native_receipts_and_one_guard(self):
+        ui = (BASE / 'MessageMarkdown.kt').read_text()
+        gate = ui.split('val spentRows = if (', 1)[1].split('else null', 1)[0]
+        for token in ('windowed && guard != null', 'spentPrefix || beforeBaseline',
+                      'LocalReplayThought.current == null', 'pastTable(paintOffset, end)'):
+            self.assertIn(token, gate)
+        row = ui.split('private class SpentRow(', 1)[1].split('private fun headingSize', 1)[0]
+        self.assertEqual(1, row.count('MarkdownAdmissionObserver('))
+        self.assertIn('drawn[i] !== layout || height > space + .01f', row)
+        self.assertIn('actual.size.height > drawingSpace + .01f', row)
+        self.assertIn('actual.completePaintBottom(drawingSpace, limit)', row)
+        self.assertIn('BasicText(input, leaf.traceSelectionLeaf(', row)
+        self.assertIn('onDispose { publication?.setPending(this@SpentRow, false) }', row)
+        self.assertNotIn('MarkdownInkDrawCursor(', row)
+        self.assertNotIn('MarkdownTextFrame(', row)
+        complete = row.split('ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK)', 1)[1]
+        self.assertLess(complete.index('drawContent()'), complete.index('ink.spentCellDraw('))
+        self.assertLess(complete.index('ink.spentCellDraw('), complete.index('painted[offset] = actual'))
+        receipt = (BASE / 'MarkdownInk.kt').read_text().split('fun spentCellDraw(', 1)[1].split('private fun recordFirstGlyph', 1)[0]
+        self.assertLess(receipt.index('if (!pastSpentRange('), receipt.index('paintPosition('))
+        self.assertNotIn('tickFrontier =', receipt)
+        self.assertNotIn('lastDrawnProgress =', receipt)
+
     def test_table_cell_budget_and_visible_semantics_are_preserved(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         row = ui.split('private fun MarkdownTableRow(', 1)[1].split('private fun headingSize', 1)[0]

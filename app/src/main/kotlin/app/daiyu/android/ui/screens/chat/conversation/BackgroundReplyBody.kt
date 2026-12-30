@@ -38,7 +38,7 @@ internal class BackgroundMarkdown {
         val slot = MarkdownParserIdentity(parser) to narration
         val previous = hints[slot]?.get()
         val text = sources.map { it.text }
-        val windows = sources.map { it.window }.takeIf { list -> list.any { it != null } }.orEmpty()
+        val windows = if (sources.any { it.window != null }) sources.map { it.window } else emptyList()
         if (previous != null && previous.sources == text && previous.windows == windows) return previous
         return projectMarkdown(text, parser, previous = previous, windows = windows).also {
             hints[slot] = java.lang.ref.WeakReference(it)
@@ -269,21 +269,22 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     val reasoning = content.steps.filterIsInstance<MessageContentUi.Reasoning>()
                     val stream = turn.status == RunStatus.RUNNING
                     val effectiveParser = if (stream && parser === defaultMarkdownParser) streamingMarkdownParser else parser
-                    val narration = content.steps.filterIsInstance<MessageContentUi.Text>()
-                        .map { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+                    val narration = content.steps.mapNotNull { step ->
+                        (step as? MessageContentUi.Text)?.let { MarkdownTypingSource(it.itemId, it.text, it.markdownWindow) }
+                    }
                     val narrationProjection = if (narration.isEmpty()) null else
                         markdown.project(displayKey, narration, effectiveParser, narration = true)
                     val released = visualScope.bodyWasReleased(displayKey) || sectionComplete || content.work?.running != true &&
                         reasoning.none { it.reported.activeSinceNanos != null }
                     val sources = buildList {
-                        content.leading.filterIsInstance<MessageContentUi.Text>().forEach {
+                        for (it in content.leading) if (it is MessageContentUi.Text) {
                             add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
                         }
                         reasoning.forEach {
                             add(BackgroundInkSource(MarkdownTypingSource(it.reported.itemId, it.reported.text, it.markdownWindow),
                                 if (it.reported.activeSinceNanos != null) DetachedLane.ACTIVE_REASON else DetachedLane.ENDED_REASON))
                         }
-                        if (released) content.body.filterIsInstance<MessageContentUi.Text>().forEach {
+                        if (released) for (it in content.body) if (it is MessageContentUi.Text) {
                             add(BackgroundInkSource(MarkdownTypingSource(it.itemId, it.text, it.markdownWindow), DetachedLane.BODY))
                         }
                     }
@@ -297,23 +298,27 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                         sources.firstOrNull()?.kind == DetachedLane.BODY && sources.first().source == leading &&
                         leading.id != streamingPart) owner.displayedLeading(leading) else null
                     val from = if (borrowed == null) 0 else 1
-                    val parserByIndex = (from until sources.size).groupBy { index ->
-                        val item = sources[index]
-                        when {
-                            item.kind == DetachedLane.BODY && item.source.id == streamingPart -> effectiveParser
-                            item.kind != DetachedLane.BODY -> effectiveParser
-                            else -> parser
-                        }
+                    // Usually only the final thought or final body is left. Project that
+                    // source directly, without a grouping map, boxed indices or a second
+                    // intermediate list. Keep parser, slot and cancellation rules identical.
+                    fun parserAt(index: Int) = sources[index].let { item ->
+                        if (item.kind != DetachedLane.BODY || item.source.id == streamingPart) effectiveParser else parser
                     }
                     val display = Array(sources.size) { "" }
                     if (borrowed != null) display[0] = borrowed
-                    parserByIndex.forEach { (mode, indices) ->
-                        val inputs = indices.map { sources[it].source }
-                        val projected = markdown.project(displayKey, inputs, mode)
-                        indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
+                    if (sources.size == from + 1) {
+                        val projected = markdown.project(displayKey, listOf(sources[from].source), parserAt(from))
+                        display[from] = projected.displayTextAt(0)
+                    } else if (sources.size > from) {
+                        val parserByIndex = (from until sources.size).groupBy { parserAt(it) }
+                        parserByIndex.forEach { (mode, indices) ->
+                            val inputs = indices.map { sources[it].source }
+                            val projected = markdown.project(displayKey, inputs, mode)
+                            indices.forEachIndexed { offset, index -> display[index] = projected.displayTextAt(offset) }
+                        }
                     }
                     val leadingCount = content.leading.count { it is MessageContentUi.Text }
-                    val bodySources = sources.filter { it.kind == DetachedLane.BODY }.map { it.source }
+                    val bodySources = sources.mapNotNull { if (it.kind == DetachedLane.BODY) it.source else null }
                     val interludePrefix = if (turn.reasoningStopped) null else
                         input.interlude?.prefix(displayKey, section, hasSuccessor = index < sections.lastIndex)
                     val reopened = interludePrefix ?: visualScope.reopenedBody(displayKey)

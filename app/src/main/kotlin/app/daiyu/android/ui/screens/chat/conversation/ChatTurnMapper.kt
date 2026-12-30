@@ -356,8 +356,22 @@ object ChatTurnMapper {
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.BACKGROUND_TAIL) { tail(active) }
         }
 
-        private fun tail(active: Message): ChatTurnUi.Assistant? =
-            withStreamingOwner(map(listOf(active), presentations = headers), active).lastOrNull() as? ChatTurnUi.Assistant
+        // Borrow only this cursor's last mapping. The reader already holds it; a disposed
+        // reader must not pin the old physical message via its cached header mapper.
+        private var input: java.lang.ref.WeakReference<Message>? = null
+        private var output: java.lang.ref.WeakReference<ChatTurnUi.Assistant>? = null
+
+        private fun tail(active: Message): ChatTurnUi.Assistant? {
+            val before = input?.get()
+            val shown = output?.get()
+            if (before === active && shown != null) return shown
+            val continued = if (before != null && shown != null) continuedThought(before, active, shown) else null
+            val result = continued ?: (withStreamingOwner(map(listOf(active), presentations = headers), active)
+                .lastOrNull() as? ChatTurnUi.Assistant)
+            input = java.lang.ref.WeakReference(active)
+            output = result?.let { java.lang.ref.WeakReference(it) }
+            return result
+        }
     }
 
     /** Resolve all exact source occurrences for non-destructive whole-reply copy. */

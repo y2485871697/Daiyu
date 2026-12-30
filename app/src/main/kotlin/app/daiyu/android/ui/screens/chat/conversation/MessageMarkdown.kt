@@ -497,7 +497,12 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
     val inkOffset = paintOffset ?: LocalInkOffset.current
     // Only unprotected, non-animated text has no outstanding draw receipt.
     if (clearance == null && ink == null) {
-        BasicText(text, modifier.traceSelectionLeaf(text, paintOffset, "static"), style, softWrap = softWrap)
+        val viewport = LocalMarkdownTableViewport.current
+        val leaf = modifier.traceSelectionLeaf(text, paintOffset, "static")
+        if (viewport != null && text.length in 1..8192 && nextLineText == null && trailingHiddenChars == 0 &&
+            text.getLinkAnnotations(0, text.length).isEmpty() && LocalRowPlan.current == null)
+            RetainedParagraph(viewport, text, leaf, style, softWrap)
+        else BasicText(text, leaf, style, softWrap = softWrap)
         return
     }
     val origin = LocalScrollTextOrigin.current
@@ -518,7 +523,11 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 ink.baselineDraw(inkOffset, text.length)
             }
         }
-        BasicText(text, native.traceSelectionLeaf(text, paintOffset, "restored"), style, softWrap = softWrap)
+        val viewport = LocalMarkdownTableViewport.current
+        val leaf = native.traceSelectionLeaf(text, paintOffset, "restored")
+        if (viewport != null && text.length in 1..8192 && text.getLinkAnnotations(0, text.length).isEmpty() &&
+            LocalRowPlan.current == null) RetainedParagraph(viewport, text, leaf, style, softWrap)
+        else BasicText(text, leaf, style, softWrap = softWrap)
         return
     }
     val thought = if (replayWorkflowSampling) LocalReplayThought.current else null
@@ -983,6 +992,19 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, openLink: (String) -> Un
 ) {
     val fixed = LocalMarkdownInk.current?.archiveProse?.takeIf { it.blocks === blocks && it.slots.isNotEmpty() }
     val slots = fixed?.slots ?: prepared?.slots ?: rememberMarkdownBlockSlots(blocks)
+    if (fixed == null && prepared != null) {
+        for (group in prepared.groups) MarkdownBlockGroup(group.slots, openLink, visibility,
+            generationComplete, paintOffset, inlineWidth, selection)
+    } else MarkdownBlockGroup(slots, openLink, visibility, generationComplete, paintOffset, inlineWidth, selection)
+}
+
+// A new suffix replaces only its group. Every unchanged group keeps the exact
+// same immutable list and visibility owner; leaf budgets still invalidate on
+// reveal, rewind and selection. No Column around a group (no extra spacing).
+@Composable
+private fun MarkdownBlockGroup(slots: List<Triple<MarkdownBlock, Int, Int>>, openLink: (String) -> Unit,
+    visibility: State<Int>, generationComplete: Boolean, paintOffset: Int, inlineWidth: Int?, selection: State<Boolean>?,
+) {
     for ((block, offset, length) in slots) {
         val budget = rememberMarkdownVisibility(visibility, offset, length)
         if (selection != null && (block is MarkdownBlock.Paragraph || block is MarkdownBlock.Heading)) {
@@ -1424,6 +1446,16 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         rememberSpentRow(spentInk, row, columns, offsets, paintOffset, rowIndex == 0) else null
     val mask = if (restored && columns.size in 4..32) LocalNativeColumns.current else -1
     if (mask != -1 && spent != null) SideEffect { spent.omitted(mask) }
+    val plan = if (restored && paintOffset >= 0) LocalRowPlan.current else null
+    if (plan != null) {
+        val prepared = remember(plan, rowIndex, mask, spent != null) {
+            derivedStateOf { plan.line(rowIndex, mask, spent != null) }
+        }.value
+        if (prepared != null) {
+            plan.Row(rowIndex, prepared, modifier, spent)
+            return
+        }
+    }
     Row(modifier.drawWithCache {
         val grid = markdownTableGridRects(widths.map { it.roundToPx() }, size.height.toInt(),
             gridStroke, drawTop = !firstVisibleRow, rtl = layoutDirection == LayoutDirection.Rtl)
@@ -1482,7 +1514,7 @@ private class SpentRow(
     private val publication: MarkdownPaintPublication?, private val playback: ReplyPlayback?,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
     private val seat: ShortRowSeat?,
-) : ShortRowSeat.Owner {
+) : ShortRowSeat.Owner, RowAdmission {
     private var parked by mutableStateOf(false)
 
     override fun setAside(hidden: Boolean) {
@@ -1541,7 +1573,7 @@ private class SpentRow(
         }
     }
 
-    @Composable fun admission(): Modifier {
+    @Composable override fun admission(): Modifier {
         val inputs = remember(this) { mutableStateOf(MarkdownAdmissionInputs(
             read = {
                 val space = available()
@@ -1568,18 +1600,14 @@ private class SpentRow(
         }.then(MarkdownAdmissionObserver(LocalView.current, inputs))
     }
 
-    @Composable fun Cell(column: Int, input: AnnotatedString, offset: Int, modifier: Modifier, style: TextStyle) {
-        val origin = LocalScrollTextOrigin.current
-        val epoch = LocalSelectionSignal.current?.recovery?.epoch
-        val leaf = modifier.layout { measurable, constraints ->
-            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.CLEARANCE, input.length,
-                constraints.maxWidth, offset, origin, { native[column].measureInputChange(input) }) {
-                measurable.measure(constraints)
-            }
-            layout(child.width, child.height) { child.placeRelative(0, 0) }
-        }.drawWithContent {
-            val actual = native[column] ?: return@drawWithContent
-            if (actual.layoutInput.text != input) return@drawWithContent
+    override fun bind(column: Int, result: TextLayoutResult) { native[column] = result }
+
+    override fun paint(scope: androidx.compose.ui.graphics.drawscope.DrawScope, column: Int, input: AnnotatedString,
+        offset: Int, origin: ScrollTextTiming.Origin?, originX: Float, originY: Float,
+        drawContent: () -> Unit) {
+        with(scope) {
+            val actual = native[column] ?: return@with
+            if (actual.layoutInput.text != input) return@with
             if (playback?.paused == true || playback?.control?.stopped == true ||
                 actual.size.height > drawingSpace + .01f) {
                 // A guard can move between placement and draw. Never reveal an
@@ -1588,9 +1616,9 @@ private class SpentRow(
                 if (old != null && old.canPaintPrefixOf(actual)) {
                     val limit = minOf(old.layoutInput.text.length, ink.paintedLength(offset))
                     val bottom = actual.completePaintBottom(drawingSpace, limit)
-                    if (bottom > 0f) clipRect(bottom = bottom) { this@drawWithContent.drawContent() }
+                    if (bottom > 0f) clipRect(left = originX, top = originY, right = originX + actual.size.width, bottom = originY + bottom) { drawContent() }
                 }
-                return@drawWithContent
+                return@with
             }
             ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
                 drawContent()
@@ -1601,6 +1629,20 @@ private class SpentRow(
                 drawn[column] = actual
                 painted[offset] = actual
             }
+        }
+    }
+
+    @Composable fun Cell(column: Int, input: AnnotatedString, offset: Int, modifier: Modifier, style: TextStyle) {
+        val origin = LocalScrollTextOrigin.current
+        val epoch = LocalSelectionSignal.current?.recovery?.epoch
+        val leaf = modifier.layout { measurable, constraints ->
+            val child = ScrollTextTiming.timedMeasure(ScrollTextTiming.MeasurePath.CLEARANCE, input.length,
+                constraints.maxWidth, offset, origin, { native[column].measureInputChange(input) }) {
+                measurable.measure(constraints)
+            }
+            layout(child.width, child.height) { child.placeRelative(0, 0) }
+        }.drawWithContent {
+            paint(this, column, input, offset, origin) { drawContent() }
         }
         key(this, epoch) {
             BasicText(input, leaf.traceSelectionLeaf(input, offset, "clearance"), style,

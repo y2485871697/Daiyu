@@ -6,6 +6,70 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingHistoryRefreshTest {
+    @Test fun appliedTailMatchesFullMappingAndUnpublishedDeltasCannotDisplaceTheBasis() {
+        val intro = MessageContentUi.Text("start", "intro")
+        val one = ReportedReasoning("one", "first")
+        val two = ReportedReasoning("two", "thinking", 0L, 99L, 2)
+        fun packet(thought: ReportedReasoning, text: String? = null) = ChatTurnUi.Assistant("r",
+            isStreaming = true, status = RunStatus.RUNNING,
+            workProcess = WorkProcessUi(listOf(WorkSegmentUi(reasoning = one), WorkSegmentUi(reasoning = thought)), "run", true),
+            reportedReasoning = listOf(one, thought), content = buildList {
+                add(intro); add(MessageContentUi.Reasoning(one)); add(MessageContentUi.Text("middle", "answer"))
+                add(MessageContentUi.Reasoning(thought))
+                if (text != null) add(MessageContentUi.Text("last", text))
+            })
+        val start = packet(two)
+        val longer = two.copy(text = "thinking again")
+        val next = packet(longer)
+        val applied = AppliedWorkflow()
+        val before = applied.project(start)
+        applied.commit(start, before)
+        val delta = applied.project(next)
+        assertEquals(next.workflowContent(), delta)
+        assertSame(before.sections.first(), delta.sections.first())
+        assertSame(before, applied.project(start))
+        assertSame(before.sections.first(), applied.project(packet(two.copy(text = "thinking more"))).sections.first())
+        assertNull(appendWorkflow(start, before, packet(longer.copy(activeSinceNanos = null))))
+        assertNull(appendWorkflow(start, before, packet(longer.copy(blockOffset = 3))))
+        assertNull(appendWorkflow(start, before, packet(longer.copy(itemId = "other"))))
+        assertNull(appendWorkflow(start, before, packet(longer.copy(text = "rewritten"))))
+        assertNull(appendWorkflow(start, before, next.copy(sourceSegmentIndices = listOf(1))))
+        assertNull(appendWorkflow(start, before, next.copy(stopRequested = true)))
+        val body = packet(longer, "abc")
+        val prior = body.workflowContent()
+        val growing = packet(longer, "abcd")
+        val result = checkNotNull(appendWorkflow(body, prior, growing))
+        assertEquals(growing.workflowContent(), result)
+        assertSame(prior.sections.first(), result.sections.first())
+        assertSame(prior.steps, result.steps)
+        assertNull(appendWorkflow(body, prior, packet(longer, "ab")))
+        assertNull(appendWorkflow(body, prior, growing.copy(content = growing.content + intro)))
+        assertNull(appendWorkflow(body, prior, growing.copy(content = listOf(intro.copy(text = "change")) + growing.content.drop(1))))
+        val plain = body.copy(content = emptyList(), finalContent = listOf(intro))
+        val updated = plain.copy(finalContent = listOf(intro.copy(text = "intro more")))
+        assertEquals(updated.workflowContent(), appendWorkflow(plain, plain.workflowContent(), updated))
+    }
+
+    @Test fun onlyTheSameCoveredPublicationMayResumeWithoutRestoringReceivedText() {
+        val reply = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true)
+        val visit = ReplyRouteVisit(null)
+        visit.applied(reply)
+        assertFalse(visit.resumeInPlace(reply, false))
+        visit.covered = true
+        assertTrue(visit.resumeInPlace(reply, false))
+        assertFalse(visit.resumeInPlace(reply, true))
+        assertFalse(visit.resumeInPlace(reply.copy(), false))
+        assertFalse(visit.resumeInPlace(reply.copy(ownerMessageId = "new"), false))
+        for (invalid in listOf(reply.copy(status = RunStatus.COMPLETED), reply.copy(stopRequested = true),
+            reply.copy(isStreaming = false), reply.copy(workflowPrefixSealed = true), reply.copy(cleanupUnconfirmed = true))) {
+            visit.applied(invalid)
+            assertFalse(visit.resumeInPlace(invalid, false))
+        }
+        visit.applied(null)
+        assertFalse(visit.resumeInPlace(null, false))
+        assertFalse(visit.resumeInPlace(reply, false))
+    }
+
     @Test fun motionCoalescesOnlyMirroredLastTextAndNeverRewindsAnUnpublishedAppend() {
         val id = MessageId("answer")
         val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("t"), "progress", "{}"), "ok")
@@ -60,10 +124,48 @@ class StreamingHistoryRefreshTest {
         stream.start(slot)
         assertTrue(stream.offer("c", 5L, shown, a, b))
         assertEquals(step, shown.reportedReasoning.single())
+        val mapper = ChatTurnMapper.BackgroundTail()
+        val original = checkNotNull(mapper.project(a))
+        val next = checkNotNull(mapper.project(b))
+        assertEquals(ChatTurnMapper.BackgroundTail().project(b), next)
+        assertSame(original.leadingContent, next.leadingContent)
+        assertEquals(step, original.workProcess?.segments?.last()?.reasoning)
+        assertNull(continuedThought(a, packet(longer.frozen(500L)), original))
+        val changed = packet(longer.copy(text = "不同的后文"))
+        assertEquals(ChatTurnMapper.BackgroundTail().project(changed), mapper.project(changed))
+        assertNull(continuedThought(a, b, original.copy(stopRequested = true)))
         assertEquals(longer, slot.latest?.reportedReasoning?.single())
         assertFalse(stream.offer("c", 5L, shown, a, packet(step.copy(text = "核对状态"))))
         assertFalse(stream.offer("c", 5L, shown, a, packet(longer.frozen(500L))))
         stream.end(slot)
+    }
+
+    @Test fun thoughtProjectionKeepsJoinedCoordinatesAndAllOrderedAliases() {
+        val id = MessageId("reply")
+        val intro = MessageBlock.Text("a", "start")
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("t"), "progress", "{}"), "ok")
+        val middle = MessageBlock.Text("b", "middle")
+        val first = MessageHistorySegment(id, Message.ASSISTANT_ROLE, listOf(intro, tool))
+        fun packet(text: String) = Message(id, ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+            listOf(intro, tool, middle), RunStatus.RUNNING, historySegments = listOf(first,
+                MessageHistorySegment(id, Message.ASSISTANT_ROLE, listOf(middle),
+                    reportedReasoning = listOf(ReportedReasoning("r", text, 0L, 88L, 1)))))
+        val mapper = ChatTurnMapper.BackgroundTail()
+        var before = packet("A")
+        var prior = checkNotNull(mapper.project(before))
+        for (n in 2..12) {
+            val next = packet("A".repeat(n))
+            val expected = ChatTurnMapper.BackgroundTail().project(next)
+            val delta = checkNotNull(continuedThought(before, next, prior))
+            assertEquals(expected, delta)
+            assertEquals(expected, mapper.project(next))
+            assertEquals(3, delta.reportedReasoning.last().blockOffset)
+            assertSame(prior.content.first(), delta.content.first())
+            assertSame(prior.workProcess!!.segments.first(), delta.workProcess!!.segments.first())
+            assertEquals(n - 1, prior.reportedReasoning.last().text.length)
+            prior = delta
+            before = next
+        }
     }
 
     @Test fun historyMotionBindsOneExactTailAndOnlyTheDetachedCursorGetsTheNewVersion() {

@@ -39,12 +39,28 @@ internal fun markdownLeafEnds(blocks: List<MarkdownBlock>): List<Int> = collectL
 
 // Immutable root slots and leaf stops are produced by the same visit. Reuse
 // only an identical leading AST, never a length match or a source prefix.
-internal class BodyRevealPlan(val slots: List<Triple<MarkdownBlock, Int, Int>>, val ends: List<Int>)
+// A group is a restart scope, not an extra layout node. Fixed boundaries keep
+// slot keys, hit targets, selection and spacing unchanged when a tail seals.
+// Copy the small group; a view into an earlier document would pin its full tail.
+internal class BodyBlockGroup(val slots: List<Triple<MarkdownBlock, Int, Int>>)
+internal class BodyRevealPlan(val slots: List<Triple<MarkdownBlock, Int, Int>>, val ends: List<Int>,
+    previous: BodyRevealPlan? = null) {
+    private companion object { const val GROUP = 8 }
+    val groups = List((slots.size + GROUP - 1) / GROUP) { index ->
+        val start = index * GROUP
+        val count = minOf(slots.size - start, GROUP)
+        // collectLeafEnds only lends slot identities through the first changed
+        // root. Matching the last identity therefore certifies the entire group.
+        val old = previous?.groups?.getOrNull(index)
+        if (old != null && old.slots.size == count && old.slots.last() === slots[start + count - 1]) old
+        else BodyBlockGroup(List(count) { slots[start + it] })
+    }
+}
 internal class AppliedBodyPlan { var latest: BodyRevealPlan? = null }
 
 internal fun bodyRevealPlan(blocks: List<MarkdownBlock>, previous: BodyRevealPlan?): BodyRevealPlan {
     val slots = ArrayList<Triple<MarkdownBlock, Int, Int>>(blocks.size)
-    return BodyRevealPlan(slots, collectLeafEnds(blocks, slots, previous))
+    return BodyRevealPlan(slots, collectLeafEnds(blocks, slots, previous), previous)
 }
 
 private fun collectLeafEnds(blocks: List<MarkdownBlock>, slots: MutableList<Triple<MarkdownBlock, Int, Int>>?,

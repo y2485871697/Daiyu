@@ -1689,7 +1689,7 @@ private fun ChatMessageListContent(
             read = { key ->
                 if (activityBackground()) actions.readBackgroundReply(key)
                 else if (detachedBody.value) currentAssistants[key]?.takeIf { !it.stopRequested &&
-                    it.status in setOf(RunStatus.RUNNING, RunStatus.COMPLETED) }?.let { shown ->
+                    (it.status == RunStatus.RUNNING || it.status == RunStatus.COMPLETED) }?.let { shown ->
                     if (reading != null && reading.tail === shown) reading.latest ?: shown else shown
                 }
                 else null
@@ -3820,12 +3820,7 @@ private fun ChatMessageListContent(
     // Keep the list's semantics policy independent of the physical viewport. A screen
     // reader still receives every cell, including those well outside the visible clip.
     val tableViewport = if (touchExploration) null else remember(clearanceLayout, listState) {
-        // Read only in placement. A tap, long press, page transition, horizontal table
-        // movement or automatic follow cannot opt a table into vertical scroll drawing.
-        MarkdownTableViewport(moving = {
-            historyGestureObserved && !followBottom &&
-                (listState.isScrollInProgress || currentNestedTail.scroller?.isScrollInProgress == true)
-        }) { clearanceLayout.coordinates }
+        MarkdownTableViewport { clearanceLayout.coordinates }
     }
     // A send failure is interactive: never draw part of its hit target in a reclaimed
     // list gap. Use the split-row spacing and top up ordinary boundaries as usual,

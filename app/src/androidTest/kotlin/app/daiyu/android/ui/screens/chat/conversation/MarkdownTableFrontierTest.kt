@@ -242,7 +242,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val publication = MarkdownPaintPublication().apply { active = true }
         var list: LayoutCoordinates? = null
         val moving = mutableStateOf(true)
-        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
+        val viewport = MarkdownTableViewport { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Box(Modifier.safeDrawingPadding()) {
@@ -259,13 +259,15 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                             guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
                         }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
                     }
                 }
             }
         } }
         saveWide("drag")
-        ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        val duringDrag = ui.onNodeWithText("alpha", useUnmergedTree = true)
+        duringDrag.assertIsDisplayed()
+        val motionId = duringDrag.fetchSemanticsNode().id
         mainThread {
             assertEquals(5, ink.paintedLength(offsets[0]))
             assertEquals(0, ink.paintedLength(offsets[5]))
@@ -273,6 +275,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
             moving.value = false
         }
         saveWide("start")
+        assertEquals(motionId, duringDrag.fetchSemanticsNode().id)
         ui.onNodeWithText("alpha", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("omega", useUnmergedTree = true).assertDoesNotExist()
         mainThread {
@@ -297,7 +300,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val ink = MarkdownInk(markdownBlockLength(table))
         var list: LayoutCoordinates? = null
         val moving = mutableStateOf(true)
-        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
+        val viewport = MarkdownTableViewport { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                 Box(Modifier.safeDrawingPadding()) {
@@ -309,7 +312,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                     }, modifier = Modifier.size(340.dp, 320.dp).clipToBounds().testTag("wide-clip")
                         .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
                     }
                 }
             }
@@ -317,7 +320,9 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         saveWide("endpoint-motion")
         // The prefix really drew, but has no cell nodes. The complete last row
         // is still native, including the only leaf that can acknowledge the end.
-        ui.onNodeWithText("准备", useUnmergedTree = true).assertDoesNotExist()
+        val prefix = ui.onNodeWithText("准备", useUnmergedTree = true)
+        prefix.assertIsDisplayed()
+        val prefixId = prefix.fetchSemanticsNode().id
         ui.onNodeWithText("恢复", useUnmergedTree = true).assertIsDisplayed()
         val last = ui.onNodeWithText("就绪", useUnmergedTree = true)
         last.assertIsDisplayed()
@@ -329,6 +334,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         }
         saveWide("endpoint-idle")
         ui.onNodeWithText("准备", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(prefixId, prefix.fetchSemanticsNode().id)
         assertEquals(id, last.fetchSemanticsNode().id)
     }
 
@@ -337,7 +343,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)
         var list: LayoutCoordinates? = null
         val moving = mutableStateOf(true)
-        val viewport = MarkdownTableViewport(moving = { moving.value }) { list }
+        val viewport = MarkdownTableViewport { list }
         val segments = ReplySegments { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -352,19 +358,20 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                     }, modifier = Modifier.size(300.dp, 360.dp).clipToBounds().testTag("wide-clip")
                         .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
                     }
                 }
             }
         } }
         saveWide("settled-drag")
-        ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        val motionId = ui.onNodeWithText("alpha", useUnmergedTree = true).fetchSemanticsNode().id
         mainThread { moving.value = false }
         saveWide("settled")
         val first = ui.onNodeWithText("alpha", useUnmergedTree = true)
         first.assertIsDisplayed()
         ui.onNodeWithText("omega", useUnmergedTree = true).assertDoesNotExist()
         val target = first.fetchSemanticsNode().id
+        assertEquals(motionId, target)
         first.performTouchInput { longClick() }
         ui.waitForIdle()
         ui.onNodeWithText("omega", useUnmergedTree = true).assertExists()

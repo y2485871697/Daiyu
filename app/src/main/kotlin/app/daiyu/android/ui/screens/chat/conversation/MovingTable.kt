@@ -18,6 +18,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -43,6 +44,12 @@ internal class MovingParagraphs {
             bound = environment
         }
         return this
+    }
+    // A real zero-cache edge measurement has already shaped the same text.
+    // Offer its paragraph weakly; never use this pool to compute native edges.
+    fun offer(env: TableEnvironment, shape: TableCellShape, layout: TextLayoutResult) {
+        if (bound === env || bound?.matches(env) == true)
+            slots[shape.hashCode() and slots.lastIndex] = WeakReference(layout)
     }
     fun layout(env: TableEnvironment, measurer: TextMeasurer, shape: TableCellShape): TextLayoutResult {
         val slot = shape.hashCode() and slots.lastIndex
@@ -75,8 +82,12 @@ internal fun movingRows(edges: IntArray, top: Float, height: Int): MotionRows? {
 }
 
 internal class MovingCell(val layout: TextLayoutResult, val offset: Int, val origin: Offset)
-internal class MovingLine(val y: Int, val height: Int, val cells: List<MovingCell>,
-    val grid: List<MarkdownTableGridRect>, val offset: Int)
+// Cell and grid coordinates are relative to the row, not the viewport. A
+// partially overlapping strip can borrow a row without retaining its siblings.
+internal class MovingLine(val height: Int, val cells: List<MovingCell>,
+    val grid: List<MarkdownTableGridRect>, val offset: Int) {
+    fun current() = cells.none { it.layout.multiParagraph.intrinsics.hasStaleResolvedFonts }
+}
 
 // Only the placed subcomposition owns this strongly. No View, coordinates,
 // round-trip bitmap, recycled draw receipt, measured child or previous frame.
@@ -121,15 +132,21 @@ internal class MovingTable(
 
     fun prepare(edges: IntArray, span: MotionRows, mask: Int, witnesses: IntArray?): MovingStrip? {
         if (width !in 1..32766 || edges[span.end] - edges[span.first] !in 1..8190) return null
-        last?.get()?.let { old ->
-            if (old.edges === edges && old.first == span.first && old.end == span.end && old.mask == mask &&
-                old.lines.all { line -> line.cells.none { it.layout.multiParagraph.intrinsics.hasStaleResolvedFonts } }) return old
-        }
+        val old = last?.get()?.takeIf { it.edges === edges && it.mask == mask }
+        if (old != null && old.first == span.first && old.end == span.end && old.lines.all { it.current() }) return old
         val lines = ArrayList<MovingLine>(span.end - span.first)
         for (i in span.first until span.end) {
+            // Same table instance, edge generation and column mask. Do not rely
+            // on hash slots surviving collisions as rows enter and leave the clip.
+            if (old != null && i >= old.first && i < old.end) {
+                val retained = old.lines[i - old.first]
+                if (retained.current()) {
+                    lines.add(retained)
+                    continue
+                }
+            }
             val row = if (i == 0) table.header else table.rows[i - 1]
             val h = edges[i + 1] - edges[i]
-            val y = edges[i] - edges[span.first]
             val cells = ArrayList<MovingCell>(minOf(mask.countOneBits(), widths.size))
             var x = 0
             var tallest = 0
@@ -147,13 +164,13 @@ internal class MovingTable(
                     tallest = maxOf(tallest, layout.size.height)
                     if (mask and (1 shl j) != 0) {
                         val left = if (rtl) width - x - w else x
-                        cells.add(MovingCell(layout, paintOffset + offsets[i][j], Offset((left + dx).toFloat(), (y + dy).toFloat())))
+                        cells.add(MovingCell(layout, paintOffset + offsets[i][j], Offset((left + dx).toFloat(), dy.toFloat())))
                     }
                 }
                 x += w
             }
             if (tallest + 2 * dy != h || cells.isEmpty()) return null
-            lines.add(MovingLine(y, h, cells, markdownTableGridRects(pixels, h, paint.stroke, i != 0, rtl),
+            lines.add(MovingLine(h, cells, markdownTableGridRects(pixels, h, paint.stroke, i != 0, rtl),
                 paintOffset + offsets[i][0]))
         }
         return MovingStrip(edges, span.first, span.end, mask, lines, this).also { last = WeakReference(it) }
@@ -162,16 +179,18 @@ internal class MovingTable(
     fun draw(scope: DrawScope, strip: MovingStrip) = with(scope) {
         // A pause, stop or return to follow can land between placement and draw.
         if (!allowed()) return@with
-        for (line in strip.lines) {
-            if (strip.first == 0 && line.y == 0) drawRect(paint.header, size = Size(width.toFloat(), line.height.toFloat()))
-            for (rect in line.grid) drawRect(paint.grid, Offset(rect.left.toFloat(), (rect.top + line.y).toFloat()),
+        for (index in strip.lines.indices) {
+            val line = strip.lines[index]
+            val y = strip.edges[strip.first + index] - strip.edges[strip.first]
+            if (strip.first == 0 && index == 0) drawRect(paint.header, size = Size(width.toFloat(), line.height.toFloat()))
+            for (rect in line.grid) drawRect(paint.grid, Offset(rect.left.toFloat(), (rect.top + y).toFloat()),
                 Size((rect.right - rect.left).toFloat(), (rect.bottom - rect.top).toFloat()))
             ScrollTextTiming.replay?.measureTap?.tableGridDrawn(line.offset)
             for (cell in line.cells) {
                 val result = cell.layout
                 val length = result.layoutInput.text.length
                 ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
-                    drawText(result, topLeft = cell.origin)
+                    drawText(result, topLeft = Offset(cell.origin.x, cell.origin.y + y))
                     if (guard == null) ink.baselineDraw(cell.offset, length) else {
                         ink.spentCellDraw(cell.offset, length)
                         painted?.set(cell.offset, result)

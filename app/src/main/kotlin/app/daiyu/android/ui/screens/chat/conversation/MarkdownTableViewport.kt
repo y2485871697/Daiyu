@@ -63,9 +63,10 @@ internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
 
 internal data class TableCellShape(val width: Int, val style: TextStyle, val text: String)
 
-private fun TextMeasurer.cellHeight(cell: TableCellShape): Int = ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
-    measure(AnnotatedString(cell.text), cell.style, constraints = Constraints.fixedWidth(cell.width)).size.height
+private fun TextMeasurer.cellLayout(cell: TableCellShape) = ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
+    measure(AnnotatedString(cell.text), cell.style, constraints = Constraints.fixedWidth(cell.width))
 }
+private fun TextMeasurer.cellHeight(cell: TableCellShape): Int = cellLayout(cell).size.height
 
 /** One bounded working set per viewport, independent of the verified whole-table slots.
  * Each entry observes the actual zero-cache measurement so a font resolving while a
@@ -200,7 +201,7 @@ private class TableBoundaries(val edges: State<IntArray>, val entry: PinnedTable
 
 @Composable
 private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTableColumn>,
-    shortHeights: ShortTableCellHeights<TableEnvironment>, slot: PinnedTableGeometry?, shortSlot: ShortTableGeometry?,
+    paragraphs: MovingParagraphs, shortHeights: ShortTableCellHeights<TableEnvironment>, slot: PinnedTableGeometry?, shortSlot: ShortTableGeometry?,
 ): TableBoundaries {
     val density = LocalDensity.current
     val inset = with(density) { 2 * 7.dp.roundToPx() }
@@ -229,11 +230,14 @@ private fun tableBoundaries(table: MarkdownBlock.Table, columns: List<MarkdownTa
         val environment = TableEnvironment(density, resolver, direction, LocalConfiguration.current)
         val bound = shortHeights.bind(environment) {
             val measurer = TextMeasurer(resolver, density, direction, cacheSize = 0)
+            val pool = paragraphs.bind(environment)
             val measure: (TableCellShape) -> Int = { cell ->
-                measurer.cellHeight(cell).also {
-                    if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
-                        RuntimeDiagnostics.checkpointPressure?.visitProbe?.shortHeightMeasured()
-                }
+                // The height observer must still read the resolver on every miss.
+                val layout = measurer.cellLayout(cell)
+                pool.offer(environment, cell, layout)
+                if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
+                    RuntimeDiagnostics.checkpointPressure?.visitProbe?.shortHeightMeasured()
+                layout.size.height
             }
             measure
         }
@@ -381,7 +385,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
         remember(count, content) { PinnedBatch(content) } else null
     val shortSlot = if (stableShort && count in 4..128 && guard == null && playback == null) viewport.shortGeometry else null
-    val boundaries = tableBoundaries(table, columns, viewport.shortHeights,
+    val boundaries = tableBoundaries(table, columns, viewport.paragraphs, viewport.shortHeights,
         if (batch != null) viewport.geometry else null, shortSlot)
     val shortTrace = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
         count <= 128) LocalScrollTextOrigin.current?.landing else null

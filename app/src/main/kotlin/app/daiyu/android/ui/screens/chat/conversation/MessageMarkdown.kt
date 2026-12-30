@@ -1358,8 +1358,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val horizontal = if (windowed && table.rows.size in 3..127 && columns.size in 1..32 &&
             (stableShort || spentRows != null || beforeBaseline && guard == null && playback == null))
             remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
-            ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
-        } else null
+                ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
+            } else null
         Column(Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(tableScroll)) {

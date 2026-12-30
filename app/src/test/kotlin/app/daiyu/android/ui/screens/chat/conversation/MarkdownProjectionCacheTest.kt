@@ -54,8 +54,9 @@ class MarkdownProjectionCacheTest {
                 assertEquals("at $n", whole, next.blocksAt(0))
                 assertEquals(markdownBlocksDisplayText(whole), next.displayTextAt(0))
                 val old = previous
-                if (old != null && old.streamingRoot != null && '\r' !in source) {
-                    for (i in 0 until old.streamingRoot.mark.blocks) {
+                val priorMark = old?.streamingRoot?.mark
+                if (old != null && priorMark != null && '\r' !in source) {
+                    for (i in 0 until priorMark.blocks) {
                         assertSame(old.blocksAt(0)!![i], next.blocksAt(0)!![i]); borrowed++
                     }
                 }

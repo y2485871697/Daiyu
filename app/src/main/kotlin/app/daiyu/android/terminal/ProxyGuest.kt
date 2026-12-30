@@ -23,6 +23,8 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
     private var startup: PtyStartupCleanup? = null
     private var probe: BackendProbeCleanup? = null
     private var socket: Socket? = null
+    private var bridge: TraeBridge? = null
+    private var listener: ServerSocket? = null
     private lateinit var input: InputStream
     private val proof = CompletableDeferred<String>()
     private val loop = InetAddress.getByName("127.0.0.1")
@@ -56,7 +58,8 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
         val backend = try { BackendSelection.select(app, config) }
             catch (e: BackendUnavailable) { probe = e.cleanup; throw e }
         frozen.revalidate()
-        ServerSocket(0, 4, loop).use { server ->
+        ServerSocket(0, 8, loop).let { server ->
+            listener = server
             val script = command(port, server.localPort)
             stage("python")
             val child = try {
@@ -88,6 +91,7 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
                         candidate.soTimeout = 45000
                         socket = candidate
                         input = reader
+                        bridge = TraeBridge(server, expected).also { it.start() }
                         return
                     }
                 } catch (_: Exception) { /* Ignore unauthenticated local connections. */ }
@@ -115,6 +119,8 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
     }
 
     suspend fun drain() {
+        bridge?.close()
+        runCatching { listener?.close() }
         runCatching { socket?.close() }
         runCatching { startup?.requestClose() }
         runCatching { probe?.requestClose() }

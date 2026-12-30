@@ -149,8 +149,9 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-login.png > proxy-login.png
             adb exec-out run-as app.daiyu.android cat files/proxy-credits-overview.png > proxy-credits-overview.png
             adb exec-out run-as app.daiyu.android cat files/proxy-credits-tooltip.png > proxy-credits-tooltip.png
-            grep -F 'OK (11 tests)' proxy-test.txt
-            python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)==44 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
+            adb exec-out run-as app.daiyu.android cat files/proxy-trae-login.png > proxy-trae-login.png
+            grep -F 'OK (12 tests)' proxy-test.txt
+            python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)==45 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
             bash -c 'set -euo pipefail; for method in testSeedPreviousEnabledState testColdStartKeepsEnabledPreferenceAndReportsFailureThenTurnsOff testColdStartAfterManualOffDoesNotStartGateway; do adb shell am force-stop app.daiyu.android; timeout 90 adb shell am instrument -w -e class "app.daiyu.android.ProxyRestartActivityTest#$method" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee "restart-$method.txt"; grep -F "OK (1 test)" "restart-$method.txt"; done'
             adb exec-out run-as app.daiyu.android cat files/restart-setting.png > restart-setting.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

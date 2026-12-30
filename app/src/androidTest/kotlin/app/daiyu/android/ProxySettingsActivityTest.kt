@@ -33,7 +33,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("色模式", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
     fun testChannelPickerScrollsAndUsesIds() {
-        val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Qoder 国际版", "Qoder 国内版", "Cline", "ZCode")
+        val names = listOf("WorkBuddy 国内版", "WorkBuddy 国际版", "Qoder 国际版", "Qoder 国内版", "Cline", "ZCode", "TRAE")
         val providers = names.mapIndexed { index, name ->
             app.daiyu.android.proxy.ProxyProvider("test-$index", name, if (index == 5) "qr" else "browser",
                 if (index in 2..4) "设备授权" else "网页授权", "credits")
@@ -48,13 +48,12 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         }
         ui.onNodeWithText("添加渠道").assertIsDisplayed()
         ui.onNodeWithText(names.first()).assertIsDisplayed()
-        ui.onNodeWithText("TRAE").assertDoesNotExist()
         capture("providers", true)
         ui.onNodeWithText(names.last()).scrollToVisible().assertIsDisplayed()
         ui.onNodeWithText("添加渠道").assertIsDisplayed()
         capture("providers-tail", true)
         node("settings-row:${names.last()}").performClick()
-        ui.runOnIdle { assertEquals(listOf("test-5"), selected) }
+        ui.runOnIdle { assertEquals(listOf("test-6"), selected) }
     }
     fun testPreparingDoesNotShowRunning() {
         val state = app.daiyu.android.proxy.ProxyState(busy = true, status = ProxyRuntime.PACKAGES)
@@ -209,6 +208,31 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("停止等待").assertIsDisplayed()
         capture("login", true)
     }
+    fun testTraeNativeAndPaste() {
+        val submitted = mutableListOf<String>()
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                    app.daiyu.android.ui.screens.settings.ProxyLoginSheet(
+                        ProxyLogin("TRAE", "登录后复制 127.0.0.1:18080 回调链接"), false,
+                        paste = { submitted.add(it) }, cancel = {})
+                }
+            }
+        }
+        ui.onNodeWithText("提交回调").assertIsNotEnabled()
+        capture("trae-login", true)
+        val url = "http://127.0.0.1:18080/authorize?code=offline"
+        node("proxy-login-callback").performTextInput(url)
+        ui.onNodeWithText("提交回调").performClick()
+        ui.runOnIdle { assertEquals(listOf(url), submitted) }
+        com.example.traework2api.TraeAgentV5Upstream.selfCheck()
+        val bridge = app.daiyu.android.terminal.TraeBridge
+        check(bridge.allowFallback(false, false, "agent:http:503"))
+        check(!bridge.allowFallback(true, false, "agent:http:503"))
+        check(!bridge.allowFallback(false, true, "agent:silent"))
+        check(!bridge.allowFallback(false, false, "agent:4008"))
+    }
+
     fun testCopyKeyAndBusySwitchColors() {
         val saving = mutableStateOf(false)
         val commands = fixture(busy = { saving.value })

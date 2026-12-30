@@ -154,7 +154,7 @@ internal object ProxyRuntime {
         val data = g.request(action, value)
         if (data.optBoolean("error")) {
             if (action == "snapshot") error("snapshot")
-            if (action == "poll" || action == "add" || action == "paste") {
+            if (action == "poll" || action == "add") {
                 g.request("cancel")
                 current.update { it.copy(pending = null) }
             }
@@ -186,7 +186,7 @@ internal object ProxyRuntime {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.isSuccess
                 }
-                if (opened) current.update { it.copy(pending = ProxyLogin(provider.name, hint)) }
+                if (opened) current.update { it.copy(pending = ProxyLogin(provider.name, hint, provider.id == "trae")) }
                 else { g.request("cancel"); toast(app, "无法打开授权页") }
             }
             "cancel" -> current.update { it.copy(pending = null) }

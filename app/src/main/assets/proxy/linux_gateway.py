@@ -18,8 +18,8 @@ import time
 import urllib.request
 import zipfile
 
-REV = '7ec36d35b972d32daa86a792287983c9e9887127'
-DIGEST = '986cd6ae815e7294ece1a89ecddc0cb736d6f5321303464277e4ed9ce5eb34f0'
+REV = 'ffe5727841c2abb7eff06ee6fea8a0dc6b3d76d8'
+DIGEST = 'dae8bca0403e2c6cdd5f791322530d3f466a4232f4e8441a886d200f60d98400'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
 ALPINE = Path('/etc/alpine-release').is_file()
@@ -176,6 +176,9 @@ def serve():
     os.chdir(HOME)
     sys.path.insert(0, str(ENV))
     import uvicorn
+    from wbspy.trae_client import bind_android
+    proof = secrets.token_hex(32)
+    bind_android(CONTROL, proof)
     from wbspy.channels import CHANNELS
     from wbspy.gateway import create_app
     from wbspy.login_session import LoginSessionManager
@@ -328,7 +331,6 @@ def serve():
     pool.start_auto_refresh()
     refresh()
     # The parent learns the random proof via the process pipe, never the command line.
-    proof = secrets.token_hex(32)
     stage('ready:' + proof)
     with socket.create_connection((LOOP, CONTROL), timeout=10) as control:
         control.settimeout(120)
@@ -336,8 +338,8 @@ def serve():
         stream = control.makefile('rb')
         credits.restart()
         while worker.is_alive():
-            line = stream.readline(4097)
-            if not line or len(line) > 4096:
+            line = stream.readline(65537)
+            if not line or len(line) > 65536:
                 break
             msg = json.loads(line)
             op, value = msg['action'], msg.get('value', '')
@@ -351,7 +353,7 @@ def serve():
                     result = login.start(providers[value])
                 elif op == 'cancel':
                     login.close()
-                elif op == 'paste' and login.ticket:
+                elif op == 'paste':
                     from urllib.parse import parse_qsl, urlsplit
                     raw = str(value or '').strip()
                     if len(raw) > 8000 or any(ord(ch) < 32 for ch in raw):
@@ -363,7 +365,7 @@ def serve():
                     params = dict(parse_qsl(parts.query, keep_blank_values=False, max_num_fields=40))
                     if not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo', 'code')):
                         raise ValueError('callback')
-                    sessions.deliver_callback(params)
+                    sessions.paste_trae(login.ticket, params)
                 elif op == 'poll' and login.ticket:
                     status = sessions.poll(login.ticket)['status']
                     if status in ('success', 'failed', 'expired'):

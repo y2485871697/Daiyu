@@ -1,0 +1,12 @@
+{
+  "repo": "jiunianyyds/traework2api-android",
+  "tag": "v0.4.90",
+  "sha": "833f964400adf871f595d5c2f5cd37a90c8d3b58",
+  "upstream_sha256": {
+    "TraeRegion.kt": "aecbd12655f43aa05a6213b9d142ea24f3c24491ba75616751f1743619d123b3",
+    "TraeUpstream.kt": "6c1be86b7b3d8bd64cd4ca54fd1c563f7a7697536a13f2a5504a2b467f6c3729",
+    "TraeAgentV3Upstream.kt": "67260b6865529fcd81435ffc538c8fe7595e6470143b47428895134e070ede78",
+    "TraeAgentV5Upstream.kt": "4f55e4c34d86a4a937a638c1a808865e0019fae660bf28b048bf56da10bfe38c",
+    "LICENSE": "88a116ba1908df9240c8f89edb9ab0535fcd53516d79707cb8d21733b792f6e7"
+  }
+}

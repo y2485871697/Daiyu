@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 internal data class ProxyAccount(val name: String, val status: String, val credits: String, val identity: String = "—")
 internal data class ProxyProvider(val id: String, val name: String, val method: String, val label: String, val unit: String)
-internal class ProxyLogin(val name: String, val hint: String)
+internal class ProxyLogin(val name: String, val hint: String, val pasteable: Boolean = false)
 internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boolean, val accounts: List<ProxyAccount>, val models: List<String>,
     val closed: Set<String> = emptySet()) {
     val name get() = provider.name

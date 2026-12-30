@@ -178,13 +178,19 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             providers = state['providers']
             expected = [k for k, ch in channels.items() if 'chat' in ch.capabilities]
             assert expected and [p['id'] for p in providers] == expected
-            assert 'zcode' in expected and 'trae' not in expected
+            assert 'zcode' in expected and 'trae' in expected
             for p in providers:
                 ch = channels[p['id']]
                 assert p['name'] == ch.name
                 assert p['method'] in ('browser', 'qr') and p['method'] in ch.method.split('+')
+            auth = call('add', 'trae')
+            assert '127.0.0.1:18080' in auth['hint']
+            sock.sendall(json.dumps(dict(action='paste', value='http://localhost/authorize?code=' + 'x'*5000 + '&state=wrong')).encode()+b'\n')
+            assert json.loads(stream.readline())['error']
+            call('cancel')
+            assert call('ping')['ok']
             for action in ('add', 'channel'):
-                sock.sendall(json.dumps(dict(action=action, value='trae')).encode()+b'\n')
+                sock.sendall(json.dumps(dict(action=action, value='not-a-provider')).encode()+b'\n')
                 assert json.loads(stream.readline())['error']
             print('registry:', len(channels), 'chat providers:', expected)
             runtime = registry.parent.parent

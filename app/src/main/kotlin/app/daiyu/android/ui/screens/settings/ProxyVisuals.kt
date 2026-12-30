@@ -116,7 +116,7 @@ internal fun ProxyProviderSheet(providers: List<ProxyProvider>, dismiss: () -> U
 
 @Composable
 internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, paste: ((String) -> Unit)? = null, cancel: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
+    var link by androidx.compose.runtime.remember(login) { mutableStateOf("") }
     val pasteable = paste != null
     ChatSelectionSheet(login.name, onDismiss = cancel, showCloseButton = false,
         titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, dismissEnabled = !busy,
@@ -129,7 +129,7 @@ internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, paste: ((String) 
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(login.hint.ifBlank { "请在浏览器完成授权" }, Modifier.padding(12.dp), textAlign = TextAlign.Center,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
-            if (pasteable) BasicTextField(link, { if (it.length <= 8000) link = it },
+            if (pasteable) BasicTextField(link, { if (it.length <= 8000) link = it }, singleLine = true,
                 modifier = Modifier.testTag("proxy-login-callback").managedInput().fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .background(ProxyTone.Violet.color.copy(.09f), RoundedCornerShape(16.dp)).padding(16.dp),

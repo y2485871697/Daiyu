@@ -18,8 +18,8 @@ import time
 import urllib.request
 import zipfile
 
-REV = 'b16132bbf00ebd0dd6276eca510289a86d56be93'
-DIGEST = 'addd163b97cd2c9028205cf69b2f4ffb39d8c45f54f489017db383612b15e75b'
+REV = '7ec36d35b972d32daa86a792287983c9e9887127'
+DIGEST = '986cd6ae815e7294ece1a89ecddc0cb736d6f5321303464277e4ed9ce5eb34f0'
 ARCHIVE = 'https://codeload.github.com/y2485871697/workbuddy-switch-python/zip/' + REV
 LOCK = '''@DAIYU_LOCK@'''
 ALPINE = Path('/etc/alpine-release').is_file()
@@ -351,6 +351,19 @@ def serve():
                     result = login.start(providers[value])
                 elif op == 'cancel':
                     login.close()
+                elif op == 'paste' and login.ticket:
+                    from urllib.parse import parse_qsl, urlsplit
+                    raw = str(value or '').strip()
+                    if len(raw) > 8000 or any(ord(ch) < 32 for ch in raw):
+                        raise ValueError('callback')
+                    parts = urlsplit(raw)
+                    if (parts.scheme not in ('http', 'https') or parts.hostname not in ('127.0.0.1', 'localhost')
+                            or parts.path.rstrip('/') != '/authorize' or parts.username is not None):
+                        raise ValueError('callback')
+                    params = dict(parse_qsl(parts.query, keep_blank_values=False, max_num_fields=40))
+                    if not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo', 'code')):
+                        raise ValueError('callback')
+                    sessions.deliver_callback(params)
                 elif op == 'poll' and login.ticket:
                     status = sessions.poll(login.ticket)['status']
                     if status in ('success', 'failed', 'expired'):

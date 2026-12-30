@@ -32,7 +32,7 @@ class InteractiveLogin:
                     or not url.hostname or url.username is not None):
                 raise ValueError('authorization')
             # Never return the raw ticket or the flow's private `code` field.
-            return dict(url=auth['auth_url'], hint=auth['message'][:160] if provider['id'] == 'cline' else '')
+            return dict(url=auth['auth_url'], hint=auth['message'][:160] if provider['id'] in ('cline', 'trae') else '')
         except Exception:
             self.close()
             raise

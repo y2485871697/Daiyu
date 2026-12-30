@@ -5,8 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.*
 import app.daiyu.android.ui.app.LocalAppearanceDark
+import app.daiyu.android.ui.components.managedInput
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import top.yukonga.miuix.kmp.basic.Text
@@ -109,13 +115,29 @@ internal fun ProxyProviderSheet(providers: List<ProxyProvider>, dismiss: () -> U
 }
 
 @Composable
-internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, cancel: () -> Unit) {
+internal fun ProxyLoginSheet(login: ProxyLogin, busy: Boolean, cancel: () -> Unit, paste: ((String) -> Unit)? = null) {
+    var link by rememberSaveable { mutableStateOf("") }
+    val pasteable = paste != null
     ChatSelectionSheet(login.name, onDismiss = cancel, showCloseButton = false,
         titleTextAlign = TextAlign.Center, titleFontSize = 20.sp, dismissEnabled = !busy,
-        footer = { ProxyAction("停止等待", !busy, cancel) }) {
+        footer = {
+            Row(Modifier.fillMaxWidth()) {
+                if (pasteable) ProxyAction("提交回调", !busy && link.isNotBlank()) { paste(link.trim()) }
+                ProxyAction("停止等待", !busy, cancel)
+            }
+        }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(login.hint.ifBlank { "请在浏览器完成授权" }, Modifier.padding(12.dp), textAlign = TextAlign.Center,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 15.sp)
+            if (pasteable) BasicTextField(link, { if (it.length <= 8000) link = it },
+                modifier = Modifier.testTag("proxy-login-callback").managedInput().fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .background(ProxyTone.Violet.color.copy(.09f), RoundedCornerShape(16.dp)).padding(16.dp),
+                textStyle = MiuixTheme.textStyles.body2.copy(color = MiuixTheme.colorScheme.onSurface),
+                decorationBox = { inner ->
+                    if (link.isEmpty()) Text("粘贴浏览器地址栏的完整链接", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
+                    inner()
+                })
         }
     }
 }

@@ -78,7 +78,7 @@ internal object ProxyRuntime {
                         }
                         g == null -> toast(app, "请先开启反代")
                         name in setOf("credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
-                            "refresh", "add", "cancel", "clear", "model", "channel", "key", "strategy", "floor", "threshold") ->
+                            "refresh", "add", "cancel", "paste", "clear", "model", "channel", "key", "strategy", "floor", "threshold") ->
                             exchange(app, g, name, value)
                     }
                 } catch (_: Exception) {
@@ -154,13 +154,14 @@ internal object ProxyRuntime {
         val data = g.request(action, value)
         if (data.optBoolean("error")) {
             if (action == "snapshot") error("snapshot")
-            if (action == "poll" || action == "add") {
+            if (action == "poll" || action == "add" || action == "paste") {
                 g.request("cancel")
                 current.update { it.copy(pending = null) }
             }
             toast(app, when {
                 action.startsWith("credits_") -> "积分操作未完成，请检查账号和托管状态"
                 action == "add" -> "未能发起授权，请检查渠道服务和网络"
+                action == "paste" -> "回调链接无效，请粘贴浏览器地址栏的完整链接"
                 else -> "网关操作失败"
             })
             return

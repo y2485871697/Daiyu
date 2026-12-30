@@ -46,7 +46,7 @@ internal class BodyBlockGroup(val slots: List<Triple<MarkdownBlock, Int, Int>>)
 internal class BodyRevealPlan(val slots: List<Triple<MarkdownBlock, Int, Int>>, val ends: List<Int>,
     previous: BodyRevealPlan? = null) {
     private companion object { const val GROUP = 8 }
-    val groups = List((slots.size + GROUP - 1) / GROUP) { index ->
+    val groups: List<BodyBlockGroup> = List((slots.size + GROUP - 1) / GROUP) { index ->
         val start = index * GROUP
         val count = minOf(slots.size - start, GROUP)
         // collectLeafEnds only lends slot identities through the first changed

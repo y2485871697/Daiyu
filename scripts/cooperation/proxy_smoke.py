@@ -190,7 +190,18 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             auth = call('add', 'trae')
             assert '127.0.0.1:18080' in auth['hint']
             sock.sendall(json.dumps(dict(action='paste', value='http://localhost/authorize?code=' + 'x'*5000 + '&state=wrong')).encode()+b'\n')
-            assert json.loads(stream.readline())['error']
+            assert json.loads(stream.readline()) == {'error': True, 'auth_issue': 'session', 'auth_http': 0}
+            assert call('snapshot')['logs'][0]['auth_issue'] == 'session'
+            # Metadata only: no code, no usable credentials and no network exchange.
+            call('paste', 'http://localhost/authorize?userInfo=offline-private-fixture')
+            outcome = call('poll')
+            assert outcome['authorization'] == 'failed' and outcome['auth_issue'] == 'missing'
+            assert 'offline-private-fixture' not in str(outcome) and 'error' not in outcome
+            assert [e['auth_issue'] for e in outcome['logs']] == ['missing', 'session']
+            assert all(e['channel'] == 'trae' and e['code'] == 0 and e['ms'] >= 0 for e in outcome['logs'])
+            assert outcome['days'] == [0]*7 and not outcome['channels']
+            assert call('clear')['logs'] == []
+            assert call('add', 'trae')['hint']
             call('cancel')
             assert call('ping')['ok']
             for action in ('add', 'channel'):

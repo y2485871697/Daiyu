@@ -396,10 +396,11 @@ internal fun ProxyLogs(s: ProxyState, filter: Int, pick: (Int) -> Unit, clear: (
         else SettingsCard {
             rows.forEachIndexed { i, event ->
                 val status = if (event.success) "成功" else "异常"
+                val kind = if (event.authIssue == null) "HTTP ${event.code}" else "网页授权"
                 SettingsRow(event.source, {
-                    info(ProxyInfo("记录详情", "", listOf("时间" to event.time, "来源" to event.source,
-                        "事件" to "HTTP ${event.code}", "状态" to status, "耗时" to "${event.ms} ms")))
-                }, "${event.time} · HTTP ${event.code}", tag = "proxy-log:$i", leading = {
+                    info(ProxyInfo("记录详情", event.authIssue.orEmpty(), listOf("时间" to event.time, "来源" to event.source,
+                        "事件" to kind, "状态" to status, "耗时" to "${event.ms} ms")))
+                }, "${event.time} · $kind", tag = "proxy-log:$i", leading = {
                     if (event.success) ProxyIcon(ProxyArt.check, ProxyTone.Teal) else ProxyIcon(ProxyArt.info, ProxyTone.Pink)
                 }, trailing = {
                     if (event.success) Text("${event.ms} ms", color = sub, fontSize = 14.sp) else ProxyBadge(status, ProxyTone.Gold)

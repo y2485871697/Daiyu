@@ -317,6 +317,13 @@ def serve():
         logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
                              channel=cid, code=code, ms=elapsed))
 
+    def auth_issue(issue, started, code=0):
+        # Reuse the bounded memory log, not chat traffic or usage counters.
+        logs.appendleft(dict(date=str(datetime.date.today()), time=time.strftime('%H:%M:%S'),
+                             channel='trae', code=code, ms=int((time.monotonic()-started)*1000),
+                             auth_issue=issue))
+        return dict(auth_issue=issue, auth_http=code)
+
     limited = local_gateway(gateway, providers, key, record_response)
     stage('bind')
     server = uvicorn.Server(uvicorn.Config(limited, log_level='critical', access_log=False,
@@ -353,6 +360,12 @@ def serve():
             op, value = msg['action'], msg.get('value', '')
             if op == 'stop':
                 break
+            started = time.monotonic()
+            diagnostic = None
+            if op == 'add' and value == 'trae':
+                diagnostic = 'start'
+            elif login.provider == 'trae' and op in ('paste', 'poll'):
+                diagnostic = 'callback' if op == 'paste' else 'poll'
             try:
                 result = {}
                 if op in ('policy_expiry_first', 'policy_window_hours', 'policy_minimum', 'policy_cooldown',
@@ -376,9 +389,19 @@ def serve():
                     params = dict(parse_qsl(parts.query, keep_blank_values=False, max_num_fields=40))
                     if not any(params.get(k) for k in ('refreshToken', 'refresh_token', 'userJwt', 'userInfo', 'code')):
                         raise ValueError('callback')
+                    diagnostic = 'session' if login.provider == 'trae' else None
                     sessions.paste_trae(login.ticket, params)
+                    diagnostic = None
                 elif op == 'poll' and login.ticket:
-                    status = sessions.poll(login.ticket)['status']
+                    outcome = sessions.poll(login.ticket)
+                    status = outcome['status']
+                    if diagnostic and status == 'failed':
+                        issue, code = trae_failure(outcome.get('error'))
+                        result.update(auth_issue(issue, started, code))
+                    elif diagnostic and status == 'expired':
+                        result.update(auth_issue('expired', started))
+                    del outcome  # do not retain raw errors or account metadata in the control loop
+                    diagnostic = 'refresh' if diagnostic and status == 'success' else None
                     if status in ('success', 'failed', 'expired'):
                         login.close()
                         if status == 'success':
@@ -441,6 +464,8 @@ def serve():
                 result.update(snapshot())
             except Exception:
                 result = {'error': True}
+                if diagnostic:
+                    result.update(auth_issue(diagnostic, started))
             control.sendall(json.dumps(result, ensure_ascii=False).encode() + b'\n')
     login.close()
     credits.stop.set()

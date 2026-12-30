@@ -49,8 +49,31 @@ internal data class CreditStatus(
         else -> "托管中"
     }
 }
-internal data class GatewayLog(val time: String, val source: String, val code: Int, val ms: Long) {
-    val success get() = code in 200..299
+internal fun authIssueLabel(issue: String, code: Int): String? {
+    val status = if (code in 400..599) " HTTP $code" else ""
+    return when (issue) {
+        "start" -> "无法发起授权"
+        "callback" -> "回调链接格式不符"
+        "session" -> "回调与当前会话不匹配或已失效"
+        "expired" -> "授权会话已过期"
+        "missing" -> "回调缺少有效授权信息"
+        "pkce" -> "授权码换票失败$status"
+        "exchange" -> "刷新凭证换票失败$status"
+        "empty" -> "换票响应缺少令牌"
+        "tls" -> "安全连接失败"
+        "dns" -> "域名解析失败"
+        "timeout" -> "授权请求超时"
+        "connection" -> "无法连接授权服务"
+        "format" -> "授权响应格式异常"
+        "processing" -> "回调处理失败，原因未识别"
+        "poll" -> "读取授权结果失败"
+        "refresh" -> "授权后刷新账号失败"
+        else -> null
+    }
+}
+internal data class GatewayLog(val time: String, val source: String, val code: Int, val ms: Long,
+    val authIssue: String? = null) {
+    val success get() = authIssue == null && code in 200..299
 }
 internal data class GatewayDay(val stream: Long, val tokens: Long, val channels: Map<String, Long>, val latency: Map<String, Long>)
 internal data class ProxyState(
@@ -109,7 +132,8 @@ internal data class ProxyState(
             logs = List(events.length()) {
                 val event = events.getJSONObject(it)
                 GatewayLog(event.getString("time"), byId[event.getString("channel")]?.name ?: "本机网关",
-                    event.getInt("code"), event.getLong("ms"))
+                    event.getInt("code"), event.getLong("ms"),
+                    authIssueLabel(event.optString("auth_issue"), event.getInt("code")))
             }, week = List(7) {
                 val d = week.getJSONObject(it)
                 GatewayDay(d.getLong("stream"), d.getLong("tokens"), d.counts("channels"), d.counts("latency"))

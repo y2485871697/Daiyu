@@ -153,13 +153,15 @@ internal object ProxyRuntime {
 
     private suspend fun exchange(app: ChatApplication, g: ProxyGuest, action: String, value: String) {
         val data = g.request(action, value)
+        val issue = authIssueLabel(data.optString("auth_issue"), data.optInt("auth_http"))
+        if (issue != null) android.util.Log.w("DaiyuProxyAuth", "TRAE: $issue")
         if (data.optBoolean("error")) {
             if (action == "snapshot") error("snapshot")
             if (action == "poll" || action == "add") {
                 g.request("cancel")
                 current.update { it.copy(pending = null) }
             }
-            toast(app, when {
+            toast(app, issue ?: when {
                 action.startsWith("credits_") -> "积分操作未完成，请检查账号和托管状态"
                 action == "add" -> "未能发起授权，请检查渠道服务和网络"
                 action == "paste" -> "回调链接无效，请粘贴浏览器地址栏的完整链接"
@@ -195,7 +197,7 @@ internal object ProxyRuntime {
                 val status = data.getString("authorization")
                 if (status != "pending") {
                     current.update { it.copy(pending = null) }
-                    toast(app, when (status) { "success" -> "已授权"; "expired" -> "授权已过期"; else -> "授权失败" })
+                    toast(app, issue ?: when (status) { "success" -> "已授权"; "expired" -> "授权已过期"; else -> "授权失败" })
                 }
             }
         }

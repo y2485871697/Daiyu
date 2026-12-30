@@ -10,6 +10,15 @@ from wbspy.login_flows.manager import LoginSessionManager, _FLOWS
 exec(Path('app/src/main/assets/proxy/authorization.py').read_text())
 
 
+assert trae_failure('TRAE PKCE ExchangeToken 失败（HTTP 403）') == ('pkce', 403)
+assert trae_failure('TRAE ExchangeToken 失败（HTTP 429）') == ('exchange', 429)
+assert trae_failure('TRAE 换票响应缺少 Token。') == ('empty', 0)
+assert trae_failure('HTTPSConnectionPool(private): Read timed out.') == ('timeout', 0)
+assert trae_failure('TRAE ExchangeToken 失败（HTTP 401）?code=private') == ('processing', 0)
+assert trae_failure('arbitrary private input') == ('processing', 0)
+print('TRAE safe failure categories and redaction passed')
+
+
 def fixture(channel, ticket):
     ticket.state = 'test-state'
     ticket.code = 'test-private'

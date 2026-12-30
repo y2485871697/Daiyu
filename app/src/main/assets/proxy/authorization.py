@@ -1,4 +1,5 @@
 """Only chat channels; use an explicit interactive flow, never desktop imports."""
+import re
 from urllib.parse import urlsplit
 
 
@@ -18,6 +19,7 @@ def chat_catalog(registry):
 class InteractiveLogin:
     def __init__(self, sessions):
         self.sessions = sessions
+        self.provider = None
         self.ticket = None
 
     def start(self, provider):
@@ -26,6 +28,7 @@ class InteractiveLogin:
         # ZCode declares qr but starts a device flow with an HTTPS verification URL.
         auth = self.sessions.start(provider['id'], provider['method'])
         self.ticket = auth['ticket']
+        self.provider = provider['id']
         try:
             url = urlsplit(auth['auth_url'])
             if (auth['kind'] not in ('browser', 'device') or url.scheme != 'https'
@@ -41,3 +44,28 @@ class InteractiveLogin:
         if self.ticket:
             self.sessions.drop(self.ticket)
             self.ticket = None
+            self.provider = None
+
+
+def trae_failure(error):
+    # Only fixed categories and a validated HTTP status may leave the guest.
+    # Never forward exceptions, callbacks, query fields or upstream response text.
+    text = error if isinstance(error, str) else ''
+    match = re.fullmatch(r'TRAE (PKCE )?ExchangeToken 失败（HTTP ([45][0-9]{2})）', text)
+    if match:
+        return ('pkce' if match[1] else 'exchange'), int(match[2])
+    if text.startswith('TRAE 回调未携带'):
+        return 'missing', 0
+    if text == 'TRAE 换票响应缺少 Token。':
+        return 'empty', 0
+    if 'CERTIFICATE_VERIFY_FAILED' in text or 'SSLError' in text:
+        return 'tls', 0
+    if 'NameResolutionError' in text or 'Failed to resolve' in text:
+        return 'dns', 0
+    if 'timed out' in text.lower():
+        return 'timeout', 0
+    if 'ConnectionPool(' in text or 'Failed to establish a new connection' in text:
+        return 'connection', 0
+    if text.startswith('Expecting value: line '):
+        return 'format', 0
+    return 'processing', 0

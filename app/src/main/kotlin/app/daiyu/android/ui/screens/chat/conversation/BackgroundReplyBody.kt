@@ -37,9 +37,13 @@ internal class BackgroundMarkdown {
         }
         val slot = MarkdownParserIdentity(parser) to narration
         val previous = hints[slot]?.get()
-        val text = sources.map { it.text }
+        // Exact identity of the parser is part of the slot. Compare before allocating
+        // request lists; an equal source with a different window is a different input.
+        if (previous != null && previous.sources.size == sources.size && sources.indices.all { i ->
+            previous.sources[i] == sources[i].text && previous.windows.getOrNull(i) == sources[i].window
+        }) return previous
+        val text = if (sources.size == 1) listOf(sources[0].text) else sources.map { it.text }
         val windows = if (sources.any { it.window != null }) sources.map { it.window } else emptyList()
-        if (previous != null && previous.sources == text && previous.windows == windows) return previous
         return projectMarkdown(text, parser, previous = previous, windows = windows).also {
             hints[slot] = java.lang.ref.WeakReference(it)
         }
@@ -309,6 +313,11 @@ internal fun BackgroundReplyBody(key: String, playback: ReplyPlayback, visualSco
                     if (sources.size == from + 1) {
                         val projected = markdown.project(displayKey, listOf(sources[from].source), parserAt(from))
                         display[from] = projected.displayTextAt(0)
+                    } else if (sources.size > from && (from + 1 until sources.size).all { parserAt(it) === parserAt(from) }) {
+                        // A batch of steps sharing one parser needs neither a map nor boxed indices.
+                        val inputs = List(sources.size - from) { sources[from + it].source }
+                        val projected = markdown.project(displayKey, inputs, parserAt(from))
+                        for (i in inputs.indices) display[from + i] = projected.displayTextAt(i)
                     } else if (sources.size > from) {
                         val parserByIndex = (from until sources.size).groupBy { parserAt(it) }
                         parserByIndex.forEach { (mode, indices) ->

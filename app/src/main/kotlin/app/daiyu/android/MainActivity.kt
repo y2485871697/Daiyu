@@ -4275,7 +4275,7 @@ class MainActivity : ComponentActivity() {
             if (active == null || active.status != RunStatus.RUNNING) return shownTail.takeIf { it.status == RunStatus.COMPLETED }
             if (active.id.value != shownTail.ownerMessageId) return null
             if (cachedRevision != revision || active !== cachedMessage) {
-                cachedTail = playback.project(active)
+                cachedTail = playback.project(active, cachedMessage, cachedTail)
                 cachedMessage = active
                 cachedRevision = revision
             }

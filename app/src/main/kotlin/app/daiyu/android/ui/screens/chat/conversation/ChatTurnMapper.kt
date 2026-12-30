@@ -349,28 +349,22 @@ object ChatTurnMapper {
     internal class BackgroundTail {
         private val headers = ToolPresentationCache(ToolCardPresentations::presentArchiveHeader, maxEntries = 0)
 
-        fun project(active: Message): ChatTurnUi.Assistant? {
+        // Borrow the pair already held by the caller, never remember a second cursor.
+        // The motion reader also discards its pair on reset.
+        fun project(active: Message, before: Message? = null, prior: ChatTurnUi.Assistant? = null): ChatTurnUi.Assistant? {
             headers.scope(active.conversationId.value)
             val probe = app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe
-            return if (probe == null) tail(active) else probe.during(
-                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.BACKGROUND_TAIL) { tail(active) }
+            return if (probe == null) tail(active, before, prior) else probe.during(
+                app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.BACKGROUND_TAIL) { tail(active, before, prior) }
         }
 
-        // Borrow only this cursor's last mapping. The reader already holds it; a disposed
-        // reader must not pin the old physical message via its cached header mapper.
-        private var input: java.lang.ref.WeakReference<Message>? = null
-        private var output: java.lang.ref.WeakReference<ChatTurnUi.Assistant>? = null
-
-        private fun tail(active: Message): ChatTurnUi.Assistant? {
-            val before = input?.get()
-            val shown = output?.get()
-            if (before === active && shown != null) return shown
-            val continued = if (before != null && shown != null) continuedThought(before, active, shown) else null
-            val result = continued ?: (withStreamingOwner(map(listOf(active), presentations = headers), active)
-                .lastOrNull() as? ChatTurnUi.Assistant)
-            input = java.lang.ref.WeakReference(active)
-            output = result?.let { java.lang.ref.WeakReference(it) }
-            return result
+        private fun tail(active: Message, before: Message?, prior: ChatTurnUi.Assistant?): ChatTurnUi.Assistant? {
+            if (prior != null && before != null) {
+                if (before === active) return prior
+                continuedThought(before, active, prior)?.let { return it }
+            }
+            return withStreamingOwner(map(listOf(active), presentations = headers), active)
+                .lastOrNull() as? ChatTurnUi.Assistant
         }
     }
 

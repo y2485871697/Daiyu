@@ -232,6 +232,25 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         }
     }
 
+    // Move the real subtree through two placements before settling at its
+    // original coordinates. The paired screenshots must match pixel for pixel;
+    // assert the hit target survived the intermediate offset too.
+    private fun moveWide(shift: androidx.compose.runtime.MutableState<Int>, label: String): Int {
+        val node = ui.onNodeWithText(label, useUnmergedTree = true)
+        val before = node.fetchSemanticsNode()
+        val start = before.boundsInRoot.top
+        val id = before.id
+        mainThread { shift.value = -2 }
+        ui.waitForIdle()
+        val shifted = node.fetchSemanticsNode()
+        assertEquals(id, shifted.id)
+        assertTrue(shifted.boundsInRoot.top < start)
+        mainThread { shift.value = 0 }
+        ui.waitForIdle()
+        assertEquals(id, node.fetchSemanticsNode().id)
+        return id
+    }
+
     fun testDetachedWideColumnsOweRealDrawsOnHorizontalScrollAndFollow() {
         val blocks = MarkdownParser.parse(wide)
         val end = markdownBlocksDisplayText(blocks).length
@@ -241,7 +260,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val guard = StreamingTextClearance()
         val publication = MarkdownPaintPublication().apply { active = true }
         var list: LayoutCoordinates? = null
-        val moving = mutableStateOf(true)
+        val shift = mutableStateOf(0)
         val viewport = MarkdownTableViewport { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -259,11 +278,12 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                             guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
                         }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, shift.value) }
                     }
                 }
             }
         } }
+        val initialId = moveWide(shift, "alpha")
         saveWide("drag")
         val duringDrag = ui.onNodeWithText("alpha", useUnmergedTree = true)
         duringDrag.assertIsDisplayed()
@@ -272,8 +292,8 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
             assertEquals(5, ink.paintedLength(offsets[0]))
             assertEquals(0, ink.paintedLength(offsets[5]))
             assertFalse(publication.ready)
-            moving.value = false
         }
+        assertEquals(initialId, motionId)
         saveWide("start")
         assertEquals(motionId, duringDrag.fetchSemanticsNode().id)
         ui.onNodeWithText("alpha", useUnmergedTree = true).assertIsDisplayed()
@@ -299,7 +319,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val offsets = markdownTableCellOffsets(table)
         val ink = MarkdownInk(markdownBlockLength(table))
         var list: LayoutCoordinates? = null
-        val moving = mutableStateOf(true)
+        val shift = mutableStateOf(0)
         val viewport = MarkdownTableViewport { list }
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
@@ -312,13 +332,14 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                     }, modifier = Modifier.size(340.dp, 320.dp).clipToBounds().testTag("wide-clip")
                         .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, shift.value) }
                     }
                 }
             }
         } }
+        val initialId = moveWide(shift, "准备")
         saveWide("endpoint-motion")
-        // The prefix really drew, but has no cell nodes. The complete last row
+        // The prefix keeps its native range anchors. The complete last row
         // is still native, including the only leaf that can acknowledge the end.
         val prefix = ui.onNodeWithText("准备", useUnmergedTree = true)
         prefix.assertIsDisplayed()
@@ -330,8 +351,8 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         mainThread {
             assertEquals(2, ink.paintedLength(offsets[1][0]))
             assertEquals(2, ink.paintedLength(offsets.last().last()))
-            moving.value = false
         }
+        assertEquals(initialId, prefixId)
         saveWide("endpoint-idle")
         ui.onNodeWithText("准备", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(prefixId, prefix.fetchSemanticsNode().id)
@@ -342,7 +363,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         val blocks = MarkdownParser.parse(wide)
         val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)
         var list: LayoutCoordinates? = null
-        val moving = mutableStateOf(true)
+        val shift = mutableStateOf(0)
         val viewport = MarkdownTableViewport { list }
         val segments = ReplySegments { list }
         mainThread { activity.setContent {
@@ -358,14 +379,15 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                     }, modifier = Modifier.size(300.dp, 360.dp).clipToBounds().testTag("wide-clip")
                         .background(MiuixTheme.colorScheme.background).onPlaced { list = it }) { items, constraints ->
                         val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, if (moving.value) -1 else 0) }
+                        layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, shift.value) }
                     }
                 }
             }
         } }
+        val initialId = moveWide(shift, "alpha")
         saveWide("settled-drag")
         val motionId = ui.onNodeWithText("alpha", useUnmergedTree = true).fetchSemanticsNode().id
-        mainThread { moving.value = false }
+        assertEquals(initialId, motionId)
         saveWide("settled")
         val first = ui.onNodeWithText("alpha", useUnmergedTree = true)
         first.assertIsDisplayed()

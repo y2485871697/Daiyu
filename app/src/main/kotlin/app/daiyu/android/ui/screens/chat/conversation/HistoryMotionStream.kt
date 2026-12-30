@@ -50,7 +50,12 @@ internal class HistoryMotionStream(val conversation: String, val editor: Long,
             slot.tail.ownerMessageId != next.id.value || next.conversationId.value != conversation ||
             slot.tail.reconnectSource != null || slot.tail.cleanupUnconfirmed ||
             !slot.moving() || !historyTailProgress(slot.accepted ?: before, next)) return false
-        val projected = slot.mapper.project(next) ?: return false
+        // Only a previously accepted background mapping can lend its immutable prefix.
+        // The foreground tail is an identity guard, not a background predecessor.
+        val accepted = slot.accepted
+        val previous = slot.latest
+        val delta = if (accepted != null && previous != null) appendCheckedThought(accepted, next, previous) else null
+        val projected = delta ?: slot.mapper.project(next) ?: return false
         if (projected.id != slot.tail.id || projected.segmentIndex != slot.tail.segmentIndex ||
             projected.listKey != slot.tail.listKey || projected.ownerMessageId != slot.tail.ownerMessageId ||
             projected.actionKey != slot.tail.actionKey || projected.sourceListKeys != slot.tail.sourceListKeys ||
@@ -67,9 +72,16 @@ internal class HistoryMotionStream(val conversation: String, val editor: Long,
 // the new lists own their references. A joined segment may have a rebased offset;
 // replace only the text, never copy a physical offset into the displayed workflow.
 internal fun continuedThought(before: Message, next: Message, prior: ChatTurnUi.Assistant): ChatTurnUi.Assistant? {
+    if (next.historySegments.lastOrNull()?.reportedReasoning?.lastOrNull()?.activeSinceNanos == null ||
+        !historyTailProgress(before, next)) return null
+    return appendCheckedThought(before, next, prior)
+}
+
+// Both callers already verified the full physical prefix, clock and ownership.
+private fun appendCheckedThought(before: Message, next: Message, prior: ChatTurnUi.Assistant): ChatTurnUi.Assistant? {
     val a = before.historySegments.lastOrNull()?.reportedReasoning?.lastOrNull() ?: return null
     val b = next.historySegments.lastOrNull()?.reportedReasoning?.lastOrNull() ?: return null
-    if (b.text.length <= a.text.length || !historyTailProgress(before, next) ||
+    if (b.text.length <= a.text.length ||
         !prior.isStreaming || prior.ownerMessageId != before.id.value || prior.status != RunStatus.RUNNING ||
         prior.stopRequested || prior.workflowPrefixSealed || prior.cleanupUnconfirmed || prior.reconnectSource != null) return null
     val work = prior.workProcess ?: return null

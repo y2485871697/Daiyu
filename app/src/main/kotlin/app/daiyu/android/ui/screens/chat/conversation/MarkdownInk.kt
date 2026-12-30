@@ -433,10 +433,14 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
         ink.dynamicPlayback = thought || bodyPaintFeedback
         if (!thought && !ink.detached && !sealedBody) ink.drain(false, 0L, 0)
     }
-    val paused = ink.detached || LocalReplyCursorDetached.current || LocalReplyPlayback.current?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
     val busy by remember(ink, admission) { derivedStateOf { ink.position < admission.value.toDouble() } }
-    val control = LocalReplyPlayback.current?.control
     val playback = LocalReplyPlayback.current
+    val control = playback?.control
+    // A restored, non-live part has no glyph eligible for a pulse. Don't subscribe it
+    // to the cover/resume gates. A live endpoint still owes a draw even when !busy.
+    val restored = !busy && ink.staticBaseline(text.length, playback)
+    val paused = restored || ink.detached || LocalReplyCursorDetached.current ||
+        playback?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
     val currentPlayback by rememberUpdatedState(playback)
     // A successor can arrive or disappear without replacing the running frame loop.
     val handoffEnd by rememberUpdatedState(if (bodyPaintFeedback && busy && !paused && LocalBodyHandoff.current === reveal)
@@ -446,6 +450,11 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val latestFeedback by rememberUpdatedState(reveal.onDocumentAdvance)
     val publication = reveal.publication
     if (bodyPaintFeedback) DisposableEffect(ink, paused, publication, id) {
+        publication.bodyInkIds.add(id)
+        if (paused) {
+            ink.onGlyphDrawn = null
+            return@DisposableEffect onDispose { publication.bodyInkIds.remove(id) }
+        }
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val ticks = ReplyCharacterTicks(android.os.SystemClock::uptimeMillis,
             { task, time -> handler.postAtTime(task, time) }, { handler.removeCallbacks(it) },
@@ -456,8 +465,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                 else HapticTrace.mark(HC.INK_CALLBACK_BLOCKED)
             }
         }
-        publication.bodyInkIds.add(id)
-        ink.onGlyphDrawn = if (paused) null else ticks::offer
+        ink.onGlyphDrawn = ticks::offer
         onDispose { ticks.close(); ink.onGlyphDrawn = null; publication.bodyInkIds.remove(id) }
     }
     val following = busy && !paused
@@ -469,8 +477,9 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
         control?.reportPending(ink, busy)
     }
     DisposableEffect(ink, control) { onDispose { publication.inkPending(ink, false); control?.reportPending(ink, false) } }
-    LaunchedEffect(ink, admission, busy, paused) {
-        if (busy && !paused) {
+    // Keep the callback through the last draw, but only launch an actual clock.
+    if (busy && !paused) {
+        LaunchedEffect(ink, admission, busy, paused) {
             var before = withFrameNanos { it }
             var stationarySince = before
             var stationaryReported = false

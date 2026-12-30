@@ -67,7 +67,8 @@ class ChatHistoryIndex internal constructor(
 
     internal companion object {
         fun read(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex? = null,
-            stats: IndexReadStats? = null): ChatHistoryIndex = checkNotNull(readSnapshot(db, id, previous, stats, null))
+            stats: IndexReadStats? = null, cached: ChatHistoryIndex? = null): ChatHistoryIndex =
+            checkNotNull(readSnapshot(db, id, previous, stats, null, cached = cached))
 
         private const val NEAR_ROWS = 4
 
@@ -77,12 +78,13 @@ class ChatHistoryIndex internal constructor(
 
         private fun readSnapshot(db: SQLiteDatabase, id: ConversationId, previous: ChatHistoryIndex?,
             stats: IndexReadStats?, before: Long?, limit: Int = NEAR_ROWS,
-            transfer: NearDisplaySegments? = null): ChatHistoryIndex? {
+            transfer: NearDisplaySegments? = null, cached: ChatHistoryIndex? = null): ChatHistoryIndex? {
             require(limit > 0)
             // Never promote uncommitted metadata or share across databases. ChatRowRevision
             // changes on every message mutation, including direct writes and re-insertion.
             val standalone = !db.inTransaction()
             val old = previous?.takeIf { standalone && it.conversation == id && it.source?.get() === db }?.rows
+            val hints = cached?.takeIf { standalone && it !== previous && it.conversation == id && it.belongsTo(db) }?.rows
             var at = 0
             // One WAL snapshot for identities and virtual user segments. Skip all segment bodies.
             // Even the near transfer is read-only here: slice backfill and prepared
@@ -103,7 +105,7 @@ class ChatHistoryIndex internal constructor(
                 val scratch = SQLiteText.IndexScratch()
                 val segmentSize = SQLiteText.historyLengthSql(db)
                 val sliced = standalone && before != null && transfer?.useSlices == true
-                val inlineSize = old == null && !sliced
+                val inlineSize = old == null && hints == null && !sliced
                 val size = if (inlineSize) segmentSize else "-1"
                 // A fixed four-row cut can separate a supplementary user from
                 // its segmented answer. Grow only across the cut run, by at most
@@ -143,11 +145,22 @@ class ChatHistoryIndex internal constructor(
                                     if (!ascending) at = old.binarySearchBy(seq) { it.seq }
                                     else while (at < old.size && old[at].seq < seq) at++
                                 }
-                                val prior = old?.getOrNull(at)
-                                if (prior != null && revision > 0 && prior.seq == seq && prior.id == rowId &&
-                                    prior.run == run && prior.role == role && prior.revision == revision &&
-                                    prior.segmentBytes >= 0 && (prior.segmentBytes > 2) == prior.segments.isNotEmpty()) {
-                                    if (stats != null) { stats.reused++; if (prior.segmentBytes > 2) stats.reusedBytes += prior.segmentBytes }
+                                fun matches(candidate: Row): Boolean = revision > 0 && candidate.seq == seq &&
+                                    candidate.id == rowId && candidate.run == run && candidate.role == role &&
+                                    candidate.revision == revision && candidate.segmentBytes >= 0 &&
+                                    (candidate.segmentBytes > 2) == candidate.segments.isNotEmpty()
+                                val exact = old?.getOrNull(at)?.takeIf { matches(it) }
+                                val prior = exact ?: hints?.let { list ->
+                                    list.getOrNull(list.binarySearchBy(seq) { it.seq })?.takeIf { matches(it) }
+                                }
+                                if (prior != null) {
+                                    if (stats != null) {
+                                        stats.reused++
+                                        if (prior.segmentBytes > 2) {
+                                            stats.reusedBytes += prior.segmentBytes
+                                            if (exact == null) stats.cachedBytes += prior.segmentBytes
+                                        }
+                                    }
                                     add(prior)
                                 } else {
                                     val slice = if (sliced && role == Message.ASSISTANT_ROLE) transfer?.slice(db, rowId, revision) else null
@@ -252,6 +265,7 @@ internal class IndexReadStats(private val timing: Boolean = false) {
     var reused = 0
     var scannedBytes = 0L
     var reusedBytes = 0L
+    var cachedBytes = 0L // subset of reusedBytes found outside the explicit previous index
     var scannedSegments = 0
     // A row SELECT on the raw path or the initial cursor chunk on the legacy path.
     var segmentStarts = 0

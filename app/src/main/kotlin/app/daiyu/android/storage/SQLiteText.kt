@@ -386,6 +386,15 @@ internal object SQLiteText {
         return Streamed(value, witness)
     }
 
+    // DisplayOwnerBlocks holds the same raw, unprojected descriptor through
+    // comparison and fallback. No cursor restart and no prefix from the proposal.
+    internal fun <T : Any> decodeMappedBlocks(bytes: Int, active: () -> Unit,
+        load: (ByteArray, Int, Int) -> Int, read: (java.io.Reader) -> T): T =
+        RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = 1L, size = bytes.toLong()) {
+            val slab = newSlab(64 * 1024, 1L)
+            readSlabs(bytes, slab, active, { offset, count -> load(slab, offset, count) }, read = read)
+        }
+
     // A window knows the size of the whole row, not each owner column. Check the
     // exact length on the pinned statement, then consume only a bounded slab.
     internal fun <T : Any> readWindowColumn(db: SQLiteDatabase, id: String, column: String,

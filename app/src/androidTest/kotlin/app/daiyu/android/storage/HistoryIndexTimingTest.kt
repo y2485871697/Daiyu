@@ -403,6 +403,85 @@ class HistoryIndexTimingTest : InstrumentationTestCase() {
         }
     }
 
+    fun testPartialNearHintsSurviveInterruptedBuildButNeverReplaceFreshValidation() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +
+                "run_id TEXT NOT NULL,role TEXT NOT NULL,history_segments TEXT NOT NULL)")
+            RetainedDisplayWindow.install(db)
+            ChatRowRevision.install(db)
+            val cache = RecentHistoryIndexes()
+            val id = ConversationId("handoff")
+            fun put(seq: Int, name: String) {
+                val value = """'[{"message_id":"$name","blocks":["' || hex(zeroblob(530000)) || '"]}]'"""
+                db.execSQL("INSERT OR REPLACE INTO messages VALUES($seq,'r$seq','handoff','run$seq','assistant',$value)")
+            }
+            for (i in 1..4) put(i, "s$i")
+            // Two near reads commit. No final index is published by that reader.
+            val tail = checkNotNull(cache.near(db, id, 5L, 1))
+            val middle = checkNotNull(cache.near(db, id, 4L, 2))
+            val one = middle.rows.first().segmentBytes
+            assertTrue(one > SQLiteText.CHUNK_BYTES)
+            val first = IndexReadStats()
+            val index = cache.read(db, id, tail, first)
+            assertEquals(one, first.scannedBytes)
+            assertEquals(2L * one, first.cachedBytes)
+            assertEquals(3L * one, first.reusedBytes)
+            assertSame(middle.rows.first(), index.rows[1])
+            assertSame(tail.rows.single(), index.rows.last())
+            assertEquals(ChatHistoryIndex.read(db, id).rows, index.rows)
+            put(2, "xx")
+            db.execSQL("DELETE FROM messages WHERE seq=3")
+            val changed = IndexReadStats()
+            val next = cache.read(db, id, tail, changed)
+            assertEquals(listOf(1L, 2L, 4L), next.rows.map { it.seq })
+            assertEquals(listOf("xx"), next.rows[1].segments)
+            assertEquals(one, changed.scannedBytes)
+            assertEquals(one, changed.cachedBytes)
+            cache.clear()
+            db.beginTransaction()
+            try {
+                put(2, "yy")
+                assertFalse(checkNotNull(cache.near(db, id, 3L, 1)).belongsTo(db))
+            } finally { db.endTransaction() }
+            val cleared = IndexReadStats()
+            val clean = cache.read(db, id, null, cleared)
+            assertEquals(0L, cleared.cachedBytes)
+            assertEquals(3L * one, cleared.scannedBytes)
+            assertEquals(next.rows, clean.rows)
+            Log.i("DaiyuHistoryIndexTiming", "fixture=handoff full=${4 * one} scanned=${first.scannedBytes} cached=${first.cachedBytes}")
+        }
+    }
+
+    fun testLargeOwnerComparesLastSlabAndRestartsFromOriginalBytes() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE messages(id TEXT PRIMARY KEY,blocks TEXT NOT NULL)")
+            val text = "a".repeat(SQLiteText.CHUNK_BYTES + 79) + "尾🙂"
+            val block = org.json.JSONObject().put("type", "text").put("text", text)
+            val expected = org.json.JSONArray().put(block)
+            val segments = org.json.JSONArray().put(org.json.JSONObject().put("message_id", "m")
+                .put("role", "assistant").put("blocks", expected))
+            val body = CheckpointJsonWriter.MessageColumnText().write(expected)
+            db.beginTransaction()
+            try {
+                fun read(value: String): org.json.JSONArray {
+                    db.execSQL("INSERT OR REPLACE INTO messages VALUES('m',?)", arrayOf(value))
+                    return DisplayOwnerBlocks.read(db, "m", segments)
+                }
+                assertSame(block, read(body).getJSONObject(0))
+                val changed = read(body.replace("尾", "新")).getJSONObject(0)
+                assertNotSame(block, changed)
+                assertEquals(text.replace("尾", "新"), changed.getString("text"))
+                val padded = read(body + " ").getJSONObject(0)
+                assertNotSame(block, padded)
+                assertEquals(text, padded.getString("text"))
+                assertTrue(runCatching { read(body + "!") }.isFailure)
+                db.execSQL("UPDATE messages SET blocks=CAST(CAST(? AS BLOB) || X'F09F' AS TEXT)", arrayOf(body))
+                assertTrue(runCatching { DisplayOwnerBlocks.read(db, "m", segments) }.isFailure)
+                assertSame(block, read(body).getJSONObject(0))
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testColdSegmentScanAndWarmReuseReportDisjointPhases() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL," +

@@ -45,6 +45,10 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
     private fun counters() = LongArray(fields.size) { Debug.getRuntimeStat("art.gc.${fields[it]}")?.toLongOrNull() ?: -1L }
     private var start = LongArray(fields.size)
     private val scans = AtomicLong()
+    private val validationCount = AtomicLong()
+    private val cachedBytes = AtomicLong()
+    private val nearBuilt = AtomicLong()
+    private val displayHits = AtomicLong()
     private val rows = AtomicLong()
     private val render = AtomicLong()
     private val built = AtomicLong()
@@ -59,16 +63,26 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
     }
     private val observer = ChatGeometryTrace.observe { item ->
         when (item.optString("event")) {
-            "history_index_scan" -> { scans.addAndGet(item.optLong("scan_bytes")); observeHeap() }
+            "history_index_scan" -> {
+                validationCount.incrementAndGet()
+                cachedBytes.addAndGet(item.optLong("cached_bytes"))
+                scans.addAndGet(item.optLong("scan_bytes")); observeHeap()
+            }
             "history_display_prepared" -> {
+                if (item.optBoolean("disk_hit")) displayHits.incrementAndGet()
                 rows.incrementAndGet(); render.addAndGet(item.optLong("display_bytes")); observeHeap()
             }
-            "history_near_prepared", "history_index_prepared" -> { built.addAndGet(item.optLong("markdown_built")); observeHeap() }
+            "history_near_prepared", "history_index_prepared" -> {
+                val count = item.optLong("markdown_built")
+                if (item.optString("event") == "history_near_prepared") nearBuilt.addAndGet(count)
+                built.addAndGet(count); observeHeap()
+            }
         }
     }
     fun begin() {
         stage = 1; peaks.fill(0L); maximum = 0L; peakSlot = 0; atPeak.fill(0)
         framePeaks.fill(0L); outsideFrames = 0L
+        validationCount.set(0); cachedBytes.set(0); nearBuilt.set(0); displayHits.set(0)
         scans.set(0); rows.set(0); render.set(0); built.set(0); indexHeap.set(0)
         toPeak.fill(0L)
         evidence.begin()
@@ -140,6 +154,8 @@ internal class PrivateVisitStats(private val boundary: () -> Unit) : AutoCloseab
         for (i in fields.indices) if (start[i] >= 0 && end[i] >= start[i])
             log("art_${fields[i].replace('-', '_')}=${end[i] - start[i]}")
         for (i in 1 until names.size) log("heap_${names[i]}=${peaks[i]}")
+        log("index_validations=${validationCount.get()} index_cached_bytes=${cachedBytes.get()}")
+        log("index_near_built=${nearBuilt.get()} index_display_hits=${displayHits.get()}")
         log("index_scan_bytes=${scans.get()}"); log("index_rows=${rows.get()}")
         log("index_render_estimate=${render.get()}"); log("index_markdown=${built.get()}")
         log("index_heap=${indexHeap.get()}")

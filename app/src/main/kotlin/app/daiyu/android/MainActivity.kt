@@ -6888,7 +6888,7 @@ class MainActivity : ComponentActivity() {
         archiveTrace?.invoke(SidebarSwitchTrace.HistoryWork.INDEX_READY, index.rows.size, stats)
         if (stats != null) ChatGeometryTrace.sample("history_index_scan",
             "rows" to index.rows.size, "reused_rows" to stats.reused, "scan_bytes" to stats.scannedBytes,
-            "reused_bytes" to stats.reusedBytes, "heap_before" to start, "heap_after" to used())
+            "reused_bytes" to stats.reusedBytes, "cached_bytes" to stats.cachedBytes, "heap_before" to start, "heap_after" to used())
         return prepareHistoryRows(index, before, timestamps, zone, if (near == null) onPreview else null, previous, near,
             beforeMedia = onPreview, sharing = sharedSources)
     }

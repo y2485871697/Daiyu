@@ -43,8 +43,9 @@ internal object CatalogSummaryExecutionPolicy {
     }
 
     fun configuration(binding: SummaryModelBinding, settings: ModelSettings): SummaryProviderConfiguration {
-        val window = settings.contextWindowOverride?.toLong()
-            ?: throw SummaryProfileUnavailableException(SummaryProfileUnavailableReason.INVALID_CONFIGURATION)
+        // An unset catalog window is unbounded. Use the sentinel only for local budget arithmetic;
+        // keep the provider override null and retain wire output and payload byte limits.
+        val window = settings.contextWindowOverride?.toLong() ?: Long.MAX_VALUE
         val snapshot = settings.copy(batteryEnabled = false, deviceStatusEnabled = false).requestSnapshot()
         SummaryProviderFactory.validate(snapshot)
         val overhead = ProviderSummaryModelPort.nativeInstructionReserveTokens + EXTRA_FRAMING_RESERVE

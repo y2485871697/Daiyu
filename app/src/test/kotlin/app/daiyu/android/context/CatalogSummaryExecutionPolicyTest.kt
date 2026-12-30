@@ -65,13 +65,34 @@ class CatalogSummaryExecutionPolicyTest {
         assertEquals("wire-B", org.json.JSONObject(snapshot.requestOptions.customBody).getString("model"))
     }
 
-    @Test fun unknownCapacityNeverBorrowsMainWindow() {
-        try {
-            CatalogSummaryExecutionPolicy.configuration(binding, settings().copy(contextWindowOverride = null))
-            fail("unknown summary capacity")
-        } catch (failure: SummaryProfileUnavailableException) {
-            assertEquals(SummaryProfileUnavailableReason.INVALID_CONFIGURATION, failure.reason)
+    @Test fun blankSummaryWindowIsUnlimitedWithoutChangingProviderOrWireLimits() {
+        val source = settings().copy(contextWindowOverride = null)
+        val config = CatalogSummaryExecutionPolicy.configuration(binding,
+            CatalogSummaryExecutionPolicy.summarySettings(source))
+        assertNull(config.provider.contextWindowOverride)
+        assertEquals(Long.MAX_VALUE, config.contextWindowTokens)
+        assertEquals(16_384, config.maxOutputTokens)
+        assertEquals(Long.MAX_VALUE - config.maxOutputTokens - config.providerOverheadTokens,
+            config.inputBudgetTokens)
+        val resolver = ProviderSummaryModelResolver({ config })
+        val bound = requireNotNull(resolver.resolve(binding))
+        assertEquals(32_768, bound.outputPolicy?.retryLimit(config.maxOutputTokens))
+        assertEquals(DaiyuCompaction.MAX_INPUT_BYTES, bound.inputLimitBytes)
+    }
+
+    @Test fun blankWindowKeepsFirstPriorityAndDoesNotBorrowChatCapacity() {
+        val preferred = settings().copy(contextWindowOverride = null)
+        val visited = mutableListOf<SummaryModelBinding>()
+        val selected = resolveSummaryQueue(listOf(binding, SummaryModelBinding("backup", "other")), null, {}) { item, _ ->
+            visited += item
+            val config = CatalogSummaryExecutionPolicy.childConfiguration(settings().requestSnapshot(), 8192L, item) {
+                CatalogSummaryExecutionPolicy.configuration(it, preferred)
+            }
+            requireNotNull(ProviderSummaryModelResolver({ config }).resolve(item))
         }
+        assertEquals(listOf(binding), visited)
+        assertEquals(binding, selected.binding)
+        assertEquals(Long.MAX_VALUE, selected.contextWindowTokens)
     }
 
     @Test fun selectedCapacityAndTriStateAreFrozenWithoutChangingOriginalSettings() {

@@ -51,6 +51,21 @@ internal data class CreditStatus(
 }
 internal fun authIssueLabel(issue: String, code: Int): String? {
     val status = if (code in 400..599) " HTTP $code" else ""
+    if (code == 400 && issue.startsWith("pkce:")) {
+        val reason = when (issue.substringAfter(':')) {
+            "grant" -> "授权凭据被拒绝"
+            "code" -> "授权码无效"
+            "expired" -> "授权码已过期"
+            "client" -> "客户端未获授权"
+            "params" -> "请求参数异常"
+            "envelope" -> "授权码字段包含结构化数据"
+            "verifier" -> "授权校验码不匹配"
+            "redirect" -> "回调地址不匹配"
+            "format" -> "服务端未返回 JSON"
+            else -> "服务端原因未识别"
+        }
+        return "授权码换票失败$status：$reason"
+    }
     return when (issue) {
         "start" -> "无法发起授权"
         "callback" -> "回调链接格式不符"

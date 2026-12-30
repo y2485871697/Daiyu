@@ -443,10 +443,12 @@ def serve():
                     sessions.paste_trae(login.ticket, params)
                     diagnostic = None
                 elif op == 'poll' and login.ticket:
-                    outcome = sessions.poll(login.ticket)
+                    outcome = login.poll()
                     status = outcome['status']
                     if diagnostic and status == 'failed':
                         issue, code = trae_failure(outcome.get('error'))
+                        if (issue, code) == ('pkce', 400) and outcome.get('diagnosis'):
+                            issue = 'pkce:' + outcome['diagnosis']
                         result.update(auth_issue(issue, started, code))
                     elif diagnostic and status == 'expired':
                         result.update(auth_issue('expired', started))

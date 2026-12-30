@@ -40,6 +40,23 @@ class InteractiveLogin:
             self.close()
             raise
 
+    def poll(self):
+        if self.provider != 'trae':
+            return self.sessions.poll(self.ticket)
+        # Only this guest's serial control loop polls the pasted TRAE callback.
+        # Observe the single exchange, not global requests or the renewal client.
+        from wbspy.login_flows import trae
+        probe = TraeExchangeProbe(trae.requests, trae.ACCOUNT_ORIGIN + trae.PKCE_EXCHANGE_PATH)
+        trae.requests = probe
+        try:
+            result = self.sessions.poll(self.ticket)
+        finally:
+            trae.requests = probe.transport
+        if (probe.reason and result.get('status') == 'failed' and
+                trae_failure(result.get('error')) == ('pkce', 400)):
+            result['diagnosis'] = probe.reason
+        return result
+
     def close(self):
         if self.ticket:
             self.sessions.drop(self.ticket)
@@ -69,3 +86,58 @@ def trae_failure(error):
     if text.startswith('Expecting value: line '):
         return 'format', 0
     return 'processing', 0
+
+
+class TraeExchangeProbe:
+    def __init__(self, transport, endpoint):
+        self.transport = transport
+        self.endpoint = endpoint
+        self.reason = None
+
+    def __getattr__(self, name):
+        return getattr(self.transport, name)
+
+    def post(self, url, **kwargs):
+        response = self.transport.post(url, **kwargs)
+        if url == self.endpoint and response.status_code == 400:
+            try:
+                self.reason = exchange_reason(response)
+                # Some callbacks carry a structured authCodeInfo. Detect an
+                # unparsed envelope sent in place of a code without recording it.
+                if self.reason in ('unknown', 'params'):
+                    field = kwargs.get('json', {}).get('AuthCode')
+                    if isinstance(field, str) and field.lstrip().startswith(('{', '[')):
+                        self.reason = 'envelope'
+            except Exception:
+                self.reason = 'unknown'
+        return response
+
+
+def exchange_reason(response):
+    # Never log, interpolate or retain strings supplied by the upstream.
+    if len(response.content) > 32768:
+        return 'unknown'
+    try:
+        body = response.json()
+    except ValueError:
+        return 'format'
+    if not isinstance(body, dict):
+        return 'unknown'
+    metadata = body.get('ResponseMetadata')
+    errors = [metadata.get('Error') if isinstance(metadata, dict) else None,
+              body.get('Error'), body.get('error'), body]
+    for error in errors:
+        value = (error.get('Code') or error.get('code')) if isinstance(error, dict) else error
+        if not isinstance(value, str) or len(value) > 64:
+            continue
+        category = {
+            'invalidgrant': 'grant', 'invalidcode': 'code', 'invalidauthcode': 'code',
+            'authorizationcodeexpired': 'expired', 'authcodeexpired': 'expired',
+            'invalidclient': 'client', 'unauthorizedclient': 'client',
+            'invalidrequest': 'params', 'invalidparameter': 'params', 'missingparameter': 'params',
+            'invalidcodeverifier': 'verifier', 'codeverifiermismatch': 'verifier',
+            'invalidredirecturi': 'redirect', 'redirecturimismatch': 'redirect',
+        }.get(value.lower().replace('_', ''))
+        if category:
+            return category
+    return 'unknown'

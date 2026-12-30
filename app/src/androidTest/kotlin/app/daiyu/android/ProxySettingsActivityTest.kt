@@ -175,7 +175,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L,
             week = days.map { GatewayDay(it / 2, it * 100, mapOf("buddy" to it), mapOf("buddy" to 325L)) },
             poolSettings = PoolSettings(), strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
-                GatewayLog("10:21:04", "TRAE 国服", 403, 284, authIssueLabel("pkce", 403)),
+                GatewayLog("10:21:04", "TRAE 国服", 400, 284, authIssueLabel("pkce:params", 400)),
                 GatewayLog("09:03:21", "本机网关", 503, 52)))
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
@@ -531,7 +531,9 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("events")
         node("proxy-tab:2").performClick()
         node("proxy-log:0").performClick()
-        ui.onNodeWithText("授权码换票失败 HTTP 403").assertExists()
+        assertEquals("授权码换票失败 HTTP 403", authIssueLabel("pkce", 403))
+        assertEquals("授权码换票失败 HTTP 400：服务端原因未识别", authIssueLabel("pkce:private", 400))
+        ui.onNodeWithText("授权码换票失败 HTTP 400：请求参数异常").assertIsDisplayed()
         capture("event", true)
         closeOverlay()
         ui.onNodeWithText("清空记录").performClick()

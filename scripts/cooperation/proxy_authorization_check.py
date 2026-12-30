@@ -63,6 +63,51 @@ except ValueError:
 sessions.paste_trae(login.ticket, {'refresh_token':'offline-only'})
 assert _parse_callback(sessions._tickets[login.ticket].callback)['refresh'] == 'offline-only'
 login.close()
+# A fabricated exchange exercises the pinned adapter and its error handling.
+# No outbound network, retries, real authorization or account writes.
+from wbspy.login_flows import trae
+from requests import Response
+transport = trae.requests
+for body, reason in [
+    ({'ResponseMetadata': {'Error': {'Code': 'InvalidParameter', 'Message': 'private'}}}, 'params'),
+    ({'error': 'invalid_grant', 'error_description': 'private'}, 'grant'),
+    ({'error': {'code': 'invalid_client'}}, 'client'),
+    ({'Error': {'Code': 'CodeVerifierMismatch'}}, 'verifier'),
+    ({'code': 'AuthCodeExpired'}, 'expired'),
+    ({'code': 'invalid_code'}, 'code'),
+    ({'code': 'redirect_uri_mismatch'}, 'redirect'),
+    ({'code': 'invalid_code?private', 'message': 'private'}, 'unknown'),
+    ({'code': 'invalid_code', 'data': 'x' * 33000}, 'unknown'),
+    (None, 'format'),
+]:
+    response = Response()
+    response.status_code = 400
+    response._content = json.dumps(body).encode() if body else b'<html>private</html>'
+    login.start(catalog['trae'])
+    sessions.paste_trae(login.ticket, {'code': 'private'})
+    with patch.object(transport, 'post', return_value=response) as post:
+        result = login.poll()
+        post.assert_called_once()
+    assert result['status'] == 'failed' and result['diagnosis'] == reason
+    assert trae_failure(result['error']) == ('pkce', 400) and 'private' not in str(result)
+    assert trae.requests is transport
+    login.close()
+login.start(catalog['trae'])
+sessions.paste_trae(login.ticket, {'authCodeInfo': '{"other":"private"}', 'userInfo': '{}'})
+response._content = b'{}'
+with patch.object(transport, 'post', return_value=response) as post:
+    result = login.poll()
+    post.assert_called_once()
+assert result['diagnosis'] == 'envelope' and 'private' not in str(result)
+login.close()
+login.start(catalog['trae'])
+sessions.paste_trae(login.ticket, {'refresh_token': 'private'})
+with patch.object(transport, 'post', return_value=response) as post:
+    result = login.poll()
+    post.assert_called_once()
+assert 'diagnosis' not in result and trae_failure(result['error']) == ('exchange', 400)
+login.close()
+print('TRAE 400: ten safe classifications and envelope detection, one POST each, refresh path isolated')
 trae_client.bind_android(18179, '1'*64)
 with patch.object(trae_client, '_android_chat', return_value='native') as native, patch.object(trae_client,'chat') as old:
     assert trae_client.TraeClient(SimpleNamespace(uid='example',token='example')).chat({'model':'m'}) == 'native'

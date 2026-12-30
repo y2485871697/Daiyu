@@ -270,6 +270,7 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         val turns = List(7) { ChatTurnUi.User("older-$it", "先前的问题") } +
             ChatTurnUi.Assistant("reply", listKey = anchor.listKey, status = RunStatus.FAILED,
                 finalText = "正在核对处理结果。", error = "请求未完成", cleanupUnconfirmed = true)
+        var offsets = emptyList<Float>()
         for (mode in listOf("anchored", "standalone", "send-failure")) {
             val notice = CompressionActivity("active", anchor.conversationId, 4, null,
                 anchor = if (mode == "anchored") anchor else null)
@@ -299,7 +300,12 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
             val centers = entries.map { lineCenter(it.id) } + ui.onNodeWithText("主代理 • 正在压缩上下文")
                 .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.y +
                 if (local == null) emptyList() else listOf(lineCenter("request-error:local"))
+            assertTrue("last notice hidden by composer: $mode", centers.last() < after)
             assertEquals("outside gaps $mode $centers", centers.first() - before, after - centers.last(), 2f)
+            // Following the bottom moves the viewport, not the earlier lines relative to the reply.
+            val relative = centers.map { it - before }
+            offsets.zip(relative).forEach { (old, new) -> assertEquals("notice moved: $mode", old, new, 1f) }
+            offsets = relative
             centers.zipWithNext().forEach { (a, b) ->
                 assertEquals("uneven spacing $mode $centers", centers[1] - centers[0], b - a, 2f)
             }
@@ -307,11 +313,12 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
                 val error = lineCenter("request-error:${anchor.listKey}")
                 val cleanup = lineCenter("cleanup-warning:${anchor.listKey}")
                 assertEquals("reply notices", centers[1] - centers[0], cleanup - error, 2f)
-                ui.onNode(hasAnyAncestor(hasTestTag("timeline:failed-2")) and hasClickAction()).performClick()
-                ui.onNodeWithText("第二次失败").assertIsDisplayed()
-                ui.onNodeWithTag("timeline-close").performClick()
             }
         }
+        // A deliberate tap can detach bottom-follow. Check details only after the live updates.
+        ui.onNode(hasAnyAncestor(hasTestTag("timeline:failed-2")) and hasClickAction()).performClick()
+        ui.onNodeWithText("第二次失败").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-close").performClick()
     }
 
     fun testStatusDividerEndpointsMatchTheToolCardAtNarrowAndWideWidths() {

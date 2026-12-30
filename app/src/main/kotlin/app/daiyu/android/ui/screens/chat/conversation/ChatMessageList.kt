@@ -1323,9 +1323,8 @@ private fun ChatMessageListContent(
     }
     val composerVisualGap = tailClearance + pendingReplyGap +
         (if (composerBottomInset > 0.dp) ChatComposerVisualTopInset else 0.dp)
-    // A standalone progress item reclaims only the excess list gap. Keep the full
-    // list gap before an interactive send error so its entire hit target stays in its item.
-    val standaloneGap = if (localSendFailureKey != null) ChatTurnSpacing else TimelineNoticeGap
+    // Appending a send error must not resize any earlier notice interval.
+    val standaloneGap = TimelineNoticeGap
     fun gapAfterTurn(last: Boolean): Dp = when {
         !last || replacementSpace.placeholderKey != null -> ChatTurnSpacing
         tailCompressions.isNotEmpty() || localSendFailureKey != null -> standaloneGap
@@ -3791,7 +3790,10 @@ private fun ChatMessageListContent(
     val tableViewport = if (touchExploration) null else remember(clearanceLayout) {
         MarkdownTableViewport { clearanceLayout.coordinates }
     }
-    val turnSpacing = indexedHistory?.separateTurns == true && indexedPrefixSize > 0
+    // A send failure is interactive: never draw part of its hit target in a reclaimed
+    // list gap. Use the split-row spacing and top up ordinary boundaries as usual,
+    // leaving only the boundary immediately before the failure for noticePadding.
+    val turnSpacing = localSendFailureKey != null || (indexedHistory?.separateTurns == true && indexedPrefixSize > 0)
     val replySegments = rememberReplySegments(listState, exposeSemantics) { clearanceLayout.coordinates }
     Box(modifier.fillMaxSize()) {
       Layout(modifier = Modifier.fillMaxSize().then(messageBackdrop?.capture ?: Modifier), content = {
@@ -4218,7 +4220,8 @@ private fun ChatMessageListContent(
                         }
                     }
                     if (turnSpacing && !indexedHistory.continuedAfter(index) &&
-                        (index < tailIndex || replacementSpace.placeholderKey != null)) ArchiveBoundaryGap()
+                        (index < indexedPrefixSize - 1 || turnKeys.isNotEmpty() ||
+                            replacementSpace.placeholderKey != null || tailCompressions.isNotEmpty())) ArchiveBoundaryGap()
                 }
             }
             // Keep the lazy provider on the installed order. A content update invalidates
@@ -4454,13 +4457,13 @@ private fun ChatMessageListContent(
                         relayTopEdge = { relayTailTopEdge(turn.listKey, viewportState, it) }, content = turnContent)
                 } else Column(turnModifier) { turnContent() }
                 if (turnSpacing && (!isTailRow || replacementSpace.placeholderKey != null ||
-                    tailCompressions.isNotEmpty() || localSendFailureKey != null)) ArchiveBoundaryGap()
+                    tailCompressions.isNotEmpty())) ArchiveBoundaryGap()
             }
             replacementSpace.placeholderKey?.let { key ->
                 item(key = key, contentType = "revision-tail-space") {
                     Box(Modifier.height((replacementClearance - ChatTurnSpacing).coerceAtLeast(0.dp))
                         .testTag("revision-tail-space"))
-                    if (turnSpacing && (tailCompressions.isNotEmpty() || localSendFailureKey != null)) ArchiveBoundaryGap()
+                    if (turnSpacing && tailCompressions.isNotEmpty()) ArchiveBoundaryGap()
                 }
             }
             tailCompressions.forEachIndexed { index, activity ->
@@ -4479,12 +4482,12 @@ private fun ChatMessageListContent(
                     }.then(if (hasPrecedingItem) Modifier.reclaimCompressionLeadGap(standaloneGap) else Modifier)
                         .graphicsLayer { alpha = entrance.value }
                         .padding(noticePadding(precedingGap, followingGap)))
-                    if (turnSpacing && (index < tailCompressions.lastIndex || localSendFailureKey != null)) ArchiveBoundaryGap()
+                    if (turnSpacing && index < tailCompressions.lastIndex) ArchiveBoundaryGap()
                 }
             }
             if (visibleLocalSendFailure != null && localSendFailureKey != null) {
                 item(key = localSendFailureKey, contentType = "local-send-failure") {
-                    val precedingGap = if (tailIndex > 0 || replacementSpace.placeholderKey != null) ChatTurnSpacing else 0.dp
+                    val precedingGap = if (tailIndex > 0 || replacementSpace.placeholderKey != null) ArchiveTurnSpacing else 0.dp
                     Box(Modifier.padding(noticePadding(precedingGap, composerVisualGap))) {
                         ChatFailureDivider(visibleLocalSendFailure.id, visibleLocalSendFailure.details)
                     }

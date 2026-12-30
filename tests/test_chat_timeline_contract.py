@@ -135,7 +135,7 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('compressionAfter[turn.listKey]', listing)
         self.assertIn('tailCompressions.forEachIndexed', listing)
         self.assertIn('val index = currentTailIndex', listing)
-        item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('if (turnSpacing && (index < tailCompressions.lastIndex', 1)[0]
+        item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('if (turnSpacing && index < tailCompressions.lastIndex', 1)[0]
         self.assertNotIn('animateItem(', item)
         self.assertIn('remember(activity.id)', item)
         self.assertIn('entrance.animateTo(1f, androidx.compose.animation.core.tween(180))', item)
@@ -170,6 +170,10 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('index == tailCompressions.lastIndex && localSendFailureKey == null', listing)
         self.assertIn('noticePadding(precedingGap, followingGap)', listing)
         self.assertIn('noticePadding(precedingGap, composerVisualGap)', listing)
+        self.assertIn('val standaloneGap = TimelineNoticeGap', listing)
+        self.assertIn('val turnSpacing = localSendFailureKey != null ||', listing)
+        self.assertIn('if (turnSpacing && index < tailCompressions.lastIndex) ArchiveBoundaryGap()', listing)
+        self.assertIn('val precedingGap = if (tailIndex > 0 || replacementSpace.placeholderKey != null) ArchiveTurnSpacing', listing)
         divider = source('ui/screens/chat/conversation/ChatTimelineDivider.kt')
         self.assertIn('maxOf(TimelineNoticeGap, leadingGap, trailingGap)', divider)
         self.assertIn('top = gap - leadingGap, bottom = if (last) gap - trailingGap else 0.dp', divider)

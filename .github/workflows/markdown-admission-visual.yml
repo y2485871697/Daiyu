@@ -11,6 +11,10 @@ on:
         description: 隔离性能包的完整源码 SHA
         required: true
         type: string
+      frozen_source:
+        description: 仅验原包，测试脚本未变化时在构建提交上复验；不代表当前分支通过
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -33,6 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run_id }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          FROZEN: ${{ inputs.frozen_source }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -49,7 +54,15 @@ jobs:
               .name == "database-replay (workflow5, 5)" and .status == "completed" and
               any(.steps[]; .name == "API 34 数据库会话回放（仅云端模拟器）" and
                 (.conclusion == "success" or .conclusion == "failure")))))' >/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$SOURCE_SHA" HEAD
+          if [[ "$FROZEN" == true ]]; then
+            # Do not evaluate a newer test or attribute a frozen result to a newer app.
+            jq -e '.run_attempt == 1 and .conclusion == "success"' <<<"$run" >/dev/null
+            git diff --quiet "$SOURCE_SHA" "$GITHUB_SHA" -- scripts tests/test_performance_instrumentation.py .github/workflows/build.yml
+            git checkout --detach "$SOURCE_SHA"
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          fi
           git diff --quiet "$SOURCE_SHA" HEAD -- app components core-domain gradle buildSrc gradlew gradlew.bat build.gradle.kts settings.gradle.kts gradle.properties THIRD_PARTY
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -63,9 +76,30 @@ jobs:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: 核对隔离包校验和与临时模拟器环境
+        env:
+          SOURCE_RUN: ${{ inputs.source_run_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          FROZEN: ${{ inputs.frozen_source }}
         run: |
           set -euo pipefail
           (cd performance-delivery && sha256sum -c SHA256SUMS)
+          if [[ "$FROZEN" == true ]]; then
+            cd performance-delivery
+            jq -e --arg sha "$SOURCE_SHA" --arg run "$SOURCE_RUN" '
+              .source_sha == $sha and (.run_id | tostring) == $run and (.attempt | tostring) == "1" and
+              .variant == "release-synthetic" and .production_delivery == false and
+              .application_id == "app.daiyu.android.synthetic" and .test_application_id == "app.daiyu.android.synthetic.test" and
+              .debuggable == false and .profileable == true and .signing == "daiyu-fixed"' synthetic-record.json >/dev/null
+            for apk in app-synthetic.apk tests/platform-test.apk; do
+              test "$(sha256sum "$apk" | cut -d ' ' -f 1)" = "$(jq -er --arg apk "$apk" '.sha256[$apk]' synthetic-record.json)"
+            done
+            cd ..
+          fi
+          mkdir -p db-replay
+          jq -n --arg build "$SOURCE_SHA" --arg run "$SOURCE_RUN" --arg checkout "$(git rev-parse HEAD)" \
+            --arg tools "$GITHUB_SHA" --arg check "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --argjson frozen "$FROZEN" '{source_sha:$build, source_run:$run, checkout:$checkout,
+              workflow_sha:$tools, check_run:$check, check_attempt:$attempt, frozen:$frozen}' >db-replay/visual-source.json
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -99,7 +133,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: database-markdown-admission-visual
-          path: db-replay/markdown-admission.png
+          path: |
+            db-replay/markdown-admission.png
+            db-replay/visual-source.json
           if-no-files-found: error
       - name: 严格校验失败时单独保存候选画面
         if: failure()

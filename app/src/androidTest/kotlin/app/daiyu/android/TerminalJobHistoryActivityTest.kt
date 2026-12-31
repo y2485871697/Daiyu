@@ -15,6 +15,8 @@ import java.util.UUID
 
 /** Mounted production task dialog with synthetic sessions or history only. No shell, real provider or restored control. */
 class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
+    override fun createFixture(): RunControlFixture = super.createFixture().asReturningTerminalVisitor()
+
     override val engineeringUi: Boolean = true
     private val created = mutableListOf<File>()
     private fun invoke(name: String, vararg args: Any?): Any? = MainActivity::class.java.declaredMethods

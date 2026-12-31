@@ -3,7 +3,20 @@ package app.daiyu.android
 import androidx.compose.ui.test.*
 import app.daiyu.android.ui.screens.chat.conversation.ChatMenuAction
 
+// These tests navigate directly to the terminal. An unfinished first-run guide
+// otherwise takes the recreated Activity back to chat before the terminal can resume.
+internal fun RunControlFixture.asReturningTerminalVisitor(): RunControlFixture = apply {
+    val startup = controller.startupContext
+    val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+    check(!visitor.needsMode(false))
+    visitor.guideShown()
+    check(startup.getSharedPreferences("release-reminders", 0).edit()
+        .putBoolean("auto_check_releases", false).commit())
+}
+
 class TerminalActivityTest : WiredActivityTestCase() {
+    override fun createFixture(): RunControlFixture = super.createFixture().asReturningTerminalVisitor()
+
     private val workspace get() = ((instrumentation.targetContext.applicationContext as ChatApplication).terminalProvider.state.value
         as app.daiyu.android.terminal.TerminalApplicationState.Ready).application.terminalSessions
     private val owner get() = (instrumentation.targetContext.applicationContext as ChatApplication).terminalOwner

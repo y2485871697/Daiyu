@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.SemanticsActions
@@ -30,7 +31,7 @@ class ChildTaskListTest : WiredActivityTestCase() {
     private fun show(rows: List<SubAgentStatusRow>, records: List<ChildTaskRecord>) {
         mainThread { activity.setContent {
             AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                Column(Modifier.verticalScroll(rememberScrollState())) { ChildTaskList(rows, records) }
+                Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState())) { ChildTaskList(rows, records) }
             }
         } }
         ui.waitForIdle()
@@ -250,7 +251,7 @@ class ChildTaskListTest : WiredActivityTestCase() {
         val running = task(0, ChildTaskStatus.RUNNING)
         val queued = task(1, ChildTaskStatus.QUEUED)
         val records = listOf(running, queued)
-        val live = listOf(RetainedChildTask(running, false, false, false))
+        val live = records.map { RetainedChildTask(it, false, false, false) }
         val rows = subAgentStatusRows(records, live)
         assertEquals(listOf("执行中", "排队中"), rows.map { it.status })
         show(rows, records)

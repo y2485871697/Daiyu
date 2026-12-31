@@ -353,7 +353,7 @@ class ToolCardReadabilityTest : WiredActivityTestCase() {
             mainThread { activity.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(phoneDensity, 1f)) {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                        Box(Modifier.width(240.dp)) { ToolDocument(ToolDisclosureUi("终端输出", raw, true)) }
+                        Box(Modifier.statusBarsPadding().width(240.dp)) { ToolDocument(ToolDisclosureUi("终端输出", raw, true)) }
                     }
                 }
             } }
@@ -366,12 +366,23 @@ class ToolCardReadabilityTest : WiredActivityTestCase() {
             assertTrue(frame.height <= measured.size.height + 12f * phoneDensity + 1f)
             referenceHeight?.let { assertEquals(it, frame.height, 1f) }
             referenceHeight = frame.height
+            if (ending == "\r\n") {
+                ui.waitForIdle()
+                val directory = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics")
+                directory.mkdirs()
+                val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    java.io.File(directory, "child-terminal-preview.png").outputStream().use {
+                        check(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally { screenshot.recycle() }
+            }
         }
         val raw = "first\nsecond\nthird\nfourth\n\n\n"
         mainThread { activity.setContent {
             CompositionLocalProvider(LocalDensity provides Density(phoneDensity, 1f)) {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
-                    Box(Modifier.width(240.dp)) { ToolDocument(ToolDisclosureUi("终端输出", raw, true)) }
+                    Box(Modifier.statusBarsPadding().width(240.dp)) { ToolDocument(ToolDisclosureUi("终端输出", raw, true)) }
                 }
             }
         } }

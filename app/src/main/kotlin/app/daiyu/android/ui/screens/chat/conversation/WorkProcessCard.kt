@@ -597,7 +597,12 @@ internal fun WorkStepRow(step: WorkStepUi, showConnector: Boolean = false, flowR
                 val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.2f
                 val label = if (ChatGeometryTrace.replayWorkflow != null && LocalChatPresentationActive.current)
                     remember(step.toolCallId, activity, stacked) { ReplayStatusLabel() } else null
-                Row(Modifier.fillMaxWidth().testTag("tool-step-header:${step.toolCallId}").workflowInkClearance().then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
+                // A header can first draw below the editor. Moving its cached layer into
+                // view does not rerun the child draw that asks the host for a receipt.
+                // Keep pending headers on the real clearance/paint path until accepted.
+                val awaitingPaint = LocalWorkflowVisualScope.current?.awaitsToolPaint(step.renderKey) == true
+                Row(Modifier.fillMaxWidth().testTag("tool-step-header:${step.toolCallId}")
+                    .workflowInkClearance(cacheInk = !awaitingPaint).then(disclosure.headerModifier).heightIn(min = 44.dp).conversationClickable {
                     disclosure.toggle(opening = !expanded); expanded = !expanded
                 }
                     .semantics { stateDescription = if (isWait || stateLabel.isEmpty()) disclosureLabel else "$stateLabel · $disclosureLabel" }

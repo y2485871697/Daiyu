@@ -317,7 +317,10 @@ internal fun Modifier.streamingWorkflowSurface(background: Color, border: Color,
 
 /** A node's title/icon enters whole; the connector may still advance independently. */
 @Composable
-internal fun Modifier.workflowInkClearance(): Modifier {
+internal fun Modifier.workflowInkClearance(): Modifier = workflowInkClearance(cacheInk = true)
+
+@Composable
+internal fun Modifier.workflowInkClearance(cacheInk: Boolean): Modifier {
     val clearance = LocalStreamingTextClearance.current
     val item = LocalWorkflowItemLayout.current
     if (clearance == null && item == null) return this
@@ -342,5 +345,5 @@ internal fun Modifier.workflowInkClearance(): Modifier {
         }
     // Keep the current connector/clearance decision above the display list. A scroll
     // through an expanded timeline needn't rerecord every unchanged title and icon.
-    }.then(if (item == null) Modifier else Modifier.graphicsLayer())
+    }.then(if (item == null || !cacheInk) Modifier else Modifier.graphicsLayer())
 }

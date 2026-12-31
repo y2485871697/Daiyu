@@ -865,7 +865,8 @@ internal fun StreamingTailContainer(
                 // hit tests, selection and placement-only windows follow this pass.
                 // The list/editor clip remains above it. No bitmap, alpha or layer
                 // clipping; descendants still invalidate their own display lists.
-                val moveLayer = trackViewport && state.bounded && body.height > height
+                // A waiting turn or workflow still needs a real body draw on resume.
+                val moveLayer = documentFollow && trackViewport && state.bounded && body.height > height
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_PLACE) {
                     if (trackViewport && preserveTextClearance) {
                         state.textClearance.placeBody(listCoordinates()) {

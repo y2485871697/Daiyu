@@ -1549,7 +1549,7 @@ internal object TraeAgentV5Upstream {
     }
 
     private fun safeLogFailure(uid: String, model: String, msg: String) {
-        Log.w(TAG, "v5 fail uid=${uid.take(8)} model=$model $msg")
+        // No account identifiers or upstream error text in logcat.
     }
 
     // ==================== 入口 chat ====================
@@ -1677,9 +1677,15 @@ internal object TraeAgentV5Upstream {
         var pendingImages: List<String>? = null
         var pendingReaskPrompt: String? = null
         var emptyReasks = 0
+        var replay: String? = null
 
         while (true) {
             if (cancel?.isCancelled == true) { settle(null, "cancelled"); return }
+            val retryReason = replay
+            if (retryReason != null && (emittedChoices || attempt?.retry?.invoke(retryReason) == false)) {
+                finishWithError(retryReason); return
+            }
+            replay = null
             val isResumeUser = !freshTranscript && plan.kind == V5Plan.USER
             val isToolMode = !freshTranscript && plan.kind == V5Plan.TOOLS
 
@@ -1771,13 +1777,14 @@ internal object TraeAgentV5Upstream {
             }
             if (gen.err != null) {
                 val e = gen.err
+                if (emittedChoices) { finishWithError(e); return }
+                replay = e
                 if (e == "cancelled" || cancel?.isCancelled == true) { settle(null, "cancelled"); return }
                 when {
                     isContextBusyErr(e, gen.recovery) && emittedText == 0L -> {
                         if (busyRetries < 2 && S.contextId.isNotEmpty()) {
-                            val waitMs = if (busyRetries == 0) 2_000L else 4_000L
                             busyRetries++
-                            if (!cancellableSleep(cancel, waitMs)) continue
+                            continue
                         } else if (rebuilds < 1 && !emittedChoices) {
                             // 同 context 仍 busy：换全新 context_id 走内联 transcript 重建
                             rebuilds++
@@ -1801,21 +1808,17 @@ internal object TraeAgentV5Upstream {
                     e == "agent:4011_denied" -> { finishWithError(e); return }
                     e == "agent:4011" -> {
                         if (!retried4011 && emittedText == 0L) {
-                            // 4011 同号重试最多 1 次：换全新会话 ID 并短退避 1–3s（不冷却号、不换号、不刷 token）。
+                            // 4011 同号重试最多 1 次：换全新会话 ID 并使用请求级退避（不冷却号、不换号、不刷 token）。
                             retried4011 = true
                             S.resetContext()
                             freshTranscript = true
                             pendingImages = null
-                            if (cancellableSleep(cancel, ThreadLocalRandom.current().nextLong(1_000L, 3_001L))) {
-                                settle(null, "cancelled"); return
-                            }
                             continue
                         } else { finishWithError(e); return }
                     }
                     (e == "agent:5900002" || e == "agent:http:409") && !emittedChoices -> {
                         if (!retriedTransient) {
                             retriedTransient = true
-                            if (cancellableSleep(cancel, 1_000L)) { settle(null, "cancelled"); return }
                             continue
                         }
                         finishWithError(e); return
@@ -1850,6 +1853,7 @@ internal object TraeAgentV5Upstream {
             // 只有思考无正文/工具调用：同 context 自动补问（最多 3 次），避免空回合被当成 200 成功。
             val hasCalls = cp.external.isNotEmpty() || cp.cloud.isNotEmpty()
             if (shouldReaskEmptyTurn(emittedReasoning > 0L || r.reasoningChars > 0, emittedText, hasCalls, rawFinish, emptyReasks)) {
+                replay = "agent:empty"
                 emptyReasks++
                 val baseReask = emptyTurnReaskPrompt(pack.caps != null)
                 pendingReaskPrompt = if (rejected.isNotEmpty()) retryRule(rejected) + "\n\n" + baseReask else baseReask
@@ -1920,6 +1924,7 @@ internal object TraeAgentV5Upstream {
             // 模型裸调未挂载工具被拒（finish=tool_calls 且没有任何合法工具调用/云端调用）
             if (rawFinish == "tool_calls" && rejected.isNotEmpty()) {
                 if (!rebuiltReject && emittedText == 0L) {
+                    replay = "agent:tool_loop"
                     rebuiltReject = true
                     S.resetContext()
                     freshTranscript = true
@@ -1932,6 +1937,7 @@ internal object TraeAgentV5Upstream {
 
             if (emittedText == 0L && rawFinish != "length") {
                 if (!emittedChoices && rebuilds < 1 && pack.declared.isNotEmpty() && rejected.isNotEmpty()) {
+                    replay = "agent:tool_loop"
                     rebuilds++
                     S.resetContext()
                     freshTranscript = true

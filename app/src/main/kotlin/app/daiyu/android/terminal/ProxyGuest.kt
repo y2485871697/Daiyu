@@ -35,6 +35,7 @@ internal class ProxyGuest(private val app: ChatApplication, private val stage: (
             .replace("@DAIYU_MUSL@", read("requirements-musl.lock"))
             .replace("# @DAIYU_AUTH@", read("authorization.py"))
             .replace("# @DAIYU_CREDITS@", read("credits.py"))
+            .replace("# @DAIYU_TRAE@", read("trae_policy.py"))
         val zone = java.util.TimeZone.getDefault().id.takeIf { it.matches(Regex("[A-Za-z0-9_+./:-]+")) } ?: "UTC"
         val bytes = ByteArrayOutputStream()
         GZIPOutputStream(bytes).use { it.write(code.toByteArray()) }

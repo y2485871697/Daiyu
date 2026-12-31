@@ -7,6 +7,7 @@ source = (assets / 'linux_gateway.py').read_text().replace('@DAIYU_LOCK@', (asse
 source = source.replace('@DAIYU_MUSL@', (assets / 'requirements-musl.lock').read_text())
 source = source.replace('# @DAIYU_CREDITS@', (assets / 'credits.py').read_text())
 source = source.replace('# @DAIYU_AUTH@', (assets / 'authorization.py').read_text())
+source = source.replace('# @DAIYU_TRAE@', (assets / 'trae_policy.py').read_text())
 payload = base64.b64encode(gzip.compress(source.encode())).decode()
 bootstrap = f'import base64,gzip;exec(gzip.decompress(base64.b64decode("{payload}")))'
 def command(port):

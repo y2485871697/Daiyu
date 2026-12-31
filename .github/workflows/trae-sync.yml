@@ -5,30 +5,128 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: trae-sync-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      changed: ${{ steps.generate.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: 按固定来源重建，拒绝覆盖未纳入适配脚本的本地修改
+        run: |
+          python3 scripts/cooperation/trae_sync.py --pinned
+          git diff --exit-code --stat
       - name: 只取正式版白名单文件，不执行上游构建脚本
+        id: generate
         run: |
           set -eu
           python3 scripts/cooperation/trae_sync.py
           git diff --check
           git diff --binary -- app/src/main/kotlin/com/example/traework2api app/src/main/assets/proxy/trae > trae-sync.patch
           if test -s trae-sync.patch; then
-            echo '有候选更新，请复核差异并执行反代定向检查及增量 Release 编译，未合入主分支。' >> "$GITHUB_STEP_SUMMARY"
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
             git diff --stat >> "$GITHUB_STEP_SUMMARY"
           else
             echo '已与最新正式版一致。' >> "$GITHUB_STEP_SUMMARY"
-            rm trae-sync.patch
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.generate.outputs.changed == 'true'
         with:
           name: trae-sync-candidate
           path: trae-sync.patch
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14
+  validate:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      SKIP_JDK_VERSION_CHECK: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.sync.outputs.changed == 'true'
+        with:
+          name: trae-sync-candidate
+      - if: needs.sync.outputs.changed == 'true'
+        run: git apply --index trae-sync.patch
+      - name: 授权模拟、流式与账号池离线用例
+        run: |
+          python3 scripts/cooperation/proxy_smoke.py
+          python3 -m venv "$RUNNER_TEMP/pool"
+          . "$RUNNER_TEMP/pool/bin/activate"
+          python -m pip install --require-hashes -r app/src/main/assets/proxy/requirements.lock
+          python -m pip install --constraint <(cut -d' ' -f1 app/src/main/assets/proxy/requirements.lock) pytest==8.4.2 httpx==0.28.1
+          python scripts/cooperation/proxy_pool_checks.py
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            27
+          check-latest: true
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '16111833'
+          packages: 'platform-tools platforms/android-37.2 build-tools/37.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: 候选定向测试与增量 Release 编译（不使用正式签名、不发布）
+        run: |
+          ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
+          ./gradlew --no-daemon --build-cache --console=plain :app:testDebugUnitTest --tests 'app.daiyu.android.terminal.TraeBudgetTest' :app:assembleRelease
+          grep -E 'tests="[1-9]' app/build/test-results/testDebugUnitTest/TEST-*.TraeBudgetTest.xml
+  draft:
+    needs: [sync, validate]
+    if: github.ref == 'refs/heads/main' && needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: trae-sync-candidate
+      - name: 独立写入任务仅核对补丁，不运行候选代码
+        run: |
+          git apply --index trae-sync.patch
+          python3 scripts/cooperation/trae_candidate.py >> "$GITHUB_ENV"
+      - name: 每个上游版本仅创建一次草稿 PR，等人工审核
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="automation/trae-$TRAE_TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if [ "$(gh pr list --state all --base main --head "$head" --json number --jq length)" != 0 ]; then
+            echo '该版本已有审核记录，不重复建单。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh auth setup-git
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "sync: TRAE $TRAE_TAG"
+          remote=$(git ls-remote --heads origin "refs/heads/$head")
+          if [ -z "$remote" ]; then
+            git push origin "HEAD:refs/heads/$head"
+          else
+            git fetch origin "refs/heads/$head"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')"
+          fi
+          gh pr create --draft --base main --head "$head" --title "TRAE 上游 $TRAE_TAG 同步候选" \
+            --body "上游提交 $TRAE_SHA。已通过离线检查、定向测试及未签名 Release 编译。请人工复核协议与本地适配差异；不会自动合并或发布。检查记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -612,6 +612,7 @@ internal object TraeAgentV3Upstream {
                 // 普通 4011 且尚未输出任何 choices：换一个 conversation_id 同请求重试一次（防中毒会话一直 4011）。
                 // U002 准入拒绝（agent:4011_denied）不重试。
                 if (err == "agent:4011" && !saltRetried && !emittedChoice && cancel?.isCancelled != true) {
+                    if (attempt?.retry?.invoke("agent:4011") == false) { settle(usage, err); return }
                     saltRetried = true
                     rotateSalt(task.convBasis)
                     continue

@@ -1,0 +1,187 @@
+"""No network or credentials: exercise guest policy with the exact locked transport and pool."""
+import json
+import runpy
+import socket
+import sys
+from types import SimpleNamespace as Obj
+from unittest.mock import patch, Mock
+
+import pytest
+from test_daiyu_pool import Pool, Response
+from wbspy import trae_client, trae_native, store
+from wbspy.benefits import TraeCheckin
+from wbspy.document import parse_auth
+from wbspy.daiyu_pool import DaiyuPool
+from wbspy.login_flows import trae
+from wbspy.pool import _key
+from wbspy.upstream import UpstreamError
+
+with patch.object(sys, 'argv', ['guest', '18178', '18179']):
+    g = runpy.run_path('linux_gateway.py')
+NOW = 1800000000000
+BOOK = Obj(options=dict(auto_renew=True, ahead_days=7))
+
+
+def account():
+    return parse_auth(dict(channel='trae', account={'uid': 'fixture'},
+                           auth=dict(accessToken='offline-a', refreshToken='offline-r', domain='api.trae.com.cn')))
+
+
+@pytest.mark.parametrize('info', [{}, {'UserID': '  '}, {'uid': 'trae-user'}, {'UserID': 0}])
+def test_identity_required(info):
+    with patch.object(trae, '_parse_callback', return_value=dict(refresh='offline-r', uid='untrusted')), \
+            patch.object(trae, '_exchange_refresh', return_value={'Result': {'Token': 'offline-a'}}), \
+            patch.object(trae, '_user_info', return_value=info):
+        with pytest.raises(ValueError, match='identity unavailable'):
+            g['trae_login'](Obj(callback=True))
+
+
+def test_identity_expiry_and_rotation():
+    data = {'Token': 'offline-a', 'RefreshToken': '  ', 'TokenExpireDuration': '900'}
+    with patch.object(trae, '_parse_callback', return_value=dict(refresh='offline-r', uid='untrusted')), \
+            patch.object(trae, '_exchange_refresh', return_value={'Result': data}), \
+            patch.object(trae, '_user_info', return_value={'UserID': 42}), patch('time.time', return_value=NOW/1000):
+        doc = g['trae_login'](Obj(callback=True))
+        assert doc.uid == '42' and doc.refresh_token == 'offline-r' and doc.token_expires_at == NOW+900000
+    for absolute in (NOW, str(NOW//1000)):
+        assert g['trae_auth'](dict(data, TokenExpireAt=absolute), '', NOW)['expiresAt'] == NOW
+
+
+@pytest.mark.parametrize('before,claim,after,success,calls', [
+    (True, {}, True, False, 1), (None, {}, True, False, 1), (False, {}, True, False, 2),
+    (False, {'code': False}, True, False, 2), (False, {'code': 9004}, True, False, 2),
+    (False, {'code': 0}, False, False, 3), (False, {'code': 0}, True, True, 3)])
+def test_checkin_transition(before, claim, after, success, calls):
+    client = TraeCheckin(account())
+    client._post = Mock(side_effect=[dict(checked_in=before), claim, dict(data=dict(checked_in=after))])
+    assert g['trae_checkin'](client)['checkin'].startswith('签到成功') == success
+    assert client._post.call_count == calls
+
+
+@pytest.mark.parametrize('status,code,permanent', [(400, '', True), (401, '', True), (403, '', True),
+    (200, 'InvalidRefreshToken', True), (200, '', False), (429, 'invalid_grant', False), (502, '', False)])
+def test_renewal_errors(status, code, permanent):
+    result = Obj(status_code=status, ok=status == 200, json=lambda: {'error': code})
+    with pytest.raises(g['InvalidRenewal'] if permanent else ValueError):
+        g['renewal_result'](result, 'offline-r', NOW)
+
+
+def test_renewal_gates_survive_reload():
+    doc = account()
+    for minutes in (30, 120, 360, 1440, 1440):
+        doc = g['renewal_write'](doc, None, False, NOW)
+        due = NOW + minutes*60000
+        doc = parse_auth(doc.to_json())
+        assert not g['renewal_due'](BOOK, doc, due-1, True)
+        assert g['renewal_due'](BOOK, doc, due)
+    doc = g['renewal_write'](doc, {'accessToken': 'offline-b'}, False, NOW)
+    assert not g['renewal_due'](BOOK, doc, NOW+21599999, True)
+    assert g['renewal_due'](BOOK, doc, NOW+21600000)
+    doc = g['renewal_write'](doc, None, True, NOW)
+    assert not g['renewal_due'](BOOK, doc, NOW+10**10, True)
+
+
+def test_login_during_renewal_wins():
+    class Local(g['TraePolicy'], DaiyuPool):
+        pass
+    old, new = account(), account()
+    new.raw['auth']['accessToken'] = 'offline-new'
+    new = parse_auth(new.raw)
+    pool = Local([old])
+    pool.credit_book = BOOK
+    def overlap(_):
+        pool.poll_login(Obj(poll=lambda: {'status': 'success'}), lambda: [new])
+        return dict(accessToken='offline-stale', refreshToken='offline-r', expiresAt=NOW)
+    with patch.dict(g['TraePolicy']._do_refresh.__globals__, request_renewal=overlap), patch.object(store, 'save_account') as save:
+        with pytest.raises(ValueError, match='replaced'):
+            pool._do_refresh(old)
+        save.assert_not_called()
+        assert pool.documents[_key(old)] is new
+
+
+def test_renewal_failure_is_persisted_and_throttled():
+    class Local(g['TraePolicy'], DaiyuPool):
+        pass
+    doc = account()
+    pool = Local([doc])
+    pool.credit_book = BOOK
+    send = Mock(side_effect=TimeoutError())
+    with patch.dict(g['TraePolicy']._do_refresh.__globals__, request_renewal=send), patch.object(store, 'save_account') as save:
+        with pytest.raises(ValueError):
+            pool._do_refresh(doc)
+        with pytest.raises(ValueError):
+            pool._do_refresh(pool.documents[_key(doc)])
+        assert send.call_count == save.call_count == 1
+        assert save.call_args.args[0].raw['traeFailures'] == 1
+
+
+def test_metadata_without_name_inference():
+    item = dict(config_name='m', context_window_tokens=dict(dev=16, max=64), display_contact_config=json.dumps({
+        'access': {'data': {'identity_list': [1]}}, 'multimodal': {'enable': True},
+        'reasoning': {'enable': False}, 'consumption_rate': {'data': {'rate': 0}}}))
+    data = {'data': {'list': [{'function': trae_client.AGENT_FUNCTION,
+                               'models': [{'name': 'm', 'supported_efforts': ['high']}, {'name': 'vision-thinking'}]}]}}
+    with patch.object(trae_client, '_detail', side_effect=[[item], [], [], []]), \
+            patch.object(trae_client.requests, 'get', side_effect=[Obj(ok=True, json=lambda: data), Obj(ok=False)]):
+        m, unknown = g['trae_models']('offline', 'fixture')
+        assert m['wbspy'] == dict(multimodal=True, supports_images=True, member_only=True, thinking=False,
+            context_length=64, credit_multiplier=0, supported_efforts=['high'], function=trae_client.MAIN_FUNCTION)
+        assert set(unknown['wbspy']) == {'function'} and g['trae_models']('offline', 'fixture') == []
+    assert g['trae_metadata']({'credit_multiplier': float('nan'), 'thinking': 'false', 'max_input_tokens': 123}) == {}
+
+
+class LocalPool(g['ModelPolicy'], g['TraePolicy'], Pool):
+    def __init__(self):
+        super().__init__('trae', 'trae', 'trae', 'trae')
+        for doc in self.documents.values():
+            doc.raw = {}
+
+
+def adapter(receipt):
+    def send(body):
+        a, b = socket.socketpair()
+        with b:
+            b.sendall(receipt)
+        reader = a.makefile('rb')
+        try:
+            return g['native_response'](trae_native.NativeResponse)(a, reader)
+        except BaseException:
+            reader.close()
+            a.close()
+            raise
+    return send
+
+
+@pytest.mark.parametrize('receipt', [b'used:1:error\nerror:rejected\n', b'used:1:busy\n', b'used:1:cancelled\n',
+    b'used:4:error\n', b'used:3:error\nerror:upstream\n', b''])
+def test_no_reselection_on_terminal_or_unconfirmed(receipt):
+    pool = LocalPool()
+    for c in pool.clients.values():
+        c.chat = adapter(receipt)
+    with pytest.raises(UpstreamError):
+        pool.send()
+    assert len(pool.calls) == 1 and not pool.inflight and not pool.cooldowns.snapshot()
+
+
+def test_trae_balance_across_accounts():
+    pool = LocalPool()
+    def rate(body):
+        used = body['_daiyu_used']
+        return adapter(f'used:{used+1}:error\nerror:rate\n'.encode())(body)
+    for c in pool.clients.values():
+        c.chat = rate
+    with pytest.raises(UpstreamError):
+        pool.send()
+    assert len(pool.calls) == 3 and not pool.inflight
+
+
+def test_no_replay_after_role_only_and_disconnect():
+    pool = LocalPool()
+    for c in pool.clients.values():
+        c.chat = adapter(b'used:1:ok\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\nerror:upstream\n')
+    with pytest.raises(UpstreamError):
+        pool.send()
+    assert len(pool.calls) == 1 and not pool.inflight and not pool.cooldowns.snapshot()
+    with pytest.raises(UpstreamError):
+        pool.send(disconnected=lambda: True)
+    assert len(pool.calls) == 1

@@ -94,6 +94,9 @@ def prepare():
 # @DAIYU_CREDITS@
 
 
+# @DAIYU_TRAE@
+
+
 # A model id can be shared by two regional channels. Apply the same per-channel
 # rule to directory publication, normal selection, affinity and failover.
 request_channel = contextvars.ContextVar('request_channel', default=None)
@@ -226,6 +229,7 @@ def serve():
     import uvicorn
     from wbspy.trae_client import bind_android
     proof = secrets.token_hex(32)
+    install_trae_policy()
     bind_android(CONTROL, proof)
     from wbspy.channels import CHANNELS
     from wbspy.gateway import create_app
@@ -247,7 +251,7 @@ def serve():
     auto.setdefault('daily_at', '09:00')
     save_config(cfg)
     credits = Credits()
-    class LocalPool(ModelPolicy, DaiyuPool):
+    class LocalPool(ModelPolicy, TraePolicy, DaiyuPool):
         pass
     pool = LocalPool(load_accounts())
     pool.credit_book = CreditBook()
@@ -347,11 +351,11 @@ def serve():
                 rec = balances.get(pool.credit_key(doc)) or {}
                 usage = pool.credit_book.summary(doc, now)
                 if cid == 'trae':
-                    usage.update(token_expiry=doc.token_expires_at, renewable=_can_refresh(doc),
+                    usage.update(token_expiry=doc.token_expires_at, renewable=_can_refresh(doc) and not doc.raw.get('traeReauth', False),
                                  renewed=doc.raw.get('traeRenewedAt', 0))
                 credit = rec.get('total') if isinstance(rec, dict) else None
                 identity = '••••' + str(doc.uid)[-4:] if len(str(doc.uid)) > 6 else '—'
-                accounts.append(dict(usage=usage, identity=identity, name=str(doc.nickname or doc.label())[:80], status='可用' if doc.api_ready else '待授权',
+                accounts.append(dict(usage=usage, identity=identity, name=str(doc.nickname or doc.label())[:80], status='可用' if doc.api_ready and not doc.raw.get('traeReauth') else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
                 rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
@@ -447,7 +451,7 @@ def serve():
                     sessions.paste_trae(login.ticket, params)
                     diagnostic = None
                 elif op == 'poll' and login.ticket:
-                    outcome = login.poll()
+                    outcome = pool.poll_login(login, load_accounts)
                     status = outcome['status']
                     if diagnostic and status == 'failed':
                         issue, code = trae_failure(outcome.get('error'))
@@ -461,7 +465,6 @@ def serve():
                     if status in ('success', 'failed', 'expired'):
                         login.close()
                         if status == 'success':
-                            pool.refresh_documents(load_accounts())
                             pool.request_credit_sample()
                             pool.invalidate_model_cache()
                             gateway.state.model_cached_at = 0.0

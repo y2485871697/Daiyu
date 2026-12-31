@@ -8,5 +8,11 @@
     "TraeAgentV3Upstream.kt": "67260b6865529fcd81435ffc538c8fe7595e6470143b47428895134e070ede78",
     "TraeAgentV5Upstream.kt": "4f55e4c34d86a4a937a638c1a808865e0019fae660bf28b048bf56da10bfe38c",
     "LICENSE": "88a116ba1908df9240c8f89edb9ab0535fcd53516d79707cb8d21733b792f6e7"
+  },
+  "generated_sha256": {
+    "TraeRegion.kt": "9c8c9c219f3e36ba63d9ca718e94ff33c7fdeedc7c601b33fa044e9210c2681b",
+    "TraeUpstream.kt": "b5e9d0da26f91576f7160125f96f4d1926c8d711db9bb7dc21206c52e8a3c17e",
+    "TraeAgentV3Upstream.kt": "7497d0dc4d393b277e2fd58e8bd1941c2bd72c0b7d16260f070181912237fc04",
+    "TraeAgentV5Upstream.kt": "59c6fbf325caa318042f2a0106582f9190115dfa76980acd556f51d139964821"
   }
 }

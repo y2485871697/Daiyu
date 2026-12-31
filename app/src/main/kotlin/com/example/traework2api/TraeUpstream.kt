@@ -70,7 +70,7 @@ internal class RequestBudget {
 }
 
 /** 一次出站传输尝试：共享请求级 session_id，并记录首个完整 SSE 事件是否已到达。 */
-internal class Attempt(val sessionId: String) {
+internal class Attempt(val sessionId: String, val retry: (String) -> Boolean) {
     @Volatile
     var firstEvent: Boolean = false
         private set

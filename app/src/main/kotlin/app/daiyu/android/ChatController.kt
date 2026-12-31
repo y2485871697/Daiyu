@@ -4013,6 +4013,19 @@ class ChatController internal constructor(private val application:Application,
         val ids = live.mapNotNull { it.jobId }.toSet()
         return TerminalJobsSnapshot(live, scan.records.filter { it.jobId !in ids }, scan.skipped, scan.error)
     }
+    internal suspend fun terminalHistoryBatchesOnWorker(conversation: ConversationId, admit: () -> Boolean,
+        publish: suspend (List<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>) -> Unit) {
+        checkTerminalHistoryOwner(conversation, admit)
+        val excluded = terminalJobRuns(conversation).mapNotNull { it.jobId }.toSet()
+        app.daiyu.android.terminal.TerminalJobHistoryReader(application).batches(conversation.value, excluded, admit) { batch ->
+            checkTerminalHistoryOwner(conversation, admit)
+            val live = terminalJobRuns(conversation).mapNotNull { it.jobId }.toSet()
+            val records = batch.filterNot { it.jobId in live }
+            if (records.isNotEmpty()) publish(records)
+            checkTerminalHistoryOwner(conversation, admit)
+        }
+        checkTerminalHistoryOwner(conversation, admit)
+    }
     internal fun terminalJobHistoryPageOnWorker(conversation: ConversationId,
         original: app.daiyu.android.terminal.TerminalJobHistoryReader.Record,
         offset: Long, limit: Int, admit: () -> Boolean): org.json.JSONObject {

@@ -4,6 +4,11 @@ import android.system.Os
 import android.system.OsConstants
 import android.test.InstrumentationTestCase
 import org.json.JSONObject
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -261,6 +266,76 @@ class TerminalJobHistoryReaderDeviceTest : InstrumentationTestCase() {
     private fun heldDescriptors(): Int = File("/proc/self/fd").listFiles()!!.count {
         try { Os.readlink(it.path).startsWith(temporary.canonicalPath + "/") }
         catch (_: Exception) { false }
+    }
+
+    fun testLargeHistoryFirstBatchAndCancellation() {
+        // Same directory and Android descriptors for both paths. No device/customer history.
+        val count = 70_668
+        assertTrue(root.mkdirs())
+        val base = JSONObject().put("scope", "fixture").put("session_id", session).put("mode", "async")
+            .put("backend", "android").put("command", "fixture " + "x".repeat(256))
+        repeat(count) { index ->
+            val id = UUID(0L, index.toLong()).toString()
+            val data = base.put("job_id", id).put("owner", if (index % 4 == 0) owner else "other").toString()
+            File(root, "$id.json").writeText(data)
+            File(root, "$id.log").createNewFile()
+        }
+        val reader = TerminalJobHistoryReader(files)
+        val before = heldDescriptors()
+        var opened = 0
+        reader.afterLeafOpened = { if (it.endsWith(".json")) opened++ }
+        val start = System.nanoTime()
+        val baseline = reader.list(owner)
+        val fullNs = System.nanoTime() - start
+        assertEquals(count, opened)
+        assertEquals(count / 4, baseline.records.size)
+        opened = 0
+        val ready = CompletableDeferred<List<TerminalJobHistoryReader.Record>>()
+        var firstNs = 0L
+        runBlocking {
+            val clock = System.nanoTime()
+            val job = launch {
+                reader.batches(owner, emptySet(), { true }) {
+                    firstNs = System.nanoTime() - clock
+                    ready.complete(it)
+                    awaitCancellation()
+                }
+            }
+            val batch = ready.await()
+            assertTrue(batch.size in 1..32)
+            assertTrue(baseline.records.containsAll(batch))
+            job.cancelAndJoin()
+        }
+        assertEquals(before, heldDescriptors())
+        val result = JSONObject().put("total", count).put("old_ns", fullNs).put("first_ns", firstNs)
+            .put("first_reads", opened).put("first_rows", runBlocking { ready.await().size })
+        val evidence = File(instrumentation.targetContext.getExternalFilesDir(null), "visual-diagnostics/terminal-history")
+        evidence.mkdirs()
+        File(evidence, "reader.json").writeText(result.toString())
+        assertTrue(opened in 1..128)
+        assertTrue(firstNs < fullNs)
+    }
+
+    fun testPagedHistoryExcludesLiveRevalidatesHintsAndKeepsEveryOtherRowOnce() {
+        val ids = List(97) { record() }
+        val foreign = record()
+        val other = File(root, "$foreign.json")
+        other.writeText(JSONObject(other.readText()).put("owner", "other").toString())
+        val reader = TerminalJobHistoryReader(files)
+        val received = mutableListOf<String>()
+        val before = heldDescriptors()
+        TerminalJobHints.saved(owner, ids.last())
+        TerminalJobHints.saved(owner, foreign)
+        TerminalJobHints.saved(owner, ids.first())
+        runBlocking {
+            reader.batches(owner, setOf(ids.first()), { true }) { batch ->
+                assertTrue(batch.size in 1..32)
+                received.addAll(batch.map { it.jobId })
+            }
+        }
+        assertEquals(ids.last(), received.first())
+        assertEquals(ids.drop(1).sorted(), received.sorted())
+        assertEquals(before, heldDescriptors())
     }
 
     fun testDescriptorOwnershipClosesOnSuccessAndEveryInjectedFailureBoundary() {

@@ -5766,7 +5766,9 @@ class MainActivity : ComponentActivity() {
     private class TerminalJobsVisit(val conversation: ConversationId?, val editorGeneration: Long,
         sessions: List<app.daiyu.android.integration.tools.TerminalJobSession>, val terminalPage: Any) {
         var sessions by mutableStateOf(sessions)
-        var history by mutableStateOf(emptyList<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>())
+        val history = mutableStateListOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>()
+        var listing by mutableStateOf(conversation != null)
+        var more by mutableStateOf<kotlinx.coroutines.CompletableDeferred<Unit>?>(null)
         var historyError by mutableStateOf<String?>(null)
         var historyPage by mutableStateOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record?>(null)
         var nextOffset by mutableStateOf(0L)
@@ -5774,7 +5776,10 @@ class MainActivity : ComponentActivity() {
         var output by mutableStateOf("")
         var outputId by mutableStateOf<String?>(null)
         var taskStatus by mutableStateOf(emptyMap<String, String>())
-        var busy by mutableStateOf(false)
+        private var acting by mutableStateOf(false)
+        var busy: Boolean
+            get() = acting || (listing && sessions.isEmpty() && history.isEmpty())
+            set(value) { acting = value }
         val revoked = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     private var terminalJobsVisit by mutableStateOf<TerminalJobsVisit?>(null)
@@ -5793,13 +5798,55 @@ class MainActivity : ComponentActivity() {
         revokeTerminalJobsVisit()
         val visit = TerminalJobsVisit(conversation, editorGeneration, conversation?.let(controller::terminalJobRuns).orEmpty(), page)
         terminalJobsVisit = visit
-        refreshTerminalJobs(visit)
     }
     @Composable private fun TerminalTasksSurface() {
         val visit = terminalJobsVisit?.takeIf { terminalJobsPresented(it) } ?: return
         val lease = ordinaryDialogLease
         key(visit) {
+            LaunchedEffect(visit, lease) {
+                val conversation = visit.conversation ?: return@LaunchedEffect
+                if (lease == null || !dialogActionsCurrent(lease)) return@LaunchedEffect
+                visit.listing = true
+                visit.historyError = null
+                visit.history.clear()
+                val live = controller.terminalJobRuns(conversation)
+                visit.taskStatus = emptyMap()
+                visit.sessions = live
+                if (live.isNotEmpty()) launch {
+                    val statuses = withContext(Dispatchers.IO) {
+                        live.associate { session -> session.plan.runId.value to
+                            runCatching { controller.inspectTerminalJobOnWorker(conversation, session).optString("state") }
+                                .getOrDefault("") }
+                    }
+                    if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.taskStatus = statuses + visit.taskStatus
+                }
+                try {
+                    withContext(Dispatchers.IO) {
+                        controller.terminalHistoryBatchesOnWorker(conversation, { lease.isActive && !visit.revoked.get() }) { records ->
+                            val demand = kotlinx.coroutines.CompletableDeferred<Unit>()
+                            withContext(Dispatchers.Main) {
+                                check(terminalJobsCurrent(visit) && dialogActionsCurrent(lease))
+                                visit.history.addAll(records)
+                                visit.more = demand
+                            }
+                            demand.await()
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.historyError = "无法读取任务记录"
+                } finally {
+                    if (ordinaryDialogLease === lease) {
+                        visit.listing = false
+                        visit.more = null
+                    }
+                }
+            }
+            val demand = visit.more
             app.daiyu.android.ui.screens.terminal.TerminalTasksDialog(
+                listing = visit.listing,
+                more = demand,
                 busy = visit.busy,
                 rows = visit.sessions.map { session ->
                     val state = visit.taskStatus[session.plan.runId.value]
@@ -5809,7 +5856,8 @@ class MainActivity : ComponentActivity() {
                         onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
                         onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }),
                         hasExited = state == "exited" || state == "stopped")
-                } + visit.history.map { record -> app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
+                }, history = visit.history.toList(), historyRow = { record ->
+                    app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
                     record.command ?: record.jobId, app.daiyu.android.ui.screens.terminal.terminalTaskHistorySummary(record.exitCode), id = record.jobId,
                     onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalHistoryPage(visit, record, 0) }) },
                 output = app.daiyu.android.ui.screens.terminal.terminalTaskOutput(visit.output),
@@ -5823,38 +5871,6 @@ class MainActivity : ComponentActivity() {
         val identity = if (session.plan.configuration.root) "root" else "user"
         val label = when (state) { "running" -> "运行中"; "exited", "stopped" -> "已退出"; else -> "状态未知" }
         return "$environment · $identity · $label"
-    }
-    private fun refreshTerminalJobs(visit: TerminalJobsVisit) {
-        if (!terminalJobsCurrent(visit) || visit.busy) return
-        val conversation = visit.conversation ?: run {
-            visit.sessions = emptyList(); visit.history = emptyList(); visit.historyPage = null
-            visit.hasMore = false; visit.nextOffset = 0; visit.output = ""; visit.historyError = null
-            return
-        }
-        val lease = ordinaryDialogLease ?: return
-        visit.busy = true
-        visit.historyError = null
-        visit.historyPage = null; visit.hasMore = false; visit.nextOffset = 0
-        lifecycleScope.launch {
-            try {
-                val (snapshot, statuses) = withContext(Dispatchers.IO) {
-                    val snapshot = controller.terminalJobsOnWorker(conversation) { lease.isActive && !visit.revoked.get() }
-                    snapshot to snapshot.sessions.associate { session -> session.plan.runId.value to
-                        controller.inspectTerminalJobOnWorker(conversation, session).optString("state") }
-                }
-                if (terminalJobsPresented(visit)) {
-                    visit.taskStatus = statuses
-                    visit.sessions = snapshot.sessions
-                    visit.history = snapshot.history
-                    visit.output = ""; visit.outputId = null
-                    visit.historyError = snapshot.error?.let { "无法读取任务记录" }
-                }
-            } catch (_: Exception) {
-                if (terminalJobsPresented(visit)) {
-                    visit.historyError = "无法读取任务记录"
-                }
-            } finally { visit.busy = false }
-        }
     }
     private fun terminalHistoryPage(visit: TerminalJobsVisit,
         record: app.daiyu.android.terminal.TerminalJobHistoryReader.Record, offset: Long) {
@@ -5876,7 +5892,7 @@ class MainActivity : ComponentActivity() {
                     val confirmedExit = if (result.optBoolean("ok") && result.optString("state") == "exited" &&
                         result.optString("execution") == "executed") result.opt("exit_code") as? Int else null
                     val updated = if (confirmedExit != null) record.copy(exitCode = confirmedExit) else record
-                    visit.history = visit.history.map { if (it == record) updated else it }
+                    visit.history.indexOf(record).takeIf { it >= 0 }?.let { visit.history[it] = updated }
                     visit.historyPage = updated
                     visit.nextOffset = result.optLong("next_offset", offset)
                     visit.hasMore = result.optBoolean("ok") && result.optBoolean("has_more")
@@ -5898,7 +5914,6 @@ class MainActivity : ComponentActivity() {
         val lease = ordinaryDialogLease ?: return
         visit.busy = true
         lifecycleScope.launch {
-            var stopped = false
             try {
                 val result = withContext(Dispatchers.IO) {
                     // Recheck UI capability before worker admission; the original session/owner is immutable.
@@ -5909,7 +5924,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (terminalJobsPresented(visit)) {
-                    stopped = stop && result.optBoolean("ok") && result.optBoolean("stopped")
                     if (!stop) visit.output = result.toString(2)
                     else if (!result.optBoolean("ok") || !result.optBoolean("stopped")) visit.historyError =
                         result.optString("error").ifBlank { "任务尚未确认停止" }
@@ -5921,7 +5935,6 @@ class MainActivity : ComponentActivity() {
                 }
             } finally {
                 visit.busy = false
-                if (stopped && terminalJobsCurrent(visit)) refreshTerminalJobs(visit)
             }
         }
     }

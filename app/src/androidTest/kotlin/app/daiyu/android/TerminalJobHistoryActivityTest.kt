@@ -33,6 +33,7 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
         }
         awaitUniqueTag("terminal-screen")
         node("terminal-tasks").performClick()
+        awaitVisualIdle()
         awaitControl("history published") {
             val visit = invoke("getTerminalJobsVisit")
             visit != null && !(property(visit, "getBusy") as Boolean)
@@ -42,6 +43,39 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
     }
     override fun tearDown() {
         try { super.tearDown() } finally { created.forEach { it.delete() } }
+    }
+
+    fun testHistoryScrollRequestsNextBatchWithoutLosingLogAccess() {
+        val (conversation, _) = seedHistory("first log")
+        val directory = File(fixture.application.filesDir, "terminal-jobs")
+        repeat(95) { index ->
+            val id = UUID.randomUUID().toString()
+            File(directory, "$id.json").also { created.add(it) }.writeText(JSONObject()
+                .put("job_id", id).put("owner", conversation.id.value).put("scope", "test")
+                .put("session_id", UUID.randomUUID().toString()).put("backend", "android").put("mode", "async")
+                .put("command", "printf '任务记录 $index'").toString())
+            File(directory, "$id.log").also { created.add(it) }.writeText("log $index")
+        }
+        val visit = open(conversation)
+        fun size() = (property(visit, "getHistory") as List<*>).size
+        awaitDialogEnter(ui.onNodeWithTag("assistant-sheet", useUnmergedTree = true))
+        assertEquals(32, size())
+        node("terminal-task-read:0").assertIsEnabled().assertIsDisplayed()
+        val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/terminal-history").apply { mkdirs() }
+        val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(folder, "rows.png").outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { image.recycle() }
+        node("terminal-task-list").performScrollToIndex(31)
+        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); size() >= 64 }
+        node("terminal-task-list").performScrollToIndex(63)
+        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); size() == 96 }
+        node("terminal-task-list").performScrollToIndex(95)
+        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); property(visit, "getListing") == false }
+        node("terminal-task-read:95").assertIsEnabled().performClick()
+        awaitControl("last log") { property(visit, "getHistoryPage") != null }
+        node("terminal-task-output").assertTextContains("log", substring = true)
+        assertEquals(0, fixture.opens.get())
     }
 
     fun testNoLiveShowsUnknownHistoryAndReadsBoundedTailThroughLogButton() {
@@ -166,6 +200,7 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
         val owner = (instrumentation.targetContext.applicationContext as ChatApplication).terminalOwner
         val caller = owner.caller.value
         node("terminal-tasks").performClick()
+        awaitVisualIdle()
         awaitControl("terminal task history published") {
             val visit = invoke("getTerminalJobsVisit")
             visit != null && property(visit, "getBusy") == false

@@ -956,6 +956,7 @@ class TerminalRegistry(context: Context) : AutoCloseable {
         if (bytes.size > 16384) { value.remove("command"); bytes=value.toString().toByteArray(Charsets.UTF_8) }
         check(bytes.size<=16384)
         TerminalDurability.replace(file, bytes)
+        TerminalJobHints.saved(job.owner, job.id)
     }
     private fun identity(b:SelectedBackend)=JSONObject().put("ok",true).put("backend",b.name).put("uid",b.uid).put("root",b.root).put("working_directory",b.guestCwd ?: b.cwd.absolutePath)
         .put("guest_uid", if(b.name.startsWith("linux:")) b.uid else JSONObject.NULL).put("host_root",b.root).put("host_uid",android.os.Process.myUid())

@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -72,6 +73,61 @@ internal class TerminalJobHistoryReader(
                 Scan(records.sortedBy { it.jobId }, skipped)
             }
         } catch (_: Exception) { Scan(emptyList(), skipped, "job_history_unavailable") }
+    }
+
+    /** One pinned traversal per sheet. The consumer suspends at a page boundary until
+     * the list approaches its end. Cancellation unwinds both use blocks, including while parked.
+     * Hints are IDs only; even a recent job must pass the ordinary owner and evidence checks. */
+    suspend fun batches(owner: String, excluded: Set<String>, admit: () -> Boolean,
+        publish: suspend (List<Record>) -> Unit) {
+        requireOwner(owner)
+        val context = kotlin.coroutines.coroutineContext
+        fun checkActive() {
+            context.ensureActive()
+            check(admit())
+        }
+        checkActive()
+        val directory = openDirectory() ?: return
+        directory.use {
+            val seen = excluded.toMutableSet()
+            val pending = ArrayList<Record>(BATCH_SIZE)
+            val journals = mutableMapOf<String, JSONObject?>()
+            var examined = 0
+            suspend fun flush() {
+                journals.clear()
+                examined = 0
+                if (pending.isEmpty()) return
+                checkActive()
+                val batch = pending.toList()
+                pending.clear()
+                publish(batch)
+                checkActive()
+            }
+            suspend fun consider(id: String) {
+                if (id in seen) return
+                val record = try { readRecord(directory, id, owner, journals) } catch (_: Exception) { null }
+                if (record != null) {
+                    seen.add(id)
+                    pending.add(record)
+                }
+                // Avoid retaining several large legacy journals while waiting for a scroll.
+                if (journals.size > 1) journals.clear()
+                if (++examined >= 128 || pending.size == BATCH_SIZE) flush()
+            }
+            for (id in TerminalJobHints.recent(owner)) {
+                checkActive()
+                consider(id)
+            }
+            flush()
+            directory.names().use { entries ->
+                for (entry in entries) {
+                    checkActive()
+                    val name = entry.fileName.toString()
+                    if (name.endsWith(".json")) consider(name.removeSuffix(".json"))
+                }
+            }
+            flush()
+        }
     }
 
     /** Exact-ID lookup for a trusted conversation, without listing other jobs or opening their logs. */
@@ -262,10 +318,12 @@ internal class TerminalJobHistoryReader(
         }
         return record.copy(exitCode = TerminalJobCompletionEvidence.committed(journals[scope], record))
     }
-    private fun requireOwner(owner: String) { require(owner.matches(Regex("[A-Za-z0-9_-]{1,128}"))) }
+    private fun requireOwner(owner: String) { require(owner.matches(OWNER_PATTERN)) }
     private fun requireUuid(id: String) { require(UUID.fromString(id).toString() == id) }
 
     companion object {
+        const val BATCH_SIZE = 32
+        private val OWNER_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
         private const val LINUX_O_CLOEXEC = 0x80000
         private const val LINUX_F_DUPFD_CLOEXEC = 1030
         // Bounds only the legacy fallback read; never consulted for command admission.
@@ -305,4 +363,20 @@ internal fun JSONObject.putRecordedIdentity(record: JSONObject) {
     }
     if (uid == null && guest == null) return
     put("uid", uid).put("guest_uid", guest).put("root", root).put("host_root", host)
+}
+
+/** Bounded, process-local fast path. No commands, status, logs or durable index. */
+internal object TerminalJobHints {
+    private val byOwner = linkedMapOf<String, LinkedHashSet<String>>()
+
+    @Synchronized fun saved(owner: String, id: String) {
+        val ids = byOwner.remove(owner) ?: linkedSetOf<String>()
+        ids.remove(id)
+        ids.add(id)
+        if (ids.size > TerminalJobHistoryReader.BATCH_SIZE) ids.remove(ids.first())
+        byOwner[owner] = ids
+        if (byOwner.size > 32) byOwner.remove(byOwner.keys.first())
+    }
+
+    @Synchronized fun recent(owner: String): List<String> = byOwner[owner]?.toList()?.asReversed().orEmpty()
 }

@@ -12,6 +12,16 @@ internal object StVideoSpec {
     // The service, not the four examples in the manual, owns the video transport.
     // Other IDs use the normal, mode-specific catalogue for control values.
     fun hasManualOptions(model: String) = model in setOf("happywan", "kling-4.5-preview", "seedance-2.5", StVideoApi.H3)
+    fun maxInputs(model: String) = when (model) {
+        StVideoApi.H3 -> 8
+        "kling-4.5-preview" -> 2
+        else -> 1
+    }
+    fun imageField(model: String, index: Int) = when (model) {
+        "kling-4.5-preview" -> if (index == 0) "first_frame" else "last_frame"
+        "happywan", "seedance-2.5" -> "reference_image"
+        else -> "first_frame"
+    }
     private const val OMIT = "不指定"
     private const val TEMPLATE = "模板固定"
     private val ratios = listOf("16:9", "9:16", "1:1")

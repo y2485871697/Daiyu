@@ -19,19 +19,26 @@ class GenerationRequestPlan private constructor(
     internal val imageOptions: ImageGenerationOptions? = null,
     internal val expectedSize: String? = null,
     internal val concurrency: Int = 1,
+    internal val stationModel: String? = null,
+    internal val uploads: List<GenerationHttpRequest> = emptyList(),
 ) {
     private val snapshot = body.copyOf()
     internal val body: ByteArray get() = snapshot.copyOf()
     internal val authorization: String? get() = requestHeaders.entries.firstOrNull { it.key.equals("Authorization", true) }?.value
     internal val responseLimit: Int get() = when {
+        stationModel != null -> 512 * 1024
         protocol == GenerationProtocol.NOVELAI_IMAGE_JSON -> NovelAiImageProtocol.MAX_RESPONSE_BYTES
-        kind == GenerationKind.VIDEO -> MAX_VIDEO_BYTES / 3 * 4 + 1024 * 1024
+        kind == GenerationKind.VIDEO -> MAX_VIDEO_BYTES
         else -> MAX_JSON_BYTES
     }
     val fingerprint: String = MessageDigest.getInstance("SHA-256").run {
         listOf(protocol.name, endpoint, contentType).forEach { update(it.toByteArray()); update(0.toByte()) }
         requestHeaders.toSortedMap(String.CASE_INSENSITIVE_ORDER).forEach { (name, value) ->
             update(name.lowercase().toByteArray()); update(0.toByte()); update(value.toByteArray()); update(0.toByte())
+        }
+        if (stationModel != null) {
+            update("st-v1".toByteArray())
+            uploads.forEach { update(MessageDigest.getInstance("SHA-256").digest(it.body!!)) }
         }
         digest(snapshot).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
@@ -41,6 +48,7 @@ class GenerationRequestPlan private constructor(
     private fun videoBase(): String = endpoint.removeSuffix(protocol.suffix)
     internal fun pollUrls(taskId: String): List<String> {
         require(GenerationIo.validTaskId(taskId))
+        if (stationModel != null) return listOf("$endpoint/${StVideoApi.checkedId(taskId)}")
         val base = videoBase()
         return (listOfNotNull(if (protocol == GenerationProtocol.ARK_CONTENTS_JSON) "$endpoint/$taskId" else null) +
             listOf("$base/videos/$taskId", "$base/video/generations/$taskId")).distinct()
@@ -55,6 +63,46 @@ class GenerationRequestPlan private constructor(
         internal const val MAX_JSON_BYTES = 30 * 1024 * 1024
         internal const val MAX_BATCH = 32
         internal val imageParameterKeys = setOf("aspect_ratio", "resolution", "size", "n", "quality", "response_format", "concurrency")
+
+        /** Only called with a validated, host-owned selection, never raw tool parameters. */
+        internal fun station(request: GenerationRequest, settings: app.daiyu.android.storage.ModelSettings,
+            option: MediaOption, assets: GenerationAssets): GenerationRequestPlan = try {
+            request.identity.validate()
+            val endpoint = "https://${URI(settings.endpoint).host.lowercase()}/v1/videos"
+            require(StVideoSpec.applies(settings) && request.endpoint == endpoint && request.model == settings.model &&
+                request.apiKey.isNotBlank() && request.apiKey.length <= 8185 && request.apiKey.all { it.code in 32..126 } &&
+                settings.apiKey == request.apiKey && request.mask == null &&
+                request.protocol == GenerationProtocol.OPENAI_VIDEO_JSON && request.headers.isEmpty())
+            require(request.parameters == option.encode().let { o -> o.keys().asSequence().associateWith { o.get(it).toString() } })
+            require(request.requestBodyJson.isBlank() || JSONObject(request.requestBodyJson).length() == 0)
+            val headers = mapOf("Accept" to "*/*", "Authorization" to "Bearer ${request.apiKey}")
+            val h3 = request.model == StVideoApi.H3
+            val payload = StVideoSpec.parameters(request.model, request.references.isNotEmpty(), option)
+                .put("prompt", request.prompt).put("model", request.model)
+            MediaWirePlan.validateSt(settings)
+            require(request.prompt.isNotBlank() && request.references.size <= StVideoSpec.maxInputs(request.model))
+            val boundary = boundary(request.identity)
+            val formType = "multipart/form-data; boundary=$boundary"
+            val uploads = mutableListOf<GenerationHttpRequest>()
+            val parts = mutableListOf<Part>()
+            if (!h3 && request.references.isNotEmpty()) payload.keys().forEach {
+                parts += Part(it, payload.get(it).toString().toByteArray())
+            }
+            request.references.forEachIndexed { index, input ->
+                val mime = validateInput(input, assets).mimeType
+                require(h3 || mime in setOf("image/png", "image/jpeg"))
+                val field = if (h3) "file" else StVideoSpec.imageField(request.model, index)
+                val file = Part(field, input.bytes, "frame.${ImageGenerationParser.extensionForMime(mime)}", mime)
+                if (!h3) parts += file else uploads += GenerationHttpRequest("POST",
+                    endpoint.removeSuffix("/videos") + "/h3/uploads", headers + ("Content-Type" to formType),
+                    multipart(boundary, listOf(Part("kind", "image".toByteArray()), file)), 512 * 1024)
+            }
+            GenerationRequestPlan(request.identity, request.protocol, endpoint, GenerationKind.VIDEO, headers,
+                if (parts.isEmpty()) "application/json; charset=utf-8" else formType,
+                if (parts.isEmpty()) payload.toString().toByteArray() else multipart(boundary, parts),
+                stationModel = request.model, uploads = uploads.toList())
+        } catch (e: GenerationPreflightException) { throw e }
+          catch (_: Exception) { fail(GenerationFailure.UNSUPPORTED_PARAMETER) }
 
         fun prepare(request: GenerationRequest, assets: GenerationAssets): GenerationRequestPlan {
             try {

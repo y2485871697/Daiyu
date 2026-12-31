@@ -66,9 +66,9 @@ internal class StChatVideo(
                 }
                 sink(ModelEvent.TextDelta(ITEM, PREFIX))
                 try {
-                    live.update { it + (turnKey to "正在排队") }
+                    live.update { it + (turnKey to StProgress("等待任务状态", ticket.acceptedAt)) }
                     val status = try {
-                        task.follow(api, ticket, prior == null, pause) { label -> live.update { it + (turnKey to label) } }
+                        task.follow(api, ticket, prior == null, pause) { label -> live.update { it + (turnKey to StProgress(label, ticket.acceptedAt, System.currentTimeMillis())) } }
                     } catch (failure: Exception) {
                         propagateCancellation(failure)
                         "pending"
@@ -89,7 +89,7 @@ internal class StChatVideo(
     companion object {
         const val PREFIX = "视频任务已受理。"
         private const val ITEM = "video-generation"
-        val live = MutableStateFlow<Map<String, String>>(emptyMap())
+        val live = MutableStateFlow<Map<String, StProgress>>(emptyMap())
         private fun propagateCancellation(failure: Exception) {
             if (failure is java.util.concurrent.CancellationException || failure is InterruptedException ||
                 Thread.currentThread().isInterrupted) throw failure

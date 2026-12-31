@@ -167,11 +167,7 @@ internal class StVideoApi(
             val form = form()
             payload.keys().forEach { name -> form.addFormDataPart(name, payload.get(name).toString()) }
             pictures.forEachIndexed { i, picture ->
-                val field = when {
-                    settings.model == "kling-4.5-preview" -> if (i == 0) "first_frame" else "last_frame"
-                    settings.model == "happywan" || settings.model == "seedance-2.5" -> "reference_image"
-                    else -> "first_frame"
-                }
+                val field = StVideoSpec.imageField(settings.model, i)
                 picture.add(form, field, ::ensureActive)
             }
             form.build()
@@ -186,17 +182,33 @@ internal class StVideoApi(
         val waiting get() = status == "queued" || status == "in_progress"
         val label get() = when (status) {
             "queued" -> "正在排队"
-            "in_progress" -> "正在生成" + (progress?.let { " · $it%" } ?: "")
+            "in_progress" -> "正在生成" + (progress?.takeIf { it in 1..99 }?.let { " · $it%" } ?: "")
             "completed" -> "视频已生成"
             else -> "视频生成失败"
         }
     }
+    private var pollCount = 0
     fun query(id: String): State {
-        val result = json("/videos/${checkedId(id)}")
-        require(result.opt("id") == id && (!result.has("model") || result.opt("model") == settings.model))
-        val status = result.get("status") as String
-        require(status in setOf("queued", "in_progress", "completed", "failed"))
-        return State(status, (result.opt("progress") as? Number)?.toInt()?.takeIf { it in 0..100 })
+        val start = System.nanoTime()
+        val number = ++pollCount
+        var result: State? = null
+        var failure = "invalid_response"
+        var httpCode = -1
+        try {
+            val row = json("/videos/${checkedId(id)}")
+            return parseState(row, id, settings.model).also { result = it }
+        } catch (e: Exception) {
+            failure = when {
+                cancelled() -> "cancelled"
+                e is GenerationHttpStatusException -> { httpCode = e.statusCode; "http_error" }
+                e is java.io.IOException -> "network_error"
+                else -> "invalid_response"
+            }
+            throw e
+        } finally {
+            trace?.videoPoll(number, (System.nanoTime() - start) / 1_000_000,
+                result?.status ?: failure, result?.progress, httpCode)
+        }
     }
 
     /** Manual §§03,05B: even for H3 the unified task supports authenticated /content.
@@ -216,6 +228,13 @@ internal class StVideoApi(
 
     companion object {
         const val H3 = "Minmax-H3-0.8元/每次"
+        fun parseState(row: JSONObject, id: String, model: String): State {
+            require(row.opt("id") == checkedId(id) && (!row.has("model") || row.opt("model") == model))
+            val status = row.get("status") as String
+            require(status in setOf("queued", "in_progress", "completed", "failed"))
+            val number = (row.opt("progress") as? Number)?.toDouble()
+            return State(status, number?.takeIf { it in 0.0..100.0 && it % 1.0 == 0.0 }?.toInt())
+        }
         fun checkedId(value: Any?): String {
             require(value is String && value.matches(Regex("task_[A-Za-z0-9_-]{1,192}")))
             return value
@@ -223,11 +242,7 @@ internal class StVideoApi(
         fun validate(settings: ModelSettings, prompt: String, pictures: List<Picture>, option: MediaOption): JSONObject {
             require(prompt.isNotBlank() && StVideoSpec.applies(settings))
             MediaWirePlan.validateSt(settings)
-            require(pictures.size <= when (settings.model) {
-                H3 -> 8
-                "kling-4.5-preview" -> 2
-                else -> 1
-            })
+            require(pictures.size <= StVideoSpec.maxInputs(settings.model))
             pictures.forEach { it.validate(settings.model == H3) }
             val params = StVideoSpec.parameters(settings.model, pictures.isNotEmpty(), option)
             return params.put("model", settings.model).put("prompt", prompt)

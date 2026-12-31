@@ -20,7 +20,7 @@ internal class StVideoTask(root: File, turn: String) {
     private class Reservation(val binding: ConversationModelBinding, val account: String, val option: MediaOption)
 
     class Ticket(val id: String, val binding: ConversationModelBinding, val account: String,
-        val option: MediaOption, val status: String) {
+        val option: MediaOption, val status: String, val acceptedAt: Long = System.currentTimeMillis()) {
         fun verify(settings: ModelSettings) {
             require(StVideoSpec.applies(settings) && account == accountKey(settings))
         }
@@ -37,7 +37,8 @@ internal class StVideoTask(root: File, turn: String) {
         Ticket(StVideoApi.checkedId(data.opt("id")),
             ConversationModelBinding(data.getString("slot"), data.getString("modelKey")),
             data.getString("account"), MediaOption(option.getString("ratio"), option.getString("resolution"),
-                option.getInt("duration")), data.getString("status").also { require(it in statuses) })
+                option.getInt("duration")), data.getString("status").also { require(it in statuses) },
+            data.optLong("acceptedAt", file.lastModified()).coerceIn(1, System.currentTimeMillis()))
     }
 
     /** Reserve this turn before even the first upload. Only the creator can submit. An interrupted or
@@ -71,7 +72,7 @@ internal class StVideoTask(root: File, turn: String) {
         require(t.status in statuses)
         val encoded = JSONObject().put("owner", key).put("id", StVideoApi.checkedId(t.id))
             .put("slot", t.binding.providerSlotId).put("modelKey", t.binding.localModelIdentity)
-            .put("account", t.account).put("choice", t.option.encode()).put("status", t.status).toString().toByteArray()
+            .put("account", t.account).put("acceptedAt", t.acceptedAt).put("choice", t.option.encode()).put("status", t.status).toString().toByteArray()
         require(encoded.size <= 8192)
         try {
             val tmp = File.createTempFile("receipt-", ".part", dir)
@@ -106,7 +107,7 @@ internal class StVideoTask(root: File, turn: String) {
                 synchronized(lock) {
                     val current = checkNotNull(read())
                     check(current.sameJob(ticket))
-                    if (current.status == "pending") save(Ticket(current.id, current.binding, current.account, current.option, state.status))
+                    if (current.status == "pending") save(Ticket(current.id, current.binding, current.account, current.option, state.status, current.acceptedAt))
                     else check(current.status == state.status)
                 }
                 return state.status

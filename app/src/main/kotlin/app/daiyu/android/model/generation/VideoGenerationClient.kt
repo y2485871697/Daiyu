@@ -27,6 +27,28 @@ class VideoGenerationClient(private val io: GenerationIo) {
 
     private fun parse(plan: GenerationRequestPlan, response: GenerationHttpResponse, expectedId: String? = null, allowTask: Boolean = true): Submission {
         val bytes = response.bytes
+        val station = plan.stationModel
+        if (station != null) {
+            require(response.statusCode != 206)
+            if (!allowTask) {
+                val mime = response.mimeType.substringBefore(';').trim().lowercase()
+                require(mime.startsWith("video/") || mime == "application/octet-stream")
+                require(GenerationVideoCodec.sniffMime(bytes) == "video/mp4")
+                return Submission.Completed(listOf(GenerationOutput(0, GenerationSource.Inline(bytes, "video/mp4"))))
+            }
+            val row = app.daiyu.android.model.MessagesRequest.jsonObject(bytes.toString(Charsets.UTF_8), 32, true)
+            val id = StVideoApi.checkedId(row.opt("id"))
+            require(!row.has("model") || row.opt("model") == station)
+            val urls = plan.taskUrls(id)
+            val handle = GenerationHandle(plan.identity, plan.fingerprint, id, urls.first, urls.second)
+            // Persist a validated ID first. Only a subsequent GET may authorize content.
+            if (expectedId == null) return Submission.Pending(handle)
+            return when (StVideoApi.parseState(row, expectedId, station).status) {
+                "failed" -> Submission.Unknown(GenerationFailure.REMOTE_FAILED, handle = handle)
+                "completed" -> Submission.Completed(listOf(GenerationOutput(0, GenerationSource.Remote(urls.second, authenticated = true))))
+                else -> Submission.Pending(handle)
+            }
+        }
         GenerationVideoCodec.sniffMime(bytes)?.let { mime ->
             return Submission.Completed(listOf(GenerationOutput(0, GenerationSource.Inline(bytes, mime))))
         }

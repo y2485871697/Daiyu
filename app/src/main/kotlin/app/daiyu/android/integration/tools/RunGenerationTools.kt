@@ -159,18 +159,18 @@ internal class RunGenerationTools(
     }
 
     /** Ordinary dynamic facade keeps the original call and the same exact invocation grant. */
-    internal fun executeApproved(context: ToolExecutionContext, batch: GenerationRunConfig.Batch): ExecutionReceipt {
+    internal fun executeApproved(context: ToolExecutionContext, batch: GenerationRunConfig.Batch, station: AgentStation? = null): ExecutionReceipt {
         val frozen = config ?: return ExecutionReceipt.NotExecuted("generation_unconfigured")
         val effect = writeEffect(accountScope, owner, frozen, batch)
         if (context.owner !== owner || context.authorization !== authorization ||
             context.authorization.allowedWrites != setOf(effect) ||
             context.invocation.name != if (batch.protocol.isVideo) VIDEO_TOOL else IMAGE_TOOL)
             return ExecutionReceipt.NotExecuted("generation_invocation_mismatch")
-        return execute(context, frozen, batch, effect)
+        return execute(context, frozen, batch, effect, station)
     }
 
     private fun execute(context: ToolExecutionContext, frozen: GenerationRunConfig,
-        batch: GenerationRunConfig.Batch, effect: WriteEffect): ExecutionReceipt {
+        batch: GenerationRunConfig.Batch, effect: WriteEffect, station: AgentStation? = null): ExecutionReceipt {
         // Never use synthetic/default owner or a random operation/call ID.
         val binding = GenerationAttemptBinding(context.owner.conversationId.value,
             context.owner.assistantMessageId.value, context.owner.runId.value,
@@ -197,7 +197,8 @@ internal class RunGenerationTools(
             val requests = batch.requests(binding::identity)
             // No approval and no POST if even the last sibling fails media/protocol preflight.
             val plans = try {
-                requests.map { if (isVideo) videos.prepare(it) else images.prepare(it) }
+                requests.map { if (station != null) GenerationRequestPlan.station(it, station.settings, station.option, assets)
+                    else if (isVideo) videos.prepare(it) else images.prepare(it) }
             } catch (failure: GenerationPreflightException) {
                 return ExecutionReceipt.NotExecuted("generation_preflight_${failure.failure.name.lowercase()}")
             }
@@ -230,7 +231,7 @@ internal class RunGenerationTools(
                 val reads = original?.let(::OriginalVideoReads)
                 while (isVideo && original != null && reads != null && polls < frozen.maxPolls &&
                     !context.cancelled() && !cancellation.isCancellationRequested && canStartRequest()) {
-                    if (polls > 0 && (!awaitPoll(context) || !canStartRequest())) break
+                    if ((polls > 0 || station != null) && (!awaitPoll(context, if (station != null) 15L else 4L) || !canStartRequest())) break
                     result = videos.poll(plan, original)
                     polls++
                     remember(index, GenerationRunItemResult(item.identity, result, refs.toList(), failures.toMap()))
@@ -357,8 +358,8 @@ internal class RunGenerationTools(
         else GenerationToolsCloseResult.Unknown("generation_http_not_drained")
     }
 
-    private fun awaitPoll(context: ToolExecutionContext): Boolean {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+    private fun awaitPoll(context: ToolExecutionContext, seconds: Long = 4L): Boolean {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         synchronized(lock) {
             while (!closed && !configurationPaused && !context.cancelled() && !cancellation.isCancellationRequested) {
                 val left = end - System.nanoTime()

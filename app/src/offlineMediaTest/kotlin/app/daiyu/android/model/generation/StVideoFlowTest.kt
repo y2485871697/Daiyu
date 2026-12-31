@@ -59,6 +59,29 @@ class StVideoFlowTest {
     }
     private fun rejected(block: () -> Unit) { assertTrue(runCatching(block).isFailure) }
 
+    @Test fun progressNeverSimulatesPercentAndRepeatedZeroStillProducesFreshReceipts() {
+        val rows = mutableListOf<JSONObject>()
+        val trace = app.daiyu.android.diagnostics.VideoChatTrace(1L, connection.protocol, false, option) { rows.add(it) }
+        val f = Fixture { i, _, _ -> when (i) {
+            1, 2 -> """{"id":"task_v","status":"in_progress","progress":0}"""
+            3 -> """{"id":"task_v","status":"in_progress","progress":36}"""
+            4 -> "503"
+            else -> done
+        } }
+        val api = StVideoApi(connection, calls = f.client, trace = trace)
+        repeat(2) { assertEquals("正在生成", api.query("task_v").label) }
+        assertEquals("正在生成 · 36%", api.query("task_v").label)
+        rejected { api.query("task_v") }
+        assertEquals("completed", api.query("task_v").status)
+        assertEquals(listOf(1,2,3,4,5), rows.map { it.getInt("poll") })
+        assertEquals(503, rows[3].getInt("http_status"))
+        assertEquals(0, rows[1].getInt("progress"))
+        assertFalse(rows.toString().contains("task_v"))
+        assertTrue(f.requests.all { it.startsWith("GET ") })
+        for (value in listOf(null, -1, 100, 101, 0)) assertEquals("正在生成", StVideoApi.State("in_progress", value).label)
+        assertEquals("已等待 5 分 8 秒 · 12 秒前查询成功", StProgress("正在生成", 1000, 297000).detail(309000))
+    }
+
     @Test fun unifiedTextRouteForEveryManualIdAndBothChatSettings() {
         for (id in listOf("happywan", "kling-4.5-preview", "seedance-2.5", StVideoApi.H3)) {
             for (protocol in listOf(ProviderProtocol.RESPONSES, ProviderProtocol.CHAT_COMPLETIONS)) {

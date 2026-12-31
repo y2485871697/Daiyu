@@ -28,7 +28,7 @@ internal object ToolCardPresentations {
         group("device_read", "get_battery_status" to "查询电池", "device_status" to "查询设备状态", "network_status" to "查询网络", "device_time" to "查询时间", "device_audio" to "查询音频环境", "device_environment" to "查询设备环境", "platform_permissions" to "查询应用权限", "last_known_location" to "查询位置")
         group("personal_search", "search_media" to "检索媒体元数据", "calendar_events" to "检索日历", "search_contacts" to "检索联系人", "app_notifications" to "读取本应用通知", "current_notifications" to "检索通知", "notification_history" to "检索通知历史")
         group("system_action", "platform_set_alarm" to "设置闹钟", "platform_set_timer" to "设置计时器", "platform_set_volume" to "调整音量", "platform_media_key" to "控制媒体", "platform_set_wifi" to "切换 Wi-Fi")
-        group("generation", "generate_images" to "生成图片", "generate_videos" to "生成视频", "control_generation_task" to "管理生成任务")
+        group("generation", "get_generation_options" to "查询生成参数", "generate_images" to "生成图片", "generate_videos" to "生成视频", "control_generation_task" to "管理生成任务")
         group("context", "message_reference_read" to "读取消息引用", "conversation_reference_read" to "读取会话引用", "context_archive_page" to "读取历史档案", "read_compacted_history" to "读取历史原文", "context_usage" to "查询上下文")
         group("user_question", "ask_user" to "向用户提问")
         group("system_action", WaitSecondsTool.NAME to "等待")

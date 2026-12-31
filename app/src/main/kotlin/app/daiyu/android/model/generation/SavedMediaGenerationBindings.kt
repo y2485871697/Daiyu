@@ -10,6 +10,13 @@ import java.net.URI
 internal object SavedMediaGenerationBindings {
     fun profile(profile: SubAgentProfile, saved: ModelSettings): GenerationProfileSettings {
         require(profile.isMedia && saved.oauth == null) { "媒体生成需要独立API密钥" }
+        if (profile.role == "video_generation" && app.daiyu.android.model.catalog.isStModelEndpoint(saved.endpoint)) {
+            val protocol = GenerationProtocol.OPENAI_VIDEO_JSON
+            val headers = JSONObject(saved.customHeaders.encode())
+            return GenerationProfileSettings(profile.id, profile.name, protocol.kind, protocol,
+                "https://${URI(saved.endpoint).host.lowercase()}/v1/videos", saved.model, saved.apiKey,
+                saved.requestOptions.customBody, headers.keys().asSequence().associateWith { headers.getString(it) })
+        }
         val source = if (saved.requestOptions.customBody.isBlank()) JSONObject() else JSONObject(saved.requestOptions.customBody)
         val capability = MediaReasoningSettings.resolve(source, profile.role)
         require(capability.status != MediaReasoningSettings.Status.INVALID) { capability.error }

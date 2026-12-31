@@ -54,6 +54,31 @@ class RunOrdinaryGenerationToolsTest {
     private fun rejected(action: () -> Unit) {
         try { action(); fail("invalid generation input accepted") } catch (_: IllegalArgumentException) { }
     }
+    @Test fun parentQueriesTheSelectedModeBeforeFreezingOneStationEffect() {
+        val protocol = GenerationProtocol.OPENAI_VIDEO_JSON
+        val snapshot = GenerationSettingsSnapshot("account", "revision", GenerationSettingsValues(listOf(
+            GenerationProfileSettings("clip", "video", protocol.kind, protocol, "https://api.123336.xyz/v1/videos",
+                StVideoApi.H3, "fixture")), 4, false, emptySet()))
+        val saved = app.daiyu.android.storage.ModelSettings("https://api.123336.xyz", StVideoApi.H3, "fixture", false)
+        val scope = RunOrdinaryGenerationTools(owner, auth, null, null, assets,
+            latestConfiguration = { OrdinaryGenerationConfiguration(snapshot, mapOf("clip" to saved)) { MediaTaskAdmission({ true }) } }) { true }
+        try {
+            val args = """{"prompt":"test","source_asset_ids":["source","mask"],"generation_options":{"aspect_ratio":"16:9","resolution":"480p","duration":5}}"""
+            rejected { prepare(scope, args, true) }
+            val query = scope.tools.single { it.definition.name == "get_generation_options" }
+            val dispatcher = ToolDispatcher(ToolRegistry().register(query).snapshot(),
+                SessionCapabilities("s", setOf(RunGenerationTools.CAPABILITY)), ToolLedger(InMemoryToolLedgerStore()))
+            val outcome = dispatcher.dispatchOwned(auth, listOf(ToolInvocation(ToolCallId("menu"), query.definition.name,
+                """{"profile_id":"clip","input":"image"}""")), owner).single().outcome as DispatchOutcome.Confirmed
+            assertTrue(outcome.payload.contains("image_to_video")); assertFalse(outcome.payload.contains("fixture"))
+            val first = prepare(scope, args, true)
+            assertNotNull(first.writeEffect)
+            assertNotEquals(first.writeEffect, prepare(scope, args.replace("5}", "6}"), true).writeEffect)
+            rejected { prepare(scope, args.replace("5}", "9}"), true) }
+            rejected { prepare(scope, args.replace("480p", "1080p"), true) }
+        } finally { scope.close() }
+    }
+
     @Test fun dynamicMediaToolsAndPaidEffectUseTheLatestTrustedConfiguration() {
         val image = settings(GenerationProtocol.OPENAI_IMAGES_JSON)
         val video = settings(GenerationProtocol.OPENAI_VIDEO_MULTIPART)

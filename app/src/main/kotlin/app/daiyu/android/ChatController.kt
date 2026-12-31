@@ -5262,11 +5262,15 @@ class ChatController internal constructor(private val application:Application,
                     val start = childPreferences.openRuntime(mediaOwner)
                     val profiles = if (start.config.enabled) start.config.profiles.filter { it.isMedia } else emptyList()
                     val store = GenerationSettingsStore(application)
+                    val connections = profiles.associate { profile -> profile.id to
+                        readSavedChildProviderModel(profile.providerId, profile.modelId) }
                     val settings = if (profiles.isNotEmpty()) store.withMediaProfiles(profiles.map { profile ->
                         app.daiyu.android.model.generation.SavedMediaGenerationBindings.profile(profile,
-                            readSavedChildProviderModel(profile.providerId, profile.modelId))
+                            connections.getValue(profile.id))
                     }) else store.loadSnapshot()
-                    OrdinaryGenerationConfiguration(settings) { selected ->
+                    OrdinaryGenerationConfiguration(settings, connections, registry = {
+                        kotlinx.coroutines.runBlocking { MediaRegistryStore.load(application) }
+                    }) { selected ->
                         val original = profiles.singleOrNull { it.id == selected.id }
                         if (original == null) MediaTaskAdmission({ true }) else {
                             val binding = app.daiyu.android.delegation.CommittedMediaProfileBinding(start, original)

@@ -14,7 +14,7 @@ class VideoChatTrace internal constructor(
 ) {
     private val started = System.nanoTime()
     private val attempts = AtomicLong()
-    internal enum class Step { ACCEPTED, RUN_START, WAITING_USER, RUN_END, RUN_ERROR, NOT_STARTED,
+    internal enum class Step { VIDEO_POLL, ACCEPTED, RUN_START, WAITING_USER, RUN_END, RUN_ERROR, NOT_STARTED,
         REQUEST, SENT, HEADERS, FIRST_FRAME, RESPONSE_EVENT, SSE_COMMENT, FIRST_TEXT, STREAM_COMPLETE, REQUEST_FAILURE, REQUEST_CLOSED }
 
     private fun record(step: Step, fields: JSONObject.() -> Unit) {
@@ -35,6 +35,15 @@ class VideoChatTrace internal constructor(
         status?.let { put("run_status", it.name) }
         hasText?.let { put("has_text", it) }
     }
+
+    internal fun videoPoll(number: Int, cost: Long, state: String, progress: Int?, errorCode: Int?) =
+        record(Step.VIDEO_POLL) {
+            put("poll", number).put("request_elapsed_ms", cost)
+            put("poll_state", state.takeIf { it in setOf("queued", "in_progress", "completed", "failed",
+                "http_error", "network_error", "cancelled") } ?: "invalid_response")
+            progress?.takeIf { it in 0..100 }?.let { put("progress", it) }
+            errorCode?.takeIf { it in 100..599 }?.let { put("http_status", it) }
+        }
 
     internal inner class Request(private val kind: ModelRequestKind) {
         private val number = attempts.incrementAndGet()

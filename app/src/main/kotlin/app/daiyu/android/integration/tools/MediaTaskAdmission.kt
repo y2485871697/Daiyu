@@ -5,6 +5,8 @@ import app.daiyu.android.model.generation.GenerationSettingsSnapshot
 
 internal class OrdinaryGenerationConfiguration(
     val settings: GenerationSettingsSnapshot,
+    val connections: Map<String, app.daiyu.android.storage.ModelSettings> = emptyMap(),
+    val registry: (() -> app.daiyu.android.model.generation.MediaRegistryIndex)? = null,
     val bind: (GenerationModelProfile) -> MediaTaskAdmission,
 )
 

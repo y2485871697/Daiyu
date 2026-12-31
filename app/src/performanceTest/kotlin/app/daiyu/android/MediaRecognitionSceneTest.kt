@@ -96,6 +96,7 @@ class MediaRecognitionSceneTest {
         val station = listOf(st, st.copy(model = "kling-4.5-preview"), st.copy(model = "seedance-2.5"),
             st.copy(model = StVideoApi.H3),
             st.copy(requestOptions = st.requestOptions.copy(customBody = """{"model":"other"}""")))
+        val liveScene = mutableStateOf(false)
         val turn = "fixture-$run"
         StVideoTask(app.noBackupFilesDir, turn).apply {
             check(begin(ConversationModelBinding("fixture", "fixture-model"), st, MediaOption("16:9", "480p", 5)) == null)
@@ -114,7 +115,7 @@ class MediaRecognitionSceneTest {
                 Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("selection-scene")) {
                     val layer = mediaParameterLayer(run,state,{false},true)
                     ChatConversationLayers(header=null,messages={ _,_,source -> Box(Modifier.fillMaxSize().then(source.capture)) {
-                        if (i == 4) StVideoTaskCard(turn, false)
+                        if (i == 4) StVideoTaskCard(turn, liveScene.value)
                     } },
                         floatingContent=layer?.takeIf { it.panel.expanded }?.floating,composer={ backdrop ->
                             ChatComposer(ComposerUi(modelLabel=id), ChatScreenActions(onOpenWorkspace={}),backdrop=backdrop,
@@ -176,6 +177,23 @@ class MediaRecognitionSceneTest {
             ui.onAllNodesWithTag("generated-video-card", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("继续查询原任务", useUnmergedTree = true).assertIsDisplayed()
         save("st-resume")
+        try {
+            for (percent in listOf(0, 36)) {
+                ui.runOnIdle {
+                    val now = System.currentTimeMillis()
+                    val progress = StProgress(StVideoApi.State("in_progress", percent).label, now - 308000, now - 12000)
+                    StChatVideo.live.value = StChatVideo.live.value + (turn to progress)
+                    liveScene.value = true
+                }
+                ui.onNodeWithText(if (percent == 0) "正在生成" else "正在生成 · 36%", useUnmergedTree = true).assertIsDisplayed()
+                ui.onNodeWithText("已等待", substring = true, useUnmergedTree = true).assertIsDisplayed()
+                ui.onNodeWithText("0%", substring = true, useUnmergedTree = true).assertDoesNotExist()
+                save("st-progress-$percent")
+            }
+            log.appendText("PROGRESS_OK hidden_zero=true actual=36 generation_posts=0\n")
+        } finally {
+            ui.runOnIdle { liveScene.value = false; StChatVideo.live.value = StChatVideo.live.value - turn }
+        }
         node("media-parameter-summary").performClick()
         node("media-ratio:16:9").performClick()
         node("media-resolution:480p").performClick()

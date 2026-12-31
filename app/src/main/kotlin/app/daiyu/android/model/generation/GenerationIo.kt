@@ -23,7 +23,7 @@ class GenerationIo(
         if (cancelled()) return Submission.NotExecuted(GenerationFailure.CANCELLED)
         if (!requestAllowed()) return Submission.NotExecuted(GenerationFailure.CONFIGURATION_PAUSED)
         // Construct every request byte/header before accounting and before any network operation.
-        val request = GenerationHttpRequest("POST", plan.endpoint, headers(plan) +
+        var request = GenerationHttpRequest("POST", plan.endpoint, headers(plan) +
             ("Content-Type" to plan.contentType), plan.body, plan.responseLimit)
         val reservation = try { attemptStore.reserve(plan.attempt) } catch (_: Exception) {
             return Submission.NotExecuted(GenerationFailure.STORE_UNAVAILABLE)
@@ -40,14 +40,32 @@ class GenerationIo(
         val result = if (cancelled()) Submission.Unknown(GenerationFailure.CANCELLED)
         else if (!requestAllowed()) Submission.Unknown(GenerationFailure.CONFIGURATION_PAUSED) else {
             try {
-                // The only POST call site. A failure after durable reservation is always ambiguous.
+                // All uploads share the durable reservation. An ambiguous upload never restarts.
+                val refs = mutableListOf<String>()
+                for (upload in plan.uploads) {
+                    check(!cancelled() && requestAllowed())
+                    val receipt = http.execute(upload, cancellation)
+                    require(receipt.statusCode in 200..299 && receipt.statusCode != 206 && receipt.bytes.size <= upload.maxResponseBytes)
+                    val row = app.daiyu.android.model.MessagesRequest.jsonObject(receipt.bytes.toString(Charsets.UTF_8), 32, true)
+                    require(row.opt("code") == 0)
+                    refs.add(StVideoApi.checkedId(row.getJSONObject("data").opt("ref")))
+                }
+                if (refs.isNotEmpty()) {
+                    val resolved = org.json.JSONObject(plan.body.toString(Charsets.UTF_8)).put("images", org.json.JSONArray(refs))
+                    request = GenerationHttpRequest("POST", plan.endpoint, request.headers, resolved.toString().toByteArray(), plan.responseLimit)
+                    check(!cancelled() && requestAllowed())
+                }
                 val response = http.execute(request, cancellation)
                 when {
                     cancelled() -> Submission.Unknown(GenerationFailure.CANCELLED)
                     response.statusCode !in 200..299 -> Submission.Unknown(GenerationFailure.HTTP, response.statusCode)
                     response.bytes.isEmpty() -> Submission.Unknown(GenerationFailure.EMPTY_RESPONSE)
                     response.bytes.size > request.maxResponseBytes -> Submission.Unknown(GenerationFailure.PROTOCOL)
-                    else -> try { parse(response) } catch (_: Exception) { Submission.Unknown(GenerationFailure.PROTOCOL) }
+                    else -> try {
+                        if (refs.isNotEmpty()) require(app.daiyu.android.model.MessagesRequest.jsonObject(
+                            response.bytes.toString(Charsets.UTF_8), 32, true).opt("id") !in refs)
+                        parse(response)
+                    } catch (_: Exception) { Submission.Unknown(GenerationFailure.PROTOCOL) }
                 }
             } catch (failure: Exception) {
                 Submission.Unknown(transportFailure(failure))
@@ -110,12 +128,13 @@ class GenerationIo(
             return Submission.Unknown(GenerationFailure.DOWNLOAD_DENIED, handle = handle)
         if (cancelled()) return Submission.Unknown(GenerationFailure.CANCELLED, handle = handle)
         val result = try {
+            val limit = if (plan.stationModel == null) plan.responseLimit else GenerationRequestPlan.MAX_VIDEO_BYTES
             val response = http.execute(GenerationHttpRequest("GET", handle.contentUrl, headers(plan), null,
-                plan.responseLimit), cancellation)
+                limit), cancellation)
             when {
                 cancelled() -> Submission.Unknown(GenerationFailure.CANCELLED, handle = handle)
                 response.statusCode !in 200..299 -> Submission.Unknown(GenerationFailure.HTTP, response.statusCode, handle)
-                response.bytes.size > plan.responseLimit -> Submission.Unknown(GenerationFailure.PROTOCOL, handle = handle)
+                response.bytes.size > limit -> Submission.Unknown(GenerationFailure.PROTOCOL, handle = handle)
                 else -> parse(response)
             }
         } catch (failure: Exception) { Submission.Unknown(transportFailure(failure), handle = handle) }
@@ -229,6 +248,7 @@ class GenerationIo(
     private fun matches(plan: GenerationRequestPlan, handle: GenerationHandle): Boolean =
         plan.protocol.isVideo && plan.identity == handle.identity &&
             plan.fingerprint == handle.planFingerprint && validTaskId(handle.taskId) &&
+            (plan.stationModel == null || runCatching { StVideoApi.checkedId(handle.taskId) }.isSuccess) &&
             plan.taskUrls(handle.taskId) == (handle.pollUrl to handle.contentUrl)
 
     internal companion object {

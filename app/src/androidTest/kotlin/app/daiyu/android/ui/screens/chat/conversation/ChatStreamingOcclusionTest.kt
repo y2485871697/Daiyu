@@ -1922,7 +1922,20 @@ class ChatStreamingOcclusionTest : WiredActivityTestCase() {
                         break
                     }
                 }
-                assertTrue("Prime the real raw receipt rate before the slow terminal batch", primerSettled)
+                // Inspect only after the original frame budget has expired. Do not
+                // wake a stalled draw or change the timing of passing visits.
+                if (!primerSettled) {
+                    val layouts = textLayouts()
+                    val seen = displayed(layouts)
+                    val detail = "stream=$stream tools=$withTools ready=${ready.get()} pending=${typingPending()} " +
+                        "expected=${expectedPrimer.length} shown=${seen.length} shared=${seen.commonPrefixWith(expectedPrimer).length} " +
+                        "parts=${layouts.map { it.second.layoutInput.text.length }} viewport=${geometry()}\n" +
+                        paintDump("paced-tail")
+                    val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/streaming-blank")
+                    dir.mkdirs()
+                    java.io.File(dir, "primer.txt").writeText(detail)
+                    assertTrue("Prime the real raw receipt rate before the slow terminal batch: $detail", primerSettled)
+                }
                 ui.mainClock.advanceTimeBy(4_000)
                 ui.waitForIdle()
                 assertTrue("An idle interval cannot fabricate new input", expectedPrimer == displayed(textLayouts()))

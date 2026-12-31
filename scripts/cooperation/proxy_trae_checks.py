@@ -120,12 +120,13 @@ def test_metadata_without_name_inference():
         'access': {'data': {'identity_list': [1]}}, 'multimodal': {'enable': True},
         'reasoning': {'enable': False}, 'consumption_rate': {'data': {'rate': 0}}}))
     data = {'data': {'list': [{'function': trae_client.AGENT_FUNCTION,
-                               'models': [{'name': 'm', 'supported_efforts': ['high']}, {'name': 'vision-thinking'}]}]}}
+                               'models': [{'name': 'm', 'display_name': 'Marketing 0.12x', 'credit_multiplier': 0.12, 'supported_efforts': ['high']}, {'name': 'vision-thinking'}]}]}}
     with patch.object(trae_client, '_detail', side_effect=[[item], [], [], []]), \
             patch.object(trae_client.requests, 'get', side_effect=[Obj(ok=True, json=lambda: data), Obj(ok=False)]):
         m, unknown = g['trae_models']('offline', 'fixture')
+        assert m['id'] == m['name'] == 'm' and 'credit_multiplier' not in m
         assert m['wbspy'] == dict(multimodal=True, supports_images=True, member_only=True, thinking=False,
-            context_length=64, credit_multiplier=0, supported_efforts=['high'], function=trae_client.MAIN_FUNCTION)
+            context_length=64, supported_efforts=['high'], function=trae_client.MAIN_FUNCTION)
         assert set(unknown['wbspy']) == {'function'} and g['trae_models']('offline', 'fixture') == []
     assert g['trae_metadata']({'credit_multiplier': float('nan'), 'thinking': 'false', 'max_input_tokens': 123}) == {}
 

@@ -214,10 +214,13 @@ class ModelPolicy:
                 if mid in seen or mid in self.paused or raw not in self.selected.get(cid, ()):
                     continue
                 # Keep route ids private; never alter the per-account routing cache.
-                data = dict(row.get('wbspy') or {}, id=mid, name=mid, object='model', owned_by='wbspy')
-                for field in ('region', 'credit_multiplier', 'supports_images', 'supported_efforts', 'context_length'):
-                    if field in row:
-                        data[field] = row[field]
+                data = dict(id=mid, name=mid, object='model', owned_by='wbspy')
+                # Only publish capability metadata, never upstream labels or pricing.
+                extra = row.get('wbspy') or {}
+                for field in ('region', 'supports_images', 'supported_efforts', 'context_length',
+                              'function', 'multimodal', 'thinking', 'member_only'):
+                    if field in row or field in extra:
+                        data[field] = row.get(field, extra.get(field))
                 if data.get('supports_images') is True:
                     data['input'] = ['text', 'image']
                 seen[mid] = data

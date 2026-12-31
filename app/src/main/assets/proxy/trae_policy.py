@@ -1,5 +1,4 @@
 """Guest-only bindings for the pinned wbspy. No mutation of the shared runtime on disk."""
-import math
 import select
 
 
@@ -324,9 +323,6 @@ def trae_metadata(item):
     context = _positive(window.get('max')) or _positive(window.get('dev')) or _positive(item.get('context_length'))
     if context:
         out['context_length'] = context
-    rate = item.get('credit_multiplier', _mapping(_mapping(contact.get('consumption_rate')).get('data')).get('rate'))
-    if type(rate) in (int, float) and 0 <= rate < 1e12 and math.isfinite(rate):
-        out['credit_multiplier'] = rate
     efforts = [x for x in _declared_efforts(item) if re.fullmatch('[a-zA-Z0-9_-]{1,32}', x)]
     if efforts:
         out['supported_efforts'] = list(dict.fromkeys(efforts))
@@ -357,13 +353,10 @@ def trae_models(token, uid):
     for mid in catalog or details:
         entry = catalog.get(mid, {})
         item, function = details.get(mid, ({}, api.AGENT_FUNCTION))
-        display = _mapping(item.get('display_config'))
-        name = _text_value(entry.get('display_name')) or _text_value(display.get('display_name')) or mid
         meta = {**trae_metadata(item), **trae_metadata(entry), 'function': function}
         if 'multimodal' in meta:
             meta.setdefault('supports_images', meta['multimodal'])
-        # The locked /v1/models handler expands only this explicit extension map.
-        rows.append(dict(id=mid, name=name[:80], wbspy=meta, **meta))
+        rows.append(dict(id=mid, name=mid, wbspy=meta, **meta))
     return rows
 
 

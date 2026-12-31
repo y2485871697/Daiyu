@@ -125,13 +125,35 @@ def test_authenticated_public_catalog_and_real_asgi_routing():
                 rows = (await c.get('/v1/models')).json()['data']
                 assert sorted((r['id'], r['name']) for r in rows) == [('lab:v1', 'lab:v1'), ('m', 'm')]
                 m = next(r for r in rows if r['id'] == 'm')
-                assert m['credit_multiplier'] == 1.5 and m['context_length'] == 8192 and 'input' not in m
+                assert 'credit_multiplier' not in m and m['context_length'] == 8192 and 'input' not in m
                 for mid in ('m', 'workbuddy:m', 'lab:v1'):
                     r = await c.post('/v1/chat/completions', json={'model': mid, 'messages': [{'role': 'user', 'content': 'hi'}]})
                     assert r.status_code == 200
                 assert pool.calls[-1][0] == 'trae'
                 pool.change('model_power', 'm', False)
                 assert [r['id'] for r in (await c.get('/v1/models')).json()['data']] == ['lab:v1']
+    asyncio.run(check())
+
+
+def test_public_catalog_exposes_only_selected_deepseek_without_rate():
+    pool = LocalPool({}, legacy=False)
+    mid = 'deepseek-v4.1-flash'
+    raw = 'trae:' + mid
+    for client in pool.clients.values():
+        client.models = lambda: [dict(id=mid, name='DeepSeek-V4.1-Flash 0.12x', credit_multiplier=0.12,
+                                      wbspy=dict(credit_multiplier=0.12, consumption_rate={'rate': 0.12},
+                                                 display_name='DeepSeek-V4.1-Flash 0.12x', context_length=8192)),
+                                 dict(id='deepseek-v4.1-pro')]
+    pool.invalidate_model_cache()
+    pool.set_model('model', json.dumps(['trae', raw, True]), {'trae': [raw]})
+    async def check():
+        app = guest['local_gateway'](None, {'buddy', 'trae'}, 'test', lambda *_: None, pool)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+            r = await c.get('/v1/models', headers={'Authorization': 'Bearer test'})
+            assert r.status_code == 200
+            row, = r.json()['data']
+            assert row['id'] == row['name'] == mid and row['context_length'] == 8192
+            assert not any(x in r.text for x in ('trae:', '0.12', 'credit_multiplier', 'consumption_rate', 'display_name'))
     asyncio.run(check())
 
 

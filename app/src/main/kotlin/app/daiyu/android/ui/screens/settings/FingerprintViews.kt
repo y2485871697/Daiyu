@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.daiyu.android.ui.app.daiyuSwitchColors
 import app.daiyu.android.ui.components.settingsOptionCardSurface
 import app.daiyu.android.ui.components.usagePalette
 import app.daiyu.android.ui.haptics.clickable
@@ -115,20 +116,30 @@ internal fun FingerprintChip(label: String, modifier: Modifier = Modifier) {
         color = colors.onSecondaryContainer, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
+private val optionInset = 16.dp
+private val optionIconSize = 21.dp
+private val optionIconGap = 10.dp
+
 @Composable
 private fun AutoCard(ui: FingerprintUi) {
     val colors = usagePalette()
     val model = ui.choice
+    val switchColors = daiyuSwitchColors().copy(
+        checkedTrackColor = colors.primary,
+        checkedBorderColor = colors.primary,
+        checkedThumbColor = colors.onPrimary,
+    )
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).fillMaxWidth().settingsOptionCardSurface()) {
         Column(Modifier.fillMaxWidth().testTag("fingerprint-model").clickable(role = Role.Button) {
             ui.panel = FingerprintPanel.MODEL
-        }.padding(horizontal = 17.dp, vertical = 13.dp)) {
+        }.padding(horizontal = optionInset, vertical = 13.dp)) {
             Text("检测模型", color = colors.toolbar, fontSize = 14.sp, lineHeight = 20.sp)
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (model == null) DaiyuIcon(DaiyuIcons.Model, null, tint = colors.accent, size = 25.dp)
-                else ModelBrandIcon(model.selection.record.id, Modifier.size(25.dp), model.selection.record.displayName,
-                    tint = colors.accent, providerName = model.providerName)
+                horizontalArrangement = Arrangement.spacedBy(optionIconGap)) {
+                if (model == null) DaiyuIcon(DaiyuIcons.Model, null, tint = colors.accent, size = optionIconSize)
+                // Brand marks fill more of their viewBox than the outline icons below.
+                else ModelBrandIcon(model.selection.record.id, Modifier.size(optionIconSize).padding(1.dp),
+                    model.selection.record.displayName, tint = colors.accent, providerName = model.providerName)
                 Text(model?.selection?.record?.displayName ?: "选择模型", Modifier.weight(1f), color = colors.text,
                     fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (model != null) FingerprintChip(model.providerName, Modifier.widthIn(max = 102.dp))
@@ -150,11 +161,11 @@ private fun AutoCard(ui: FingerprintUi) {
             StepButton(true, ui.count < 3) { ui.count = (ui.count + 1).coerceAtMost(3) }
         }
         OptionRow("并行采样", DaiyuIcons.Branch, Modifier.toggleable(ui.parallel, role = Role.Switch) { ui.parallel = it }) {
-            SettingsSwitch(ui.parallel, null)
+            SettingsSwitch(ui.parallel, null, colors = switchColors)
         }
         OptionRow("分词器探测", DaiyuIcons.Locate, Modifier.toggleable(ui.probe, role = Role.Switch) { ui.probe = it },
             info = { ui.panel = FingerprintPanel.TOKENIZER }) {
-            SettingsSwitch(ui.probe, null)
+            SettingsSwitch(ui.probe, null, colors = switchColors)
         }
     }
 }
@@ -166,10 +177,10 @@ private fun OptionRow(title: String, icon: ImageVector, modifier: Modifier = Mod
     val height = appWindowSize().height
     val rowHeight = when { height <= 710.dp -> 48.dp; height > 905.dp -> 61.dp; else -> 54.dp }
     Spacer(Modifier.fillMaxWidth().padding(horizontal = 17.dp).height(1.dp).background(modelDividerColor()))
-    Row(modifier.fillMaxWidth().heightIn(min = rowHeight).padding(horizontal = 16.dp),
+    Row(modifier.fillMaxWidth().heightIn(min = rowHeight).padding(horizontal = optionInset),
         verticalAlignment = Alignment.CenterVertically) {
-        DaiyuIcon(icon, null, tint = colors.accent, size = 21.dp)
-        Row(Modifier.weight(1f).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        DaiyuIcon(icon, null, tint = colors.accent, size = optionIconSize)
+        Row(Modifier.weight(1f).padding(start = optionIconGap), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f, fill = false), color = colors.text, fontSize = 15.sp, lineHeight = 22.sp)
             if (info != null) Box(Modifier.size(33.dp, 42.dp).clip(CircleShape).clickable(role = Role.Button, onClick = info),
                 contentAlignment = Alignment.Center) {

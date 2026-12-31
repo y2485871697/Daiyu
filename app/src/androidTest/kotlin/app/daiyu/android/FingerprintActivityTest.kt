@@ -42,6 +42,11 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         reveal("settings-row:模型指纹检测", "设置").performClick()
         awaitUniqueTag("fingerprint-model")
         ui.waitUntil(40000) { ui.onAllNodesWithText("准备就绪").fetchSemanticsNodes().isNotEmpty() }
+        fun labelStart(label: String) = ui.onNode(hasText(label) and
+            hasAnyAncestor(hasTestTag("page:模型指纹检测")), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+        val optionStart = labelStart("思考深度")
+        assertEquals("Empty model row aligned", optionStart, labelStart("选择模型"), 1f)
         node("fingerprint-model").performClick()
         val provider = "chat-model-provider:${item.provider.slotId}"
         awaitUniqueTag(provider)
@@ -55,7 +60,12 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         capture("models")
         Espresso.pressBack()
         ui.onNodeWithText("并行采样").performClick().assertIsOn()
+        assertEquals("Selected model row aligned", optionStart, labelStart(item.selection.record.displayName), 1f)
+        ui.onNodeWithText("分词器探测").performClick().assertIsOn()
+        ui.waitForIdle()
+        instrumentation.uiAutomation.waitForIdle(200, 5000)
         capture("home")
+        ui.onNodeWithText("分词器探测").performClick().assertIsOff()
         ui.onNodeWithText("思考深度").performClick()
         awaitUniqueTag("thinking-depth-slider")
         node("thinking-depth-slider").performTouchInput { click(center.copy(x = width * .06f)) }

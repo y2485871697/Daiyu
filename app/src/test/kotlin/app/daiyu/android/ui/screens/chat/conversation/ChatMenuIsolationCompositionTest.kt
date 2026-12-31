@@ -616,11 +616,17 @@ class ChatMenuIsolationCompositionTest {
                     display.window.completeSidebarWindow, true, resumed)
                 val audio = speech.value
                 val reader = display.publication
-                step.wanted.publish({ _, _ -> SideEffect { cuts.add("${reader.value.conversationKey}:$audio") } }, step.retained)
+                // Exercise the production read boundary. Reading back the renderer in its
+                // writer would subscribe the parent to every newly allocated SAM.
+                val content = remember(reader, audio) {
+                    ChatPageContent { _, _ -> SideEffect { cuts.add("${reader.value.conversationKey}:$audio") } }
+                }
+                step.wanted.publish(content, step.retained)
                 val front = step.front
                 if (front != null) {
-                    val body = front.body
-                    body(true, (if (front === step.wanted) step.receipt else checkNotNull(front.applied)).report)
+                    val requested = front === step.wanted
+                    ChatVisitBody(front, requested, true,
+                        (if (requested) step.receipt else checkNotNull(front.applied)).report)
                 }
                 SideEffect { last = step }
             }
@@ -654,6 +660,9 @@ class ChatMenuIsolationCompositionTest {
             fresh.placedAt(300, 400); host.settle()
             assertSame(next, last.front)
             assertEquals("B:playing", cuts.last())
+            speech.value = "stopped"; host.settle()
+            assertEquals("B:stopped", cuts.last())
+            assertSame(fresh, last.receipt)
             stale.report(false); first.report(false); host.settle()
             assertTrue(last.receipt.complete)
         } finally { host.close() }

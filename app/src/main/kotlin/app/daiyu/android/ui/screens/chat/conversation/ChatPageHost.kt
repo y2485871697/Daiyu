@@ -337,7 +337,7 @@ private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
 }
 
 @Composable
-private fun ChatVisitBody(visit: ChatPageVisit, requested: Boolean, authorized: Boolean,
+internal fun ChatVisitBody(visit: ChatPageVisit, requested: Boolean, authorized: Boolean,
     report: (Boolean) -> Unit,
 ) {
     val visitStart = ReplayFrameProbe.beginSample()

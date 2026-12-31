@@ -338,11 +338,23 @@ private class FollowResumeGate {
     }
 }
 
-// No row reference: the visit survives text/height changes, not a different
-// viewport, a new request, a touch or a return to the same reply.
-private class FollowVisit(val epoch: Long, val gesture: Long) {
-    // Only the layout installed by a committed stop -> resume handoff, never the row or text.
-    var receivedLayout: WorkflowVisualScope.ReopenedLayout? = null
+// PageRetainedContent can resume the child at commit, after composition selected
+// the old visit. Bind only the layout to the epoch at commit. Never move a
+// motion, gesture, row or text snapshot into the next collector.
+private class FollowHandoff {
+    private var epoch = -1L
+    private var layout: WorkflowVisualScope.ReopenedLayout? = null
+    fun install(committedEpoch: Long, received: WorkflowVisualScope.ReopenedLayout?) {
+        epoch = committedEpoch
+        layout = received
+    }
+    fun receivedFor(visit: Long) = if (visit == epoch) layout else null
+    fun finish(visit: Long) { if (visit == epoch) layout = null }
+}
+
+private class FollowVisit(val epoch: Long, val gesture: Long, private val handoff: FollowHandoff) {
+    val receivedLayout get() = handoff.receivedFor(epoch)
+    fun finish() = handoff.finish(epoch)
 }
 
 private class FollowClearanceLayout : RemeasurementModifier {
@@ -1477,9 +1489,10 @@ private fun ChatMessageListContent(
     val nestedTail = rowViewports[tailOwner] ?: unboundedTail
     // The outer tail may be a notice or pending user while playback still owns
     // an earlier reply. A prepend changes the index but not this motion phase.
-    val currentFollowVisit by rememberUpdatedState(remember(currentTailKey, tailOwner, nestedTail,
-        turns.lastOrNull()?.ownerMessageId, scrollRequest?.serial, resumeFollowEpoch, touchEpoch) {
-        FollowVisit(resumeFollowEpoch, touchEpoch)
+    val followHandoff = remember(currentTailKey, tailOwner, nestedTail,
+        turns.lastOrNull()?.ownerMessageId, scrollRequest?.serial, touchEpoch) { FollowHandoff() }
+    val currentFollowVisit by rememberUpdatedState(remember(followHandoff, resumeFollowEpoch) {
+        FollowVisit(resumeFollowEpoch, touchEpoch, followHandoff)
     })
     val reopenedSnapshot = reopenedRunningReply?.takeIf { historyReady && it.listKey == tailAssistant?.listKey }
     val reopenedControl = replyPlayback?.control
@@ -1502,7 +1515,7 @@ private fun ChatMessageListContent(
                 // A retained child can miss both lifecycle edges. Arm only the
                 // existing follower, never reclaim a reader or start a second visit.
                 if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
-                    currentFollowVisit.receivedLayout = control.workflowScope.reopenedLayout(row)
+                    followHandoff.install(resumeFollowEpoch, control.workflowScope.reopenedLayout(row))
                     resumeFollowPending = true
                 }
                 interlude = ReopenedInterlude.capture(row, snapshot)
@@ -1513,6 +1526,8 @@ private fun ChatMessageListContent(
                     trace.sample("workflow_reopen_snapshot",
                         "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
                         "scope" to control.workflowScope.diagnosticId, "sections" to sections.size,
+                        "visit_epoch" to currentFollowVisit.epoch, "commit_epoch" to resumeFollowEpoch,
+                        "layout_armed" to (followHandoff.receivedFor(resumeFollowEpoch) != null),
                         "steps" to snapshot.steps.size, "interlude_candidate" to (interlude != null),
                         "current_tail_content_count" to tailAssistant?.content?.size)
                     sections.forEachIndexed { index, section ->
@@ -2225,7 +2240,7 @@ private fun ChatMessageListContent(
                     "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))
             }
         }
-        currentFollowVisit.receivedLayout = null
+        currentFollowVisit.finish()
         resumeFollowPending = false
     }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {

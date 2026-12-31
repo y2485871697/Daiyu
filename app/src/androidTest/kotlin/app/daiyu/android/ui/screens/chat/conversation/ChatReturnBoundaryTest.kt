@@ -202,6 +202,7 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
         }
         var clearance: StreamingTextClearance? = null
         val typing = Any()
+        var rootActive by mutableStateOf(true)
         ui.mainClock.autoAdvance = false
         try {
             mainThread {
@@ -209,7 +210,7 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
                 activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
                     AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                         CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalDensity provides Density(1f)) {
-                            PageRetainedContent(true, true) { _ ->
+                            PageRetainedContent(true, rootActive, inputOwned = true) { _ ->
                                 val bound = page
                                 Box(Modifier.size(360.dp, 680.dp)) {
                                     ChatPageHost(owner = conversation) { _, ready ->
@@ -280,6 +281,51 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
             val live = moves().drop(1)
             assertTrue(live.toString(), live.isNotEmpty() && live.none { it.getBoolean("alignment") } &&
                 live.any { it.getDouble("delta") < it.getDouble("distance") })
+
+            // The production root becomes inactive on pause but keeps input ownership.
+            // Commit that edge before publishing another background prefix. The child
+            // now resumes in the same commit as the bind, not before composition.
+            val next = received.copy(content = received.content + tool(56) + (57..72).flatMap(::pair))
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.CREATED
+                rootActive = false
+                returns.stop(page)
+            }
+            frames(3)
+            val start = rows.size
+            feedback.clear()
+            mainThread {
+                val current = checkNotNull(clearance)
+                current.setTypingPending(typing, true)
+                current.setTypingPending(typing, false) // pacing can outlast the last glyph
+                check(current.pacedFollowing)
+                page = page.copy(turns = history + next, contentRevision = 5L)
+                returns.resumed(page)
+                page = page.copy(contentRevision = 6L)
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                rootActive = true
+            }
+            awaitStep(72, 24)
+            frames(6)
+            capture("04-second-return")
+            fun second(name: String) = rows.drop(start).filter { it.optString("event") == name }
+            val bound = second("workflow_reopen_snapshot").single()
+            assertEquals(bound.toString(), end.getLong("epoch"), bound.getLong("visit_epoch"))
+            assertEquals(bound.toString(), end.getLong("epoch") + 1L, bound.getLong("commit_epoch"))
+            assertTrue(bound.toString(), bound.getBoolean("layout_armed"))
+            val aligned = second("resume_follow_end").single()
+            assertEquals(bound.getLong("commit_epoch"), aligned.getLong("epoch"))
+            assertTrue(aligned.toString(), aligned.getBoolean("received_layout") && aligned.getBoolean("paced_following"))
+            assertTrue(aligned.toString(), aligned.getBoolean("resume_sections_laid_out"))
+            assertEquals(aligned.getInt("tail_content_px"), aligned.getInt("tail_measured_px"))
+            assertEquals("alignment_scroll", aligned.getString("reason"))
+            val jump = second("follow").filter { it.getDouble("consumed") > 0.0 }.single()
+            assertTrue(jump.toString(), jump.getBoolean("alignment") && !jump.getBoolean("overflow"))
+            assertTrue(jump.toString(), jump.getDouble("distance") > 680.0)
+            assertEquals(jump.getDouble("distance"), jump.getDouble("delta"), 0.0)
+            assertEquals(jump.getDouble("distance"), jump.getDouble("consumed"), 1.0)
+            assertTrue(feedback.toString(), feedback.isEmpty())
+            assertTrue(second("workflow_node_animation_start").isEmpty())
         } finally {
             lease.close()
             ui.mainClock.autoAdvance = true

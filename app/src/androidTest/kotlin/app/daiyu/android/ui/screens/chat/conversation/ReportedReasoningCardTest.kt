@@ -682,6 +682,8 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
                 java.io.File(dir, "edge-$label.png").outputStream().use {
                     check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
                 }
+                assertEquals("$label: ink in top margin", 0, top)
+                assertEquals("$label: ink in bottom margin", 0, bottom)
             } finally { image.recycle() }
         }
         text.assertTextEquals(first)
@@ -695,7 +697,8 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         fun position() = scroller.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         val tail = position()
         assertTrue("expected scrollable content at tail, got $tail", tail > 30f * dp)
-        scroller.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -20f * dp) }
+        val touchHeight = box.fetchSemanticsNode().boundsInRoot.height
+        box.performTouchInput { swipeDown(startY = touchHeight * .3f, endY = touchHeight * .65f, durationMillis = 480) }
         ui.waitForIdle()
         val held = position()
         assertTrue("reader did not move", held < tail - dp)

@@ -102,10 +102,12 @@ internal fun ToolOutputDialog(document: ToolDisclosureUi, onDismiss: () -> Unit,
             SelectionContainer(Modifier.weight(1f, fill = false)) {
                 Box(Modifier.fillMaxWidth().heightIn(max = viewportHeight * .58f).clip(contentShape)
                     .background(colors.surface).border(1.dp, colors.line, contentShape)
-                    .testTag("tool-output-content").verticalScroll(scroll).padding(12.dp)) {
-                    Text(thoughtBody ?: AnnotatedString(document.text), Modifier.fillMaxWidth().testTag("tool-output-text"),
-                        style = MiuixTheme.textStyles.footnote1.copy(fontFamily = if (plainText) FontFamily.Default else FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp),
-                        color = colors.text)
+                    .testTag("tool-output-content").padding(12.dp)) {
+                    Box(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                        Text(thoughtBody ?: AnnotatedString(document.text), Modifier.fillMaxWidth().testTag("tool-output-text"),
+                            style = MiuixTheme.textStyles.footnote1.copy(fontFamily = if (plainText) FontFamily.Default else FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp),
+                            color = colors.text)
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

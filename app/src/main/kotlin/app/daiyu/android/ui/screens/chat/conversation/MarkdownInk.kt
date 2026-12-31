@@ -92,6 +92,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             lastDrawnProgress = cursor
         }
     }
+    // A mask can expose a prefix, but not the current scheduled endpoint.
+    // Remember it for stop/wrap without moving the native draw gate backwards.
+    fun paintedPrefix(offset: Int, whole: Int) { paintedEnds[offset] = whole.toDouble() }
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
     private var tickFrontier = start
@@ -110,6 +113,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
     /** Restored received ink isn't a newly drawn glyph or a new feedback pulse. */
     fun restorePrefix(end: Int) {
+        if (position < end) finishSweep()
         tickFrontier = maxOf(tickFrontier, end)
         if (position < end) {
             position = end.toDouble()
@@ -304,6 +308,24 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     // Never fake a native draw: spend the skipped feedback frontier before publishing.
     var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
+    var sweep: ReplyInkSweep? = null
+        private set
+    fun finishSweep() {
+        sweep?.finish()
+        sweep = null
+    }
+
+    // Called by the existing foreground clock, including frames waiting for
+    // native draw. Never restart a batch as it crosses a Markdown leaf.
+    fun sweepFrame(before: Int, delta: Long) {
+        if (position > before && before == linePacing.batchStart) {
+            finishSweep()
+            sweep = ReplyInkSweep.begin(before, linePacing)
+            // A late wake may finish an old sweep, not skip the new one.
+            sweep?.frame(delta.coerceAtMost(16_000_000L))
+        } else if (sweep?.frame(delta) == false) sweep = null
+    }
+
     private var sealedAtNanos: Long? = null
     private var sealedEnd = -1
     private var drainedEnd = -1
@@ -442,6 +464,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val restored = !busy && ink.staticBaseline(text.length, playback)
     val paused = restored || ink.detached || LocalReplyCursorDetached.current ||
         playback?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
+    if (paused || !busy || thought || !bodyPaintFeedback) SideEffect { ink.finishSweep() }
     val currentPlayback by rememberUpdatedState(playback)
     // A successor can arrive or disappear without replacing the running frame loop.
     val handoffEnd by rememberUpdatedState(if (bodyPaintFeedback && busy && !paused && LocalBodyHandoff.current === reveal)
@@ -450,6 +473,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val currentClearance by rememberUpdatedState(clearance)
     val latestFeedback by rememberUpdatedState(reveal.onDocumentAdvance)
     val publication = reveal.publication
+    if (bodyPaintFeedback) DisposableEffect(ink) { onDispose { ink.finishSweep() } }
     if (bodyPaintFeedback) DisposableEffect(ink, paused, publication, id) {
         publication.bodyInkIds.add(id)
         if (paused) {
@@ -505,6 +529,8 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                         appliedCutoff > 0 -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
                         else -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
                     }
+                    if (bodyPaintFeedback && !thought && allowed && !filled && !ink.detached && ink.dynamicPlayback)
+                        ink.sweepFrame(cursorBefore.toInt(), now - before)
                     if (trace.active && currentSealed && bodyPaintFeedback) ink.traceDrainFrame(wake, cursorBefore, filled)
                     // Record the frame's actual eligibility, not another clock or a draw receipt.
                     if (bodyPaintFeedback && replayWorkflowSampling) Snapshot.withoutReadObservation {
@@ -593,6 +619,23 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
     val cursor = checkNotNull(drawCursor).read(end, trailingHiddenChars)
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing == null) 0L else System.nanoTime()
+    val sweep = if (stopped) null else ink.sweep
+    val localEnd = if (sweep == null) 0 else (cursor - offset).coerceIn(0.0, end.toDouble()).toInt()
+    if (sweep != null && offset < sweep.end && offset + localEnd > sweep.start &&
+        offset + localEnd <= sweep.end && sweep.progress(offset + localEnd - 1) < 1f) {
+        try {
+            val painted = sweep.draw(this, layout, offset, localEnd)
+            if (painted < localEnd) ink.paintedPrefix(offset, painted) else {
+                ink.paintPosition(offset, end, false, cursor)
+                if (painted == end && trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
+            }
+            if (painted > 0) {
+                ink.reportDraw(offset, painted) { drawCursor.boundaries(text.text) }
+                if (timing != null && origin != null) ScrollTextTiming.replay?.measureTap?.drawn(origin.kind, offset, painted)
+            }
+        } finally { timing?.add(ScrollDrawTiming.Kind.PARTIAL_INK, start, System.nanoTime()) }
+        return
+    }
     val p = ink.paintPosition(offset, end, stopped, cursor)
     try {
         if (p >= end) {

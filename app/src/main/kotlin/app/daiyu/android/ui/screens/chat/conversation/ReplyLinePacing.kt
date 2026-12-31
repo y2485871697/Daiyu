@@ -10,6 +10,11 @@ internal class ReplyLinePacing {
     private var cooldown = 0.0
     private var batchEnd = 0
     private val ahead = IntArray(10)
+    // Read only when starting a BATCH; continuation across leaves uses the same plan.
+    val firstLineEnd get() = ahead[0]
+    val secondLineEnd get() = ahead[1]
+    var batchStart = 0
+        private set
     var mode = Mode.CHARACTER
         private set
     var pulseAt = 0
@@ -76,6 +81,7 @@ internal class ReplyLinePacing {
             count >= 2 -> Mode.FAST
             else -> Mode.CHARACTER
         }
+        batchStart = start
         batchEnd = when (mode) {
             Mode.BATCH -> ahead[2]
             Mode.LINE -> ahead[0]

@@ -104,6 +104,7 @@ class ToolEnabledChildRun(
     private fun runOnWorker() {
         var sent = false
         var completed: Message? = null
+        var toolDispatched = false
         var failureStage = ChildFailureStage.PREPARE
         var executionFailure: Exception? = null
         val diagnostics = ChildFailureDiagnostics()
@@ -144,13 +145,12 @@ class ToolEnabledChildRun(
                             transport.updateToolDefinitions(definitions)
                         }
                         override fun read(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, recovering: Boolean) {
-                        executionFailure = null
+                            executionFailure = null
                             check(pauseControl.awaitBoundary() && !stopped())
                             failureStage = ChildFailureStage.RESPONSE
                             try {
-                            if (recovering) (transport as ResumableModelSession).resume(sink) else transport.next(outputs, sink)
-                        }
-                            catch (failure: Exception) { executionFailure = failure; throw failure }
+                                if (recovering) (transport as ResumableModelSession).resume(sink) else transport.next(outputs, sink)
+                            } catch (failure: Exception) { executionFailure = failure; throw failure }
                         }
                         override fun cancel() {
                             if (!once.compareAndSet(false, true)) return
@@ -167,10 +167,12 @@ class ToolEnabledChildRun(
             val receipts = object : ReceiptBatchToolExecutor by assembly.receipts {
                 override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<app.daiyu.android.domain.tools.ToolDispatchResult> {
                     check(pauseControl.awaitBoundary() && !stopped() && !cancelled())
+                    toolDispatched = true
                     return assembly.receipts.execute(message, invocations, cancelled)
                 }
                 override fun start(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): ReceiptBatchStart {
                     check(pauseControl.awaitBoundary() && !stopped() && !cancelled())
+                    toolDispatched = true
                     return assembly.receipts.start(message, invocations, cancelled)
                 }
             }
@@ -198,7 +200,7 @@ class ToolEnabledChildRun(
         finally {
             try {
                 val result = completed
-                val rejection = (executionFailure as? ModelRequestException)?.takeIf { !stopped() && it.confirmedChildFailure() }
+                val rejection = (executionFailure as? ModelRequestException)?.takeIf { !toolDispatched && !stopped() && it.confirmedChildFailure() }
                 val terminal = when {
                     result != null -> ChildTaskStatus.COMPLETED
                     rejection != null || failureStage == ChildFailureStage.VALIDATE && !stopped() -> ChildTaskStatus.FAILED

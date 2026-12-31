@@ -304,6 +304,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                         var completion: Completion? = null
                         var record = records[index]
                         var requestStarted = false
+                        var toolDispatched = false
                         var recoveringRequest = false
                         var validationFailure: String? = null
                         var requestFailure: ModelRequestException? = null
@@ -593,10 +594,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                 // A tool follow-up and a recovery may coincide. Acquire the lease only once.
                                                 if (!first && assembly != null) awaitRequestBoundary()
                                                 else if (recovering) awaitRequestBoundary()
-                                                if (recovering) {
-                                                    check(selectedModel.sameRequest(currentDefinition()) && selectedModel.acceptsNewTask() && !cancelled())
+                                                if (recovering && retriesCurrentRequest) {
+                                                    check(!cancelled() && selectedModel.sameRequest(checkNotNull(preparedModel)))
                                                 }
-                                                if (!first && (!selectedModel.sameRequest(checkNotNull(preparedModel)) ||
+                                                if (!first && !recovering && (!selectedModel.sameRequest(checkNotNull(preparedModel)) ||
                                                     !selectedModel.sameRequest(currentDefinition()))) throw ModelPreparationChangedException()
                                                 if (!recovering || retriesCurrentRequest) trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_STARTED)
                                                 var sent = false
@@ -655,7 +656,9 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                             }
                                                             if (continuing) {
                                                                 trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_RESUMED)
-                                                                check(!cancelled() && selectedModel.sameRequest(currentDefinition()))
+                                                                // A read-only continuation stays on the sent request even after a profile switch.
+                                                                check(!cancelled())
+                                                                if (retriesCurrentRequest) check(selectedModel.sameRequest(currentDefinition()) && selectedModel.acceptsNewTask())
                                                                 fun resumeOriginal() = (transport as ResumableModelSession).resume(attemptSink)
                                                                 if (retriesCurrentRequest) ChildModelPostObservation.observe(::requestSent) { resumeOriginal() }
                                                                 else resumeOriginal()
@@ -719,12 +722,14 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                     override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
+                                        toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
                                         return delegate.execute(message, invocations, cancelled).also { trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED) }
                                     }
                                     override fun start(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): ReceiptBatchStart {
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
+                                        toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
                                         return delegate.start(message, invocations, cancelled).also {
                                             if (it is ReceiptBatchStart.Completed) trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED)
@@ -769,7 +774,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         scope.requireOwner(result)
                                         check(!cancelled())
                                         val failure = requestFailure
-                                        if (result.status == RunStatus.FAILED && failure != null && failure.confirmedChildFailure()) {
+                                        if (!toolDispatched && result.status == RunStatus.FAILED && failure != null && failure.confirmedChildFailure()) {
                                             completion = Completion(index, child, result, "", ChildTaskStatus.FAILED,
                                                 failure.detailedMessage.take(ChildTaskRecord.MAX_DETAIL_CHARS))
                                         } else {
@@ -794,7 +799,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                 catch (_: Exception) { synchronized(gate) { assemblyDrain = ChildToolDrain.Unknown("child_tool_close_failed") } }
                                 try { resource.observeClose { result ->
                                     val drained = synchronized(gate) {
-                                        if (assemblyDrain == ChildToolDrain.Drained || (assemblyDrain != null && result != ChildToolDrain.Drained)) false else {
+                                        if (assemblyDrain != null) false else {
                                             assemblyDrain = result
                                             if (result == ChildToolDrain.Drained) {
                                                 toolsDrained = true; cleanupPins--; assemblies.remove(resource); true

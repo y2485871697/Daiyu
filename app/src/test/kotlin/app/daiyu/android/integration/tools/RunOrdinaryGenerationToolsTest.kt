@@ -9,6 +9,29 @@ import org.junit.Test
 import java.io.File
 
 class RunOrdinaryGenerationToolsTest {
+    @Test fun transientReadsStayOnOriginalVideoAndDoNotResetOnPending() {
+        val handle = GenerationHandle(GenerationIdentity("op", "item"), "plan", "task", "poll", "content")
+        val reads = OriginalVideoReads(handle)
+        val timeout = Submission.Unknown(GenerationFailure.TRANSPORT, handle = handle)
+        assertTrue(reads.continueAfter(timeout))
+        assertTrue(reads.continueAfter(Submission.Pending(handle)))
+        assertTrue(reads.continueAfter(Submission.Unknown(GenerationFailure.HTTP, 503, handle)))
+        assertFalse(reads.continueAfter(timeout))
+        val other = handle.copy(taskId = "other")
+        for (stop in listOf(Submission.Pending(other), timeout.copy(handle = other), timeout.copy(handle = null),
+            Submission.Unknown(GenerationFailure.HTTP, 401, handle), Submission.Unknown(GenerationFailure.CANCELLED, handle = handle),
+            Submission.Completed(emptyList()))) assertFalse(OriginalVideoReads(handle).continueAfter(stop))
+    }
+
+    @Test fun downloadRetriesOnlyOneTransportErrorAndHonorsCancellation() {
+        for (allowed in listOf(false, true)) for (reason in listOf(GenerationFailure.TRANSPORT, GenerationFailure.ASSET_REJECTED)) {
+            var downloads = 0
+            val failure = GenerationAssetResult.Failed(reason)
+            assertEquals(failure, readGenerationAsset({ allowed }) { downloads++; failure })
+            assertEquals(if (allowed && reason == GenerationFailure.TRANSPORT) 2 else 1, downloads)
+        }
+    }
+
     private val message = Message(MessageId("a"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
         emptyList(), RunStatus.RUNNING)
     private val owner = runnerOwner(message)

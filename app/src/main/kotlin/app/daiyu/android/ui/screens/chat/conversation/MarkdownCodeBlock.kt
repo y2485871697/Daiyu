@@ -38,7 +38,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -185,10 +184,6 @@ internal fun MarkdownCodeBlock(block: MarkdownBlock.Code, visibleCharacters: Int
     DisableSelection {
         Box(Modifier.fillMaxWidth().layoutId(MarkdownCodeCardId), contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)
-                // The shared card renderer is also used by every fenced example in a long
-                // reply. Keep its display list local to the bounded card. Clearance, header
-                // admission and the viewport paint receipt still read their own live inputs.
-                .then(if (LocalStreamingTextClearance.current != null) Modifier.graphicsLayer() else Modifier)
                 .streamingWorkflowSurface(colors.soft, colors.line, 8.dp).testTag("markdown-code-block")) {
                 Row(Modifier.fillMaxWidth().workflowInkClearance().padding(start = 12.dp, end = 2.dp).testTag("markdown-code-header"),
                     verticalAlignment = Alignment.CenterVertically) {

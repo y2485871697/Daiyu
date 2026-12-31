@@ -772,14 +772,11 @@ internal fun DaiyuChatScreen(
     ) {
         // The draw node reads the latest callbacks and the live insets. A new row
         // snapshot alone must not replace the modifier on the subcomposition host.
-        // Activation must invalidate the anchor draw immediately, not replace the
-        // measure host and force every subcomposition on a retained-page return.
-        val activeDraw = rememberUpdatedState(presentationActive)
-        val layerFrame = remember(conversationInsets, callCoordinates, drawnDrawerImeTrace, activeDraw) {
+        val layerFrame = remember(conversationInsets, callCoordinates, drawnDrawerImeTrace, presentationActive) {
             Modifier.windowInsetsPadding(conversationInsets).drawWithContent {
                 // Compose may finish an insets-driven layout after Android's pre-draw callback.
                 // Publish only the coordinates of the frame the user is about to see.
-                if (activeDraw.value) callCoordinates.read()?.copy(imeInsets = latestCallIme())?.let { anchor ->
+                if (presentationActive) callCoordinates.read()?.copy(imeInsets = latestCallIme())?.let { anchor ->
                     if (anchor != callCoordinates.reported) {
                         callCoordinates.reported = anchor
                         latestCallAnchorChanged(anchor)
@@ -789,11 +786,7 @@ internal fun DaiyuChatScreen(
                 drawContent()
             }
         }
-        ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = rememberChatBar(
-            stableStatusBars, title, actions, dismissInputOnTap, headerGeometry, assistantLabel, modelLabel,
-            screenControlMode, questionCardMode, interactiveModeChangeEnabled, automaticCompression,
-            automaticCompressionPending, readAutomaticCompression, menuAvailable, progressText,
-        ) { { backdrop ->
+        ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = { backdrop ->
                 val headerStart = ReplayFrameProbe.beginSample()
                 // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
                 Column(Modifier.windowInsetsPadding(stableStatusBars)) {
@@ -816,7 +809,7 @@ internal fun DaiyuChatScreen(
                     }
                 }
                 ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
-            } }, messages = { topInset, bottomInset, messageBackdrop ->
+            }, messages = { topInset, bottomInset, messageBackdrop ->
             val messageStart = ReplayFrameProbe.beginSample()
             androidx.compose.runtime.key(state.conversationKey) {
                 // The message slot has a single measured root. Never insert a welcome row into
@@ -845,11 +838,7 @@ internal fun DaiyuChatScreen(
                 }
             }
             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.MESSAGE_SLOT, messageStart)
-        }, floatingContent = floatingContent, composer = rememberChatBar(
-            conversationKey, composer, composerActions, floatingPanel, mediaLayer, assistant, balance,
-            callCoordinates, callUi, motionState, callEntryMotion, callInProgress, presentationActive,
-            callActions.onMinimize, submittedEdit, imageLoader, quoteLookup, composerAttachments,
-        ) { { backdrop ->
+        }, floatingContent = floatingContent, composer = { backdrop ->
             val editorStart = ReplayFrameProbe.beginSample()
             ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
@@ -866,7 +855,7 @@ internal fun DaiyuChatScreen(
                 hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
                 quoteImage = quoteLookup, attachmentContent = composerAttachments)
             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
-        } })
+        })
     }
     if (callUi != null && voiceAnchor.width > 0f) {
         DoubaoCallOverlay(callUi, callActions,

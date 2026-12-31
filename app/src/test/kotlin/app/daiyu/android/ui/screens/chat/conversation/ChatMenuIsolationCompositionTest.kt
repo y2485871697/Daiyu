@@ -884,69 +884,6 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
-    @Composable
-    private fun BarReader(slot: @Composable (top.yukonga.miuix.kmp.blur.LayerBackdrop?) -> Unit) {
-        slot(null)
-    }
-
-    @Test fun rowPublicationsKeepBothBarBodiesAndRealEditorChangesStayLive() = runBlocking {
-        val host = Host(this)
-        val revision = mutableStateOf(0)
-        val title = mutableStateOf("first")
-        val draft = mutableStateOf("hello")
-        val controls = mutableStateOf(true)
-        val headers = mutableListOf<String>()
-        val editors = mutableListOf<Pair<String, Boolean>>()
-        val rows = mutableListOf<Int>()
-        try {
-            host.composition.setContent {
-                val row = revision.value
-                val header = title.value
-                val text = draft.value
-                val enabled = controls.value
-                BarReader(rememberChatBar(header) { { SideEffect { headers.add(header) } } })
-                BarReader(rememberChatBar(text, enabled) { { SideEffect { editors.add(text to enabled) } } })
-                SideEffect { rows.add(row) }
-            }
-            host.settle()
-            repeat(6) { revision.value++; host.settle() }
-            assertEquals((0..6).toList(), rows)
-            assertEquals(listOf("first"), headers)
-            assertEquals(listOf("hello" to true), editors)
-            draft.value = "next"; host.settle()
-            controls.value = false; title.value = "second"; host.settle()
-            assertEquals(listOf("first", "second"), headers)
-            assertEquals(listOf("hello" to true, "next" to true, "next" to false), editors)
-        } finally { host.close() }
-    }
-
-    @Test fun visitColumnUpdatesDuringCoverAndReturnButCannotRedirectToAnotherEditor() = runBlocking {
-        val host = Host(this)
-        val owner = mutableStateOf("A")
-        val generation = mutableStateOf(1L)
-        val active = mutableStateOf(true)
-        val panes = mutableListOf<Any>()
-        val displayed = mutableListOf<String>()
-        try {
-            host.composition.setContent {
-                val key = owner.value
-                val editor = generation.value
-                val label = "$key:$editor:${active.value}"
-                val pane = rememberChatVisitColumn<Unit>(key, editor) { SideEffect { displayed.add(label) } }
-                SideEffect { panes.add(pane) }
-                pane.invoke(Unit)
-            }
-            host.settle()
-            active.value = false; host.settle()
-            active.value = true; host.settle()
-            generation.value++; host.settle()
-            owner.value = "B"; host.settle()
-            assertSame(panes[0], panes[1]); assertSame(panes[1], panes[2])
-            assertNotSame(panes[2], panes[3]); assertNotSame(panes[3], panes[4])
-            assertEquals(listOf("A:1:true", "A:1:false", "A:1:true", "A:2:true", "B:2:true"), displayed)
-        } finally { host.close() }
-    }
-
     @Test fun activeOpenReplacementExitAndReopenDoNotRecomposeCapturedContent() = runBlocking {
         val host = Host(this)
         val layer = ChatMenuLayerState<Menu>()

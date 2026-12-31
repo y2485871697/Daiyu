@@ -41,13 +41,12 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertLess(dismiss.index('inputDismissInProgress = true'), dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'))
         self.assertIn('finally {', dismiss)
         self.assertLess(dismiss.index('hideChatInputIme(focus, keyboard, view, source = "chat_outside_tap")'), dismiss.index('inputDismissInProgress = false'))
-        self.assertIn('val title = state.title', text)
-        self.assertIn('ChatTopBar(title, actions, dismissImeOnTap = dismissInputOnTap', text)
+        self.assertIn('ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap', text)
         self.assertIn('modifier = dismissInputOnTap.testTag("chat-status")', text)
         self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)', text)
         self.assertIn('val displayedTurns = revisionExit?.original ?: projectedTurns', text)
         self.assertIn('ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)', text)
-        composer = text.split('}, floatingContent = floatingContent, composer = rememberChatBar(', 1)[1]
+        composer = text.split('}, floatingContent = floatingContent, composer = { backdrop ->', 1)[1]
         self.assertIn('onInputFocusChanged = { focused ->', composer)
         self.assertIn('draftFocused = focused', composer)
         self.assertIn('if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()', composer)

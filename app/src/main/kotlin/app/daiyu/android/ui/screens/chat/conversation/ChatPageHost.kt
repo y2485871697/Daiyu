@@ -378,21 +378,6 @@ private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
     return synchronousTrace(name, token, block)
 }
 
-// Only used *inside* an already keyed visit. The host still compares the original
-// PageContent, never this relay, to authorize a handoff. Keep the shell mounted while
-// replacing the live Column content synchronously. A different editor gets a new cell.
-@Composable
-internal fun <S> rememberChatVisitColumn(owner: String?, generation: Long,
-    content: @Composable S.() -> Unit,
-): @Composable S.() -> Unit {
-    val current = remember(owner, generation) {
-        mutableStateOf(content, androidx.compose.runtime.referentialEqualityPolicy())
-    }
-    current.value = content
-    val pane: @Composable S.() -> Unit = remember(current) { { current.value.invoke(this) } }
-    return pane
-}
-
 @Composable
 private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, authorized: Boolean,
     report: (Boolean) -> Unit,

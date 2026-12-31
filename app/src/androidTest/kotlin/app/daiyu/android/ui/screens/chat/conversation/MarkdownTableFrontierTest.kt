@@ -295,6 +295,66 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         return id
     }
 
+    fun testRetiredWideRowsReturnWithFreshNativeCellsAndNoParkedDebt() {
+        val text = buildString {
+            append("|head|b|c|d|e|right|\n|---|---|---|---|---|---|\n")
+            repeat(48) { append("|label$it|beta|c|d|e|last$it|\n") }
+            append("\nDone.")
+        }
+        val blocks = MarkdownParser.parse(text)
+        val end = markdownBlocksDisplayText(blocks).length
+        val ink = MarkdownInk(0).apply { restorePrefix(end); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("recycle", true), false)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val mounted = mutableStateOf(true)
+        val bottom = mutableStateOf(false)
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                if (mounted.value) Box(Modifier.safeDrawingPadding()) {
+                    Layout(content = {
+                        CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                            LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                            LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                            LocalMarkdownPaintPublication provides publication) {
+                            Box { ParsedMessageMarkdown(text, blocks) }
+                        }
+                    }, modifier = Modifier.size(300.dp, 320.dp).clipToBounds().onPlaced {
+                        list = it
+                        guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                    }) { items, constraints ->
+                        val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            child.placeRelative(0, if (bottom.value) constraints.maxHeight - child.height else 0)
+                        }
+                    }
+                }
+            }
+        } }
+        // A jump greater than the return reach must retire even an unexpired
+        // seat. Exercise reuse in both directions, not just a held anchor.
+        repeat(4) { step ->
+            val atEnd = step % 2 != 0
+            mainThread { bottom.value = atEnd }
+            ui.waitForIdle()
+            val visible = if (atEnd) "label47" else "label0"
+            val retired = if (atEnd) "label0" else "label47"
+            ui.onNodeWithText(visible, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read ->
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    assertTrue(read(layouts))
+                    assertEquals(visible, layouts.single().layoutInput.text.text)
+                }
+            ui.onNodeWithText(retired, useUnmergedTree = true).assertDoesNotExist()
+            mainThread { assertEquals(0, viewport.returns.held); assertFalse(publication.ready) }
+        }
+        mainThread { mounted.value = false }
+        ui.waitForIdle()
+        mainThread { assertTrue(publication.ready); assertEquals(0, viewport.returns.held) }
+    }
+
     fun testDetachedWideColumnsOweRealDrawsOnHorizontalScrollAndFollow() {
         val blocks = MarkdownParser.parse(wide)
         val end = markdownBlocksDisplayText(blocks).length

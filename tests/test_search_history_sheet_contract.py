@@ -13,7 +13,7 @@ class SearchHistorySheetContract(unittest.TestCase):
         page = host.split('ChatPageHost(', 1)[1].split('val returnRefreshRequest', 1)[0]
         keys, body = page.split('content = remember(', 1)[1].split(') {', 1)
         self.assertEqual({key.strip() for key in keys.split(',') if key.strip()}, {
-            'chatPageState', 'ChatPageSnapshotKey(pageState)', 'pageCompression', 'pageActions', 'pageGeneration', 'mediaParameters',
+            'chatPageState', 'pagePublication', 'draftAvailable', 'pageCompression', 'pageActions', 'pageGeneration', 'mediaParameters',
             'pageImageLoader', 'pageAssistant', 'pageUserMessageEntrance',
             'mediaGallery', 'pendingMediaGalleries', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
         })
@@ -21,8 +21,16 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertIn('suppliedUserMessageEntrance = pageUserMessageEntrance', body)
         self.assertIn('call.sessionKey == floatingCallMotionKey', body)
         self.assertIn('@Composable { presented, onReady ->', body)
-        self.assertIn('chatPageState.SaveableStateProvider(pageState.conversationKey ?: "new-chat")', body)
-        self.assertIn('pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration', body)
+        self.assertIn('chatPageState.SaveableStateProvider(switchDrawOwner ?: "new-chat")', body)
+        self.assertIn('switchDrawOwner == frameChatOwner && pageGeneration == editorGeneration', body)
+        self.assertIn('val switchDrawOwner = pageState.conversationKey', host)
+        self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy()) { chatState.conversationKey }', host)
+        self.assertIn('val pagePublication = rememberChatPagePublication(ChatPageSnapshotKey(pageState),', host)
+        self.assertIn('pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat"', host)
+        shell, screen = body.split('val pageState = pagePublication.value', 1)
+        self.assertNotIn('pageState.', shell)
+        self.assertIn('ChatMediaPreviewHost(', shell)
+        self.assertIn('DaiyuChatScreen(pageState, pageActions,', screen)
         self.assertIn('DaiyuChatScreen(pageState, pageActions,', body)
         self.assertIn('routeActive && pageCurrent && presented', body)
 

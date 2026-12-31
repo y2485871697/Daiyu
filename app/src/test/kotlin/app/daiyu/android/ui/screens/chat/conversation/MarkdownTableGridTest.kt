@@ -8,6 +8,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun onlyGuardedShortWideRowsRecycleWithinOneBandAnd32Cells() {
+        for (columns in 4..32) {
+            val limit = shortRowShells(128, columns, true, 8192)
+            assertTrue(limit in 1..4)
+            assertTrue(limit * columns <= 32)
+        }
+        assertEquals(4, shortRowShells(4, 8, true, 1))
+        assertEquals(0, shortRowShells(4, 8, false, 1))
+        for (rows in listOf(3, 129)) assertEquals(0, shortRowShells(rows, 8, true, 50))
+        for (cols in listOf(3, 33)) assertEquals(0, shortRowShells(4, cols, true, 50))
+        for (units in listOf(0, 8193)) assertEquals(0, shortRowShells(4, 8, true, units))
+    }
+
     @Test fun fixedGroupsOnlyKeepContiguousIdenticalAstAndNeverBorrowChangedOffsets() {
         fun block(i: Int) = MarkdownBlock.Paragraph(listOf(MarkdownInline.Text("p$i")))
         val blocks = List(17) { block(it) }

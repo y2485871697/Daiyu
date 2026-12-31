@@ -545,6 +545,71 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Composable
+    private fun PublicationReader(page: State<ChatScreenState>, report: (ChatScreenState) -> Unit) {
+        val value = page.value
+        SideEffect { report(value) }
+    }
+
+    @Test fun streamingPageKeepsItsShellButNeverRedirectsACoveredOrOutgoingReader() = runBlocking {
+        val host = Host(this)
+        val owner = WorkStepOwnerUi("A", "run", "answer")
+        val earlier = listOf(ChatTurnUi.User("u", "question"))
+        val answer = ChatTurnUi.Assistant("answer", finalText = "first")
+        fun append(last: List<ChatTurnUi>, text: String) =
+            StreamingTurns.join(last, 1, listOf(answer.copy(finalText = text)), owner)
+        val first = append(earlier, "first")
+        val state = mutableStateOf(ChatScreenState("title", conversationKey = "A", turns = first),
+            androidx.compose.runtime.referentialEqualityPolicy())
+        val live = mutableStateOf(true)
+        val generation = mutableStateOf(1L)
+        val frames = mutableListOf<State<ChatScreenState>>()
+        val shown = mutableListOf<ChatScreenState>()
+        val report: (ChatScreenState) -> Unit = { shown.add(it) }
+        try {
+            host.composition.setContent {
+                val frame = rememberChatPagePublication(ChatPageSnapshotKey(state.value), generation.value, live.value)
+                SideEffect { frames.add(frame) }
+                PublicationReader(frame, report)
+            }
+            host.settle()
+            val original = frames.last()
+            val equal = append(first, "first")
+            state.value = state.value.copy(turns = equal); host.settle()
+            assertSame(original, frames.last())
+            assertSame(equal, shown.last().turns)
+            val next = append(equal, "second")
+            state.value = state.value.copy(turns = next, contentRevision = 3L, title = "changed"); host.settle()
+            assertSame(original, frames.last())
+            assertSame(next, shown.last().turns)
+            assertEquals("changed", shown.last().title)
+            live.value = false; host.settle()
+            val covered = frames.last()
+            assertNotSame(original, covered)
+            val later = append(next, "third")
+            state.value = state.value.copy(turns = later); host.settle()
+            assertNotSame(covered, frames.last())
+            assertSame(next, covered.value.turns)
+            live.value = true; host.settle()
+            val resumed = frames.last()
+            assertNotSame(original, resumed)
+            generation.value++; host.settle()
+            assertNotSame(resumed, frames.last())
+            val previous = frames.last()
+            state.value = state.value.copy(turns = append(earlier, "fresh")); host.settle()
+            assertNotSame(previous, frames.last())
+            val landing = ChatScrollRequest(8L, allowPendingProjection = true)
+            state.value = state.value.copy(scrollRequest = landing); host.settle()
+            val candidate = frames.last()
+            state.value = state.value.copy(turns = append(state.value.turns, "candidate")); host.settle()
+            assertNotSame(candidate, frames.last())
+            state.value = state.value.copy(conversationKey = "B", scrollRequest = null); host.settle()
+            assertEquals("B", shown.last().conversationKey)
+            assertEquals("A", original.value.conversationKey)
+            assertSame(next, original.value.turns)
+        } finally { host.close() }
+    }
+
     @Test fun pageSnapshotChecksRowsByReferenceAndStillTracksOtherScreenState() {
         val turn = ChatTurnUi.Assistant("same", finalText = "before")
         val state = ChatScreenState("title", turns = listOf(turn))

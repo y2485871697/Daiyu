@@ -117,7 +117,9 @@ class DeliveryFilesContract(unittest.TestCase):
     def test_file_check_starts_on_requested_chat_before_handoff_without_owning_input(self):
         host = (SRC / 'MainActivity.kt').read_text()
         page = host.split('@Composable { presented, onReady ->', 1)[1].split('hasTurnExtras', 1)[0]
-        self.assertIn('val pageCurrent = pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration', page)
+        self.assertIn('val switchDrawOwner = pageState.conversationKey', host)
+        self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy()) { chatState.conversationKey }', host)
+        self.assertIn('val pageCurrent = switchDrawOwner == frameChatOwner && pageGeneration == editorGeneration', page)
         call = page.split('val prepareDelivery =', 1)[1]
         self.assertEqual('routeActive && pageCurrent', call.splitlines()[0].strip())
         self.assertIn('loadFilePresentation = prepareDelivery,', call)

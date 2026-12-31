@@ -15,6 +15,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.SubcomposeLayoutState
+import androidx.compose.ui.layout.SubcomposeSlotReusePolicy
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -327,6 +329,15 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
 // expansion and prefix retraction. Its id must not alias the ordinary row ids.
 private const val ROW_BAND = 4
 private data class NativeBandKey(val number: Int)
+private data class NativeRowKey(val index: Int)
+
+// Only wide, guarded short grids use row-sized subcompositions. The choice
+// is independent of scrolling, selection, column mask and playback grants.
+// Recycle at most a band's worth of *deactivated* nodes per such grid (32
+// cells at full width). No slot is requested just to populate this pool.
+internal fun shortRowShells(rows: Int, columns: Int, guarded: Boolean, length: Int): Int =
+    if (guarded && rows in 4..128 && columns in 4..32 && length in 1..8192)
+        minOf(ROW_BAND, 32 / columns) else 0
 
 // Subcompose compares content identity. Keep one wrapper per requested index of
 // the mounted short table. Only the subcomposition owns its native layout;
@@ -334,7 +345,9 @@ private data class NativeBandKey(val number: Int)
 private class NativeRowContent(count: Int, private val content: State<@Composable (Int) -> Unit>,
     val seats: Array<ShortRowSeat>? = null, private val plan: MovingTable?,
     private val factory: SpentRowFactory?, private val directStatic: Boolean,
+    separateRows: Boolean,
 ) {
+    val rowKeys = if (separateRows) Array(count) { NativeRowKey(it) } else null
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val masks = IntArray(count) { -1 }
     // slots[] also caches content *after* disposal. Only the last mounted
@@ -481,6 +494,17 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             firstRow = minOf(firstRow, index)
             lastRow = maxOf(lastRow, index)
         }
+        if (rowKeys != null) {
+            // No sibling lambda changes when a single row enters, expires or
+            // expands. Keep exact logical order for native selection, including
+            // gaps between the admitted interval and earlier unplaced seats.
+            var n = 0
+            for (i in firstRow..lastRow) if (frozen[i] != null) positions[i] = n++
+            windowSize = n
+            previous = frozen
+            bands = frozen
+            return frozen
+        }
         val nextBands = arrayOfNulls<@Composable () -> Unit>(keys.size)
         var n = 0
         for (band in firstRow / ROW_BAND..lastRow / ROW_BAND) {
@@ -613,14 +637,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             SpentRowFactory(directInk, guard, publication, playback, painted,
                 with(density) { 7.dp.roundToPx() }, columns.size)
         } else null
+    val shells = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)
+    val rowLayout = remember(shells) {
+        if (shells == 0) SubcomposeLayoutState()
+        else SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))
+    }
     val nativeRows = if (batch == null && count in 4..128) {
         // Only fallback rows consume this lambda. A new wrapper around the
         // same grid must not recreate all the complete row slots on resume.
         val fallback = androidx.compose.runtime.rememberUpdatedState(content)
         val plain = directStatic && stableShort && guard == null && playback == null
-        remember(count, seats, moving, factory, plain) {
+        remember(count, seats, moving, factory, plain, shells) {
             ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_SLOTS_CREATED)
-            NativeRowContent(count, fallback, seats, moving, factory, plain)
+            NativeRowContent(count, fallback, seats, moving, factory, plain, shells > 0)
         }
     } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
@@ -635,7 +664,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     // list, not all the siblings in a long scrolling answer. The horizontal
     // scroll clip, border and parent clearance still apply outside this node.
     val display = if (moving != null) Modifier.graphicsLayer() else Modifier
-    SubcomposeLayout(modifier = display) { incoming ->
+    SubcomposeLayout(state = rowLayout, modifier = display) { incoming ->
         val width = pixels?.sum() ?: widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
         fun returning(index: Int) {
@@ -648,6 +677,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         fun composeWindow(): List<Measurable> {
             val bands = nativeRows?.window() ?: return emptyList()
             return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
+                val rowKeys = nativeRows.rowKeys
+                if (rowKeys != null) {
+                    // SubcomposeLayout owns deactivation. A retired SpentRow's
+                    // effects are disposed; a reused node must run the incoming
+                    // row's own composition, placement, registration and draw.
+                    val rows = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
+                    for (i in nativeRows.firstRow..nativeRows.lastRow) {
+                        val render = bands[i] ?: continue
+                        val child = subcompose(rowKeys[i], render).single()
+                        rows?.add(child)
+                    }
+                    return@classified rows ?: emptyList()
+                }
                 // A single occupied band is already in native order. Consume
                 // its current children directly; never save them across passes.
                 val firstBand = nativeRows.firstRow / ROW_BAND
@@ -788,7 +830,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         val existing = nativeRows.current(i) ?: return
                         val band = i / ROW_BAND
                         val bit = 1 shl band // <= 128 rows, so at most 32 bands
-                        if (checkedBands and bit == 0) {
+                        // A row-sized slot never has to expire with a sibling.
+                        if (nativeRows.rowKeys == null && checkedBands and bit == 0) {
                             checkedBands = checkedBands or bit
                             val startRow = band * ROW_BAND
                             for (j in startRow until minOf(startRow + ROW_BAND, count)) {

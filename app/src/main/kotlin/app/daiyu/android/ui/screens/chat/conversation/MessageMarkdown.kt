@@ -503,6 +503,7 @@ private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionOb
 
     override fun onAttach() = schedule()
     override fun onObservedReadsChanged() = schedule()
+    override fun onReset() = reset()
     override fun onDetach() = reset()
 
     fun bind(next: MarkdownAdmissionObserver) {

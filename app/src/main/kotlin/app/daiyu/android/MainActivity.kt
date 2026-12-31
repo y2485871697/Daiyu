@@ -3295,6 +3295,10 @@ class MainActivity : ComponentActivity() {
                             // The drawer covers input, not the whole list. A queued row can become visible behind it.
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive, awaitPlacement = true)
+                            // The page wrapper owns the editor and media gates, not the live rows.
+                            val pagePublication = rememberChatPagePublication(ChatPageSnapshotKey(pageState),
+                                pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat")
+                            val draftAvailable = pageState.composer.mediaSubmissionKey == null
                             bindingWork?.finish(if (routeActive) 0 else 1)
                             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BIND, bindingStart)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
@@ -3309,16 +3313,16 @@ class MainActivity : ComponentActivity() {
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,
                                 content = remember(
-                                    chatPageState, ChatPageSnapshotKey(pageState), pageCompression, pageActions, pageGeneration, mediaParameters,
+                                    chatPageState, pagePublication, draftAvailable, pageCompression, pageActions, pageGeneration, mediaParameters,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT);
                                 @Composable { presented, onReady ->
                             // Observe owner changes here, not the streaming payload of another visit.
-                            val pageCurrent = pageState.conversationKey == frameChatOwner && pageGeneration == editorGeneration
+                            val pageCurrent = switchDrawOwner == frameChatOwner && pageGeneration == editorGeneration
                             if (mediaParameters != null && mediaParameters.target.hasImage && routeActive && pageCurrent &&
-                                presented && !sidebarVisible && inlineMessageEditor == null && pageState.composer.mediaSubmissionKey == null) {
+                                presented && !sidebarVisible && inlineMessageEditor == null && draftAvailable) {
                                 val first = images.items.firstOrNull() as? ImageAttachmentItem.Ready
                                 if (first != null) DisposableEffect(mediaParameters, imageHost.session, first) {
                                     val preview = imageHost.actions(::launchImagePicker).onPreview
@@ -3327,13 +3331,14 @@ class MainActivity : ComponentActivity() {
                                     onDispose { if (mediaParameters.reference === reference) mediaParameters.reference = null }
                                 }
                             }
-                            chatPageState.SaveableStateProvider(pageState.conversationKey ?: "new-chat") {
+                            chatPageState.SaveableStateProvider(switchDrawOwner ?: "new-chat") {
                             Box(Modifier.fillMaxSize()) {
                                 Column(Modifier.fillMaxSize()) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
                                     // A token publication changes pageState, not the attachment lane.
                                     // Keep its actual inputs (including the live editor gate) in that slot.
+                                    val pageState = pagePublication.value
                                     val hideDraft = pageState.composer.mediaSubmissionKey != null
                                     DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters,
                                         modelPickerVisible = { chatModelPickerVisible }, turnExtras = { turn ->
@@ -3354,8 +3359,8 @@ class MainActivity : ComponentActivity() {
                                         suppliedUserMessageEntrance = pageUserMessageEntrance,
                                         presentationRetention = controller.replyPresentationRetention,
                                         activityReturns = chatActivityReturns,
-                                        historyMotionStream = remember(pageState.conversationKey, pageGeneration) {
-                                            pageState.conversationKey?.let { HistoryMotionStream(it, pageGeneration, ::bindReadingStream) }
+                                        historyMotionStream = remember(switchDrawOwner, pageGeneration) {
+                                            switchDrawOwner?.let { HistoryMotionStream(it, pageGeneration, ::bindReadingStream) }
                                         },
                                         onViewportCheckpoint = { bookmark ->
                                             val owner = switchDrawOwner

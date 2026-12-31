@@ -179,7 +179,7 @@ data class ChatScreenState(
 
 /** The host copies chrome state on each binding. Compare that state only within one
  * immutable rows publication: a fresh list must invalidate even if its contents are equal. */
-internal class ChatPageSnapshotKey(private val state: ChatScreenState) {
+internal class ChatPageSnapshotKey(val state: ChatScreenState) {
     override fun equals(other: Any?): Boolean {
         if (other !is ChatPageSnapshotKey) return false
         val start = ReplayFrameProbe.beginSample()
@@ -193,6 +193,31 @@ internal class ChatPageSnapshotKey(private val state: ChatScreenState) {
         return equal
     }
     override fun hashCode() = System.identityHashCode(state.turns)
+}
+
+/** Only the live screen subscribes to this cell. An inactive, unconfirmed or
+ * switchable page must still capture a frozen publication: the host also uses
+ * content identity as proof that a ready sidebar candidate has not changed.
+ * A stamp identifies the publisher, NOT equality of the published tail. */
+@androidx.compose.runtime.Composable
+internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generation: Long,
+    live: Boolean,
+): androidx.compose.runtime.State<ChatScreenState> {
+    val current = androidx.compose.runtime.remember(snapshot) { snapshot.state }
+    val stream = current.turns as? StreamingTurns
+    val stamp = if (live && stream != null && current.historyReady &&
+        current.conversationKey == stream.runOwner.conversationId &&
+        current.scrollRequest?.allowPendingProjection != true && current.submissionPreview == null &&
+        current.acceptedMediaPreviews.isEmpty()) stream.stamp else null
+    // Disjoint slots: returning after a cover, an editor change or a different
+    // publisher cannot write through a cell held by the outgoing visit.
+    val cell = androidx.compose.runtime.remember(current.conversationKey, generation, stamp ?: snapshot) {
+        mutableStateOf(current, referentialEqualityPolicy())
+    }
+    // Same mutable snapshot as the readers; no post-apply delivery or equality
+    // comparison of tool payloads. Even an equal fresh list reaches the screen.
+    cell.value = current
+    return cell
 }
 
 /** A new serial consumes a host navigation request, never a model execution state. */

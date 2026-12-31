@@ -65,7 +65,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertNotIn('TextLayoutResult', bind)
 
     def test_only_complete_native_placement_can_publish_and_selection_stays_eager(self):
-        rows = self.viewport.split('SubcomposeLayout(modifier = display) { incoming ->', 1)[1]
+        rows = self.viewport.split('SubcomposeLayout(state = rowLayout, modifier = display) { incoming ->', 1)[1]
         eager, window = rows.split('val edges = boundaries.edges.value', 1)
         self.assertIn('mismatch.value || selection.value', eager)
         self.assertIn('if (admitted < end) prefix(admitted) else if (batch == null) eager(count)', eager)
@@ -106,10 +106,24 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertIn(token, compose)
         self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
 
+    def test_live_row_shells_never_admit_hidden_children_or_retain_selection(self):
+        self.assertIn('shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)', self.viewport)
+        self.assertIn('SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))', self.viewport)
+        individual = self.viewport.split('if (rowKeys != null) {', 1)[1].split('val nextBands =', 1)[0]
+        self.assertIn('if (frozen[i] != null) positions[i] = n++', individual)
+        compose = self.viewport.split('val rowKeys = nativeRows.rowKeys', 1)[1].split('val firstBand =', 1)[0]
+        self.assertIn('val render = bands[i] ?: continue', compose)
+        self.assertIn('subcompose(rowKeys[i], render).single()', compose)
+        for token in ('.measure(', '.placeRelative(', '.admit(', 'setPending(', 'precompose('):
+            self.assertNotIn(token, compose)
+        anchor = (UI / 'RichSelectionAnchor.kt').read_text()
+        self.assertIn('override fun onReset() { onUnplaced() seen = false }', ' '.join(anchor.split()))
+        self.assertIn('override fun onReset() = reset()', self.message)
+
     def test_static_direct_slot_requires_current_grant_and_preserves_fallback(self):
         self.assertIn('directStatic: Boolean = false', self.viewport)
         self.assertIn('val plain = directStatic && stableShort && guard == null && playback == null', self.viewport)
-        self.assertIn('remember(count, seats, moving, factory, plain)', self.viewport)
+        self.assertIn('remember(count, seats, moving, factory, plain, shells)', self.viewport)
         body = self.viewport.split('private fun row(index: Int, mask: Int)', 1)[1].split('masks[index] = mask', 1)[0]
         checks = ['directStatic || factory != null && seat != null', 'plan.admitted(!directStatic)',
                   'plan.observedLine(index, mask)', 'line != null && plan != null && directStatic',
@@ -163,7 +177,7 @@ class ShortGeometryContract(unittest.TestCase):
     def test_return_band_decision_precedes_age_change_and_never_admits(self):
         keep = self.viewport.split('fun keepOmitted(', 1)[1].split('clock.kept(', 1)[0]
         steps = ['if (!ownsPrefix()) return', 'val existing = nativeRows.current(i) ?: return',
-                 'if (checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
+                 'if (nativeRows.rowKeys == null && checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
                  'if (expiringBands and bit != 0 && seats[i].held) return', 'if (seats[i].keep())',
                  'nativeRows.retain(i, existing)']
         self.assertEqual([keep.index(t) for t in steps], sorted(keep.index(t) for t in steps))

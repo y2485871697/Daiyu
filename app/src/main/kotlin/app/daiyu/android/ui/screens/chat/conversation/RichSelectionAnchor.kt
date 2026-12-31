@@ -146,5 +146,11 @@ private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), Layo
         here = null
         if (placed) { placed = false; anchor.unregister() }
     }
+    // The layout node can outlive a retired subcomposition. It must stop
+    // owning selection before another row can bind it, even on immediate reuse.
+    override fun onReset() {
+        onUnplaced()
+        seen = false
+    }
     override fun onDetach() = onUnplaced()
 }

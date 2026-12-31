@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 
@@ -38,7 +39,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return this
     }
 
-    private var documentEnd by mutableIntStateOf(start)
+    private var documentEnd by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableIntStateOf(start))
     private val remaining = derivedStateOf(structuralEqualityPolicy()) { position < documentEnd }
     val hasRemaining: Boolean get() = remaining.value
     fun targetLength(length: Int) { documentEnd = length }
@@ -55,9 +56,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     val baselineEnd = start
-    var position by mutableDoubleStateOf(start.toDouble()); private set
+    var position by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableDoubleStateOf(start.toDouble())); private set
     // Only layout and paint may lag. Progress, completion and feedback always use position.
-    private var published by mutableDoubleStateOf(start.toDouble())
+    private var published by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK_PAINT, mutableDoubleStateOf(start.toDouble()))
     val layoutPosition: Double get() = published
     private var belowViewport = false
     fun bodyBelowViewport(below: Boolean) {
@@ -119,7 +120,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     private var lastAdvanceRoute: String? = null
     var firstGlyphCursor: Double? = null; private set
     var firstGlyphRoute: String? = null; private set
-    var hasPaintedGlyph by mutableStateOf(false)
+    var hasPaintedGlyph by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableStateOf(false))
         private set
     fun resumePainted(next: MarkdownTypingSource): MarkdownInk? {
         val previous = source ?: return null
@@ -193,7 +194,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         }
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(if (dynamicPlayback) 1 else count) }
     }
-    private var lastDrawnProgress by mutableDoubleStateOf(-1.0)
+    private var lastDrawnProgress by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK_PAINT, mutableDoubleStateOf(-1.0))
     val diagnosticDrawCursor: Double get() = lastDrawnProgress
     val diagnosticSourceChars: Int? get() = source?.text?.length
     val diagnosticTargetChars: Int get() = documentEnd
@@ -266,7 +267,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return viewportOwner === owner && detached && prior.window == null && next.window == null &&
             prior.id == next.id && prior.text.isNotEmpty() && (next.text === prior.text || next.text.startsWith(prior.text))
     }
-    private var detachedOwner by mutableStateOf(false)
+    private var detachedOwner by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableStateOf(false))
     var detached: Boolean
         get() = detachedOwner
         set(value) {

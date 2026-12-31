@@ -1,0 +1,27 @@
+# ONE only. Never enable atrace apps, screenshots, logcat, heap dumps or stacks.
+# Stop this specific session on completion. duration_ms is a fail-safe.
+buffers { size_kb: 32768 fill_policy: RING_BUFFER }
+buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+data_sources { config {
+  name: "linux.ftrace" target_buffer: 0
+  ftrace_config {
+    ftrace_events: "sched/sched_switch"
+    ftrace_events: "sched/sched_waking"
+    ftrace_events: "sched/sched_process_exit"
+    ftrace_events: "sched/sched_process_free"
+    ftrace_events: "task/task_newtask"
+    ftrace_events: "task/task_rename"
+    compact_sched { enabled: true }
+    buffer_size_kb: 2048
+    drain_period_ms: 200
+  }
+} }
+data_sources { config {
+  name: "linux.process_stats" target_buffer: 1
+  process_stats_config { scan_all_processes_on_start: true }
+} }
+data_sources { config { name: "android.surfaceflinger.frametimeline" target_buffer: 1 } }
+write_into_file: true
+file_write_period_ms: 3000
+max_file_size_bytes: 268435456
+duration_ms: 240000

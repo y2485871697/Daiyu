@@ -98,8 +98,10 @@ internal fun PageRetainedContent(visible: Boolean, active: Boolean, inputOwned: 
         onDispose { parent.lifecycle.removeObserver(observer) }
     }
     SideEffect {
-        gate.commit(visible)
-        owner.update(parent.lifecycle.currentState, active)
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.GATE_COMMIT) {
+            gate.commit(visible)
+            owner.update(parent.lifecycle.currentState, active)
+        }
     }
     DisposableEffect(owner) { onDispose { owner.close() } }
     CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalPageContentActive provides active,

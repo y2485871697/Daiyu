@@ -163,19 +163,24 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     val parserIdentity = MarkdownParserIdentity(parser)
     val requestedWindows = windows.takeIf { it.any { window -> window != null } }.orEmpty()
     if (parser === defaultMarkdownParser && sources.isNotEmpty()) {
-        LocalSealedBodies.current.firstOrNull { it.sources == sources && it.windows == requestedWindows }?.let { return it }
+        LocalSealedBodies.current.firstOrNull { it.sources == sources && it.windows == requestedWindows }?.let {
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.PROJECTION_SEALED)
+            return it
+        }
     }
     val archive = LocalPreparedHistoryMarkdown.current.takeIf { parser === defaultMarkdownParser }
     val plan = if (archive != null) LocalArchivePlan.current else null
     val prepared = remember(archive, sources, requestedWindows, plan) {
         archive?.let { plan?.projection(it, sources, requestedWindows) ?: it.projection(sources, requestedWindows) }
     }
-    if (prepared != null) return prepared
+    if (prepared != null) { ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.PROJECTION_ARCHIVE); return prepared }
     val cached = remember(sources, requestedWindows, parserIdentity) {
         markdownProjectionCache.get(sources, parser, requestedWindows) ?: if (requestedWindows.isEmpty())
             markdownProjectionCache.getPrepared(sources, parser)
         else markdownProjectionCache.preparedWholeWindows(sources, parser, requestedWindows)
     }
+    ReplayFrameProbe.sink?.event(if (cached != null) ReplayFrameProbe.Event.PROJECTION_CACHE
+        else ReplayFrameProbe.Event.PROJECTION_PENDING)
     // A settled exact cache hit already owns every parsed part. No second collector,
     // snapshot subscription or worker is needed for each restored cell. A miss still
     // starts the normal worker; streaming sources keep it for their append baseline.
@@ -279,6 +284,17 @@ internal fun rememberMarkdownBodySnapshot(text: String, blocks: List<MarkdownBlo
     val published = remember(MarkdownParserIdentity(parser)) { MarkdownBodyPublication() }
     // Keep the displayed source and AST together while an appended chunk parses off-thread.
     val body = markdownBodySnapshot(text, blocks, published.body, sourceWindow)
+    ReplayFrameProbe.sink?.let { tap ->
+        val old = published.body
+        tap.event(when {
+            old == null -> ReplayFrameProbe.Event.BODY_NEW
+            old.text == text -> ReplayFrameProbe.Event.BODY_SAME
+            else -> ReplayFrameProbe.Event.BODY_CHANGED
+        })
+        if (blocks == null && body != null) tap.event(ReplayFrameProbe.Event.BODY_FALLBACK)
+        if (blocks != null && old != null) tap.event(if (blocks === old.blocks)
+            ReplayFrameProbe.Event.AST_SAME else ReplayFrameProbe.Event.AST_REPLACED)
+    }
     SideEffect { published.body = body }
     return body
 }

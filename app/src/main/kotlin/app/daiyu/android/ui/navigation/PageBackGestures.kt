@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.navigation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
@@ -100,7 +101,7 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
     private var previewBlockers by mutableIntStateOf(0)
     fun blockPreview() { previewBlockers++; refreshPreview() }
     fun unblockPreview() { previewBlockers-- }
-    var gesturePreviewReady by mutableStateOf(true)
+    var gesturePreviewReady by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableStateOf(true))
         private set
     private var previewStarted = false
     private var predictiveMotion: VelocityTracker? = null
@@ -180,8 +181,8 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
      * The visual value is read only from graphicsLayer/draw lambdas below. Keeping it separate
      * from the logical progress prevents every pointer move from re-entering the page content.
      */
-    private var dragProgress by mutableFloatStateOf(0f)
-    private var releaseMotion by mutableStateOf<PageBackReleaseMotion?>(null)
+    private var dragProgress by ReplayFrameProbe.tag(ReplayFrameProbe.Source.MOTION, mutableFloatStateOf(0f))
+    private var releaseMotion by ReplayFrameProbe.tag(ReplayFrameProbe.Source.MOTION, mutableStateOf<PageBackReleaseMotion?>(null))
     var visualProgress: Float
         get() = releaseMotion?.animation?.value ?: dragProgress
         private set(value) { dragProgress = value }
@@ -195,11 +196,11 @@ internal class PageBackGestureState(val predictiveEnabled: Boolean, val resumed:
         visualProgress = displayed
         reset()
     }
-    var gestureVisualActive by mutableStateOf(false)
+    var gestureVisualActive by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableStateOf(false))
         private set
-    var active by mutableStateOf(false)
-    var predictive by mutableStateOf(false)
-    var direction by mutableFloatStateOf(1f)
+    var active by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableStateOf(false))
+    var predictive by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableStateOf(false))
+    var direction by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableFloatStateOf(1f))
 
     fun update(owner: Any, value: Float, predictive: Boolean, direction: Float = 1f) {
         val newOwner = this.owner !== owner
@@ -319,7 +320,7 @@ internal fun Modifier.pageBackPreviewSource(): Modifier {
     return drawWithContent {
         if (frame.frozen) drawContent()
         else {
-            frame.layer.record { this@drawWithContent.drawContent() }
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.PREVIEW_RECORD) { frame.layer.record { this@drawWithContent.drawContent() } }
             drawLayer(frame.layer)
             frame.recorded(IntSize(size.width.toInt(), size.height.toInt()))
         }
@@ -931,7 +932,7 @@ internal fun PageBackGestureHost(
                 }.drawWithContent {
                     if (captureFromContent || frame.frozen) drawContent()
                     else {
-                        frame.layer.record { this@drawWithContent.drawContent() }
+                        ReplayFrameProbe.timed(ReplayFrameProbe.Area.PREVIEW_RECORD) { frame.layer.record { this@drawWithContent.drawContent() } }
                         drawLayer(frame.layer)
                         frame.recorded(IntSize(size.width.toInt(), size.height.toInt()))
                     }

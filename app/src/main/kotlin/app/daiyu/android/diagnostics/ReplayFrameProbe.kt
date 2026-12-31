@@ -13,11 +13,42 @@ internal object ReplayFrameProbe {
         COMPOSE_ROUTE, COMPOSE_PAGE, COMPOSE_LIST, COMPOSE_FLOW, COMPOSE_TEXT,
         COMPOSE_TABLE, COMPOSE_EDITOR, COMPOSE_OTHER, COMPOSE_SELECTION,
         TABLE_KEEP, BODY_POSITION, ROW_ADMISSION,
+        RETURN_HANDLER, RETURN_IDLE, RETURN_ADMIT, GATE_COMMIT, LAYER_SUBMIT, PAGE_CHILD,
+        PAGE_WRAPPER, PREVIEW_RECORD, ROW_PUBLISH, COMPOSITION, ROUTE_MODEL, ROUTE_MEDIA,
     }
-    enum class Event { MOUNT, DISPOSE, REGISTER, UNREGISTER, HIT, MISS, RETURN_WARM, HELD, FLUSH }
+    enum class Event { MOUNT, DISPOSE, REGISTER, UNREGISTER, HIT, MISS, RETURN_WARM, HELD, FLUSH,
+        ROW_NEW, ROW_SAME, ROW_REPLACED, ROW_PREFIX, BODY_NEW, BODY_SAME, BODY_CHANGED,
+        AST_SAME, AST_REPLACED, BODY_FALLBACK, PROJECTION_SEALED, PROJECTION_ARCHIVE,
+        PROJECTION_CACHE, PROJECTION_PENDING, SLOT_NEW, SLOT_REUSED, SLOT_MASK, SLOT_EXECUTED,
+        WINDOW_REUSED, WINDOW_CHANGED, SLOT_KEPT, FONT_STALE, POOL_UNBOUND, TABLE_BODY,
+        LAYER_FIRST, LAYER_REPEAT, LAYER_WAITING, LAYER_RETAINED,
+    }
+    enum class Source { UNKNOWN, DIRECT, ROUTE, RETURN, CHAT, ROW, STREAM, VIEWPORT, DRAG,
+        INK, INK_PAINT, SELECTION, TABLE, LIFECYCLE, PAGE, GESTURE, MOTION, DERIVED, MUTABLE }
+
+    // Tag only state containers, never their values. Weak bootstrap tags cover the activity
+    // and gesture states created before a private visit; never keep a page alive for a probe.
+    private class Tag(val key: java.lang.ref.WeakReference<Any>, val source: Source)
+    private val boot by lazy { ArrayList<Tag>() }
+    private var bootLost = 0
+    fun <T : Any> tag(source: Source, state: T): T {
+        if (app.daiyu.android.BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic") return state
+        val tap = sink
+        if (tap != null) tap.source(source, state)
+        else if (source == Source.ROUTE || source == Source.RETURN || source == Source.CHAT ||
+            source == Source.GESTURE || source == Source.MOTION || source == Source.PAGE) synchronized(boot) {
+            if (boot.size < 1024) boot.add(Tag(java.lang.ref.WeakReference<Any>(state), source)) else bootLost++
+        }
+        return state
+    }
+    fun bootstrap(tap: Sink): Int = synchronized(boot) {
+        for (tag in boot) tag.key.get()?.let { tap.source(tag.source, it) }
+        bootLost
+    }
     interface Sink {
         fun region(area: Area, start: Long, end: Long)
         fun event(kind: Event)
+        fun source(kind: Source, state: Any)
         // At most one classified descendant of each outer compiler span. No compiler
         // string, source location or runtime identity is passed to the sink.
         val needsGroup: Boolean
@@ -63,6 +94,7 @@ internal object ReplayFrameProbe {
             "daiyu.chat.tail.measure" -> Area.TAIL_MEASURE
             "daiyu.chat.tail.place" -> Area.TAIL_PLACE
             "daiyu.chat.tail.draw" -> Area.TAIL_DRAW
+            "daiyu.chat.page-measure" -> Area.PAGE_CHILD
             "daiyu.chat.refresh" -> Area.REFRESH
             "daiyu.chat.publish" -> Area.PUBLISH
             "daiyu.chat.restore-lifecycle", "daiyu.chat.restore-clearance", "daiyu.chat.position-seed",

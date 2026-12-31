@@ -330,9 +330,14 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
     private val masks = IntArray(count) { -1 }
     fun current(index: Int) = slots[index]
     private fun row(index: Int, mask: Int): @Composable () -> Unit {
-        if (masks[index] == mask) slots[index]?.let { return it }
+        if (masks[index] == mask) slots[index]?.let {
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_REUSED)
+            return it
+        }
+        ReplayFrameProbe.sink?.event(if (slots[index] == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
             androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
                 LocalNativeColumns provides mask, LocalRowPlan provides plan) { content(index) }
         }
@@ -359,7 +364,10 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
         active[size++] = index
         wanted[index] = row(index, mask)
     }
-    fun retain(index: Int, existing: @Composable () -> Unit) { wanted[index] = existing }
+    fun retain(index: Int, existing: @Composable () -> Unit) {
+        ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_KEPT)
+        wanted[index] = existing
+    }
     fun position(index: Int) = positions[index]
 
     fun window(): (@Composable () -> Unit)? {
@@ -372,6 +380,7 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
             if (next != null) positions[i] = n++
         }
         if (n == 0) return null
+        ReplayFrameProbe.sink?.event(if (same) ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
         if (same) return checkNotNull(batch)
         val frozen = wanted.copyOf()
         val next: @Composable () -> Unit = {
@@ -475,6 +484,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val nativeRows = if (batch == null && count in 4..128)
         remember(count, content, seats, moving) { NativeRowContent(count, content, seats, moving) } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
+    ReplayFrameProbe.sink?.let { tap ->
+        tap.event(ReplayFrameProbe.Event.TABLE_BODY)
+        tap.source(ReplayFrameProbe.Source.SELECTION, selection)
+        tap.source(ReplayFrameProbe.Source.TABLE, visibility)
+        tap.source(ReplayFrameProbe.Source.TABLE, mismatch)
+        if (spent != null) tap.source(ReplayFrameProbe.Source.TABLE, spent)
+    }
     SubcomposeLayout { incoming ->
         val width = widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()

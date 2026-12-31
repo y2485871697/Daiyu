@@ -374,9 +374,9 @@ internal class StreamingTextClearance {
     private data class Geometry(val list: LayoutCoordinates?, val viewport: LayoutCoordinates?, val offset: Int,
         val clearance: Int, val height: Int, val clampToViewport: Boolean,
         val listHeight: Int, val viewportTop: Float, val viewportHeight: Int)
-    private var geometry by mutableStateOf<Geometry?>(null)
-    private var viewportGeometry by mutableStateOf<Geometry?>(null)
-    private var positioned by mutableStateOf(false)
+    private var geometry by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<Geometry?>(null))
+    private var viewportGeometry by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<Geometry?>(null))
+    private var positioned by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
     private data class ViewportMembership(val list: LayoutCoordinates, val viewport: LayoutCoordinates, val listHeight: Int)
     // A table projects its own origin during placement. Tail scroll, content
     // height and the editor inset are not evidence that its host has changed.
@@ -434,7 +434,7 @@ internal class StreamingTextClearance {
         return extra.takeIf { contentHeight <= viewportHeight - it } ?: 0
     }
     val typingPending: Boolean get() = typingOwners.isNotEmpty()
-    var pacedFollowing by mutableStateOf(false)
+    var pacedFollowing by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
         private set
 
     fun setTypingPending(owner: Any, pending: Boolean) {
@@ -562,17 +562,17 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     }
     val textClearance = StreamingTextClearance()
     val receipt = ReplyRowReceipt()
-    var bounded by mutableStateOf(initiallyBounded)
-    var relayToList by mutableStateOf(false)
+    var bounded by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(initiallyBounded))
+    var relayToList by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
     var migrating by mutableStateOf(false)
-    var scrollOffset by mutableStateOf(0f)
-    var maxOffset by mutableStateOf(0)
-    var contentHeight by androidx.compose.runtime.mutableIntStateOf(0)
-    var paintHeight by mutableIntStateOf(0)
-    var boundaryDelta by mutableStateOf(0f)
-    var followCatchup by mutableStateOf(false)
-    var viewportOffset by mutableIntStateOf(0)
-    var itemOrigin by mutableStateOf<Float?>(null)
+    var scrollOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(0f))
+    var maxOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(0))
+    var contentHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, androidx.compose.runtime.mutableIntStateOf(0))
+    var paintHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))
+    var boundaryDelta by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(0f))
+    var followCatchup by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
+    var viewportOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))
+    var itemOrigin by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<Float?>(null))
     val diagnosticOwner = app.daiyu.android.diagnostics.ChatGeometryTrace.newId()
     // Diagnostic only: compare actual draws with signed nested-scroll input after handoff.
     var edgeHandoffDrawUntilNs = 0L
@@ -584,7 +584,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var edgeHandoffPointerTotalY = 0f
     var edgeHandoffExpectedOrigin: Int? = null
     // Coordinates are reused in place; publish only changes to the draw clip's geometry.
-    var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
+    var viewportCoordinates by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()))
     private data class Placement(val viewportSize: androidx.compose.ui.unit.IntSize,
         val listSize: androidx.compose.ui.unit.IntSize?, val top: Float?)
     private var placedCoordinates: LayoutCoordinates? = null
@@ -1232,7 +1232,7 @@ private fun ChatMessageListContent(
     val currentRequestSlot by rememberUpdatedState(requestSlot)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,
         initialFirstVisibleItemScrollOffset = restoreOffset, prefetchStrategy = rowPrefetch)
-    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    val dragging by ReplayFrameProbe.tag(ReplayFrameProbe.Source.DRAG, listState.interactionSource.collectIsDraggedAsState())
     val handoffPointer = remember(listState) { ChatHandoffPointer() }
     if (archiveMotion != null) SideEffect {
         archiveMotion.list = listState
@@ -1384,7 +1384,9 @@ private fun ChatMessageListContent(
     val assistantTurns = windowRows.assistants
     val assistantKeys = rowStructure.positions.keys
     val observed = remember(rowStructure) { ChatWindowRows.Observed(rowStructure) }
-    val publishedRows = remember(turnSnapshot, observed) { observed.publish(windowRows) }
+    val publishedRows = remember(turnSnapshot, observed) {
+        ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PUBLISH) { observed.publish(windowRows) }
+    }
     val currentRows by remember { mutableStateOf(publishedRows, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = publishedRows }
     val currentAssistants by remember { mutableStateOf(publishedRows.assistants, androidx.compose.runtime.referentialEqualityPolicy()) }

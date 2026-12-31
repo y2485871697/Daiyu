@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
@@ -98,11 +99,24 @@ internal class ChatWindowRows(private val turns: List<ChatTurnUi>, previous: Bas
         fun publish(rows: ChatWindowRows): Observed {
             require(structure === rows.structure)
             val start = if (slots.firstOrNull() == null) 0 else rows.unchanged
+            val tap = ReplayFrameProbe.sink
+            if (start > 0) tap?.event(ReplayFrameProbe.Event.ROW_PREFIX)
             for (index in start until slots.size) {
                 val row = rows.turns[index]
                 val slot = slots[index]
-                if (slot == null) slots[index] = mutableStateOf(row, referentialEqualityPolicy())
-                else slot.value = row
+                if (slot == null) {
+                    tap?.event(ReplayFrameProbe.Event.ROW_NEW)
+                    slots[index] = mutableStateOf(row, referentialEqualityPolicy()).also {
+                        tap?.source(ReplayFrameProbe.Source.ROW, it)
+                    }
+                } else {
+                    if (tap != null) {
+                        tap.source(ReplayFrameProbe.Source.ROW, slot)
+                        val same = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { slot.value === row }
+                        tap.event(if (same) ReplayFrameProbe.Event.ROW_SAME else ReplayFrameProbe.Event.ROW_REPLACED)
+                    }
+                    slot.value = row
+                }
             }
             return this
         }

@@ -82,7 +82,9 @@ internal class MovingParagraphs {
                 ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.HIT)
                 return it
             }
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.FONT_STALE)
         }
+        if (!active) ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.POOL_UNBOUND)
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MISS)
         val layout = ScrollTextTiming.timed(ScrollTextTiming.Part.PREPARE) {
             measurer.measure(text, style, softWrap = wrap, constraints = constraints)

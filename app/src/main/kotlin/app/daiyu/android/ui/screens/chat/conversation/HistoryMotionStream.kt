@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -25,7 +26,7 @@ internal class HistoryMotionStream(val conversation: String, val editor: Long,
     internal class Reading(val tail: ChatTurnUi.Assistant, val moving: () -> Boolean) {
         val mapper by lazy(LazyThreadSafetyMode.NONE) { ChatTurnMapper.BackgroundTail() }
         var accepted: Message? = null
-        var latest by mutableStateOf<ChatTurnUi.Assistant?>(null, referentialEqualityPolicy())
+        var latest by ReplayFrameProbe.tag(ReplayFrameProbe.Source.STREAM, mutableStateOf<ChatTurnUi.Assistant?>(null, referentialEqualityPolicy()))
     }
     fun start(next: Reading) {
         if (reading === next) return

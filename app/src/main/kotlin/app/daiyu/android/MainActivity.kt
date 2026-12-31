@@ -1628,11 +1628,11 @@ class MainActivity : ComponentActivity() {
     // A deferred refresh request is not an interaction lock on the retained chat.
     private class ChatReturnRefresh(val conversation: ConversationId?, val editor: Long, var full: Boolean)
     private val chatActivityReturns = ChatActivityReturns()
-    private var chatReturnRefresh by mutableStateOf<ChatReturnRefresh?>(null)
+    private var chatReturnRefresh by ReplayFrameProbe.tag(ReplayFrameProbe.Source.RETURN, mutableStateOf<ChatReturnRefresh?>(null))
     private val releaseDialogs = ReleaseDialogs()
-    private var retainedPageState by mutableStateOf("chat")
+    private var retainedPageState by ReplayFrameProbe.tag(ReplayFrameProbe.Source.ROUTE, mutableStateOf("chat"))
     // Covered settings routes all have the same retained-chat ownership.
-    private val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }
+    private val chatRouteSelected by ReplayFrameProbe.tag(ReplayFrameProbe.Source.ROUTE, derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" })
     private val chatActionRoute by retainedChatActionRoute({ retainedPageState }, { contextManagementEntryEpoch })
     private var offlineSpeechReturnPage = "chat"
     private var usageReturnPage = "chat"
@@ -1654,8 +1654,10 @@ class MainActivity : ComponentActivity() {
                 usageVisit = null
                 revokeBackupExportPage()
                 if (value == "chat") {
-                    refreshConfirmedModelLabel()
-                    refreshAutomaticCompression()
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROUTE_MODEL) {
+                        refreshConfirmedModelLabel()
+                        refreshAutomaticCompression()
+                    }
                 }
             }
             if (value != "browser") closeBrowserVisualVisit()
@@ -1716,11 +1718,13 @@ class MainActivity : ComponentActivity() {
                 historyHitLanding = null
                 cancelPaneConversationSelection(); cancelShizukuEditor(); cancelBrowserEditor()
             }
-            speechHost.setVisible(value == "chat" && !sidebarVisible)
-            // Chat sheets (including the browser) cover chat without replacing its rendered history.
-            // Only thumbnails survive; the original-preview and picker leases still end.
-            imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
-                keepThumbnails = retainsChatThumbnails(value))
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROUTE_MEDIA) {
+                speechHost.setVisible(value == "chat" && !sidebarVisible)
+                // Chat sheets (including the browser) cover chat without replacing its rendered history.
+                // Only thumbnails survive; the original-preview and picker leases still end.
+                imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,
+                    keepThumbnails = retainsChatThumbnails(value))
+            }
             retainedPageState = value
             // Routes that bypass returnToChat (including external intents) must also
             // reconcile the newest committed version once the transition is idle.
@@ -1790,11 +1794,11 @@ class MainActivity : ComponentActivity() {
     // A row publication already changed a field of ChatScreenState. Check it before
     // data-class equality walks turns (including long tool results) to reach that field.
     // For equal revisions retain the normal structural policy, including chrome updates.
-    private var chatState by mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false),
+    private var chatState by ReplayFrameProbe.tag(ReplayFrameProbe.Source.CHAT, mutableStateOf(ChatScreenState("代鱼", composer = ComposerUi(enabled = false), historyReady = false),
         object : androidx.compose.runtime.SnapshotMutationPolicy<ChatScreenState> {
             override fun equivalent(a: ChatScreenState, b: ChatScreenState) =
                 a.contentRevision == b.contentRevision && a == b
-        })
+        }))
     // The diagnostic route depends on identity, not every streamed token.
     private val frameChatOwner by derivedStateOf(structuralEqualityPolicy()) { chatState.conversationKey }
     private var initialChatReadFailed = false
@@ -8201,7 +8205,11 @@ class MainActivity : ComponentActivity() {
 
     private fun returnToChat() = returnToChat(refreshState = true)
 
-    private fun returnToChat(refreshState: Boolean) {
+    private fun returnToChat(refreshState: Boolean): Unit = ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_HANDLER) {
+        commitChatReturn(refreshState)
+    }
+
+    private fun commitChatReturn(refreshState: Boolean) {
         dismissSidebarState()
         dismissChatModels(); modelDraft = null; editingSettings = null; editingCatalogIdentity = null; modelEditingOwner = null; modelError = null
         cancelRestorePreview(); prompt = null; searchPage = null; retainedPage = "chat"
@@ -8209,11 +8217,17 @@ class MainActivity : ComponentActivity() {
             val pending = chatReturnRefresh?.takeIf { it.conversation == selected?.id && it.editor == editorGeneration }
             if (pending == null) chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, refreshState)
             else pending.full = pending.full || refreshState
-            chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_ADMIT) {
+                chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))
+            }
         }
     }
 
-    private fun finishChatReturn(request: ChatReturnRefresh?) {
+    private fun finishChatReturn(request: ChatReturnRefresh?): Unit = ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_IDLE) {
+        settleChatReturn(request)
+    }
+
+    private fun settleChatReturn(request: ChatReturnRefresh?) {
         if (request == null || chatReturnRefresh !== request || !activityUsable() || !voiceForeground ||
             retainedPage != "chat" || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         chatReturnRefresh = null

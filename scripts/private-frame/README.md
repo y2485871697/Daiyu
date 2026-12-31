@@ -1,0 +1,35 @@
+# Private single-lane diagnostics (pf_version 3)
+
+Physical synthetic pair only. Keep the database, trace, process metadata and the
+anchor on the isolated handset. Start `one.pbtxt` before the replay. Pass the
+handset's whole boot seconds as instrumentation argument `privateClockSeconds`
+for `privateIsolation=one_v1`. Stop only the session you started. No atrace app
+filter (the compiler tracer would otherwise publish symbols). Check runner,
+import, motion, drain, losses, scope coverage and clock receipts before joining.
+
+Use `trace_processor_shell` locally on that handset. Populate the temporary `pf`
+table as documented in `join.sql` from **this run only**. Reject duplicate indices,
+negative/overlapping component lengths and `pf_synced != 1`; do not suppress
+unmatched frames in the denominator. Check clock drift and per-slice coverage,
+trace bounds, data-loss counters, uniqueness of app and main/render threads and
+candidate multiplicity. FrameTimeline requires unique expected start within
+100 us and a unique actual surface frame of the same process and token. Do not
+impute missing samples. Expose only aggregate numeric output, not the raw trace.
+
+- `pf_i` FrameMetrics; `u`, `b` exclusive UI and pre-input slices; `n50..58`
+  legacy events, new events `n(111+ordinal)`. `pf_at` and `pr_at` share the visit
+  origin in us; `pr_id` is the whole call (not restricted to a frame window).
+- `pm_i` includes whole calls starting in the slice (`f` sum, `h` maximum, in us;
+  nested and **not additive**). `m` counts, `t` us for text measure key
+  `1+12*row+4*(path+1)+(change+1)`; absent path/change encoded as ordinal -1.
+- `pc_i` spans intended vsync to UI end, so a busy predecessor may overlap.
+  `c` + source ordinal: reads, +64 global writes, +96 applies, +128 invalidations.
+  `c32` enters. Enters and reads are batched at composition end. `ce` first
+  invalidations re-entered, `cb` before input, `cr` with direct compiler start,
+  `cp` prior matching read observed, `cw` write witnessed, `ca` apply witnessed,
+  `cm` additional invalidations; `g` groups by source*100+compiler area (99 unknown).
+  `cf/cg/cx` earliest witnessed chain; `fr/fw/fa/fi/fe/fb/fz` read/write/apply/
+  invalidate/enter/compiler start/scope end relative to vsync in us. Missing
+  observations are unknown. Cold untagged values, off-thread callbacks, indirect
+  dependencies, layout/draw-only reads and work outside app UI windows are not
+  assigned an invented cause. A change preceding work does not prove cost saved.

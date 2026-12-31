@@ -38,15 +38,18 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         page = (CHAT / 'ChatPageHost.kt').read_text()
         binding = page.split('val bound = if (', 1)[1].split('SideEffect', 1)[0]
         for term in ('coveredEditor != null', 'owner != null', '!routeVisible', '!active',
-                     '!parentInputOwned', 'front === wanted', 'wanted.ready && wanted.placed',
+                     '!parentInputOwned', 'front === wanted', 'receipt.ready && receipt.placed',
                      'remember(wanted, coveredEditor) { content }', '} else content'):
             self.assertIn(term, binding)
-        self.assertIn('val live = remember(wanted) { mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy()) '
-                      '}.apply { value = bound }', ' '.join(page.split()))
-        self.assertIn('ChatVisitBody(visit, if (requested) live else null, authorized, report)', page)
-        self.assertIn('val body = live?.value ?: visit.content', page)
-        self.assertIn('if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active)', page)
-        self.assertIn('currentWanted === wanted && wanted.ready && wanted.placed', page)
+        gate = (CHAT / 'ChatPageHandoff.kt').read_text()
+        self.assertIn('wanted.publish(bound, retained)', page)
+        self.assertIn('ChatVisitBody(visit, requested, authorized, evidence.report)', page)
+        self.assertIn('val body = visit.body', page)
+        self.assertIn('content.value = next', gate)
+        self.assertIn('remember(epoch, window) { ChatLayoutReceipt(epoch) }', gate)
+        self.assertIn('LaunchedEffect(receipt)', gate)
+        self.assertNotIn('committed =', gate.split('LaunchedEffect(receipt)', 1)[1].split('SideEffect', 1)[0])
+        self.assertEqual(1, gate.count('committed = wanted'))
         main = (APP.parent / 'MainActivity.kt').read_text()
         self.assertIn('coveredEditor = if (chatBodyVisible) null else pageGeneration', main)
         self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy())', main)

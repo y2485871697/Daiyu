@@ -1350,7 +1350,6 @@ private fun ChatMessageListContent(
     val currentHistoryReady by rememberUpdatedState(historyReady)
     val currentHistoryPrefix by rememberUpdatedState(indexedPrefixSize)
     val currentIndexedHistory by rememberUpdatedState(indexedHistory)
-    val currentPresentationReady by rememberUpdatedState(onPresentationReady)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var resumeFollowPending by remember { mutableStateOf(false) }
@@ -3670,7 +3669,9 @@ private fun ChatMessageListContent(
         }
     }
     SideEffect { onViewportReady(!initialPositionPending && incomingTurns.isNotEmpty()) }
-    LaunchedEffect(listState) {
+    // A receipt owns the observation too. Never redirect the previous collector to a
+    // new request. A new collector samples even when both Boolean results are true.
+    LaunchedEffect(listState, onPresentationReady) {
         snapshotFlow {
             val layout = listState.layoutInfo
             // Ordinary restore still requires every projection. Sidebar readiness below
@@ -3692,7 +3693,7 @@ private fun ChatMessageListContent(
                 layout.viewportSize.width > 0 && layout.viewportSize.height > 0 &&
                 (confirmedEmpty || !initialPositionPending && layout.visibleItemsInfo.isNotEmpty() &&
                     (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && formatted && landingReady)
-        }.collect { ready -> currentPresentationReady(ready) }
+        }.collect { ready -> onPresentationReady(ready) }
     }
 
     val checkpoint by rememberUpdatedState(onViewportCheckpoint)

@@ -24,26 +24,34 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val turns = if (retainingRows) retainedTurns else incomingTurns', chat)
         self.assertIn('val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty()', chat)
         self.assertIn('currentScrollSerial == consumedScrollSerial', chat)
-        self.assertIn('currentPresentationReady(ready)', chat)
+        self.assertIn('LaunchedEffect(listState, onPresentationReady)', chat)
+        self.assertIn('onPresentationReady(ready)', chat)
         self.assertIn('val visits = remember(front, wanted) { if (front != null && front !== wanted) '
                       'listOf(front, wanted) else listOf(wanted) }', ' '.join(page.split()))
         self.assertIn('lifecycleState.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', page)
         self.assertIn('Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleState.value = false', page)
-        self.assertIn('val retained = committed', page)
-        self.assertIn('val wanted = retained?.takeIf { it.owner == owner } ?: candidate', page)
-        self.assertIn('val front = if (direct) wanted else retained', page)
-        self.assertIn('if (direct) committed = wanted', page)
-        direct = page.split('val direct = ', 1)[1].split('val front = ', 1)[0]
-        for gate in ('completeSidebarWindow', 'retained != null', 'retained !== wanted',
-                     'active && parentAuthorized && routeVisible && allowed && wanted.placed',
-                     'wanted.content === content && lifecycleState.value', 'waitForFrame'):
-            self.assertIn(gate, direct)
-        self.assertIn('completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let', host)
-        self.assertIn('it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null', host)
+        gate = (CHAT.parent / 'ChatPageHandoff.kt').read_text()
+        display = (CHAT.parent / 'ChatDisplay.kt').read_text()
+        self.assertIn('window = display.window', host)
+        self.assertIn('active && parentAuthorized && routeVisible, lifecycleState', page)
+        self.assertIn('val retained = committed', gate)
+        self.assertIn('retained?.takeIf { it.owner == owner } ?: ChatPageVisit(owner)', gate)
+        self.assertIn('val front = if (promote) wanted else retained', gate)
+        self.assertIn('if (promote) committed = wanted', gate)
+        self.assertIn('!staying && accepting && receipt.complete', gate)
+        self.assertIn('visible && (staying || resumed.value)', gate)
+        self.assertIn('eligible && retained != null && completeSidebarWindow', gate)
+        self.assertIn('waitForFrame', gate)
+        self.assertNotIn('wanted.content === content', page + gate)
+        for condition in ('!historyReady', '!request.allowPendingProjection', '!request.followBottom',
+                          'request.messageId != null', 'request.viewportOffsetPx != null',
+                          'if (!request.bottomAlignRecentWindow) return true', 'history.preview'):
+            self.assertIn(condition, display)
         self.assertIn('it.measure(Constraints.fixed(width, height))', page)
         self.assertIn('for (it in pages.lastIndex downTo 0) pages[it].placeRelative(0, 0)', page)
         self.assertIn('if (drawn)', page)
-        self.assertIn('currentWanted === wanted', page)
+        self.assertIn('LaunchedEffect(receipt)', gate)
+        self.assertEqual(2, page.count('receipt.placedAt(width, height)'))
         self.assertIn('LocalChatPresentationActive provides authorized', page)
         self.assertIn('Modifier.clearAndSetSemantics {}', page)
         self.assertNotIn('toImageBitmap', page)
@@ -57,7 +65,8 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val drawn = visit === (front ?: wanted)', page)
         self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', page)
         self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
-        self.assertIn('val allowed = wanted.ready &&', page)
+        self.assertIn('val evidence = if (requested) receipt else checkNotNull(visit.applied)', page)
+        self.assertIn('authorized && routeVisible && evidence.ready && evidence.placed', page)
         self.assertNotIn('pendingThumbnails', page)
         prefetch = CHAT.read_text().split('LaunchedEffect(listState, imageLoader, pageActive, scrollResumed)', 1)[1]
         self.assertLess(prefetch.index('if (!pageActive || !scrollResumed) return@LaunchedEffect'),

@@ -569,6 +569,116 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { report(value) }
     }
 
+    @Test fun newWindowRequiresBothFreshSignalsAndChromeCannotSwitchPages() = runBlocking {
+        val host = Host(this)
+        val request = ChatScrollRequest(1L, allowPendingProjection = true)
+        fun model(id: String) = ChatScreenState("Chat", conversationKey = id, scrollRequest = request,
+            turns = listOf(ChatTurnUi.User("q", "same text")))
+        val state = mutableStateOf(model("A"), androidx.compose.runtime.referentialEqualityPolicy())
+        val speech = mutableStateOf("quiet")
+        val resumed = mutableStateOf(true)
+        lateinit var last: ChatHandoff
+        val cuts = mutableListOf<String>()
+        try {
+            host.composition.setContent {
+                val value = state.value
+                val display = rememberChatDisplay(ChatPageSnapshotKey(value), 1L, true)
+                val step = rememberChatHandoff(value.conversationKey, display.window,
+                    display.window.completeSidebarWindow, true, resumed)
+                val audio = speech.value
+                val reader = display.publication
+                step.wanted.publish({ _, _ -> SideEffect { cuts.add("${reader.value.conversationKey}:$audio") } }, step.retained)
+                val front = step.front
+                if (front != null) {
+                    val body = front.body
+                    body(true, (if (front === step.wanted) step.receipt else checkNotNull(front.applied)).report)
+                }
+                SideEffect { last = step }
+            }
+            host.settle()
+            val original = last.wanted
+            val first = last.receipt
+            first.report(true); first.placedAt(0, 400); host.settle()
+            assertNull(last.front)
+            first.placedAt(300, 400); host.settle()
+            assertSame(original, last.front)
+            assertEquals("A:quiet", cuts.last())
+            state.value = model("B"); host.settle()
+            val next = last.wanted
+            val stale = last.receipt
+            stale.placedAt(300, 400); host.settle()
+            assertSame(original, last.front)
+            state.value = model("B"); host.settle() // Equal, different immutable rows.
+            val fresh = last.receipt
+            assertSame(next, last.wanted)
+            assertNotSame(stale, fresh)
+            stale.report(true); stale.placedAt(300, 400); host.settle()
+            assertFalse(fresh.ready); assertFalse(fresh.placed)
+            fresh.report(true); host.settle()
+            assertSame(original, last.front)
+            assertEquals("A:quiet", cuts.last())
+            speech.value = "playing"; host.settle()
+            assertSame(fresh, last.receipt)
+            assertSame(original, last.front)
+            fresh.placedAt(300, 400); host.settle()
+            assertSame(next, last.front)
+            assertEquals("B:playing", cuts.last())
+            stale.report(false); first.report(false); host.settle()
+            assertTrue(last.receipt.complete)
+        } finally { host.close() }
+    }
+
+    @Test fun retainedVisitKeepsItsReaderNotOldPlacementAfterCoverEditSeekOrCancellation() = runBlocking {
+        val host = Host(this)
+        val owner = mutableStateOf("A")
+        val live = mutableStateOf(true)
+        val generation = mutableStateOf(1L)
+        val seek = mutableStateOf(ChatScrollRequest(8L, allowPendingProjection = true))
+        val resumed = mutableStateOf(true)
+        lateinit var step: ChatHandoff
+        var immediate = false
+        try {
+            host.composition.setContent {
+                val state = ChatScreenState("title", conversationKey = owner.value, scrollRequest = seek.value)
+                val frame = rememberChatDisplay(ChatPageSnapshotKey(state), generation.value, live.value)
+                val current = rememberChatHandoff(owner.value, frame.window,
+                    frame.window.completeSidebarWindow, live.value, resumed)
+                SideEffect { step = current; immediate = frame.window.completeSidebarWindow }
+            }
+            host.settle()
+            val original = step.wanted
+            assertTrue(immediate)
+            step.receipt.report(true); step.receipt.placedAt(1, 1); host.settle()
+            assertSame(original, step.front)
+            suspend fun invalidate(change: () -> Unit) {
+                val previous = step.receipt
+                change(); host.settle()
+                assertNotSame(previous, step.receipt)
+                previous.report(true); previous.placedAt(1, 1); host.settle()
+                assertFalse(step.receipt.complete)
+                assertSame(original, step.front)
+            }
+            invalidate { live.value = false }
+            invalidate { live.value = true }
+            assertSame(original, step.wanted)
+            invalidate { generation.value++ }
+            invalidate { seek.value = seek.value.copy(serial = 9L) }
+            invalidate { seek.value = seek.value.copy(viewportOffsetPx = 12) }
+            assertFalse(immediate)
+            invalidate { owner.value = "B" }
+            val abandoned = step.wanted
+            invalidate { resumed.value = false }
+            invalidate { resumed.value = true }
+            invalidate { owner.value = "A" }
+            assertSame(original, step.wanted)
+            invalidate { owner.value = "B" }
+            assertNotSame(abandoned, step.wanted)
+            val final = step.wanted
+            step.receipt.report(true); step.receipt.placedAt(10, 10); host.settle()
+            assertSame(final, step.front)
+        } finally { host.close() }
+    }
+
     @Test fun streamingPageKeepsItsShellButNeverRedirectsACoveredOrOutgoingReader() = runBlocking {
         val host = Host(this)
         val owner = WorkStepOwnerUi("A", "run", "answer")

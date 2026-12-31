@@ -3296,10 +3296,9 @@ class MainActivity : ComponentActivity() {
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive, awaitPlacement = true)
                             // The page wrapper owns the editor and media gates, not the live rows.
-                            val pageLanding = rememberChatPageLanding(pageState, pageGeneration,
-                                live = routeActive && chatBodyVisible && retainedPage == "chat")
-                            val pagePublication = rememberChatPagePublication(ChatPageSnapshotKey(pageState),
-                                pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat", landing = pageLanding)
+                            val display = rememberChatDisplay(ChatPageSnapshotKey(pageState),
+                                pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat")
+                            val pagePublication = display.publication
                             val draftAvailable = pageState.composer.mediaSubmissionKey == null
                             bindingWork?.finish(if (routeActive) 0 else 1)
                             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BIND, bindingStart)
@@ -3308,10 +3307,7 @@ class MainActivity : ComponentActivity() {
                                 activityVisit = lifecycleTraceId,
                                 coveredEditor = if (chatBodyVisible) null else pageGeneration,
                                 exposeInitialChrome = !pageState.historyReady && pageState.conversationKey == null,
-                                completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let {
-                                    it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null
-                                } == true || pageState.canHandOffIndexedSidebar(),
-                                landing = pageLanding,
+                                window = display.window,
                                 onPresentedDraw = reportSwitchDraw,
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,

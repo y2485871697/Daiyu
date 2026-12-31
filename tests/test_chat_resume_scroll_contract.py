@@ -32,12 +32,16 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('ReportChatPage(lifecycleState, presentationFlags,', page)
         self.assertIn('val drawFlags = presentationFlags or (if (resumed) 512L else 0L)', page)
         self.assertIn('testResumeDiagnosticsDoNotRecomposeTheChatBody', DEVICE.read_text())
-        self.assertIn('if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect', page)
-        self.assertIn('val allowed = wanted.ready &&', page)
+        gate = (BASE / 'ChatPageHandoff.kt').read_text()
+        self.assertIn('val complete get() = ready && placed', gate)
+        self.assertIn('!staying && accepting && receipt.complete', gate)
+        self.assertIn('allowReady?.invoke(owner) != false', gate)
+        self.assertIn('LaunchedEffect(listState, onPresentationReady)', self.chat)
+        self.assertNotIn('rememberUpdatedState(onPresentationReady)', self.chat)
         self.assertIn('if (frame.recorded) {\n                                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.LAYER_SUBMIT) { drawLayer(layer) }', page)
         self.assertIn('ChatPresentationSnapshot(flags, layout.totalItemsCount, layout.viewportSize.width, layout.viewportSize.height, missing)', self.chat)
         self.assertIn('presentationTrace.record(ChatPresentationPhase.LIST, it)', self.chat)
-        self.assertIn('}.collect { ready -> currentPresentationReady(ready) }', self.chat)
+        self.assertIn('}.collect { ready -> onPresentationReady(ready) }', self.chat)
         self.assertIn('(!enabled && attachment == null && presentation == null)', diagnostics)
         for forbidden in ('String', 'JSONObject', 'mutableStateOf', 'delay(', 'Thread.sleep', 'SystemClock.sleep'):
             self.assertNotIn(forbidden, trace)
@@ -357,7 +361,7 @@ class ChatResumeScrollContract(unittest.TestCase):
                       'layout.viewportSize.width > 0 && layout.viewportSize.height > 0',
                       '!initialPositionPending && layout.visibleItemsInfo.isNotEmpty()',
                       'currentScrollSerial == consumedScrollSerial',
-                      'currentPresentationReady(ready)'):
+                      'onPresentationReady(ready)'):
             self.assertIn(token, callback)
         receipts = self.chat.split('// Read confirmation', 1)[1].split('SideEffect { onViewportReady(', 1)[0]
         self.assertIn('completedVisibleTurns(visibleKeys, currentAssistants, ::projectionReady, ::revealSettled)', receipts)

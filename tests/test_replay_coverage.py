@@ -353,6 +353,25 @@ class PrivateLedgerTest(unittest.TestCase):
     def test_both_slice_shapes_and_inclusive_cutoff(self):
         self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(self.rows)))
 
+    def test_path_does_not_count_nested_or_prior_work_twice(self):
+        rows = self.rows.copy()
+        rows[0] += ' pc_path=1'
+        rows[3] += (' cr=2 jn=2 jx=1 jt=8000 jm=6 jo=0 j1=8000 jls=1 jlg=36 jlh=-1'
+                    ' jlm=0 jli=-3 jle=500 jlb=1000 jlz=9000')
+        rows[4] += ' qr=4 qo=1 q0=0 q1=1 q2=2 q3=0 m100=1 y100=444'
+        rows[5] += ' un137=4'
+        rows[6] += ' cr=1 jn=0 jx=0 jt=0 jm=0 jo=0'
+        rows[8] += ' qr=0 qo=0 q0=0 q1=0 q2=0 q3=0'
+        self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(rows)))
+        for i, old, new in [(3, 'jt=8000', 'jt=9000'), (3, 'jlz=9000', 'jlz=13000'),
+                            (3, 'jle=500', 'jle=-1'), (3, 'jlh=-1', 'wrong=0'),
+                            (4, 'q0=0', 'q0=1'), (4, 'y100=444', 'y100=12345'),
+                            (5, 'un137=4', 'un137=3'), (6, 'jm=0', 'jm=4')]:
+            changed = rows.copy()
+            changed[i] = rows[i].replace(old, new)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.ledger.verify(self.wire(changed))
+
     def test_transport_rejects_loss_duplication_reorder_mutation_and_truncation(self):
         wire = self.wire(self.rows)
         lines = wire.splitlines(keepends=True)

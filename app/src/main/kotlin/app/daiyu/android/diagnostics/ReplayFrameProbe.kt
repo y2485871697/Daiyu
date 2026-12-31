@@ -38,9 +38,14 @@ internal object ReplayFrameProbe {
         COLUMNS_CLIPPED, COLUMNS_VISIBLE_ALL, COLUMNS_NO_ROUTE, COLUMNS_NO_PREFIX,
         COLUMNS_NO_LIST, COLUMNS_OTHER, COLUMNS_GROWN, COLUMNS_SHIFTED,
         LANDING_DRAWN, PAGE_PENDING, PAGE_FROZEN, PAGE_LANDED, PAGE_STREAM, PAGE_CELL_CREATED,
+        LANDING_NEW, CELL_SNAPSHOT, CELL_STREAM, VISIT_RETAINED, VISIT_OTHER,
+        CONTENT_KEPT, CONTENT_REBOUND, VISIT_LIVE, VISIT_FROZEN,
+        BAND_KEPT, BAND_EDITED, BAND_ADDED, BAND_UNSEEN,
+        SLOT_PLAIN, SLOT_SPENT, SLOT_STANDARD,
     }
     enum class Source { UNKNOWN, DIRECT, ROUTE, RETURN, CHAT, ROW, STREAM, VIEWPORT, DRAG,
-        INK, INK_PAINT, SELECTION, TABLE, LIFECYCLE, PAGE, GESTURE, MOTION, DERIVED, MUTABLE }
+        INK, INK_PAINT, SELECTION, TABLE, LIFECYCLE, PAGE, GESTURE, MOTION, DERIVED, MUTABLE,
+        PAGE_PUBLICATION, VISIT_CONTENT, TAIL_SCROLL }
 
     // Tag only state containers, never their values. Weak bootstrap tags cover the activity
     // and gesture states created before a private visit; never keep a page alive for a probe.
@@ -86,6 +91,17 @@ internal object ReplayFrameProbe {
         val tap = sink ?: return block()
         val start = System.nanoTime()
         return try { block() } finally { if (tap === sink) tap.region(area, start, System.nanoTime(), work) }
+    }
+    // Classify only the inputs already chosen by the host. Never compare content values.
+    fun binding(retained: Boolean, sameContent: Boolean) = when {
+        !retained -> Work.VISIT_OTHER
+        sameContent -> Work.CONTENT_KEPT
+        else -> Work.CONTENT_REBOUND
+    }
+    fun band(unchanged: Boolean, previous: Boolean) = when {
+        unchanged -> Work.BAND_KEPT
+        previous -> Work.BAND_EDITED
+        else -> Work.BAND_ADDED
     }
     fun point(work: Work) {
         val tap = sink ?: return

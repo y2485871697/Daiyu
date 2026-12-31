@@ -648,7 +648,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementM
     var bounded by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(initiallyBounded))
     var relayToList by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
     var migrating by mutableStateOf(false)
-    var scrollOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(0f))
+    var scrollOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.TAIL_SCROLL, mutableStateOf(0f))
     var maxOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(0))
     var contentHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, androidx.compose.runtime.mutableIntStateOf(0))
     var paintHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))

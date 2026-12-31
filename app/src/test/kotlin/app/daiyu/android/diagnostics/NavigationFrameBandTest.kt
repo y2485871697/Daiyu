@@ -8,6 +8,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationFrameBandTest {
+    @Test fun retainedVisitAndBandAreNotEvidenceOfAnUnchangedBindingOrSkippedRow() {
+        val p = ReplayFrameProbe
+        assertEquals(ReplayFrameProbe.Work.VISIT_OTHER, p.binding(false, true))
+        assertEquals(ReplayFrameProbe.Work.CONTENT_REBOUND, p.binding(true, false))
+        assertEquals(ReplayFrameProbe.Work.CONTENT_KEPT, p.binding(true, true))
+        assertEquals(ReplayFrameProbe.Work.BAND_ADDED, p.band(false, false))
+        assertEquals(ReplayFrameProbe.Work.BAND_EDITED, p.band(false, true))
+        assertEquals(ReplayFrameProbe.Work.BAND_KEPT, p.band(true, true))
+        assertEquals(137, 111 + ReplayFrameProbe.Event.SLOT_EXECUTED.ordinal)
+        assertEquals(3, ReplayFrameProbe.Work.BAND_UNSEEN.ordinal - ReplayFrameProbe.Work.BAND_KEPT.ordinal)
+        assertTrue(49 + ReplayFrameProbe.Work.entries.lastIndex <= Byte.MAX_VALUE)
+        assertTrue(ReplayFrameProbe.Source.entries.size <= 32)
+    }
+
+    @Test fun coverageCountsEachNanosecondOnceAndExcludesPreInputAndNextFrame() {
+        val s = ReplayFrameProbe.Source.VISIT_CONTENT.ordinal
+        val t = ReplayFrameProbe.Source.ROW.ordinal
+        val path = ReplayPathCoverage(110L, 190L)
+        path.add(t, 20L, 110L)
+        path.add(s, 100L, 130L)
+        path.add(t, 118L, 124L)
+        path.add(t, 120L, 155L)
+        path.add(s, 165L, 202L)
+        path.add(t, 190L, 210L)
+        assertEquals(45L, path.occupied[s])
+        assertEquals(25L, path.occupied[t])
+        assertEquals(70L, path.total)
+        assertEquals(2, path.nested)
+    }
+
     @Test fun onlyAnAlreadyPresentedUnchangedVisitMayBridgeResume() {
         assertTrue(keepWaitingChatLayer(true, true, false, true, true))
         assertTrue(!keepWaitingChatLayer(false, true, false, true, true))

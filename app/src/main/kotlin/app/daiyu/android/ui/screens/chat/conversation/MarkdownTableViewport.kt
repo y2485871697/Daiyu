@@ -377,6 +377,11 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             val direct = directStatic || factory != null && seat != null
             val line = if (direct && plan != null && plan.admitted(!directStatic))
                 remember(plan, index, mask) { plan.observedLine(index, mask) }.value else null
+            if (ReplayFrameProbe.sink != null) ReplayFrameProbe.point(when {
+                line != null && plan != null && directStatic -> ReplayFrameProbe.Work.SLOT_PLAIN
+                line != null && plan != null && seat != null && factory != null -> ReplayFrameProbe.Work.SLOT_SPENT
+                else -> ReplayFrameProbe.Work.SLOT_STANDARD
+            })
             if (line != null && plan != null && directStatic) {
                 plan.Row(index, line, Modifier, null)
             } else if (line != null && plan != null && seat != null && factory != null) {
@@ -423,6 +428,14 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
 
     // Reference identity in this exact table, never a key or a text hash.
     // A slot can be cached after its native composition was disposed.
+    // Diagnostic labels only. Do not keep old lambdas, coordinates or composition handles.
+    private var bandLabels: Array<ReplayFrameProbe.Work?>? = null
+    fun finishBand(index: Int, started: Long) {
+        if (started == 0L) return
+        val label = if (incomingKinds == -1) ReplayFrameProbe.Work.BAND_KEPT
+            else bandLabels?.get(index) ?: ReplayFrameProbe.Work.BAND_UNSEEN
+        ReplayFrameProbe.finishSample(label, started)
+    }
     private var incomingKinds = 0
     val windowWork get() = when (incomingKinds) {
         -1 -> ReplayFrameProbe.Work.WINDOW_SAME
@@ -507,6 +520,8 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             return frozen
         }
         val nextBands = arrayOfNulls<@Composable () -> Unit>(keys.size)
+        val labels = if (ReplayFrameProbe.sink == null) null else bandLabels
+            ?: arrayOfNulls<ReplayFrameProbe.Work>(keys.size).also { bandLabels = it }
         var n = 0
         for (band in firstRow / ROW_BAND..lastRow / ROW_BAND) {
             val start = band * ROW_BAND
@@ -520,6 +535,7 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             }
             val occupied = n != before
             if (!occupied) continue
+            if (labels != null) labels[band] = ReplayFrameProbe.band(unchanged, bands?.get(band) != null)
             // Capture this band only, not a chain of retired windows.
             nextBands[band] = if (unchanged) checkNotNull(bands)[band]
                 else if (keys.size == 1) rowBand(start, frozen)
@@ -700,14 +716,20 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // A single occupied band is already in native order. Consume
                 // its current children directly; never save them across passes.
                 val firstBand = nativeRows.firstRow / ROW_BAND
-                if (firstBand == nativeRows.lastRow / ROW_BAND)
-                    return@classified subcompose(nativeRows.keys[firstBand], checkNotNull(bands[firstBand]))
+                if (firstBand == nativeRows.lastRow / ROW_BAND) {
+                    val started = ReplayFrameProbe.beginSample()
+                    val group = subcompose(nativeRows.keys[firstBand], checkNotNull(bands[firstBand]))
+                    nativeRows.finishBand(firstBand, started)
+                    return@classified group
+                }
                 // Held-only bands still require subcompose for their leases,
                 // but no consumer will index or measure their children.
                 val children = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
                 for (band in firstBand..nativeRows.lastRow / ROW_BAND) {
                     val render = bands[band] ?: continue
+                    val started = ReplayFrameProbe.beginSample()
                     val group = subcompose(nativeRows.keys[band], render)
+                    nativeRows.finishBand(band, started)
                     if (children != null) for (i in group.indices) children.add(group[i])
                 }
                 children ?: emptyList()

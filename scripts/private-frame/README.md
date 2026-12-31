@@ -42,6 +42,19 @@ impute missing samples. Expose only aggregate numeric output, not the raw trace.
   dependencies, layout/draw-only reads and work outside app UI windows are not
   assigned an invented cause. A change preceding work does not prove cost saved.
 
+- With `pc_path=1`, `jn` counts invalidated scopes entering in the UI slice with a
+  nonempty direct compiler body. `jt` is the interval union from body to scope exit,
+  clipped at UI end, `jN` splits that union by earliest covering source, `jx` counts
+  overlaps. `jm` and `jo` are first and additional source bitsets. The longest
+  body (`jl`) and longest explicitly tagged one (`jk`, when present) carry s/g/h/m
+  (source/group/site at invalidation/additional sources) and i/e/b/z plus optional
+  r/w/a (invalidate/enter/body/clipped exit/read/write/apply, ns relative to input).
+  These spans overlap the original site sweep; neither a write nor savings is implied.
+  In `pm_ui=1`, `yK` is the first work start relative to input in ns. `qr` equals
+  `un137`, actual row executions, not calls to subcompose. `q0..3` are rows inside
+  unchanged/edited/added/unknown band calls starting in this slice, `qo` outside.
+  Keep the five disjoint; count neither the previous frame nor another row by inference.
+
 Before the frame stream, single-lane instrumentation sends two numeric
 `dy_action` records per action over status 2: `iso_cost`, then `iso_step`,
 in order from 1 through 11. These replace only the live action logcat calls.

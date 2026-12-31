@@ -6,6 +6,7 @@ import android.view.ViewTreeObserver
 import app.daiyu.android.diagnostics.FrameUiRange
 import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.ReplayFrameProbe
+import app.daiyu.android.diagnostics.ReplayFrameProbe.Work
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import java.io.RandomAccessFile
@@ -184,6 +185,9 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private val hits = IntArray(144)
     private val measured = IntArray(BREAKDOWN + ReplayFrameProbe.Work.entries.size)
     private val work = LongArray(measured.size)
+    private val firstWork = LongArray(measured.size)
+    private val bandRows = IntArray(4)
+    private var rowsOutsideBand = 0
     private val inclusive = LongArray(EVENT)
     private val longest = LongArray(EVENT)
     private var rows = 0
@@ -245,6 +249,9 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         input: Long = 0L, animation: Long = 0L, layout: Long = 0L) {
         if (until <= from) return
         sums.fill(0L); hits.fill(0); ticks.fill(-1L)
+        firstWork.fill(-1L); bandRows.fill(0); rowsOutsideBand = 0
+        var bandEnd = from
+        var bandIndex = -1
         if (prior != null) previousUi.fill(0L)
         inclusive.fill(0L); longest.fill(0L); measured.fill(0); work.fill(0L)
         val animationAt = from + input
@@ -266,7 +273,20 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
                 val id = kinds[item].toInt()
                 val detail = details[item].toInt()
                 hits[id]++
-                if (detail > 0) { measured[detail]++; work[detail] += durations[item].toLong() }
+                if (detail > 0) {
+                    measured[detail]++; work[detail] += durations[item].toLong()
+                    if (firstWork[detail] < 0) firstWork[detail] = start - from
+                    val which = detail - BREAKDOWN - Work.BAND_KEPT.ordinal
+                    if (which in bandRows.indices) {
+                        // Never transfer a partial call from a different slice. Count a
+                        // nested/ambiguous band as unseen, not as a second execution.
+                        bandIndex = if (start < bandEnd) 3 else which
+                        bandEnd = maxOf(bandEnd, start + durations[item])
+                    }
+                }
+                if (id == EVENT + ReplayFrameProbe.Event.SLOT_EXECUTED.ordinal) {
+                    if (start < bandEnd) bandRows[bandIndex]++ else rowsOutsideBand++
+                }
                 if (id < EVENT) {
                     inclusive[id] += durations[item].toLong()
                     longest[id] = maxOf(longest[id], durations[item].toLong())
@@ -318,6 +338,19 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         for (k in measured.indices) if (measured[k] > 0) line.append(" m$k=${measured[k]} t$k=${work[k] / 1000}")
         for (k in inclusive.indices) if (hits[k] > 0 && (k in 6..13 || k in 44..48 || k == 25 || k >= EXTRA || k in 20..24)) {
             line.append(" f$k=${inclusive[k] / 1000} h$k=${longest[k] / 1000}")
+        }
+        if (prefix == 'u') {
+            val executions = hits[EVENT + ReplayFrameProbe.Event.SLOT_EXECUTED.ordinal]
+            check(bandRows.sum() + rowsOutsideBand == executions)
+            line.append(" qr=$executions qo=$rowsOutsideBand")
+            for (k in bandRows.indices) line.append(" q$k=${bandRows[k]}")
+            for (k in BREAKDOWN until measured.size) if (firstWork[k] >= 0L) {
+                val key = Work.entries[k - BREAKDOWN]
+                if (key.ordinal >= Work.LANDING_DRAWN.ordinal || key == Work.NEW_CONTENT ||
+                    key == Work.COLUMNS_NO_ROUTE || key == Work.COLUMNS_NO_PREFIX ||
+                    key == Work.COLUMNS_GROWN || key == Work.BODY_MOVE || key == Work.BODY_FIRST ||
+                    key == Work.SCREEN || key == Work.BIND) line.append(" y$k=${firstWork[k]}")
+            }
         }
         if (carry >= 0L) {
             val gap = carry - previousUi.sum()
@@ -377,7 +410,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         line.append(" pf_at=${(intended - base) / 1000}")
         if (synced) line.append(" pf_tn=${intended + firstClock.ns - checkNotNull(epoch)}" +
             " pf_in=${range.input - intended} pf_en=${range.drawEnd - intended} pf_ttl=$total")
-        scopes.frame(index, intended, range.input, range.drawEnd, emit)
+        scopes.frame(index, intended, range.input, range.drawEnd, ::winnerAt, emit)
         if (range.input > intended) {
             slice(line, 'b', intended, range.input, prior = prior)
             detail(index, 'b', emit, sites, intended, range.input, carry)

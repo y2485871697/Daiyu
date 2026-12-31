@@ -217,6 +217,7 @@ internal fun rememberChatPageLanding(state: ChatScreenState, generation: Long, l
     val owner = state.conversationKey
     if (!live || !state.historyReady || owner == null || request?.allowPendingProjection != true) return null
     return androidx.compose.runtime.remember(owner, generation, request.serial) {
+        ReplayFrameProbe.point(ReplayFrameProbe.Work.LANDING_NEW)
         ChatPageLanding(owner, generation, request.serial)
     }
 }
@@ -246,10 +247,13 @@ internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generati
     // publisher cannot write through a cell held by the outgoing visit.
     val cell = androidx.compose.runtime.remember(current.conversationKey, generation, landing, stamp ?: snapshot) {
         ReplayFrameProbe.point(ReplayFrameProbe.Work.PAGE_CELL_CREATED)
+        ReplayFrameProbe.point(if (stamp == null) ReplayFrameProbe.Work.CELL_SNAPSHOT
+            else ReplayFrameProbe.Work.CELL_STREAM)
         mutableStateOf(current, referentialEqualityPolicy())
     }
     // Same mutable snapshot as the readers; no post-apply delivery or equality
     // comparison of tool payloads. Even an equal fresh list reaches the screen.
+    ReplayFrameProbe.sink?.source(ReplayFrameProbe.Source.PAGE_PUBLICATION, cell)
     cell.value = current
     return cell
 }

@@ -58,6 +58,31 @@ def transport(wire):
     return records
 
 
+def _path(scope, ui, frame, duration):
+    # Disjoint union of executed invalidations, NOT a second contribution to frame time.
+    ns = scope.get('jt', -1)
+    n = scope.get('jn', -1)
+    buckets = {int(k[1:]): v for k, v in scope.items() if re.fullmatch(r'j[0-9]+', k)}
+    tags = scope.get('jm', -1)
+    _require(0 <= ns <= duration and 0 <= scope.get('jx', -1) <= n <= scope.get('cr', -1) and
+             0 <= tags < 2 ** 32 and 0 <= scope.get('jo', -1) < 2 ** 32 and
+             all(k < 32 and tags & (1 << k) and v > 0 for k, v in buckets.items()) and
+             sum(buckets.values()) == ns and (ns > 0) == (n > 0) == (tags > 0), 'scope union')
+    _require(('jls' in scope) == (n > 0), 'longest chain')
+    for prefix in ('jl', 'jk'):
+        if prefix + 's' not in scope:
+            _require(not any(k.startswith(prefix) for k in scope), 'partial chain')
+            continue
+        _require(all(prefix + k in scope for k in 'sghmiebz'), 'chain fields')
+        source, invalid, enter, body, stop = (scope[prefix + k] for k in 'siebz')
+        _require(0 <= source < 32 and tags & (1 << source) and invalid <= enter and
+                 0 <= enter <= body < stop <= duration and stop - body <= ns, 'chain bounds')
+    slots = [ui.get(k, -1) for k in ('q0', 'q1', 'q2', 'q3', 'qo')]
+    _require(min(slots) >= 0 and sum(slots) == ui.get('qr') == frame.get('un137', 0), 'row membership')
+    _require(all(0 <= v < duration and ui.get('m' + k[1:], 0) > 0
+                 for k, v in ui.items() if re.fullmatch(r'y[0-9]+', k)), 'work offset')
+
+
 def verify(wire):
     """Check the actual ledger. Return counts only, not a score."""
     records = transport(wire)
@@ -75,6 +100,8 @@ def verify(wire):
     scope = take('pc_version')
     _require(scope['pc_version'] == 1 and scope.get('pc_installed') == 1 and
              all(scope.get(k) == 0 for k in ('pc_capacity', 'pc_boot_lost', 'pc_lost', 'pc_errors')), 'scope coverage')
+    path = scope.get('pc_path', 0)
+    _require(path in (0, 1), 'path version')
     clock = take('pf_synced')
     _require(clock['pf_synced'] == 1 and clock.get('pf_malformed') == 0, 'clock')
     header = take('pf_version')
@@ -98,6 +125,8 @@ def verify(wire):
         start, end, total = (frame.get(k, -1) for k in ('pf_in', 'pf_en', 'pf_ttl'))
         _require(0 <= start < end <= total and before == (start > 0), 'frame bounds')
         _require(frame.get('pf_s') == int(total > 32_000_000), 'slow flag')
+        if path:
+            _path(scope, detail, frame, end - start)
         frames += 1
         slow += frame['pf_s']
     while at('pr_id'):

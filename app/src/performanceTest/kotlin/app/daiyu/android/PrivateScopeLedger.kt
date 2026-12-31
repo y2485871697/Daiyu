@@ -17,6 +17,7 @@ import androidx.compose.runtime.tooling.ObservableComposition
 import androidx.compose.runtime.tooling.observe
 import androidx.compose.ui.platform.findViewTreeCompositionContext
 import app.daiyu.android.diagnostics.ReplayFrameProbe
+import app.daiyu.android.diagnostics.ReplayPathCoverage
 import app.daiyu.android.diagnostics.ReplayFrameProbe.Area
 import app.daiyu.android.diagnostics.ReplayFrameProbe.Source
 import java.util.IdentityHashMap
@@ -62,6 +63,7 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
         var end = 0L
         var group = -1
         var more = 0
+        var others = 0L
         var removed = false
     }
     private val states = IdentityHashMap<Any, Mark>()
@@ -183,7 +185,7 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
         val info = seen(scope) ?: return
         val read = if (m == null) 0L else info.marks[m] ?: 0L
         if (read > 0) priorReads++
-        info.pending?.let { it.more++; return } // first cause only, count competing causes
+        info.pending?.let { it.more++; it.others = it.others or (1L shl k); return } // first cause only, count competing causes
         if (edges.size >= 65536) { lost++; return }
         val open = m?.write ?: 0L
         val write = if (open != 0L) open else m?.beforeApply ?: 0L
@@ -233,7 +235,7 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
         disposed++
     }
     fun prepare(emit: (String) -> Unit) {
-        emit("pc_version=1 pc_installed=$installed pc_registered=$registered pc_disposed=$disposed" +
+        emit("pc_version=1 pc_path=1 pc_installed=$installed pc_registered=$registered pc_disposed=$disposed" +
             " pc_entries=$entries pc_reads=$reads pc_invalidations=$invalidations pc_seen=$priorReads" +
             " pc_pending=$pendingAtClose pc_capacity=$tooMany pc_pairs=$maxPairs pc_boot_lost=$bootLost" +
             " pc_edges=${edges.size} pc_abandoned=${edges.count { it.removed }} pc_events=$used pc_lost=$lost pc_errors=$errors pc_other_thread=${foreign.get()}" +
@@ -242,7 +244,8 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
     }
     // One independent detail line; all times relative to the app frame, in us. A negative
     // value is an earlier-frame observation. Missing fields never imply a zero-latency write.
-    fun frame(index: Int, from: Long, input: Long, end: Long, emit: (String) -> Unit) {
+    fun frame(index: Int, from: Long, input: Long, end: Long, winnerAt: (Long) -> Int,
+        emit: (String) -> Unit) {
         val line = StringBuilder("pc_i=$index")
         val counts = IntArray(256)
         var i = times.binarySearch(from, 0, used).let { if (it < 0) it.inv() else it }
@@ -259,12 +262,14 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
         var first: Edge? = null; var started = 0; var ran = 0; var cold = 0; var prior = 0
         var written = 0; var applied = 0; var multi = 0; var pre = 0
         val groups = linkedMapOf<Int, Int>()
+        val uiEdges = ArrayList<Edge>()
         while (l < edges.size && edges[l].enter < end) {
             val e = edges[l++]
             started++
             if (e.enter < input) pre++
             if (e.body == 0L || e.end < e.body) continue
             ran++
+            if (e.enter >= input && e.body < end && e.end > e.body) uiEdges.add(e)
             if (e.more > 0) multi++
             if (e.read != 0L) prior++ else cold++
             if (e.write != 0L) written++
@@ -282,7 +287,41 @@ internal class PrivateScopeLedger(private val owner: ReplayFrameProbe.Sink) :
             point("fr", e.read); point("fw", e.write); point("fa", e.apply); point("fi", e.invalid)
             point("fe", e.enter); point("fb", e.body); point("fz", e.end)
         }
+        appendPath(line, uiEdges, input, end, winnerAt)
         emit(if (line.length <= 3400) line.toString() else "pc_i=$index pc_overflow=1")
+    }
+    // All sorting, joins and formatting are after drain. Keep the previous pc_i fields
+    // untouched: they include pre-input, whereas these entries must start in this UI slice.
+    private fun appendPath(out: StringBuilder, items: ArrayList<Edge>, input: Long, end: Long,
+        winnerAt: (Long) -> Int) {
+        val path = ReplayPathCoverage(input, end)
+        items.sortWith(compareBy<Edge> { it.body }.thenByDescending { it.end })
+        var named: Edge? = null
+        var largest: Edge? = null
+        var tags = 0L
+        var competing = 0L
+        fun length(e: Edge?) = if (e == null) 0L else minOf(e.end, end) - e.body
+        for (e in items) {
+            path.add(e.source, e.body, e.end)
+            tags = tags or (1L shl e.source)
+            competing = competing or e.others
+            if (length(e) > length(largest)) largest = e
+            if (e.source != Source.UNKNOWN.ordinal && e.source != Source.DIRECT.ordinal &&
+                e.source != Source.DERIVED.ordinal && e.source != Source.MUTABLE.ordinal &&
+                length(e) > length(named)) named = e
+        }
+        out.append(" jn=${items.size} jx=${path.nested} jt=${path.total} jm=$tags jo=$competing")
+        for (s in path.occupied.indices) if (path.occupied[s] > 0L) out.append(" j$s=${path.occupied[s]}")
+        // The winning site at invalidation is temporal context, not necessarily the writer.
+        fun witness(k: String, e: Edge) {
+            out.append(" ${k}s=${e.source} ${k}g=${e.group} ${k}h=${winnerAt(e.invalid)} ${k}m=${e.others}")
+            out.append(" ${k}i=${e.invalid - input} ${k}e=${e.enter - input} ${k}b=${e.body - input} ${k}z=${minOf(end, e.end) - input}")
+            if (e.read != 0L) out.append(" ${k}r=${e.read - input}")
+            if (e.write != 0L) out.append(" ${k}w=${e.write - input}")
+            if (e.apply != 0L) out.append(" ${k}a=${e.apply - input}")
+        }
+        largest?.let { witness("jl", it) }
+        named?.let { witness("jk", it) }
     }
     private fun firstTime(e: Edge) = if (e.write != 0L) e.write else if (e.apply != 0L) e.apply else e.invalid
     private companion object {

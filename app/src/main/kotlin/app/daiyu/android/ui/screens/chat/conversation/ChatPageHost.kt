@@ -230,6 +230,12 @@ internal fun ChatPageHost(
     val live = remember(wanted) {
         mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy())
     }.apply { value = bound }
+    ReplayFrameProbe.sink?.let { probe ->
+        probe.source(ReplayFrameProbe.Source.VISIT_CONTENT, live)
+        // Compare with the last applied binding, not a read of the mutable live cell.
+        if (retained === wanted) ReplayFrameProbe.point(ReplayFrameProbe.Work.VISIT_RETAINED)
+        ReplayFrameProbe.point(ReplayFrameProbe.binding(retained === wanted, wanted.content === bound))
+    }
     val visits = remember(front, wanted) {
         if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
     }
@@ -378,6 +384,7 @@ private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, autho
 ) {
     val visitStart = ReplayFrameProbe.beginSample()
     val body = live?.value ?: visit.content
+    ReplayFrameProbe.point(if (live == null) ReplayFrameProbe.Work.VISIT_FROZEN else ReplayFrameProbe.Work.VISIT_LIVE)
     val cap = ChatPageHostProbe.replayFlingCap
     if (cap == null) body(authorized, report) else {
         val platform = androidx.compose.ui.platform.LocalViewConfiguration.current

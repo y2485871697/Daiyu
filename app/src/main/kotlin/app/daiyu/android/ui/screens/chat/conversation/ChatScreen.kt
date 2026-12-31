@@ -246,8 +246,10 @@ private fun coveredChatActions(suppliedActions: ChatScreenActions) = actionAppea
 @Composable
 internal fun rememberRetainedPageActions(active: Boolean, owner: String?, generation: Long,
     supplied: ChatScreenActions): ChatScreenActions {
-    if (active) return supplied
     return androidx.compose.runtime.key(owner, generation) {
+        // A fresh closure isn't a new page. Keep the relay within the exact visit:
+        // an outgoing page must never call the next editor's actions.
+        if (active) return@key rememberStableChatActions(supplied, retainReadOwner = true)
         // Never retain or forward the original bundle. Only these two callbacks
         // can change during a covered visit without changing the page content.
         val read = rememberUpdatedState(supplied.readBackgroundReply)
@@ -264,9 +266,12 @@ internal fun rememberRetainedPageActions(active: Boolean, owner: String?, genera
 
 /** Same callbacks behind a stable instance: rows skip recomposition while the host rebuilds actions. */
 @Composable
-internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions {
+internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Boolean = false): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null) { ChatScreenActions(
+    // At the page boundary preserve a real receipt token; the list uses its
+    // identity to reject a visible-completion callback from the previous visit.
+    val readOwner = if (retainReadOwner) a.onVisibleCompleted as? CompletionReadAction else null
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null, readOwner) { ChatScreenActions(
         onOpenSidebar = { latest.value.onOpenSidebar() },
         onMore = { latest.value.onMore() },
         onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
@@ -277,7 +282,9 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onTextChange = { p0 -> latest.value.onTextChange(p0) },
         onSelectionChange = { p0, p1 -> latest.value.onSelectionChange(p0, p1) },
         onReferenceShortcut = { p0, p1 -> latest.value.onReferenceShortcut(p0, p1) },
-        onProjectedDraftEdit = if (a.onProjectedDraftEdit == null) null else { p0, p1, p2, p3 -> latest.value.onProjectedDraftEdit!!(p0, p1, p2, p3) },
+        onProjectedDraftEdit = if (a.onProjectedDraftEdit == null) null else { p0, p1, p2, p3 ->
+            latest.value.onProjectedDraftEdit?.invoke(p0, p1, p2, p3) ?: false
+        },
         onControlPress = { latest.value.onControlPress() },
         onControlRelease = { latest.value.onControlRelease() },
         onPrimaryTap = { latest.value.onPrimaryTap() },
@@ -315,7 +322,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions): ChatScreenActions 
         onRetryStep = { p0 -> latest.value.onRetryStep(p0) },
         onMenuAction = { p0 -> latest.value.onMenuAction(p0) },
         onInteractiveModeChange = { p0 -> latest.value.onInteractiveModeChange(p0) },
-        onVisibleCompleted = { p0 -> latest.value.onVisibleCompleted(p0) },
+        onVisibleCompleted = readOwner ?: { p0 -> latest.value.onVisibleCompleted(p0) },
         onOpenWorkspace = { latest.value.onOpenWorkspace() },
         onVisibleTextAdvance = { p0 -> latest.value.onVisibleTextAdvance(p0) },
         onVisibleToolCard = { key, callId -> latest.value.onVisibleToolCard(key, callId) },

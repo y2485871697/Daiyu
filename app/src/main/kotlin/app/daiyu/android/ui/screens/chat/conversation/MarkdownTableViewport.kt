@@ -723,7 +723,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     // Preserve the final leaf even outside the clip; its original
                     // native call still owns acknowledgement, never this layout.
                     if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&
-                        (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1]))) continue
+                        (guard == null || y + h <= -margin && guard.whollyAboveViewport(here, edges[i + 1], list, top))) continue
                     // Same physical cutoff for both routes. Keep the original
                     // zero-available-height proof for the protected route. With
                     // no fence, only the detached owner of a strictly earlier

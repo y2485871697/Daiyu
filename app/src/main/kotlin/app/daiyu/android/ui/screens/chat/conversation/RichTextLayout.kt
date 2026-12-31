@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Layout
@@ -96,7 +97,7 @@ internal class MovingParagraphs {
 // exactly the layout we paint, including BiDi, graphemes and the two baselines.
 @Composable
 internal fun RetainedParagraph(viewport: MarkdownTableViewport, input: AnnotatedString,
-    modifier: Modifier, style: TextStyle, wrap: Boolean) {
+    modifier: Modifier, style: TextStyle, wrap: Boolean, reusePaint: Boolean = false) {
     val density = LocalDensity.current
     val resolver = LocalFontFamilyResolver.current
     val direction = LocalLayoutDirection.current
@@ -107,7 +108,11 @@ internal fun RetainedParagraph(viewport: MarkdownTableViewport, input: Annotated
     val pool = viewport.paragraphs.bind(env)
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val anchor = rememberRichAnchor()
-    Layout(content = {}, modifier = modifier.then(anchor.modifier).drawWithContent {
+    // Cache only the native glyph commands and selection highlight, not the
+    // caller's admission, placement or draw receipts. No bitmap or extra clip.
+    // Avoid allocating layers for small labels or short table cells.
+    val paint = if (reusePaint && input.length >= 192) Modifier.graphicsLayer() else Modifier
+    Layout(content = {}, modifier = modifier.then(paint).then(anchor.modifier).drawWithContent {
         drawContent()
         ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETAINED_DRAW) { anchor.layout?.let { drawText(it) } }
     }) { _, bounds ->

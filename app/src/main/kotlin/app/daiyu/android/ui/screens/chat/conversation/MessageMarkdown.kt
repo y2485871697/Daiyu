@@ -529,7 +529,8 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val viewport = LocalMarkdownTableViewport.current
         val leaf = native.traceSelectionLeaf(text, paintOffset, "restored")
         if (viewport != null && text.length in 1..8192 && text.getLinkAnnotations(0, text.length).isEmpty() &&
-            LocalRowPlan.current == null) RetainedParagraph(viewport, text, leaf, style, softWrap)
+            LocalRowPlan.current == null) RetainedParagraph(viewport, text, leaf, style, softWrap,
+                reusePaint = LocalEarlierHistory.current)
         else BasicText(text, leaf, style, softWrap = softWrap)
         return
     }

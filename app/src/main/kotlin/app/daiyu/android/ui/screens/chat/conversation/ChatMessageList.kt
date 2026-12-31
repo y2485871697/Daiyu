@@ -377,6 +377,13 @@ internal class StreamingTextClearance {
     private var geometry by mutableStateOf<Geometry?>(null)
     private var viewportGeometry by mutableStateOf<Geometry?>(null)
     private var positioned by mutableStateOf(false)
+    private data class ViewportMembership(val list: LayoutCoordinates, val viewport: LayoutCoordinates, val listHeight: Int)
+    // A table projects its own origin during placement. Tail scroll, content
+    // height and the editor inset are not evidence that its host has changed.
+    private val membership = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+        viewportGeometry?.let { ViewportMembership(checkNotNull(it.list), checkNotNull(it.viewport), it.listHeight) }
+    }
+    private val hasFence = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { geometry != null }
     // A single synchronous descent of this body has one list clip. Don't carry the
     // clip through another placement, a draw, a global callback or an anchor repair.
     private var projecting: LayoutCoordinates? = null
@@ -499,9 +506,9 @@ internal class StreamingTextClearance {
     // is NOT an admission test. Only a fully spent, detached prefix can use
     // this extent, and it must still hold its publication until remounted.
     fun detachedList(list: LayoutCoordinates): Boolean {
-        val placed = viewportGeometry ?: return false
-        return positioned && geometry == null && placed.list === list && list.isAttached &&
-            placed.viewport?.isAttached == true && list.size.height > 0 && placed.listHeight == list.size.height
+        val placed = membership.value ?: return false
+        return positioned && !hasFence.value && placed.list === list && list.isAttached &&
+            placed.viewport.isAttached && list.size.height > 0 && placed.listHeight == list.size.height
     }
 
     // The table has just projected its own origin into host, in this same
@@ -510,13 +517,18 @@ internal class StreamingTextClearance {
         host: LayoutCoordinates? = null, projectedTop: Float = Float.NaN,
     ): Boolean {
         if (!positioned || height <= 0) return false
+        val leaf = coordinates?.takeIf { it.isAttached } ?: return false
+        // Only tables pass the live host and a same-pass projection. Other observers
+        // must independently read their full geometry dependencies, even in this pass.
+        if (host != null && projectedTop.isFinite()) {
+            val placed = membership.value ?: return false
+            if (placed.list === host && host.isAttached && placed.viewport.isAttached) {
+                return projectedTop + height <= listClip(host)
+            }
+        }
         val current = viewportGeometry ?: return false
         val list = current.list?.takeIf { it.isAttached } ?: return false
         if (current.viewport?.isAttached != true) return false
-        val leaf = coordinates?.takeIf { it.isAttached } ?: return false
-        // Only tables pass the live host and a same-pass projection. Other observers
-        // must independently read their coordinate dependencies, even in this pass.
-        if (list === host && projectedTop.isFinite()) return projectedTop + height <= listClip(list)
         val visibleTop = list.boundsInWindow().top - list.positionInWindow().y
         return list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop
     }
@@ -726,26 +738,31 @@ internal fun StreamingTailContainer(
             .drawWithContent {
                 // Following content stops at the safe edge; detached reading retains the editor backdrop.
                 val protect = protectClearance()
-                val list = listCoordinates()?.takeIf { it.isAttached }
-                val viewport = state.viewportCoordinates?.takeIf { it.isAttached }
-                val bottom = if ((state.bounded || protect) && list != null && viewport != null) {
+                val bounded = state.bounded
+                val tracing = ChatGeometryTrace.active
+                // The ordinary item clip is local. Do not observe the moving
+                // viewport coordinates if they cannot change this draw's clip.
+                val needsCoordinates = bounded || protect || tracing
+                val list = if (needsCoordinates) listCoordinates()?.takeIf { it.isAttached } else null
+                val viewport = if (needsCoordinates) state.viewportCoordinates?.takeIf { it.isAttached } else null
+                val bottom = if ((bounded || protect) && list != null && viewport != null) {
                     val actualTop = list.localPositionOf(viewport, Offset.Zero).y
                     (list.size.height - actualTop - if (protect) drawClearance() else 0).coerceAtLeast(0f)
                 } else size.height
                 // A temporary follow gate must not shrink the physical safe edge during catchup.
-                val followingCatchup = state.bounded && state.followCatchup && followIntent()
+                val followingCatchup = bounded && state.followCatchup && followIntent()
                 val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom
                 // The pinned viewport is shorter than the list by its content padding. Clip
                 // overflow at the list edge, not at that inset a second time; placement stays unchanged.
                 // In viewport coordinates the row starts at -q. The inset above a pinned
                 // viewport is ours, but the previous message above that row never is.
-                val clipTop = if (state.bounded && list != null && viewport != null) {
+                val clipTop = if (bounded && list != null && viewport != null) {
                     val listTop = list.boundsInWindow().top - viewport.positionInWindow().y
                     listTop.coerceIn(-state.viewportOffset.toFloat(), 0f)
                 } else 0f
-                if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
-                    app.daiyu.android.diagnostics.ChatGeometryTrace.sample("tail_clip_draw",
-                        "owner" to state.diagnosticOwner, "bounded" to state.bounded, "protect" to protect,
+                if (tracing)
+                    ChatGeometryTrace.sample("tail_clip_draw",
+                        "owner" to state.diagnosticOwner, "bounded" to bounded, "protect" to protect,
                         "viewport_top_px" to viewport?.positionInWindow()?.y,
                         "viewport_height_px" to size.height, "clip_top_px" to clipTop,
                         "clip_bottom_px" to clipBottom, "list_visible_top_px" to list?.boundsInWindow()?.top,

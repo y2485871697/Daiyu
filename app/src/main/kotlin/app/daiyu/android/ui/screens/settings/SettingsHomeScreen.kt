@@ -200,6 +200,7 @@ internal fun DaiyuSettingsScreen(
     releaseChecker: ReleaseCheck? = null,
     onReleaseNotice: ((String) -> Unit)? = null,
     releaseDialogs: ReleaseDialogs = remember { ReleaseDialogs() },
+    fingerprintSource: SettingsModelSource? = null,
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -255,6 +256,12 @@ internal fun DaiyuSettingsScreen(
             BackHandler(onBack = localBack)
             if (openedPage == SettingsLocalPage.TASK_SURFACE) {
                 TaskSurfaceSettingsPanel(onBack = localBack, modifier = modifier, releaseDialogs = releaseDialogs)
+            } else if (openedPage == SettingsLocalPage.FINGERPRINT) {
+                val source = fingerprintSource ?: remember(context) {
+                    val owner = context.applicationContext
+                    SettingsModelSource(owner, app.daiyu.android.storage.ProviderRepository(owner))
+                }
+                FingerprintScreen(source, localBack, modifier)
             } else if (openedPage == SettingsLocalPage.PROXY) {
                 ProxySettingsScreen(localBack, modifier)
             } else if (openedPage == SettingsLocalPage.STORAGE) {

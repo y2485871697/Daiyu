@@ -758,6 +758,23 @@ object DaiyuIcons {
         }.build()
     }
 
+    val Fingerprint: ImageVector by lazy {
+        ImageVector.Builder(name = "Daiyu.Fingerprint", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, fill = null) {
+                moveTo(3.3f, 9.2f); curveTo(5.1f, .9f, 17.8f, .5f, 20.5f, 8.7f)
+                moveTo(3.2f, 12.7f); curveTo(3.2f, 14f, 3f, 15.2f, 2.6f, 16f)
+                moveTo(5.4f, 18.7f); curveTo(6.6f, 16f, 6.4f, 14.1f, 6.4f, 11.4f)
+                curveTo(6.4f, 4.2f, 17.6f, 4.2f, 17.6f, 11.4f)
+                moveTo(20.9f, 12.3f); curveTo(20.9f, 14.2f, 21f, 15.3f, 21.5f, 16.2f)
+                moveTo(17.6f, 14.6f); curveTo(17.6f, 16.6f, 18f, 18f, 18.6f, 19.2f)
+                moveTo(8.3f, 20.5f); curveTo(9.5f, 17.6f, 9.6f, 15f, 9.6f, 11.6f)
+                curveTo(9.6f, 8.4f, 14.4f, 8.4f, 14.4f, 11.6f)
+                curveTo(14.4f, 15.4f, 14.6f, 18.4f, 15.6f, 20.7f)
+                moveTo(12f, 15.4f); curveTo(12f, 17.6f, 11.9f, 19.6f, 11.5f, 21.4f)
+            }
+        }.build()
+    }
+
     val Forwarding: ImageVector by lazy {
         ImageVector.Builder(name = "Daiyu.Forwarding", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
             path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, fill = null) {

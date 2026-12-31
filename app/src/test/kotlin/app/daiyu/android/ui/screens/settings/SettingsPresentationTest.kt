@@ -39,7 +39,12 @@ class SettingsPresentationTest {
     @Test
     fun retainedSettingsKeepInventoryAndSixVisibleGroups() {
         val entries = SettingsCatalog.entries
-        assertEquals(38, entries.size)
+        assertEquals(39, entries.size)
+        val extensions = SettingsCatalog.visibleGroups().single { it.id == "extensions" }.entries
+        val fingerprint = extensions[extensions.indexOfFirst { it.id == "proxy" } - 1]
+        assertEquals(SettingsLocalPage.FINGERPRINT, fingerprint.localPage)
+        assertEquals("Daiyu.Fingerprint", fingerprint.icon.name)
+        assertEquals("模型指纹检测", fingerprint.title)
         assertEquals(SettingsLocalPage.PROXY, SettingsCatalog.entry("proxy").localPage)
         assertTrue(SettingsCatalog.visibleGroups().single { it.id == "extensions" }.entries.any { it.id == "proxy" })
         assertEquals(SettingsLocalPage.STORAGE, SettingsCatalog.entry("storage").localPage)
@@ -83,7 +88,7 @@ class SettingsPresentationTest {
         for (engineeringUi in listOf(false, true)) {
             val groups = SettingsCatalog.visibleGroups(engineeringUi = engineeringUi)
             val entries = groups.flatMap { it.entries }
-            assertEquals(23, entries.size)
+            assertEquals(24, entries.size)
             assertTrue(entries.none { it.id in hiddenIds })
             assertTrue(groups.none { it.id == "permissions" })
             assertEquals(listOf("appearance", "assistants", "voice", "haptics"),

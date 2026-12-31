@@ -3513,6 +3513,9 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.testTag("open-session-gateway"), onClick = { if (retainedPage == "settings") guard { openSessionGateway() } })
                                 Box(Modifier.weight(1f)) {
                                     DaiyuSettingsScreen(
+                                        fingerprintSource = remember(controller.providers) {
+                                            app.daiyu.android.ui.screens.settings.SettingsModelSource(applicationContext, controller.providers)
+                                        },
                                         releaseDialogs = releaseDialogs,
                                         scrollBehavior = settingsScrollBehavior,
                                         diagnostics = controller.diagnostics,

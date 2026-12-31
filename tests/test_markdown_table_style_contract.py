@@ -28,7 +28,11 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertIn("remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground)", self.table)
         self.assertIn("ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))", self.table)
         moving = (ROOT / (BASE + "MovingTable.kt")).read_text()
-        self.assertIn("markdownTableGridRects(pixels, h, paint.stroke, i != 0, rtl)", moving)
+        self.assertIn("MovingLine(h, cells, grid(i == 0, h)", moving)
+        geometry = moving.split('private fun grid(header: Boolean, height: Int)', 1)[1].split('return rects', 1)[0]
+        self.assertIn("if (!header) lastBodyGrid?.let { if (it.height == height) return it.rects }", geometry)
+        self.assertIn("markdownTableGridRects(pixels, height, paint.stroke, !header, rtl)", geometry)
+        self.assertIn("if (!header) lastBodyGrid = BodyGrid(height, rects)", geometry)
         self.assertIn("drawRect(paint.header,", moving)
         self.assertIn("drawRect(paint.grid,", moving)
         self.assertEqual(2, moving.count("drawText(result, topLeft = cell.origin)"))

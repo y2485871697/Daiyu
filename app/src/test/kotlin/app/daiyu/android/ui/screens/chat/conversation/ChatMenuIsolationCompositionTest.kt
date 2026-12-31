@@ -493,6 +493,7 @@ class ChatMenuIsolationCompositionTest {
         val generation = mutableStateOf(1L)
         val owner = mutableStateOf("A")
         val enabled = mutableStateOf(true)
+        val revision = mutableStateOf("")
         val sent = mutableListOf<String>()
         val progress = mutableListOf<String>()
         val pages = mutableListOf<Any>()
@@ -501,7 +502,7 @@ class ChatMenuIsolationCompositionTest {
         try {
             host.composition.setContent {
                 val name = route.value
-                val visit = "${owner.value}:${generation.value}:$name"
+                val visit = "${owner.value}:${generation.value}:$name${revision.value}"
                 val state = ChatScreenState("title", conversationKey = owner.value, turns = rows)
                 val raw = ChatScreenActions(messageQuoteEnabled = enabled.value,
                     onSend = { sent.add(visit) }, onVisibleCompleted = { sent.add(visit) },
@@ -510,7 +511,6 @@ class ChatMenuIsolationCompositionTest {
                 val actions = rememberRetainedPageActions(name == "chat", owner.value, generation.value, raw)
                 val page = remember(ChatPageSnapshotKey(state), actions) { Any() }
                 SideEffect {
-                    if (name == "chat") assertSame(raw, actions)
                     pages.add(page)
                     bindings.add(actions)
                 }
@@ -539,9 +539,27 @@ class ChatMenuIsolationCompositionTest {
             assertNotSame(second, bindings.last())
             assertEquals("A:2:settings", second.readBackgroundReply("reply")?.finalText)
             route.value = "chat"; host.settle()
-            bindings.last().onSend("allowed")
+            val active = bindings.last()
+            val activePage = pages.last()
+            assertNotSame(second, active)
+            active.onSend("allowed")
             first.onSend("blocked")
             assertEquals(listOf("B:2:chat"), sent)
+            // The live page owns a stable relay, not the raw actions bundle.
+            // Rebinding callbacks must not rebuild it or redirect an outgoing visit.
+            revision.value = ":edited"; host.settle()
+            assertSame(activePage, pages.last())
+            assertSame(active, bindings.last())
+            active.onSend("again")
+            active.onVisibleCompleted(setOf("reply"))
+            assertEquals(listOf("B:2:chat", "B:2:chat:edited", "B:2:chat:edited"), sent)
+            assertEquals("B:2:chat:edited", active.readBackgroundReply("reply")?.finalText)
+            generation.value++; host.settle()
+            assertNotSame(active, bindings.last())
+            assertEquals("B:2:chat:edited", active.readBackgroundReply("reply")?.finalText)
+            assertEquals("B:3:chat:edited", bindings.last().readBackgroundReply("reply")?.finalText)
+            first.onSend("still blocked")
+            assertEquals(3, sent.size)
         } finally { host.close() }
     }
 

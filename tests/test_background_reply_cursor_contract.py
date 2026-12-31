@@ -103,7 +103,10 @@ class BackgroundReplyCursorContract(unittest.TestCase):
     def test_mounted_tail_cannot_replace_narration_while_background_owns_the_cursor(self):
         chat = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('::detachedReplyOwnsCursor', chat)
-        self.assertIn('tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null', chat)
+        self.assertIn('val tailOwner = tailAssistant?.listKey', chat)
+        background = chat.split('val activityBackground = {', 1)[1].split('val backgroundForRow', 1)[0]
+        self.assertIn('(!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows && '
+                      'tailOwner?.let { actions.readBackgroundReply(it) } != null', ' '.join(background.split()))
         self.assertIn('val backgroundForRow by rememberUpdatedState(activityBackground)', chat)
         owner = chat.split('val rowDetached by remember(detachedBody)', 1)[1].split('fun detachedReplyOwnsCursor()', 1)[0]
         self.assertIn('derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy())', owner)

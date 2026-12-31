@@ -115,8 +115,8 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertLess(disposal.index('state.alive = false'), disposal.index('state.reset()'))
         self.assertIn('if (owner != null && this.owner !== owner) return', self.host)
         self.assertNotIn('animateFloatAsState', self.host)
-        self.assertIn('private var dragProgress by mutableFloatStateOf(0f)', self.host)
-        self.assertIn('var gestureVisualActive by mutableStateOf(false)', self.host)
+        self.assertIn('private var dragProgress by ReplayFrameProbe.tag(ReplayFrameProbe.Source.MOTION, mutableFloatStateOf(0f))', self.host)
+        self.assertIn('var gestureVisualActive by ReplayFrameProbe.tag(ReplayFrameProbe.Source.GESTURE, mutableStateOf(false))', self.host)
         self.assertIn('val value = state.visualProgress', self.host)
         self.assertIn('settle.animateTo(0f, spring', self.host)
         self.assertNotIn('key(predictiveBackEnabled)', self.host)
@@ -392,7 +392,8 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn('if (!visible) {', retained)
         self.assertIn('layout(maxOf(constraints.minWidth, page.width), maxOf(constraints.minHeight, page.height))', retained)
         self.assertIn('page.placeRelative(0, 0)', retained)
-        self.assertIn('layout(width, height) { pages.forEach { it.placeRelative(0, 0) } }', retained)
+        self.assertIn('layout(width, height) { ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_PLACE) '
+                      '{ pages.forEach { it.placeRelative(0, 0) } } }', ' '.join(retained.split()))
         self.assertIn('SideEffect { if (visible) visited = true }', retained)
         self.assertIn('if (!visible && !visited) return', retained)
         self.assertNotIn('!resumed', retained)
@@ -481,7 +482,8 @@ class PageBackGestureContractTest(unittest.TestCase):
             self.assertIn(expected, source)
         progress = source.split('override fun isTraceInProgress()', 1)[1].split('override fun traceEventStart', 1)[0]
         self.assertIn(
-            '(onMainThread()&&(back.hasCompositionBudget()&&samples.enabled(back.compositionToken())||'
+            'events.get()?.pending==true||systemEnabled()||'
+            '(onMainThread()&&(ReplayFrameProbe.sink!=null||back.hasCompositionBudget()&&samples.enabled(back.compositionToken())||'
             'popup.hasCompositionBudget()&&popupSamples.enabled(popup.compositionToken())))',
             ''.join(progress.split()),
         )

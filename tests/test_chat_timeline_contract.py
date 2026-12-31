@@ -247,7 +247,9 @@ class ChatTimelineContractTest(unittest.TestCase):
         runner = (ROOT / 'core-domain/src/main/kotlin/app/daiyu/android/domain/ChatRunner.kt').read_text()
         self.assertIn('reconnectBudget?.updateReason(reported.failure, reported.diagnostic)', runner)
         self.assertLess(runner.index('reconnectBudget?.updateReason(reported.failure, reported.diagnostic)'),
-                        runner.index('classified !in options.reconnect.failures'))
+                        runner.index('classified !in policy.failures'))
+        self.assertIn('val policy = childRecovery?.policy ?: options.reconnect', runner)
+        self.assertIn('if (reported != null && !controlInterruption) reconnectBudget?.updateReason(', ' '.join(runner.split()))
         self.assertIn('attemptFence != pauseEpoch', runner)
 
     def test_unretried_errors_share_the_notice_sheet_and_reconnect_errors_are_not_duplicated(self):

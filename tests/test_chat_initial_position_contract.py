@@ -25,7 +25,10 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val confirmedEmpty = currentHistoryReady && currentTurns.isEmpty()', chat)
         self.assertIn('currentScrollSerial == consumedScrollSerial', chat)
         self.assertIn('currentPresentationReady(ready)', chat)
-        self.assertIn('val visits = if (front != null && front !== wanted) listOf(front, wanted)', page)
+        self.assertIn('val visits = remember(front, wanted) { if (front != null && front !== wanted) '
+                      'listOf(front, wanted) else listOf(wanted) }', ' '.join(page.split()))
+        self.assertIn('lifecycleState.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', page)
+        self.assertIn('Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleState.value = false', page)
         self.assertIn('val retained = committed', page)
         self.assertIn('val wanted = retained?.takeIf { it.owner == owner } ?: candidate', page)
         self.assertIn('val front = if (direct) wanted else retained', page)
@@ -33,12 +36,12 @@ class ChatInitialPositionContract(unittest.TestCase):
         direct = page.split('val direct = ', 1)[1].split('val front = ', 1)[0]
         for gate in ('completeSidebarWindow', 'retained != null', 'retained !== wanted',
                      'active && parentAuthorized && routeVisible && allowed && wanted.placed',
-                     'wanted.content === content', 'Lifecycle.State.RESUMED', 'waitForFrame'):
+                     'wanted.content === content && lifecycleState.value', 'waitForFrame'):
             self.assertIn(gate, direct)
         self.assertIn('completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let', host)
         self.assertIn('it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null', host)
         self.assertIn('it.measure(Constraints.fixed(width, height))', page)
-        self.assertIn('pages[it].placeRelative(0, 0)', page)
+        self.assertIn('for (it in pages.lastIndex downTo 0) pages[it].placeRelative(0, 0)', page)
         self.assertIn('if (drawn)', page)
         self.assertIn('currentWanted === wanted', page)
         self.assertIn('LocalChatPresentationActive provides authorized', page)

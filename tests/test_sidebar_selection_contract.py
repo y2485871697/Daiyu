@@ -211,7 +211,7 @@ class SidebarSelectionContractTest(unittest.TestCase):
         self.assertIn('else onConversationSelected(conversation.id)', pane)
         host = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('onOpen = { openSidebar() }, onDismiss = { if (chatRouteSelected) onDrawerDismissed() }', host)
-        self.assertIn('val chatRouteSelected by derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" }', host)
+        self.assertIn('val chatRouteSelected by ReplayFrameProbe.tag(ReplayFrameProbe.Source.ROUTE, derivedStateOf(structuralEqualityPolicy()) { retainedPageState == "chat" })', host)
         self.assertIn('onOpenModelProviders = { dismissSidebarState(); guard { modelSettings() } }', host)
         self.assertIn(
             'private fun composerPageAvailable(ignoreSidebar: Boolean = false) = (ignoreSidebar || !sidebarVisible) && '

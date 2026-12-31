@@ -142,11 +142,13 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
         self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', host)
         draw = host.split('}.drawWithContent {', 1)[1].split('val cap = ChatPageHostProbe.replayFlingCap', 1)[0]
-        self.assertIn('val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)', draw)
+        self.assertIn('Lifecycle.Event.ON_RESUME -> lifecycleState.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)', host)
+        self.assertIn('Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleState.value = false', host)
+        self.assertIn('val resumed = lifecycleState.value', draw)
         self.assertIn('val presenting = authorized && routeVisible && resumed && size.width > 0f && size.height > 0f', draw)
         # The first-draw callback is not a layer-record event; require successful draw under both gates.
         self.assertRegex(draw, r'(?m)^([ ]*)if \(frame\.recorded\) \{\n'
-                              r'\1    drawLayer\(layer\)\n'
+                              r'\1    ReplayFrameProbe\.timed\(ReplayFrameProbe\.Area\.LAYER_SUBMIT\) \{ drawLayer\(layer\) \}\n'
                               r'\1    if \(presenting\) \{\n'
                               r'(?:\1        [^\n]*\n)*'
                               r'\1        onPresentedDraw\?\.invoke\(\)\n'
@@ -203,7 +205,7 @@ class SidebarSwitchDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('sidebarSwitchTrace?.listDraw(switchDrawOwner, pageGeneration, describe)', sampling)
         host = (SRC / 'ui/screens/chat/conversation/ChatPageHost.kt').read_text()
         self.assertIn('if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null', host)
-        self.assertIn('if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)', host)
+        self.assertIn('if (lifecycleState.value) onSidebarSwitchListDraw(describe)', host)
         self.assertIn('LocalSidebarSwitchListDraw provides listDraw', host)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         list_draw = messages.split('LazyColumn(state = listState, flingBehavior = archiveFling, userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive', 1)[1]

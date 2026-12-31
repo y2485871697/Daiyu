@@ -25,10 +25,14 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
                                       for line in block.splitlines()).split())
 
         self.assertIn('private fun returnToChat() = returnToChat(refreshState = true)', source)
-        restore, finish = source.split('private fun returnToChat(refreshState: Boolean) {', 1)[1].split(
-            'private fun finishChatReturn(request: ChatReturnRefresh?) {', 1)
+        restore, finish = source.split('private fun returnToChat(refreshState: Boolean)', 1)[1].split(
+            'private fun finishChatReturn(request: ChatReturnRefresh?)', 1)
         finish = finish.split('private fun openSkillManagement()', 1)[0]
         self.assertEqual(normalized_code("""
+            : Unit = ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_HANDLER) {
+                commitChatReturn(refreshState)
+            }
+            private fun commitChatReturn(refreshState: Boolean) {
             dismissSidebarState()
             dismissChatModels(); modelDraft = null; editingSettings = null; editingCatalogIdentity = null; modelEditingOwner = null; modelError = null
             cancelRestorePreview(); prompt = null; searchPage = null; retainedPage = "chat"
@@ -36,16 +40,24 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
                 val pending = chatReturnRefresh?.takeIf { it.conversation == selected?.id && it.editor == editorGeneration }
                 if (pending == null) chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, refreshState)
                 else pending.full = pending.full || refreshState
-                chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))
+                ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_ADMIT) {
+                    chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))
+                }
             }
         }
         """), normalized_code(restore))
         self.assertEqual(normalized_code("""
+            : Unit = ReplayFrameProbe.timed(ReplayFrameProbe.Area.RETURN_IDLE) {
+                settleChatReturn(request)
+            }
+            private fun settleChatReturn(request: ChatReturnRefresh?) {
             if (request == null || chatReturnRefresh !== request || !activityUsable() || !voiceForeground ||
                 retainedPage != "chat" || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
             chatReturnRefresh = null
             if (request.conversation != selected?.id || request.editor != editorGeneration) return
-            if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+            ReplayFrameProbe.timed(ReplayFrameProbe.Area.RESUME) {
+                if (request.full || streamPending() || controller.videoSendState() != null) refresh() else publishChat(rowsChanged = false)
+            }
         }
         """), normalized_code(finish))
         self.assertEqual(1, (restore + finish).count('refresh()'))

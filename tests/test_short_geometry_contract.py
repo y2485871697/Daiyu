@@ -25,7 +25,8 @@ class ShortGeometryContract(unittest.TestCase):
                       'paintOffset.toLong() + end <= it.baselineEnd', 'it.staticBaseline(it.baselineEnd, null)',
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
-        self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal)', self.message)
+        self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
+                      'directInk = spentRows.takeIf { shortTrace == null })', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)

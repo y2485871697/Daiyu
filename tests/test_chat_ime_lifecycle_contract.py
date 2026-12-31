@@ -79,7 +79,10 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         self.assertLess(layers.index('val bottomInset = editor.height.toDp()'), layers.index('subcompose("messages", messageContent.forInsets(topInset, bottomInset))'))
         self.assertLess(layers.index('subcompose("header", headerContent)'), layers.index('val topInset = (bar?.height ?: 0).toDp()'))
         self.assertLess(layers.index('val topInset = (bar?.height ?: 0).toDp()'), layers.index('messageContent.forInsets(topInset, bottomInset)'))
-        self.assertIn('remember(messages, backdrop, background)', layers)
+        self.assertIn('rememberUpdatedState(messages)', layers)
+        self.assertIn('val messageContent = remember(backdrop, background)', layers)
+        self.assertIn('MessageLayerContent { topInset, bottomInset -> currentMessages.value(topInset, bottomInset, source) }', layers)
+        self.assertNotIn('currentMessages.value', layers.split('SubcomposeLayout(modifier', 1)[1])
         self.assertLess(layers.index('content.placeRelative(0, 0)'), layers.index('editor.placeRelative(0, height - editor.height)'))
         for forbidden in ('onSizeChanged', 'mutableIntStateOf', 'mutableStateOf'):
             self.assertNotIn(forbidden, layers)

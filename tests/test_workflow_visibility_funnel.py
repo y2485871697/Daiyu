@@ -18,7 +18,7 @@ class WorkflowVisibilityFunnel(unittest.TestCase):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertIn('sourceWorkflow.withResolvedTerminalCards().admitAnswerTail(requestComplete)', listing)
         self.assertIn('it.step.isVisibleInWorkflow', (CHAT / 'AssistantWorkflowContent.kt').read_text())
-        self.assertIn('private var chatState by mutableStateOf(', (MAIN / 'MainActivity.kt').read_text())
+        self.assertIn('private var chatState by ReplayFrameProbe.tag(ReplayFrameProbe.Source.CHAT, mutableStateOf(', (MAIN / 'MainActivity.kt').read_text())
         tap = PROBE.split('private fun observePublication()', 1)[1].split('override fun preparing', 1)[0]
         for token in ('BuildConfig.APPLICATION_ID != "app.daiyu.android.synthetic"', 'Stage.RESUMED',
                       'Snapshot.withoutReadObservation', 'prep !== window', 'foreground?.invoke() != true',

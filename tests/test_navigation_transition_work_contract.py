@@ -41,7 +41,10 @@ class NavigationTransitionWorkContract(unittest.TestCase):
                      '!parentInputOwned', 'front === wanted', 'wanted.ready && wanted.placed',
                      'remember(wanted, coveredEditor) { content }', '} else content'):
             self.assertIn(term, binding)
-        self.assertIn('val body = if (requested) bound else visit.content', page)
+        self.assertIn('val live = remember(wanted) { mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy()) '
+                      '}.apply { value = bound }', ' '.join(page.split()))
+        self.assertIn('ChatVisitBody(visit, if (requested) live else null, authorized, report)', page)
+        self.assertIn('val body = live?.value ?: visit.content', page)
         self.assertIn('if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active)', page)
         self.assertIn('currentWanted === wanted && wanted.ready && wanted.placed', page)
         main = (APP.parent / 'MainActivity.kt').read_text()
@@ -114,7 +117,8 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         self.assertIn('Modifier.then(gate)', source)
         self.assertIn('val covering = wasVisible && !visible', source)
         self.assertIn('if (covering) host?.forceRemeasure()', source)
-        self.assertIn('SideEffect {\n        gate.commit(visible)', source)
+        self.assertIn('SideEffect { ReplayFrameProbe.timed(ReplayFrameProbe.Area.GATE_COMMIT) { '
+                      'gate.commit(visible) owner.update(parent.lifecycle.currentState, active) } }', ' '.join(source.split()))
         layout = source.split(') { children, constraints ->', 1)[1]
         covered, visible = layout.split('} else {', 1)
         self.assertIn('if (!visible)', covered)

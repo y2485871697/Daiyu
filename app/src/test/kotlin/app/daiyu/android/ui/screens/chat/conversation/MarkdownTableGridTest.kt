@@ -21,6 +21,15 @@ class MarkdownTableGridTest {
         }
     }
 
+    @Test fun groupedByDefaultEvenOnEligibleShortTables() {
+        val limit = shortRowShells(49, 6, true, 600)
+        assertEquals(4, limit)
+        assertEquals(0, trialRowShells(null, limit))
+        assertEquals(0, trialRowShells(ShortTableTrial(bands = true), limit))
+        assertEquals(limit, trialRowShells(ShortTableTrial(bands = false), limit))
+        assertEquals(0, trialRowShells(ShortTableTrial(bands = false), 0))
+    }
+
     @Test fun onlyGuardedShortWideRowsRecycleWithinOneBandAnd32Cells() {
         for (columns in 4..32) {
             val limit = shortRowShells(128, columns, true, 8192)

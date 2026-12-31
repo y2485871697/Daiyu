@@ -113,9 +113,11 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('buildConfigField("boolean", "PERF_TABLE_AB", "false")', debug)
         self.assertIn('"PERF_TABLE_AB", (daiyuPhysicalPerformance && daiyuSyntheticApplication).toString()', release)
         self.assertEqual(gradle.count('"PERF_TABLE_AB"'), 2)
-        self.assertIn('val eligible = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)', self.viewport)
-        self.assertIn('if (BuildConfig.PERF_TABLE_AB && eligible > 0) ShortTableTrial.current else null', self.viewport)
-        self.assertIn('val shells = if (trial?.bands == true) 0 else eligible', self.viewport)
+        self.assertIn('val eligible = if (BuildConfig.PERF_TABLE_AB) '
+                      'shortRowShells(count, columns.size, guard != null && !pinEndpoint, end) else 0',
+                      ' '.join(self.viewport.split()))
+        self.assertIn('val trial = if (eligible > 0) ShortTableTrial.current else null', self.viewport)
+        self.assertIn('val shells = if (BuildConfig.PERF_TABLE_AB) trialRowShells(trial, eligible) else 0', self.viewport)
         self.assertIn('if (shells == 0) SubcomposeLayoutState()', self.viewport)
         self.assertIn('NativeRowContent(count, fallback, seats, moving, factory, plain, shells > 0)', self.viewport)
         self.assertIn('trial != null && nativeRows.hasAdmissions) trial.window(rowKeys != null)', ' '.join(self.viewport.split()))
@@ -124,6 +126,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('BuildConfig.PERF_TABLE_AB && BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic"', trial)
         self.assertIn('if (!visual && ReplayFrameProbe.sink == null) return', trial)
         self.assertIn('check(current === this)', trial)
+        self.assertIn('if (trial?.bands == false) eligible else 0', trial)
         self.assertNotIn('privateShortTable', (MAIN / 'MainActivity.kt').read_text())
         runner = (PERF / 'StorageSessionPressureTest.kt').read_text()
         self.assertIn('isolation == IsolationLoad.ONE && (strategy == "row" || strategy == "band")', runner)

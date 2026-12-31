@@ -332,7 +332,7 @@ private const val ROW_BAND = 4
 private data class NativeBandKey(val number: Int)
 private data class NativeRowKey(val index: Int)
 
-// Only wide, guarded short grids use row-sized subcompositions. The choice
+// Only the isolated row experiment uses row-sized subcompositions. The choice
 // is independent of scrolling, selection, column mask and playback grants.
 // Recycle at most a band's worth of *deactivated* nodes per such grid (32
 // cells at full width). No slot is requested just to populate this pool.
@@ -638,9 +638,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             SpentRowFactory(directInk, guard, publication, playback, painted,
                 with(density) { 7.dp.roundToPx() }, columns.size)
         } else null
-    val eligible = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)
-    val trial = if (BuildConfig.PERF_TABLE_AB && eligible > 0) ShortTableTrial.current else null
-    val shells = if (trial?.bands == true) 0 else eligible
+    // Use the original groups in all ordinary builds and on unselected visits.
+    val eligible = if (BuildConfig.PERF_TABLE_AB)
+        shortRowShells(count, columns.size, guard != null && !pinEndpoint, end) else 0
+    val trial = if (eligible > 0) ShortTableTrial.current else null
+    val shells = if (BuildConfig.PERF_TABLE_AB) trialRowShells(trial, eligible) else 0
     val rowLayout = remember(shells) {
         if (shells == 0) SubcomposeLayoutState()
         else SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))

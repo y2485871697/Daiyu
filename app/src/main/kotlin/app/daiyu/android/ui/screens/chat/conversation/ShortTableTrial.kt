@@ -3,6 +3,10 @@ package app.daiyu.android.ui.screens.chat.conversation
 import app.daiyu.android.BuildConfig
 import app.daiyu.android.diagnostics.ReplayFrameProbe
 
+/** Neither a missing trial nor an explicit group visit may allocate reusable row slots. */
+internal fun trialRowShells(trial: ShortTableTrial?, eligible: Int): Int =
+    if (trial?.bands == false) eligible else 0
+
 /** Main-thread scope for one isolated visit. Never change strategy on a live grid. */
 internal class ShortTableTrial(val bands: Boolean, private val visual: Boolean = false) {
     var rows = 0

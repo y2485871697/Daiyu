@@ -101,10 +101,16 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                         val groups = wideReturn(activity, bands = true)
                         try {
                             for (i in rows.indices) check(rows[i].sameAs(groups[i])) { "wide_policy_pixels_$i" }
-                            val root = checkNotNull(target.getExternalFilesDir("db-replay"))
-                            for (i in groups.indices) File(root, "wide-$i.png").outputStream().use {
-                                check(groups[i].compress(Bitmap.CompressFormat.PNG, 100, it))
-                            }
+                            val ordinary = wideReturn(activity, bands = null)
+                            try {
+                                val root = checkNotNull(target.getExternalFilesDir("db-replay"))
+                                for (i in groups.indices) {
+                                    check(ordinary[i].sameAs(groups[i])) { "wide_default_pixels_$i" }
+                                    File(root, "wide-$i.png").outputStream().use {
+                                        check(ordinary[i].compress(Bitmap.CompressFormat.PNG, 100, it))
+                                    }
+                                }
+                            } finally { ordinary.forEach { it.recycle() } }
                         } finally { groups.forEach { it.recycle() } }
                     } finally { rows.forEach { it.recycle() } }
                 }
@@ -118,8 +124,8 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
 
     // Additional emulator-only check. The original two-column capture cannot exercise
     // the guarded wide-row path. Retire a complete screenful, then come back to it.
-    private fun wideReturn(activity: MainActivity, bands: Boolean): List<Bitmap> {
-        val trial = ShortTableTrial(bands, visual = true)
+    private fun wideReturn(activity: MainActivity, bands: Boolean?): List<Bitmap> {
+        val trial = bands?.let { ShortTableTrial(it, visual = true) }
         val text = buildString {
             append("|项目|进度|开始|结束|人员|备注|\n|---|---|---|---|---|---|\n")
             repeat(48) { append("|项目$it|已完成|周一|周五|甲组|归档|\n") }
@@ -136,7 +142,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         var list: LayoutCoordinates? = null
         val viewport = MarkdownTableViewport { list }
         val shots = ArrayList<Bitmap>()
-        main { trial.enter() }
+        main { check(ShortTableTrial.current == null); trial?.enter() }
         try {
             main {
                 activity.setContent {
@@ -188,7 +194,8 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 val bounds = main {
                     val node = checkNotNull(list)
                     check(node.isAttached && activity.hasWindowFocus() && viewport.returns.held == 0 && !publication.ready)
-                    trial.verify()
+                    check(ShortTableTrial.current === trial)
+                    trial?.verify()
                     val position = node.positionOnScreen()
                     android.graphics.Rect(position.x.roundToInt(), position.y.roundToInt(),
                         position.x.roundToInt() + node.size.width, position.y.roundToInt() + node.size.height)
@@ -204,7 +211,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
             try {
                 main { mounted.value = false }
                 await("wide_unmounted") { publication.ready && viewport.returns.held == 0 }
-            } finally { main { trial.leave() } }
+            } finally { main { trial?.leave() } }
         }
     }
 

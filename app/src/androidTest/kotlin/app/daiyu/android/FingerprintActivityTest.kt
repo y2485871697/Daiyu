@@ -58,17 +58,21 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         capture("home")
         ui.onNodeWithText("思考深度").performClick()
         awaitUniqueTag("thinking-depth-slider")
-        node("thinking-depth-slider").performTouchInput { click(centerLeft) }
+        node("thinking-depth-slider").performTouchInput { click(center.copy(x = width * .06f)) }
         node("thinking-depth-slider").performTouchInput { click(center) }
         ui.onNodeWithText("调整思考深度").assertIsDisplayed()
+        node("subagent-thinking-value").assertTextEquals("中")
         capture("depth")
         Espresso.pressBack()
         ui.onNodeWithText("手动输入").performClick()
         ui.onNodeWithText("分析指纹").assertIsNotEnabled()
-        reveal("fingerprint-answer-2", "模型指纹检测").scrollToVisible().performTextReplacement("8, 41, 210")
-        dismissIme()
-        ui.onNodeWithText("分析指纹").assertIsEnabled()
         capture("manual")
+        reveal("fingerprint-answer-2", "模型指纹检测", "prompt-1").performTextReplacement(reference[1])
+        dismissIme()
+        ui.onNodeWithText("分析指纹").assertIsEnabled().performClick()
+        ui.waitUntil(40000) { ui.onAllNodesWithText("检测结果").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("采纳 1 / 1 组").assertIsDisplayed()
+        capture("result")
         assertEquals(0, fixture.opens.get())
     }
 

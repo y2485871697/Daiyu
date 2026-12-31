@@ -145,7 +145,7 @@ class SettingsPresentationTest {
     @Test
     fun searchMatchesOriginalTitlesAndPreservesTheirOrder() {
         assertEquals(listOf("mcp"), filterSettingsGroups(" McP ").flatMap { it.entries }.map { it.id })
-        assertEquals(listOf("providers", "vision", "title_model"),
+        assertEquals(listOf("providers", "vision", "title_model", "fingerprint"),
             filterSettingsGroups("模型").flatMap { it.entries }.map { it.id })
         assertTrue(filterSettingsGroups("R03").isEmpty())
         assertTrue(filterSettingsGroups("not-a-setting").isEmpty())

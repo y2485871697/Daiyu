@@ -81,7 +81,7 @@ jobs:
             adb install -t app/build/outputs/apk/androidTest/debug/*.apk
             timeout 240 adb shell am instrument -w -e class app.daiyu.android.FingerprintActivityTest app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee fingerprint-test.txt
             adb logcat -d -s AndroidRuntime chromium | tail -100 > fingerprint-log.txt
-            bash -c 'for name in settings models home depth manual; do adb exec-out run-as app.daiyu.android cat files/fingerprint-$name.png > fingerprint-$name.png; done'
+            bash -c 'for name in settings models home depth manual result; do adb exec-out run-as app.daiyu.android cat files/fingerprint-$name.png > fingerprint-$name.png; done'
             grep -F 'OK (2 tests)' fingerprint-test.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

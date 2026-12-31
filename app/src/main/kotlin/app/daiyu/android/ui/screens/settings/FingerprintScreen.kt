@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.delegation.ReasoningEffort
@@ -168,9 +169,17 @@ internal class FingerprintUi(
                 ensureActive()
                 val tokenizer = if (model != null && request.probe) {
                     run.probing = true
-                    engine.probe(model.selection.record.id) { prompt ->
-                        currentCoroutineContext().ensureActive()
-                        sampleFingerprint(source, model, request.effort, prompt, true).inputTokens
+                    try {
+                        engine.probe(model.selection.record.id) { prompt ->
+                            currentCoroutineContext().ensureActive()
+                            sampleFingerprint(source, model, request.effort, prompt, true).inputTokens
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ensureActive()
+                        // An optional usage probe must not discard completed number samples.
+                        "分词器探测失败"
                     }
                 } else null
                 ensureActive()
@@ -249,7 +258,8 @@ internal fun FingerprintScreen(source: SettingsModelSource, onBack: () -> Unit, 
             .padding(top = padding.calculateTopPadding()).background(Brush.verticalGradient(listOf(
                 background, colors.selectionContainer.copy(alpha = .48f), background, background)))
             .navigationBarsPadding().imePadding()) {
-            val list = Modifier.weight(1f).fillMaxWidth().nestedScroll(behavior.nestedScrollConnection)
+            val list = Modifier.weight(1f).fillMaxWidth().testTag("page:模型指纹检测")
+                .nestedScroll(behavior.nestedScrollConnection)
             when {
                 progress != null -> LazyColumn(list) { item { FingerprintRunning(progress) } }
                 report != null -> key(report) { LazyColumn(list) { fingerprintResult(report) } }

@@ -26,3 +26,9 @@ console.log({models:names.length,partial:partial.decision,triple:all.accepted,to
 fs.mkdirSync('out',{recursive:true})
 for(const [file,data] of Object.entries({'bank.json':JSON.stringify(bank),'detector.bin':detector,'tokens.json':JSON.stringify(tokenizer)}))fs.writeFileSync('out/'+file+'.gz',zlib.gzipSync(data,{level:9}))
 fs.copyFileSync('LICENSE','out/LICENSE.txt')
+// Match the Android update manifest so unchanged upstream blobs stay offline.
+const blobs=['unified_bank.json','shared_detector.bin','tokenizer_bank.json'].map(name=>{
+  const bytes=load(name)
+  return require('node:crypto').createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+})
+fs.writeFileSync('out/blobs.txt',blobs.join('\n')+'\n')

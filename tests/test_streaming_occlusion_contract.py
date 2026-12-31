@@ -76,8 +76,10 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('shown = when { !markdownTypingCanAdvance(currentCanAdvance, currentPlayback) -> { motion.pause(current) motion.visible(current) } textClearance?.held == true -> { motion.hold(current, frameNanos) motion.visible(current) } currentAwaitPaintAdmission && !publication.ready -> motion.visible(current) else -> motion.advance(current, frameNanos, end, streamSnapshot) {', " ".join(typing.split()))
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
         for token in ("remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }",
-                      "frame.availableHeight = clearance.availableHeight(coordinates)",
-                      "inkHeight(candidate) <= frame.availableHeight + .01f -> candidate", "painted[paintOffset] = actual",
+                      "val available = sampled ?: clearance.availableHeight(coordinates)",
+                      "if (frame.availableHeight != available) frame.availableHeight = available",
+                      "fun placed(coordinates: LayoutCoordinates) = admitAt(coordinates, null)",
+                      "inkHeight(candidate) <= available + .01f -> candidate", "painted[paintOffset] = actual",
                       "inkHeight(actual) <= available + .01f", "frame.committed",
                       'BasicText(nativeInput',
                       "paintOffset + offset", "paintOffset + offsets[column]",
@@ -148,7 +150,11 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("frame.drawn =", publication)
         self.assertNotIn("painted[", publication)
         self.assertIn("!frozen || actual.layoutInput.text == frame.drawn?.layoutInput?.text", leaf)
-        placed, drawn = leaf.split("}.onGloballyPositioned(::placed).drawWithContent {", 1)
+        placed, drawn = leaf.split("}.drawWithContent {", 1)
+        self.assertIn("}.onGloballyPositioned { coordinates ->", placed)
+        global_callback = placed.split("}.onGloballyPositioned { coordinates ->", 1)[1]
+        self.assertIn("Snapshot.withoutReadObservation { placed(coordinates) }", global_callback)
+        self.assertIn("val available = minOf(frame.availableHeight, clearance.availableHeight(frame.coordinates))", drawn)
         self.assertNotIn("painted[paintOffset] =", placed)
         self.assertNotIn("frame.drawn =", placed)
         self.assertLess(drawn.index("drawMarkdownInk(actual,"), drawn.index("frame.drawn = actual"))
@@ -163,13 +169,13 @@ class StreamingOcclusionContract(unittest.TestCase):
     def test_native_onplaced_receipt_does_not_subscribe_the_layout_to_draw_state(self):
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
         leaf = markdown.split("internal fun ClearanceText", 1)[1].split("internal fun TextLayoutResult.canPaintPrefixOf", 1)[0]
-        callback = leaf.split("}.onPlaced { coordinates ->", 1)[1].split("}.onGloballyPositioned(::placed)", 1)[0]
+        callback = leaf.split("}.onPlaced { coordinates ->", 1)[1].split("}.onGloballyPositioned { coordinates ->", 1)[0]
         self.assertIn("Snapshot.withoutReadObservation { placed(coordinates) }", callback)
         self.assertNotIn("committed.placeRelative", callback)
         self.assertNotIn(".onPlaced(::placed)", leaf)
         self.assertIn("committed.placeRelative(0, 0)", leaf)
         self.assertIn("report = { publication?.setPending(owner, !it) }", leaf)
-        self.assertIn("admit = { frame.coordinates?.takeIf { it.isAttached }?.let(::placed) }", leaf)
+        self.assertIn("admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } }", leaf)
 
     def test_wholly_offscreen_receipt_does_not_relax_visible_paint_or_other_owners(self):
         source = CHAT.read_text()

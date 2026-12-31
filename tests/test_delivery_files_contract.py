@@ -78,7 +78,18 @@ class DeliveryFilesContract(unittest.TestCase):
         self.assertIn('if (hasDeliveries(turn)) IndexedTurnExtras(turnExtras, snapshot)', history)
         self.assertIn('rememberUpdatedState(turnExtras)', history)
         self.assertIn('extras.value(snapshot)', history.split('private fun IndexedTurnExtras(', 1)[1])
-        self.assertIn('DeliveryCard(turnKey, step, pageState.conversationKey', (SRC / 'MainActivity.kt').read_text())
+        activity = (SRC / 'MainActivity.kt').read_text()
+        # A retained page must bind the card to its own captured owner,
+        # not to whichever conversation is foreground at click time.
+        binding = activity.split('val switchDrawOwner = pageState.conversationKey\n', 1)[1]
+        page, rest = binding.split('}, deliveryCard = { turnKey, step ->', 1)
+        self.assertIn('owner = pageState.conversationKey, modifier = Modifier.fillMaxSize()', page)
+        self.assertIn('ChatPageSnapshotKey(pageState)', page)
+        card_binding = rest.split('}, hasTurnExtras =', 1)[0]
+        self.assertNotIn('val switchDrawOwner', page + card_binding)
+        self.assertIn('DeliveryCard(turnKey, step, switchDrawOwner, deliveryActions,', card_binding)
+        self.assertIn('val prepareDelivery = routeActive && pageCurrent', card_binding)
+        self.assertIn('active = prepareDelivery && presented && !sidebarVisible', card_binding)
 
     def test_file_actions_use_attachment_style_without_dismiss_buttons(self):
         card = (CHAT / 'DeliveryCard.kt').read_text()

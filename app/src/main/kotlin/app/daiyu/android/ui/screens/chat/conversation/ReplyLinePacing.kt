@@ -7,6 +7,9 @@ internal class ReplyLinePacing {
     private class Wrap(val length: Int, val ends: List<Int>)
     private val measured = java.util.TreeMap<Int, Wrap>()
     private var lastWidth = 22
+    // A short suffix can straddle a wrap without a whole line of backlog.
+    // Keep the FAST cadence, but paint that single glyph without a mask.
+    val hasLineBacklog: Boolean get() = mode != Mode.FAST || ahead[1] - batchStart >= lastWidth
     private var cooldown = 0.0
     private var batchEnd = 0
     private val ahead = IntArray(10)

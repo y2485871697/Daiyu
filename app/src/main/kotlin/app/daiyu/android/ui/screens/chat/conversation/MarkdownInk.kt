@@ -464,7 +464,7 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
     val restored = !busy && ink.staticBaseline(text.length, playback)
     val paused = restored || ink.detached || LocalReplyCursorDetached.current ||
         playback?.let { it.paused || it.control.stopped } == true || !LocalChatPresentationActive.current
-    if (paused || !busy || thought || !bodyPaintFeedback) SideEffect { ink.finishSweep() }
+    if (paused || !busy || thought || !bodyPaintFeedback || sealedBody) SideEffect { ink.finishSweep() }
     val currentPlayback by rememberUpdatedState(playback)
     // A successor can arrive or disappear without replacing the running frame loop.
     val handoffEnd by rememberUpdatedState(if (bodyPaintFeedback && busy && !paused && LocalBodyHandoff.current === reveal)
@@ -529,7 +529,9 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
                         appliedCutoff > 0 -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9, appliedCutoff)
                         else -> ink.advance(currentText, currentBounds, admission.value, (now - before) / 1e9)
                     }
-                    if (bodyPaintFeedback && !thought && allowed && !filled && !ink.detached && ink.dynamicPlayback)
+                    // The sealed drain must draw each admitted endpoint now. A mask
+                    // spanning several frames can consume the entire remaining budget.
+                    if (bodyPaintFeedback && !thought && allowed && !currentSealed && !filled && !ink.detached && ink.dynamicPlayback)
                         ink.sweepFrame(cursorBefore.toInt(), now - before)
                     if (trace.active && currentSealed && bodyPaintFeedback) ink.traceDrainFrame(wake, cursorBefore, filled)
                     // Record the frame's actual eligibility, not another clock or a draw receipt.

@@ -76,7 +76,7 @@ internal class ReplyInkSweep(val start: Int, val end: Int, private val durationM
             val end = pace.pulseAt
             return when (pace.mode) {
                 ReplyLinePacing.Mode.CHARACTER -> null
-                ReplyLinePacing.Mode.FAST -> ReplyInkSweep(start, end, 40, end, end)
+                ReplyLinePacing.Mode.FAST -> if (pace.hasLineBacklog) ReplyInkSweep(start, end, 40, end, end) else null
                 ReplyLinePacing.Mode.LINE -> ReplyInkSweep(start, end, 58, end, end)
                 ReplyLinePacing.Mode.BATCH -> ReplyInkSweep(start, end, 58, pace.firstLineEnd, pace.secondLineEnd)
             }

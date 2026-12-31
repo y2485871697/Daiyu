@@ -314,6 +314,148 @@ class ChatResumeScrollTest : WiredActivityTestCase() {
     fun testAlreadySealedPrefixBeforeStopProtectsDelayedBinding() =
         checkMeasuredReturn(true, split = true, sealedAtStop = true)
 
+    fun testAcceptedSendStopRequiresMatchingLiveControlAndCommittedDestination() {
+        val previous = ChatTurnUi.Assistant("previous", finalText = "上条回复")
+        val preview = ChatSubmissionPreview("pending", "发送", settledAssistantId = "new", settledUserId = "user")
+        val sending = ChatScreenState("chat", conversationKey = "chat", turns = listOf(previous),
+            submissionPreview = preview, contentRevision = 1L,
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = "new"))
+        val next = ChatTurnUi.Assistant("new", status = RunStatus.RUNNING)
+        val published = sending.copy(submissionPreview = null, turns = listOf(next), contentRevision = 2L)
+        mainThread {
+            val returns = ChatActivityReturns()
+            val waits = checkNotNull(returns.placementGuard(sending, previous))
+            fun accepted(start: ChatScreenState = sending, end: ChatScreenState = published): Boolean {
+                returns.stop(start)
+                returns.resumed(end)
+                return waits()
+            }
+            assertTrue(accepted())
+            assertFalse(accepted(sending.copy(submissionPreview = preview.copy(settledAssistantId = null))))
+            assertFalse(accepted(sending.copy(submissionPreview = preview.copy(settledAssistantId = "other"))))
+            assertFalse(accepted(sending.copy(submissionPreview = preview.copy(replaceFromKey = "previous"))))
+            assertFalse(accepted(sending.copy(composer = ComposerUi())))
+            assertFalse(accepted(sending.copy(turns = listOf(next.copy(stopRequested = true)))))
+            assertFalse(accepted(end = published.copy(conversationKey = "other")))
+            assertFalse(accepted(end = published.copy(submissionPreview = preview)))
+            assertFalse(accepted(end = published.copy(composer = published.composer.copy(controlOwnerKey = "other"))))
+            assertFalse(accepted(end = published.copy(turns = listOf(next.copy(ownerMessageId = "other")))))
+            assertFalse(accepted(end = published.copy(turns = listOf(next.copy(stopRequested = true)))))
+            assertTrue(accepted())
+            returns.clear()
+            assertFalse(waits())
+        }
+    }
+
+    fun testAcceptedSendBeforeFirstReplyRowReturnsAllThreeSectionsTogether() {
+        // Acknowledged send, old reply still mounted, then 9 + 14 + 3 tools while away.
+        val conversation = "accepted-return"
+        val previous = ChatTurnUi.Assistant("previous", finalText = "上一次核对已完成。")
+        val history = List(40) { ChatTurnUi.User("prior-$it", "上一组记录 $it") } + previous
+        val preview = ChatSubmissionPreview("preview", "请继续核对", settledAssistantId = "new", settledUserId = "user")
+        var page by mutableStateOf(ChatScreenState("核对进度", conversationKey = conversation,
+            turns = history, submissionPreview = preview, scrollRequest = ChatScrollRequest(1), contentRevision = 1L,
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = "new")))
+        fun tool(n: Int) = MessageContentUi.Tool(WorkStepUi("card-$n", "核对记录 $n", "", WorkStepState.OK))
+        fun thought(n: Int) = MessageContentUi.Reasoning(
+            app.daiyu.android.domain.ReportedReasoning("thought-$n", "检查第 $n 组。"))
+        val received = ChatTurnUi.Assistant("new", status = RunStatus.RUNNING, content = buildList {
+            for (n in 1..26) {
+                if (n in listOf(1, 3, 5, 7, 10, 13, 16, 19, 24)) add(thought(n))
+                add(tool(n))
+                if (n == 9) {
+                    add(MessageContentUi.Text("first", "第一批记录已核对。"))
+                    add(MessageContentUi.Text("second", "接下来查看第二批。"))
+                }
+                if (n == 23) add(MessageContentUi.Text("third", "前两批结果一致，继续核对余下记录。"))
+            }
+        })
+        val returns = ChatActivityReturns()
+        val retention = ChatReplyPresentationRetention()
+        val feedback = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val actions = ChatScreenActions(onVisibleToolCard = { _, id -> feedback += id; true })
+        val rows = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val watched = setOf("tail", "follow", "resume_follow_end", "workflow_reopen_snapshot", "reply_presentation_state",
+            "workflow_node_animation_start", "workflow_progress_frontier", "reply_activity_return")
+        val lease = app.daiyu.android.diagnostics.ChatGeometryTrace.observe { row ->
+            if (row.optString("event") in watched) rows += row
+        }
+        fun events(name: String) = rows.filter { it.optString("event") == name }
+        fun frames(n: Int) = repeat(n) {
+            ui.mainClock.advanceTimeByFrame()
+            awaitNativeWindowDraw(activity.window.decorView)
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread {
+                owner = Owner().apply { registry.currentState = Lifecycle.State.RESUMED }
+                activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1L) * 1_000_000L }) {
+                    AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                        CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                            app.daiyu.android.ui.navigation.PageRetainedContent(true, true) { _ ->
+                                val bound = page
+                                ChatPageHost(owner = conversation) { _, ready ->
+                                    androidx.compose.foundation.layout.BoxWithConstraints {
+                                        DaiyuChatScreen(bound, actions, Modifier.height(maxHeight),
+                                            onPresentationReady = ready, presentationRetention = retention,
+                                            activityReturns = returns)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            frames(20)
+            assertTrue(events("reply_presentation_state").any { it.optString("status") == "COMPLETED" &&
+                it.optString("runtime_phase") == "RUNNING" })
+            rows.clear()
+            mainThread {
+                owner.registry.currentState = Lifecycle.State.CREATED
+                returns.stop(page)
+                page = page.copy(turns = history + ChatTurnUi.User("user", "请继续核对") + received,
+                    submissionPreview = null, contentRevision = 2L)
+                returns.resumed(page)
+                owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            frames(30)
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/return-binding")
+            check(folder.isDirectory || folder.mkdirs())
+            java.io.File(folder, "accepted.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            java.io.File(folder, "accepted.txt").writeText("feedback=$feedback\n" + rows.joinToString("\n"))
+            val entry = events("reply_presentation_state").single { it.optBoolean("activity_return") }
+            assertEquals(38, entry.getInt("parts"))
+            assertEquals(3, events("workflow_reopen_snapshot").single().getInt("sections"))
+            val end = events("resume_follow_end").single()
+            assertEquals(entry.getLong("row"), end.getLong("row"))
+            assertTrue(end.toString(), end.getBoolean("resume_sections_laid_out"))
+            val last = events("tail").last { it.getLong("row") == entry.getLong("row") }
+            assertEquals(end.toString(), last.getInt("body") + last.getInt("reserve") + last.getInt("handoff"),
+                end.getInt("tail_measured_px"))
+            assertTrue(events("follow").none { it.getDouble("consumed") > 0 && !it.getBoolean("alignment") })
+            assertTrue(events("workflow_node_animation_start").isEmpty())
+            assertTrue("replayed feedback: $feedback", feedback.isEmpty())
+            ui.onNodeWithTag("tool-step:card-26").assertIsDisplayed()
+            mainThread {
+                page = page.copy(turns = page.turns.dropLast(1) + received.copy(content = received.content + tool(27)),
+                    contentRevision = 3L)
+            }
+            for (frame in 1..80) {
+                frames(1)
+                if (feedback.isNotEmpty()) break
+            }
+            frames(3)
+            assertEquals(listOf(tool(27).step.toolCallId), feedback.toList())
+            assertEquals(1, events("workflow_reopen_snapshot").size)
+        } finally {
+            ui.mainClock.autoAdvance = true
+            lease.close()
+        }
+    }
+
     fun testStopDuringEmptyHistoryRemapKeepsLastBoundRunningReply() {
         val reply = ChatTurnUi.Assistant("reply", ownerMessageId = "owner", status = RunStatus.RUNNING)
         val page = ChatScreenState("chat", conversationKey = "chat", turns = listOf(reply), contentRevision = 1L,

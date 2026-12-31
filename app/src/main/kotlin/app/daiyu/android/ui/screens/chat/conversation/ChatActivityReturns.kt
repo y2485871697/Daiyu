@@ -55,9 +55,22 @@ internal class ChatActivityReturns {
     // prefix is never a presentation target. Use it only as an identity witness
     // for the next segment, even on a freshly mounted page with no prior binding.
     private fun origin(page: ChatScreenState, reply: ChatTurnUi.Assistant?): Target? {
-        if (reply != null) return target(page, reply)
-        if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING) return null
+        if (page.composer.phase != ComposerPhase.RUNNING) return null
         val conversation = page.conversationKey ?: return null
+        // A send receipt can publish the new live control before accepted history
+        // replaces the previous completed assistant. Never use the preview key,
+        // previous row or draft as the new reply's identity. The destination still
+        // requires a committed row, no preview, and the identical running control.
+        val preview = page.submissionPreview
+        if (preview != null) {
+            val owner = page.composer.controlOwnerKey?.takeIf { it.isNotBlank() } ?: return null
+            if (preview.replaceFromKey != null || preview.settledAssistantId != owner) return null
+            if (reply?.ownerMessageId == owner) {
+                if (reply.stopRequested || reply.status != RunStatus.RUNNING) return null
+            } else if (reply?.status == RunStatus.RUNNING) return null
+            return Target(conversation, null, owner, owner)
+        }
+        if (reply != null) return target(page, reply)
         val owner = page.composer.controlOwnerKey?.takeIf { it.isNotBlank() } ?: return null
         if (page.turns.isEmpty()) return Target(conversation, null, owner, owner)
         val prefix = page.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return null

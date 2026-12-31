@@ -744,6 +744,7 @@ internal fun DaiyuChatScreen(
     val automaticCompressionPending = state.automaticCompressionPending
     val automaticCompression = state.automaticCompression
     val progressText = state.progressText
+    val statusVisible = progressText != null
     // Only an image reference chip subscribes to this lookup. A new immutable
     // publication must be visible even when the old and new rows compare equal.
     val quoteRows = rememberUpdatedState(TurnSnapshotKey(state.turns))
@@ -807,7 +808,7 @@ internal fun DaiyuChatScreen(
                 ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)
                     .traceChatTextSelection(ChatSelectionSurface.LIST)
                     .onGloballyPositioned { headerGeometry.messages = it }
-                    .drawWithContent { headerGeometry.trace(state.progressText != null); drawContent() },
+                    .drawWithContent { headerGeometry.trace(statusVisible); drawContent() },
                     state.scrollRequest, turnExtras, imageLoader, dedicatedTool, toolContent, bottomInset, state.timeline, state.compressionActivity,
                     speechMessageId = speechMessageId, speechPreparingMessageId = speechPreparingMessageId, compressionActivities = state.compressionActivities,
                     onPresentationReady = onPresentationReady, onHistoryHitDraw = onHistoryHitDraw, historyReady = state.historyReady,

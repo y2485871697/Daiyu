@@ -822,10 +822,17 @@ internal fun StreamingTailContainer(
             val height = if (state.bounded) minOf(extent, currentViewportHeight) else body.height
             layout(body.width, height) {
                 val y = -state.scrollOffset.roundToInt()
+                // Move a real child layer, not a translation in draw: coordinates,
+                // hit tests, selection and placement-only windows follow this pass.
+                // The list/editor clip remains above it. No bitmap, alpha or layer
+                // clipping; descendants still invalidate their own display lists.
+                val moveLayer = trackViewport && state.bounded && body.height > height
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_PLACE) {
                     if (trackViewport && preserveTextClearance) {
-                        state.textClearance.placeBody(listCoordinates()) { body.placeRelative(0, y) }
-                    } else body.placeRelative(0, y)
+                        state.textClearance.placeBody(listCoordinates()) {
+                            if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)
+                        }
+                    } else if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)
                 }
             }
         }

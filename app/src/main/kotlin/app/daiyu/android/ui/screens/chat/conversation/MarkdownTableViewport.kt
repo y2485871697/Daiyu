@@ -9,6 +9,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
@@ -491,7 +493,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         tap.source(ReplayFrameProbe.Source.TABLE, mismatch)
         if (spent != null) tap.source(ReplayFrameProbe.Source.TABLE, spent)
     }
-    SubcomposeLayout { incoming ->
+    // A row entering/leaving a short table invalidates this table's display
+    // list, not all the siblings in a long scrolling answer. The horizontal
+    // scroll clip, border and parent clearance still apply outside this node.
+    val display = if (moving != null) Modifier.graphicsLayer() else Modifier
+    SubcomposeLayout(modifier = display) { incoming ->
         val width = pixels?.sum() ?: widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
         fun returning(index: Int) {
@@ -598,6 +604,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // Never use the return band to admit a new row. It only retains
                 // existing, unplaced native slots. No measurement, placement,
                 // height publication or RowVisits.admit for an omitted row.
+                // Only share proofs inside this placement. The owner, source,
+                // viewport and both frontiers are rechecked on the next pass.
+                var prefixGrant: Boolean? = null
+                fun ownsPrefix(): Boolean = prefixGrant ?: (spent?.value == true ||
+                    sealedBody != null && detachedInk != null && publication != null &&
+                    sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
                     if (seats == null || nativeRows == null || !attached || !top.isFinite() ||
                         prefixEnd == 0 && suffixStart == count || playback == null || guard == null ||
@@ -605,8 +617,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         selection.value || !guard.detachedList(checkNotNull(list))) return
                     // Sealed earlier parts leave the detached clock. They may retain *existing*
                     // slots only under the same exact-source proof as their deferred suffix.
-                    if (spent?.value != true && (sealedBody == null || detachedInk == null || publication == null ||
-                        !sealedBody.permits(detachedInk, publication, paintOffset, end))) return
+                    if (!ownsPrefix()) return
                     val reach = height.toFloat() + margin
                     if (top >= height + reach || top + edges.last() <= -reach) return
                     val start = if (clock != null) System.nanoTime() else 0L
@@ -651,9 +662,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (!pinEndpoint && attached && top.isFinite() && top >= height.toFloat() + margin) {
                     val host = checkNotNull(list)
                     val fenced = guard != null && deferred != null && guard.protectsBelow(host, checkNotNull(here), 0)
-                    val away = !fenced && guard != null && deferred != null && spent?.value == true &&
+                    val away = !fenced && guard != null && deferred != null &&
                         playback != null && !playback.paused && !playback.control.stopped &&
-                        !playback.control.finished && !selection.value && guard.detachedList(host)
+                        !playback.control.finished && !selection.value && guard.detachedList(host) && ownsPrefix()
                     if (guard == null || fenced || away) {
                         if (guard != null) {
                             checkNotNull(deferred).pending(true)
@@ -661,7 +672,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             if (away) {
                                 keepOmitted(0, 0)
                                 composeWindow()
-                                clock?.detachedSuffix(count)
+                                if (spent?.value == true) clock?.detachedSuffix(count)
+                                else if (clock != null) RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count)
                             }
                         }
                         ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
@@ -706,9 +718,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     attached && top.isFinite() && !selection.value &&
                     (stableShort && guard == null && playback == null ||
                         guard == null && moving?.allowed() == true ||
-                        deferred != null && guard != null && spent?.value == true && playback != null &&
+                        deferred != null && guard != null && playback != null &&
                         !playback.paused && !playback.control.stopped && !playback.control.finished &&
-                        guard.detachedList(checkNotNull(list)))
+                        guard.detachedList(checkNotNull(list)) && ownsPrefix())
                 val visible = if (canClip && horizontal != null && pixels != null)
                     visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
                 // No scroll-state branch. A stopped fling and a slow horizontal drag
@@ -775,10 +787,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         // The live cut above still needs both detached owners. A finished
                         // earlier body has no advancing cursor. Never apply this alternative
                         // to a handoff gap, an open part, the last glyph or a different ink.
-                        if (sealedBody != null && detachedInk != null && publication != null && playback != null &&
-                            !playback.paused && !playback.control.stopped && !playback.control.finished &&
-                            !selection.value && guard.detachedList(host) &&
-                            sealedBody.permits(detachedInk, publication, paintOffset, end)) {
+                        if (playback != null && !playback.paused && !playback.control.stopped &&
+                            !playback.control.finished && !selection.value && guard.detachedList(host) && ownsPrefix()) {
                             deferred.pending(true)
                             heldBelow = true
                             shortTrace?.short(ShortEvent.DEFERRED, count - i)

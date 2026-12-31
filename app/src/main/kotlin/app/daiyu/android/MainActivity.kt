@@ -3336,7 +3336,7 @@ class MainActivity : ComponentActivity() {
                                     }, deliveryCard = { turnKey, step ->
                                         // Prepare the requested page's files without waiting for page handoff.
                                         val prepareDelivery = routeActive && pageCurrent
-                                        DeliveryCard(turnKey, step, pageState.conversationKey, deliveryActions,
+                                        DeliveryCard(turnKey, step, switchDrawOwner, deliveryActions,
                                             loadFilePresentation = prepareDelivery,
                                             active = prepareDelivery && presented && !sidebarVisible)
                                     }, hasTurnExtras = { turn ->

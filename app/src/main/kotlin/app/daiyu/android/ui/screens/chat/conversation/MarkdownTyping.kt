@@ -183,7 +183,14 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
         readyState.value = isReady
         if (isReady) wake()
     }
-    val ready: Boolean get() = pending.isEmpty() && installing.isEmpty()
+    // Row registration, parking and each actual paint still update their own
+    // blockers. A reader of the gate only needs the zero/nonzero edge, not
+    // every map mutation while another column is outstanding.
+    private val publicationReady = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+        pending.isEmpty() && installing.isEmpty()
+    }
+    private val inkIdle = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { activeInk.isEmpty() }
+    val ready: Boolean get() = publicationReady.value
     fun start(target: MarkdownTypingTarget) {
         if (installingTarget === target) return
         installingTarget = target
@@ -214,7 +221,7 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
     fun presented(id: String, source: MarkdownTypingSource) { published[id] = source }
     internal fun replayWaitFlags(): Int = (if (pending.isNotEmpty()) 16 else 0) or
         (if (installing.isNotEmpty()) 32 else 0) or (if (activeInk.isNotEmpty()) 64 else 0)
-    fun settledAtVisibleFrontier(): Boolean = !active || activeInk.isEmpty() && ready
+    fun settledAtVisibleFrontier(): Boolean = !active || inkIdle.value && ready
     fun settled(target: MarkdownTypingTarget?): Boolean = settledAtVisibleFrontier() &&
         (!active || target != null && target.parts.all { it.length == 0 || published[it.source.id] == it.source })
 }

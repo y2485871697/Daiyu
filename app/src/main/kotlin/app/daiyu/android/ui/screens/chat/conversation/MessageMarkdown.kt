@@ -1471,7 +1471,12 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
         onDispose { }
     }
     val gridTap = ScrollTextTiming.replay?.measureTap
-    val spent = if (spentInk != null && visibility.value - offsets.last() >= lengths.last())
+    val full = if (spentInk == null) false else remember(visibility, offsets, lengths) {
+        derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            visibility.value - offsets.last() >= lengths.last()
+        }
+    }.value
+    val spent = if (spentInk != null && full)
         rememberSpentRow(spentInk, row, columns, offsets, paintOffset, rowIndex == 0) else null
     val mask = if (restored && columns.size in 4..32) LocalNativeColumns.current else -1
     if (mask != -1 && spent != null) SideEffect { spent.omitted(mask) }

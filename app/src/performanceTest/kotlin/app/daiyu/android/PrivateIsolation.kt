@@ -168,7 +168,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         return {
             if (ledger != null) {
                 val output = PrivateFrameOutput(driver)
-                collector.reportLedger(recorded, ledger, output::row)
+                collector.reportLedger(recorded, ledger, sites, output::row)
                 output.finish()
             }
         }

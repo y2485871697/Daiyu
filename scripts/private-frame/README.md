@@ -22,6 +22,14 @@ impute missing samples. Expose only aggregate numeric output, not the raw trace.
 - `pm_i` includes whole calls starting in the slice (`f` sum, `h` maximum, in us;
   nested and **not additive**). `m` counts, `t` us for text measure key
   `1+12*row+4*(path+1)+(change+1)`; absent path/change encoded as ordinal -1.
+  In builds with `zc`, `pm_ui=0` also gives the **subset** overlapping the
+  previous UI interval: `vc` total, `vx` unattributed, `vK` exclusive kind K,
+  all in ns. Require `vx + sum(vK) == vc`; absent when no predecessor is known.
+  Never add this subset to the previous frame or to the delay. For each slice,
+  `zc` counts existing sampler midpoints in [start,end); `ziN` is a visit-local
+  sample ordinal (deduplicate across slices), `zoN` the relative offset in us,
+  `zwN/zdN/zsN` coarse work, operation and site, `zkN` the overlapping sweep
+  kind (-1 gap). These are not CPU costs. Zero samples do not disprove work.
 - `pc_i` spans intended vsync to UI end, so a busy predecessor may overlap.
   `c` + source ordinal: reads, +64 global writes, +96 applies, +128 invalidations.
   `c32` enters. Enters and reads are batched at composition end. `ce` first

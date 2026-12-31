@@ -180,6 +180,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private var previousIndex = -2
     private var previousTotal = 0L
     private val sums = LongArray(EVENT)
+    private val previousUi = LongArray(EVENT)
     private val hits = IntArray(144)
     private val measured = IntArray(BREAKDOWN + ReplayFrameProbe.Work.entries.size)
     private val work = LongArray(measured.size)
@@ -230,10 +231,21 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     // not invented work. Traversal marks are offsets only; never turn them into spans.
     private val missing = LongArray(4)
     private val ticks = LongArray(3)
+    private fun winnerAt(stamp: Long): Int {
+        var l = 0
+        var r = segments
+        while (l < r) {
+            val m = (l + r) ushr 1
+            if (at(m) <= stamp) l = m + 1 else r = m
+        }
+        return if (l == 0) -1 else winners[l - 1].toInt()
+    }
     private fun slice(line: StringBuilder, prefix: Char, from: Long, until: Long,
+        prior: FrameUiRange? = null,
         input: Long = 0L, animation: Long = 0L, layout: Long = 0L) {
         if (until <= from) return
         sums.fill(0L); hits.fill(0); ticks.fill(-1L)
+        if (prior != null) previousUi.fill(0L)
         inclusive.fill(0L); longest.fill(0L); measured.fill(0); work.fill(0L)
         val animationAt = from + input
         val measureAt = animationAt + animation
@@ -267,6 +279,10 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
                 val end = if (i + 1 < segments) minOf(until, at(i + 1)) else until
                 val ns = end - maxOf(start, from)
                 sums[kind] += ns; covered += ns
+                // Subset of the pre-input slice, not additional time. Count only
+                // the intersection with the immediately preceding UI interval.
+                if (prior != null) previousUi[kind] += (minOf(end, prior.drawEnd) -
+                    maxOf(start, from, prior.input)).coerceAtLeast(0L)
                 if (prefix == 'u' && ns > 0) {
                     val a = maxOf(start, from)
                     if (a < animationAt) missing[0] -= minOf(end, animationAt) - a
@@ -296,12 +312,20 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     }
     // Total and maximum *whole* calls starting here, across child work and frame boundaries.
     // These numbers do not enter the exclusive sweep and must never be added to it.
-    private fun detail(index: Int, prefix: Char, emit: (String) -> Unit) {
+    private fun detail(index: Int, prefix: Char, emit: (String) -> Unit, sites: PrivateFrameSites,
+        from: Long, until: Long, carry: Long = -1L) {
         val line = StringBuilder("pm_i=$index pm_ui=${if (prefix == 'u') 1 else 0}")
         for (k in measured.indices) if (measured[k] > 0) line.append(" m$k=${measured[k]} t$k=${work[k] / 1000}")
         for (k in inclusive.indices) if (hits[k] > 0 && (k in 6..13 || k in 44..48 || k == 25 || k >= EXTRA || k in 20..24)) {
             line.append(" f$k=${inclusive[k] / 1000} h$k=${longest[k] / 1000}")
         }
+        if (carry >= 0L) {
+            val gap = carry - previousUi.sum()
+            check(prefix == 'b' && gap >= 0L)
+            line.append(" vc=$carry vx=$gap")
+            for (k in previousUi.indices) if (previousUi[k] > 0L) line.append(" v$k=${previousUi[k]}")
+        }
+        sites.appendTo(line, from, until, ::winnerAt)
         emit(if (line.length < 3400) line.toString() else "pm_i=$index pm_overflow=1")
     }
     // Keep callbacks falling between app frames and outside an interval. Emit a chronology of
@@ -321,7 +345,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
      * is unknown, never an inferred zero. Input-to-draw is estimated, not GPU presentation. */
     fun frame(index: Int, window: Int, band: Int, offset: Long, total: Long, intended: Long,
         delay: Long, input: Long, animation: Long, layout: Long, draw: Long, sync: Long, issue: Long,
-        swap: Long, gpu: Long, dropped: Int, emit: (String) -> Unit) {
+        swap: Long, gpu: Long, dropped: Int, sites: PrivateFrameSites, emit: (String) -> Unit) {
         val range = FrameUiRange.fromMetrics(intended, total, delay, input, animation, layout, draw)
         val prior = previous?.takeIf { previousIndex == index - 1 && dropped == 0 && it.intended < intended }
         val priorCost = previousTotal
@@ -355,11 +379,11 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             " pf_in=${range.input - intended} pf_en=${range.drawEnd - intended} pf_ttl=$total")
         scopes.frame(index, intended, range.input, range.drawEnd, emit)
         if (range.input > intended) {
-            slice(line, 'b', intended, range.input)
-            detail(index, 'b', emit)
+            slice(line, 'b', intended, range.input, prior = prior)
+            detail(index, 'b', emit, sites, intended, range.input, carry)
         }
-        slice(line, 'u', range.input, range.drawEnd, input, animation, layout)
-        if (range.drawEnd > range.input) detail(index, 'u', emit)
+        slice(line, 'u', range.input, range.drawEnd, input = input, animation = animation, layout = layout)
+        if (range.drawEnd > range.input) detail(index, 'u', emit, sites, range.input, range.drawEnd)
         if (line.length < 3450) emit(line.toString()) else { gaps++; emit("pf_i=$index pf_w=$window pf_status=4") }
     }
     fun summary(emit: (String) -> Unit) {

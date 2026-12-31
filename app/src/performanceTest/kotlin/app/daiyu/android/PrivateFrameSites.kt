@@ -12,6 +12,7 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
     private val roots = IntArray(stamps.size)
     // One numeric category per existing sample. Never retain a frame or owner.
     private val work = ByteArray(stamps.size)
+    private val detail = ByteArray(stamps.size)
     private var size = 0
     private var late = 0
     @Volatile private var done = false
@@ -27,6 +28,7 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
             val elapsed = System.nanoTime() - start
             if (elapsed > 8_000_000L) { late++; continue }
             work[size] = workAt(frames).toByte()
+            detail[size] = operationAt(frames).toByte()
             val root = frames.firstOrNull()?.className.orEmpty()
             roots[size] = when {
                 root == "android.os.MessageQueue" -> 1
@@ -60,6 +62,52 @@ internal class PrivateFrameSites(private val stats: PrivateVisitStats) : AutoClo
             }
             stamps[size++] = start + elapsed / 2
         }
+    }
+
+    // Same 64 ms sample, first recognized operation (not its parent).
+    // Do not retain the stack, names, or a reference to the observed UI.
+    private fun operationAt(frames: Array<StackTraceElement>): Int {
+        for (f in frames) {
+            val c = f.className
+            val m = f.methodName
+            when {
+                c.startsWith("android.text.") || c.startsWith("androidx.compose.ui.text.") -> return 1
+                c.startsWith("androidx.compose.runtime.snapshots.") -> return 2
+                c.startsWith("androidx.compose.runtime.changelist.") ||
+                    c == "androidx.compose.ui.node.UiApplier" ||
+                    c == "androidx.compose.runtime.CompositionImpl" && m.startsWith("apply") -> return 3
+                c.startsWith("androidx.compose.runtime.") -> return 4
+                c.startsWith("androidx.compose.ui.layout.LayoutNodeSubcompositionsState") -> return 5
+                c.startsWith("androidx.compose.ui.node.") -> when {
+                    m.startsWith("measure") || m.startsWith("remeasure") -> return 6
+                    m.startsWith("place") || m.startsWith("layout") -> return 7
+                    m.startsWith("draw") -> return 8
+                    m.contains("Positioned") || m.contains("Coordinates") -> return 9
+                    m.startsWith("attach") || m.startsWith("detach") || m.startsWith("onAttach") ||
+                        m.startsWith("onDetach") || m.startsWith("onReset") -> return 10
+                }
+                c.startsWith("android.graphics.") || c.startsWith("androidx.compose.ui.graphics.") -> return 11
+                c.startsWith("androidx.compose.ui.input.") -> return 12
+                c.startsWith("androidx.compose.foundation.lazy.") -> return 13
+                c.startsWith("androidx.compose.foundation.text.") -> return 14
+            }
+        }
+        return 0
+    }
+
+    // Join by sample index, not by duplicated counts in overlapping delays.
+    // The instant is a midpoint: a boundary-straddling read is not proof of cost.
+    fun appendTo(line: StringBuilder, from: Long, until: Long, winner: (Long) -> Int) {
+        check(done && !worker.isAlive)
+        var i = stamps.binarySearch(from, 0, size).let { if (it < 0) it.inv() else it }
+        val first = i
+        while (i < size && stamps[i] < until) {
+            val n = i - first
+            line.append(" zi$n=$i zw$n=${work[i]} zd$n=${detail[i]} zs$n=${sites[i]}")
+            line.append(" zk$n=${winner(stamps[i])} zo$n=${(stamps[i] - from) / 1000}")
+            i++
+        }
+        line.append(" zc=${i - first}")
     }
 
     // First recognizable call from the stack top. A nested composition inside

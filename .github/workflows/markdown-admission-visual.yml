@@ -153,5 +153,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unverified-markdown-admission-candidate
-          path: db-replay/markdown-admission-candidate.png
+          path: |
+            db-replay/markdown-admission-candidate.png
+            db-replay/rejected-wide-*.png
           if-no-files-found: ignore

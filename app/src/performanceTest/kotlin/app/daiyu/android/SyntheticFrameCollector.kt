@@ -447,7 +447,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
 
     // This is an anonymous cost ledger, never an export of the private raw frame buffer.
     // Keep the existing gesture boundaries (including a delayed frame crossing UP).
-    fun reportLedger(intervals: JSONArray, ledger: PrivateFrameLedger, emit: (String) -> Unit) {
+    fun reportLedger(intervals: JSONArray, ledger: PrivateFrameLedger, sites: PrivateFrameSites, emit: (String) -> Unit) {
         check(closed && !thread.isAlive)
         ledger.prepare(emit)
         for (index in 0 until frames.size) {
@@ -489,7 +489,7 @@ internal class SyntheticFrameCollector(instrumentation: Instrumentation, private
                 metric(FrameMetrics.INPUT_HANDLING_DURATION), metric(FrameMetrics.ANIMATION_DURATION),
                 metric(FrameMetrics.LAYOUT_MEASURE_DURATION), metric(FrameMetrics.DRAW_DURATION),
                 metric(FrameMetrics.SYNC_DURATION), metric(FrameMetrics.COMMAND_ISSUE_DURATION),
-                metric(FrameMetrics.SWAP_BUFFERS_DURATION), frames.gpu(index), frame.dropped, emit)
+                metric(FrameMetrics.SWAP_BUFFERS_DURATION), frames.gpu(index), frame.dropped, sites, emit)
         }
         ledger.summary(emit)
     }

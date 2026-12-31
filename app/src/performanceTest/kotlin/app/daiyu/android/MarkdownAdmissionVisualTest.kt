@@ -100,12 +100,16 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                     try {
                         val groups = wideReturn(activity, bands = true)
                         try {
-                            for (i in rows.indices) check(rows[i].sameAs(groups[i])) { "wide_policy_pixels_$i" }
+                            for (i in rows.indices) if (!rows[i].sameAs(groups[i])) {
+                                rejectWide("wide_policy_pixels_$i", listOf(rows[i], groups[i]))
+                            }
                             val ordinary = wideReturn(activity, bands = null)
                             try {
                                 val root = checkNotNull(target.getExternalFilesDir("db-replay"))
                                 for (i in groups.indices) {
-                                    check(ordinary[i].sameAs(groups[i])) { "wide_default_pixels_$i" }
+                                    if (!ordinary[i].sameAs(groups[i])) {
+                                        rejectWide("wide_default_pixels_$i", listOf(ordinary[i], groups[i]))
+                                    }
                                     File(root, "wide-$i.png").outputStream().use {
                                         check(ordinary[i].compress(Bitmap.CompressFormat.PNG, 100, it))
                                     }
@@ -122,9 +126,25 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         }
     }
 
+    // Only the original synthetic crops, after a mismatch. No recapture,
+    // pixel tolerance, or promotion of failure evidence to accepted output.
+    private fun rejectWide(reason: String, frames: List<Bitmap>): Nothing {
+        val failure = IllegalStateException(reason)
+        try {
+            val root = checkNotNull(instrumentation.targetContext.getExternalFilesDir("db-replay"))
+            frames.forEachIndexed { i, frame ->
+                File(root, "rejected-wide-$i.png").outputStream().use {
+                    check(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+        } catch (e: Exception) { failure.addSuppressed(e) }
+        throw failure
+    }
+
     // Additional emulator-only check. The original two-column capture cannot exercise
     // the guarded wide-row path. Retire a complete screenful, then come back to it.
     private fun wideReturn(activity: MainActivity, bands: Boolean?): List<Bitmap> {
+        val policy = when (bands) { false -> "row"; true -> "band"; null -> "default" }
         val trial = bands?.let { ShortTableTrial(it, visual = true) }
         val text = buildString {
             append("|项目|进度|开始|结束|人员|备注|\n|---|---|---|---|---|---|\n")
@@ -189,7 +209,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                     mounted.value = true
                     step.intValue = n
                 }
-                check(committed.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "wide_not_submitted_$n" }
+                check(committed.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "wide_not_submitted_${policy}_$n" }
                 instrumentation.waitForIdleSync()
                 val bounds = main {
                     val node = checkNotNull(list)
@@ -205,12 +225,13 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                     shots.add(Bitmap.createBitmap(image, bounds.left, bounds.top, bounds.width(), bounds.height()))
                 } finally { image.recycle() }
             }
-            check(!shots[0].sameAs(shots[1]) && shots[0].sameAs(shots[2])) { "wide_return_pixels" }
+            if (shots[0].sameAs(shots[1])) rejectWide("wide_not_moved_$policy", shots)
+            if (!shots[0].sameAs(shots[2])) rejectWide("wide_return_pixels_$policy", shots)
             return shots
         } finally {
             try {
                 main { mounted.value = false }
-                await("wide_unmounted") { publication.ready && viewport.returns.held == 0 }
+                await("wide_unmounted_$policy") { publication.ready && viewport.returns.held == 0 }
             } finally { main { trial?.leave() } }
         }
     }

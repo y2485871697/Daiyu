@@ -13,6 +13,7 @@ candidate=db-replay/markdown-admission-candidate.png
 expected=/sdcard/Android/data/app.daiyu.android.synthetic/files/db-replay/markdown-admission.png
 # The API 34 emulator is disposable. Refuse to certify an existing capture.
 adb shell test ! -e "$expected"
+for i in 0 1 2; do adb shell test ! -e "${expected%/*}/rejected-wide-$i.png"; done
 status=0
 timeout 90 adb shell -T am instrument -w -r -e class "$target" \
     app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner >"$report" 2>"$transport" || status=$?
@@ -51,6 +52,12 @@ PY_OCR
         exit 0
     fi
 fi
+# Failed wide comparisons can supply two or three of the original crops.
+# Never pull them into the success artifact, or rerun the fixture.
+for i in 0 1 2; do
+    rejected="${expected%/*}/rejected-wide-$i.png"
+    if adb shell test -s "$rejected"; then adb pull "$rejected" "db-replay/rejected-wide-$i.png"; fi
+done
 # Keep a rejected candidate distinct. Only log bounded wire-format shape.
 python3 -B - "$report" "$transport" "$target" "$status" "$proof" <<'PY'
 import json, re, sys
@@ -70,6 +77,10 @@ known_reason = ('original_controller_not_ready', 'visual_controller_not_ready',
                 'sealed_prefix_blocked', 'sealed_early_draw', 'sealed_prefix_returned',
                 'returned_frame_not_submitted', 'returned_grid_bounds', 'returned_grid_bottom') + tuple(
                     f'returned_grid_cell_{row}_{col}' for row in range(4) for col in range(2))
+policies = ('row', 'band', 'default')
+known_reason += tuple(f'wide_{error}_{p}' for error in ('not_moved', 'return_pixels', 'unmounted') for p in policies)
+known_reason += tuple(f'wide_not_submitted_{p}_{i}' for p in policies for i in range(3))
+known_reason += tuple(f'wide_{case}_pixels_{i}' for case in ('policy', 'default') for i in range(3))
 def shape(text):
     lines = []
     for i, line in enumerate(text.split('\n'), 1):

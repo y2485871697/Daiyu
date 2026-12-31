@@ -159,6 +159,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         val mounted = mutableStateOf(false)
         val step = mutableIntStateOf(0)
         var placed = -1
+        var drawn = -1
         var list: LayoutCoordinates? = null
         val viewport = MarkdownTableViewport { list }
         val shots = ArrayList<Bitmap>()
@@ -176,7 +177,10 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                                     Box { ParsedMessageMarkdown(text, blocks) }
                                 }
                             }, modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth().height(320.dp)
-                                .clipToBounds().onPlaced {
+                                .clipToBounds().drawWithContent {
+                                    drawContent()
+                                    drawn = placed
+                                }.onPlaced {
                                     list = it
                                     guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
                                 }) { items, constraints ->
@@ -192,8 +196,11 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 }
             }
             repeat(3) { n ->
-                // A draw, not just a changed scroll value, has to precede every capture.
-                val committed = java.util.concurrent.CountDownLatch(1)
+                // A submitted buffer is not necessarily the one SurfaceFlinger has
+                // latched. Join the *same* traversal, without requesting a second
+                // draw or sampling the screen until both receipts have arrived.
+                val committed = java.util.concurrent.CountDownLatch(2)
+                var queued = false
                 main {
                     val decor = activity.window.decorView
                     val tree = decor.viewTreeObserver
@@ -201,6 +208,13 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                         override fun onPreDraw(): Boolean {
                             if (placed == n) {
                                 tree.removeOnPreDrawListener(this)
+                                val transaction = android.view.SurfaceControl.Transaction()
+                                transaction.addTransactionCommittedListener(activity.mainExecutor) {
+                                    transaction.close()
+                                    committed.countDown()
+                                }
+                                queued = decor.rootSurfaceControl?.applyTransactionOnDraw(transaction) == true
+                                if (!queued) transaction.close()
                                 tree.registerFrameCommitCallback { decor.postOnAnimation { committed.countDown() } }
                             }
                             return true
@@ -209,9 +223,12 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                     mounted.value = true
                     step.intValue = n
                 }
-                check(committed.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "wide_not_submitted_${policy}_$n" }
+                check(committed.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    if (main { queued }) "wide_not_submitted_${policy}_$n" else "wide_no_transaction_${policy}_$n"
+                }
                 instrumentation.waitForIdleSync()
                 val bounds = main {
+                    check(queued && drawn == n && placed == n) { "wide_not_drawn_${policy}_$n" }
                     val node = checkNotNull(list)
                     check(node.isAttached && activity.hasWindowFocus() && viewport.returns.held == 0 && !publication.ready)
                     check(ShortTableTrial.current === trial)
@@ -227,6 +244,15 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
             }
             if (shots[0].sameAs(shots[1])) rejectWide("wide_not_moved_$policy", shots)
             if (!shots[0].sameAs(shots[2])) rejectWide("wide_return_pixels_$policy", shots)
+            // Equal but empty openings/returns cannot certify a table either.
+            for ((i, shot) in shots.withIndex()) {
+                val pixels = IntArray(shot.width * shot.height)
+                val readable = if (shot.config == Bitmap.Config.HARDWARE)
+                    checkNotNull(shot.copy(Bitmap.Config.ARGB_8888, false)) else shot
+                try { readable.getPixels(pixels, 0, shot.width, 0, 0, shot.width, shot.height) }
+                finally { if (readable !== shot) readable.recycle() }
+                if (pixels.all { it == pixels[0] }) rejectWide("wide_solid_${policy}_$i", shots)
+            }
             return shots
         } finally {
             try {

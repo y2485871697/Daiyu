@@ -79,7 +79,8 @@ known_reason = ('original_controller_not_ready', 'visual_controller_not_ready',
                     f'returned_grid_cell_{row}_{col}' for row in range(4) for col in range(2))
 policies = ('row', 'band', 'default')
 known_reason += tuple(f'wide_{error}_{p}' for error in ('not_moved', 'return_pixels', 'unmounted') for p in policies)
-known_reason += tuple(f'wide_not_submitted_{p}_{i}' for p in policies for i in range(3))
+known_reason += tuple(f'wide_{error}_{p}_{i}' for error in ('not_submitted', 'no_transaction', 'not_drawn', 'solid')
+                      for p in policies for i in range(3))
 known_reason += tuple(f'wide_{case}_pixels_{i}' for case in ('policy', 'default') for i in range(3))
 def shape(text):
     lines = []

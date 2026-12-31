@@ -140,6 +140,22 @@ class ReplayCoverageTest(unittest.TestCase):
         self.assertIn('until("private_focus")', body)
         self.assertIn('send_verified=${window.verifiedRows.get()}', body)
 
+    def test_wide_crops_join_the_same_draw_without_resampling_or_relaxing_pixels(self):
+        base = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
+        source = (base / 'MarkdownAdmissionVisualTest.kt').read_text()
+        body = source.split('private fun wideReturn(', 1)[1].split('private fun verifyAndCapture(', 1)[0]
+        self.assertEqual(body.count('takeScreenshot()'), 1)
+        self.assertEqual(body.count('committed.countDown()'), 2)
+        order = ['repeat(3)', 'CountDownLatch(2)', 'if (placed == n)', 'removeOnPreDrawListener',
+                 'addTransactionCommittedListener', 'applyTransactionOnDraw(transaction)',
+                 'registerFrameCommitCallback', 'committed.await(5,', 'queued && drawn == n && placed == n',
+                 'takeScreenshot()', 'shots[0].sameAs(shots[1])', '!shots[0].sameAs(shots[2])', 'wide_solid_']
+        self.assertEqual([body.index(x) for x in order], sorted(body.index(x) for x in order))
+        for token in ('Thread.sleep', 'invalidate()', 'PixelCopy', 'requestLayout()'):
+            self.assertNotIn(token, body)
+        for token in ('!rows[i].sameAs(groups[i])', '!ordinary[i].sameAs(groups[i])', 'rejected-wide-$i.png'):
+            self.assertIn(token, source)
+
     def test_local_isolation_has_no_path_to_a_sweep_verdict(self):
         base = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
         source = (base / 'StorageSessionPressureTest.kt').read_text()

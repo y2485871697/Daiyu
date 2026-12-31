@@ -116,7 +116,7 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testHistoryScrollRequestsNextBatchWithoutLosingLogAccess() {
+    fun testHistoryPreparesOffscreenRowsBeforeScrollingWithoutLosingLogAccess() {
         val (conversation, _) = seedHistory("first log")
         val directory = File(fixture.application.filesDir, "terminal-jobs")
         repeat(95) { index ->
@@ -130,21 +130,26 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
         val visit = open(conversation)
         fun size() = (property(visit, "getHistory") as List<*>).size
         awaitDialogEnter(ui.onNodeWithTag("assistant-sheet", useUnmergedTree = true))
-        assertEquals(32, size())
+        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); size() == 96 && property(visit, "getListing") == false }
+        node("terminal-history-loading").assertDoesNotExist()
+        ui.onNodeWithText("正在加载任务…").assertDoesNotExist()
         node("terminal-task-read:0").assertIsEnabled().assertIsDisplayed()
         val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/terminal-history").apply { mkdirs() }
         val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             File(folder, "rows.png").outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
         } finally { image.recycle() }
-        node("terminal-task-list").performScrollToIndex(31)
-        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); size() >= 64 }
-        node("terminal-task-list").performScrollToIndex(63)
-        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); size() == 96 }
         node("terminal-task-list").performScrollToIndex(95)
-        ui.waitUntil(5_000) { ui.mainClock.advanceTimeByFrame(); property(visit, "getListing") == false }
+        awaitVisualIdle()
+        node("terminal-task-read:95").assertIsDisplayed()
+        node("terminal-history-loading").assertDoesNotExist()
+        val tail = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(folder, "tail.png").outputStream().use { check(tail.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { tail.recycle() }
         node("terminal-task-read:95").assertIsEnabled().performClick()
         awaitControl("last log") { property(visit, "getHistoryPage") != null }
+        awaitVisualIdle()
         node("terminal-task-output").assertTextContains("log", substring = true)
         assertEquals(0, fixture.opens.get())
     }

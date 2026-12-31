@@ -181,24 +181,21 @@ class TerminalSheetLayoutTest : WiredActivityTestCase() {
         }
     }
 
-    fun testLoadingTaskSheetShowsProgressInsteadOfBlankOrEmpty() {
-        show()
+    fun testBackgroundReadLeavesPreparedRowsVisibleWithoutLoadingIndicators() {
+        show(tasks = 40)
         ui.runOnIdle { busy = true }
         node("terminal-tasks").performClick()
         awaitDialogEnter(tagged("assistant-sheet"))
-        ui.onNodeWithText("正在加载任务…").assertIsDisplayed()
+        node("terminal-task-row:0").assertIsDisplayed()
+        node("terminal-task-list").performScrollToIndex(39)
+        awaitVisualIdle()
+        node("terminal-task-row:39").assertIsDisplayed()
+        ui.onNodeWithText("正在加载任务…").assertDoesNotExist()
+        node("terminal-history-loading").assertDoesNotExist()
         ui.onNodeWithText("暂无后台任务").assertDoesNotExist()
-        val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/terminal-history").apply { mkdirs() }
-        val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-        try {
-            java.io.File(folder, "loading.png").outputStream().use {
-                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-            }
-        } finally { image.recycle() }
         ui.runOnIdle { busy = false }
         awaitVisualIdle()
-        ui.onNodeWithText("暂无后台任务").assertIsDisplayed()
-        ui.onNodeWithText("正在加载任务…").assertDoesNotExist()
+        node("terminal-task-read:39").assertIsEnabled()
     }
 
     fun testEmptyTaskSheetClosesFromScrimAndBackWithoutStartingAnything() {

@@ -75,8 +75,8 @@ internal class TerminalJobHistoryReader(
         } catch (_: Exception) { Scan(emptyList(), skipped, "job_history_unavailable") }
     }
 
-    /** One pinned traversal per sheet. The consumer suspends at a page boundary until
-     * the list approaches its end. Cancellation unwinds both use blocks, including while parked.
+    /** One pinned traversal per terminal page. Publish continuously, independent of scrolling.
+     * Cancellation unwinds both use blocks, including during publication.
      * Hints are IDs only; even a recent job must pass the ordinary owner and evidence checks. */
     suspend fun batches(owner: String, excluded: Set<String>, admit: () -> Boolean,
         publish: suspend (List<Record>) -> Unit) {
@@ -93,6 +93,7 @@ internal class TerminalJobHistoryReader(
             val pending = ArrayList<Record>(BATCH_SIZE)
             val journals = mutableMapOf<String, JSONObject?>()
             var examined = 0
+            var first = true
             suspend fun flush() {
                 journals.clear()
                 examined = 0
@@ -101,6 +102,8 @@ internal class TerminalJobHistoryReader(
                 val batch = pending.toList()
                 pending.clear()
                 publish(batch)
+                if (first) TerminalJobHints.rememberFirst(owner, batch)
+                first = false
                 checkActive()
             }
             suspend fun consider(id: String) {
@@ -110,7 +113,7 @@ internal class TerminalJobHistoryReader(
                     seen.add(id)
                     pending.add(record)
                 }
-                // Avoid retaining several large legacy journals while waiting for a scroll.
+                // Avoid retaining several large legacy journals during the scan.
                 if (journals.size > 1) journals.clear()
                 if (++examined >= 128 || pending.size == BATCH_SIZE) flush()
             }
@@ -376,6 +379,10 @@ internal object TerminalJobHints {
         if (ids.size > TerminalJobHistoryReader.BATCH_SIZE) ids.remove(ids.first())
         byOwner[owner] = ids
         if (byOwner.size > 32) byOwner.remove(byOwner.keys.first())
+    }
+
+    @Synchronized fun rememberFirst(owner: String, batch: List<TerminalJobHistoryReader.Record>) {
+        if (owner !in byOwner) batch.asReversed().forEach { saved(owner, it.jobId) }
     }
 
     @Synchronized fun recent(owner: String): List<String> = byOwner[owner]?.toList()?.asReversed().orEmpty()

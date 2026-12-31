@@ -4017,13 +4017,26 @@ class ChatController internal constructor(private val application:Application,
         publish: suspend (List<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>) -> Unit) {
         checkTerminalHistoryOwner(conversation, admit)
         val excluded = terminalJobRuns(conversation).mapNotNull { it.jobId }.toSet()
-        app.daiyu.android.terminal.TerminalJobHistoryReader(application).batches(conversation.value, excluded, admit) { batch ->
+        val pending = ArrayList<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>()
+        var last: Long? = null
+        suspend fun deliver() {
+            if (pending.isEmpty()) return
             checkTerminalHistoryOwner(conversation, admit)
             val live = terminalJobRuns(conversation).mapNotNull { it.jobId }.toSet()
-            val records = batch.filterNot { it.jobId in live }
-            if (records.isNotEmpty()) publish(records)
-            checkTerminalHistoryOwner(conversation, admit)
+            val records = pending.filterNot { it.jobId in live }
+            pending.clear()
+            if (records.isNotEmpty()) {
+                publish(records)
+                last = System.nanoTime()
+            }
         }
+        app.daiyu.android.terminal.TerminalJobHistoryReader(application).batches(conversation.value, excluded, admit) { batch ->
+            pending.addAll(batch)
+            // First paint immediately, then coalesce updates instead of invalidating on every row.
+            val since = last
+            if (since == null || pending.size >= 512 || System.nanoTime() - since >= 60_000_000L) deliver()
+        }
+        deliver()
         checkTerminalHistoryOwner(conversation, admit)
     }
     internal fun terminalJobHistoryPageOnWorker(conversation: ConversationId,

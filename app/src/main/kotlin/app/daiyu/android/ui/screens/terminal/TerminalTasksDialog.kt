@@ -6,7 +6,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -38,8 +37,6 @@ internal data class TerminalTaskRow(val title: String, val summary: String, val 
 internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, output: String,
     error: String?, onDismiss: () -> Unit,
     outputId: String? = null,
-    listing: Boolean = false,
-    more: kotlinx.coroutines.CompletableDeferred<Unit>? = null,
     history: List<app.daiyu.android.terminal.TerminalJobHistoryReader.Record> = emptyList(),
     historyRow: (app.daiyu.android.terminal.TerminalJobHistoryReader.Record) -> TerminalTaskRow = { kotlin.error("missing history row") }) {
     var expanded by remember { mutableStateOf(emptySet<String>()) }
@@ -67,10 +64,7 @@ internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, out
                 row.onStop?.takeUnless { row.hasExited }?.let { AssistantPreviewButton("停止", it,
                     Modifier.heightIn(min = actionMinHeight).testTag("terminal-task-stop:$index"), danger = true, enabled = !busy, compact = true) }
             }
-            if (row.id in expanded) {
-                if (busy && row.id !in logs) CircularProgressIndicator(
-                    Modifier.padding(8.dp).size(14.dp).testTag("terminal-task-loading:${row.id}"), strokeWidth = 2.dp,
-                    color = colors.accent)
+            if (row.id in expanded && (row.id in logs || !busy)) {
                 SelectionContainer {
                     Text(logs[row.id] ?: if (outputId == null && !busy) output.ifEmpty { "暂无日志输出" } else "",
                         Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState())
@@ -84,10 +78,9 @@ internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, out
         Column(Modifier.fillMaxWidth().weight(1f).testTag("terminal-tasks-dialog")) {
             error?.let { Text(it, Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
                 fontSize = 14.sp, lineHeight = 22.sp, color = colors.danger) }
-            if (rows.isEmpty() && history.isEmpty() && error == null) {
+            if (rows.isEmpty() && history.isEmpty() && !busy && error == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (listing || busy) TerminalHistoryLoading()
-                    else Text("暂无后台任务", color = colors.muted, fontSize = 14.sp, lineHeight = 22.sp)
+                    Text("暂无后台任务", color = colors.muted, fontSize = 14.sp, lineHeight = 22.sp)
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("terminal-task-list"),
@@ -98,20 +91,7 @@ internal fun TerminalTasksDialog(busy: Boolean, rows: List<TerminalTaskRow>, out
                 itemsIndexed(history, key = { _, record -> "history:${record.jobId}" }) { index, record ->
                     Task(rows.size + index, historyRow(record))
                 }
-                if (listing && (rows.isNotEmpty() || history.isNotEmpty())) item(key = "history:loading") {
-                    LaunchedEffect(more) { more?.complete(Unit) }
-                    TerminalHistoryLoading()
-                }
             }
         }
-    }
-}
-
-@Composable private fun TerminalHistoryLoading() {
-    val colors = assistantPreviewPalette()
-    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("terminal-history-loading"),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
-        Text("正在加载任务…", Modifier.padding(start = 10.dp), color = colors.muted, fontSize = 14.sp, lineHeight = 22.sp)
     }
 }

@@ -1700,7 +1700,7 @@ class MainActivity : ComponentActivity() {
                 // late result could be confused with a second picker opened on a newer page visit.
             }
             if (value != "backup") { if (prompt?.backup == true) prompt = null; backupImportPickerHopPending = false; backupImportVisit = null; pendingBackupImportResult = null; cancelRestorePreview() }
-            if (value != "terminal") terminalPageOwner = null
+            if (value != "terminal") { terminalPageOwner = null; terminalHistoryFeed = null }
             if (value != "linux-settings" && value != "chat-workspace") {
                 linuxSettingsVisit = null
                 deliveryWorkspaceLocation = null
@@ -5760,12 +5760,57 @@ class MainActivity : ComponentActivity() {
     private val app.daiyu.android.integration.tools.TerminalJobSession.taskRowKey: String
         get() = "live:${plan.transportScope}"
 
+    // Prepared for this terminal page only. A second opening needs neither a directory
+    // traversal nor a copy of the history. Logs and control handles are never cached here.
+    private class TerminalHistoryFeed(val page: Any, val conversation: ConversationId?) {
+        val rows = mutableStateListOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>()
+        var scanning by mutableStateOf(conversation != null)
+        var error by mutableStateOf<String?>(null)
+    }
+    private var terminalHistoryFeed: TerminalHistoryFeed? = null
+    private fun historyForPage(page: Any, conversation: ConversationId?): TerminalHistoryFeed =
+        terminalHistoryFeed?.takeIf { it.page === page && it.conversation == conversation }
+            ?: TerminalHistoryFeed(page, conversation).also { terminalHistoryFeed = it }
+
+    @Composable private fun PrepareTerminalHistory(page: Any, conversation: ConversationId?) {
+        val lease = ordinaryDialogLease
+        LaunchedEffect(page, conversation, lease, sidebarVisible) {
+            if (conversation == null || lease == null || !dialogActionsCurrent(lease) || !terminalPageCurrent(page))
+                return@LaunchedEffect
+            val feed = historyForPage(page, conversation)
+            fun current() = terminalHistoryFeed === feed && terminalPageCurrent(page) &&
+                selected?.id == conversation && dialogActionsCurrent(lease)
+            feed.scanning = true
+            feed.error = null
+            try {
+                withContext(Dispatchers.IO) {
+                    var replace = true
+                    controller.terminalHistoryBatchesOnWorker(conversation, { lease.isActive && selected?.id == conversation }) { records ->
+                        withContext(Dispatchers.Main) {
+                            check(current())
+                            if (replace) feed.rows.clear()
+                            feed.rows.addAll(records)
+                            replace = false
+                        }
+                    }
+                    if (replace) withContext(Dispatchers.Main) { if (current()) feed.rows.clear() }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) feed.error = "无法读取任务记录"
+            } finally {
+                if (current()) feed.scanning = false
+            }
+        }
+    }
+
     private class TerminalJobsVisit(val conversation: ConversationId?, val editorGeneration: Long,
-        sessions: List<app.daiyu.android.integration.tools.TerminalJobSession>, val terminalPage: Any) {
+        sessions: List<app.daiyu.android.integration.tools.TerminalJobSession>, val terminalPage: Any,
+        val feed: TerminalHistoryFeed) {
         var sessions by mutableStateOf(sessions)
-        val history = mutableStateListOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record>()
-        var listing by mutableStateOf(conversation != null)
-        var more by mutableStateOf<kotlinx.coroutines.CompletableDeferred<Unit>?>(null)
+        val history get() = feed.rows
+        val listing get() = feed.scanning
         var historyError by mutableStateOf<String?>(null)
         var historyPage by mutableStateOf<app.daiyu.android.terminal.TerminalJobHistoryReader.Record?>(null)
         var nextOffset by mutableStateOf(0L)
@@ -5793,19 +5838,18 @@ class MainActivity : ComponentActivity() {
         val conversation = selected?.id
         if (!terminalPageCurrent(page)) return
         revokeTerminalJobsVisit()
-        val visit = TerminalJobsVisit(conversation, editorGeneration, conversation?.let(controller::terminalJobRuns).orEmpty(), page)
+        val visit = TerminalJobsVisit(conversation, editorGeneration, conversation?.let(controller::terminalJobRuns).orEmpty(), page,
+            historyForPage(page, conversation))
         terminalJobsVisit = visit
     }
     @Composable private fun TerminalTasksSurface() {
+        terminalPageOwner?.let { page -> PrepareTerminalHistory(page, selected?.id) }
         val visit = terminalJobsVisit?.takeIf { terminalJobsPresented(it) } ?: return
         val lease = ordinaryDialogLease
         key(visit) {
             LaunchedEffect(visit, lease) {
                 val conversation = visit.conversation ?: return@LaunchedEffect
                 if (lease == null || !dialogActionsCurrent(lease)) return@LaunchedEffect
-                visit.listing = true
-                visit.historyError = null
-                visit.history.clear()
                 val live = controller.terminalJobRuns(conversation)
                 visit.taskStatus = emptyMap()
                 visit.sessions = live
@@ -5817,33 +5861,10 @@ class MainActivity : ComponentActivity() {
                     }
                     if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.taskStatus = statuses + visit.taskStatus
                 }
-                try {
-                    withContext(Dispatchers.IO) {
-                        controller.terminalHistoryBatchesOnWorker(conversation, { lease.isActive && !visit.revoked.get() }) { records ->
-                            val demand = kotlinx.coroutines.CompletableDeferred<Unit>()
-                            withContext(Dispatchers.Main) {
-                                check(terminalJobsCurrent(visit) && dialogActionsCurrent(lease))
-                                visit.history.addAll(records)
-                                visit.more = demand
-                            }
-                            demand.await()
-                        }
-                    }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.historyError = "无法读取任务记录"
-                } finally {
-                    if (ordinaryDialogLease === lease) {
-                        visit.listing = false
-                        visit.more = null
-                    }
-                }
             }
-            val demand = visit.more
+            // Do not mount an empty sheet while the first cold read is outstanding.
+            if (visit.busy && visit.sessions.isEmpty() && visit.history.isEmpty() && visit.feed.error == null) return@key
             app.daiyu.android.ui.screens.terminal.TerminalTasksDialog(
-                listing = visit.listing,
-                more = demand,
                 busy = visit.busy,
                 rows = visit.sessions.map { session ->
                     val state = visit.taskStatus[session.taskRowKey]
@@ -5859,7 +5880,7 @@ class MainActivity : ComponentActivity() {
                     onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalHistoryPage(visit, record, 0) }) },
                 output = app.daiyu.android.ui.screens.terminal.terminalTaskOutput(visit.output),
                 outputId = visit.outputId,
-                error = visit.historyError,
+                error = visit.historyError ?: visit.feed.error,
                 onDismiss = { if (dialogActionsCurrent(lease) && terminalJobsVisit === visit) revokeTerminalJobsVisit() })
         }
     }

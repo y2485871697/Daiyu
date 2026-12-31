@@ -28,6 +28,7 @@ import app.daiyu.android.ui.app.AgentAppTheme
 /** Production AssistantTurn rendering, offline component host only. */
 class ReportedReasoningCardTest : WiredActivityTestCase() {
     override val requiresWindowDraw get() = name == "testFinishedReaderFormatsSummaryAndSkipsStandaloneKeepalive" ||
+        name == "testThoughtReaderEdgeDuringAppendAndScroll" ||
         name == "testPreviewFadesOnlyThreeLinesInLiveAndFinishedCards" ||
         name == "testRealElapsedTimerUsesOneDecimalFreezesAndSurvivesRemount" ||
         name == "testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought" || name == "testLiveSummaryTenthsAutoCollapseAndBodyTap"
@@ -649,6 +650,66 @@ class ReportedReasoningCardTest : WiredActivityTestCase() {
         }
         val c = contrasts("short", 2)
         assertTrue("short contrast: $c", c.min() > 100 && kotlin.math.abs(c[0] - c[1]) < 12)
+    }
+
+    fun testThoughtReaderEdgeDuringAppendAndScroll() {
+        fun live(text: String) = ThoughtPage(listOf(ThoughtPart(text, markdown = false)), "正在思考…")
+        val first = "Retrieving image for verification"
+        val source = mutableStateOf(live(first))
+        val reader = ReasoningReader().also { it.page = source }
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) { reader.Window() }
+        } }
+        val box = ui.onNodeWithTag("tool-output-content", useUnmergedTree = true)
+        val text = ui.onNodeWithTag("tool-output-text", useUnmergedTree = true)
+        val dp = activity.resources.displayMetrics.density
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/reasoning").apply { mkdirs() }
+        val samples = mutableListOf<String>()
+        fun sample(label: String) {
+            val image = captureScreenNode(box).asAndroidBitmap()
+            try {
+                val gap = (9 * dp).toInt()
+                var top = 0
+                var bottom = 0
+                var inside = 0
+                for (y in 0 until image.height) for (x in gap until image.width - gap) {
+                    if (android.graphics.Color.red(image.getPixel(x, y)) < 165) {
+                        if (y < gap) top++ else if (y >= image.height - gap) bottom++ else inside++
+                    }
+                }
+                assertTrue("no glyphs in $label", inside > 25)
+                samples.add("$label ${image.width}x${image.height} top=$top bottom=$bottom inside=$inside")
+                java.io.File(dir, "edge-$label.png").outputStream().use {
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { image.recycle() }
+        }
+        text.assertTextEquals(first)
+        sample("short")
+        val long = first + (1..60).joinToString("") { "\n核对显示区域与文字底部位置，第${it}行。" }
+        mainThread { source.value = live(long) }
+        text.assertTextEquals(long)
+        sample("tail")
+        val scroller = ui.onNode(hasScrollAction() and (hasTestTag("tool-output-content") or
+            hasAnyAncestor(hasTestTag("tool-output-content"))), useUnmergedTree = true)
+        fun position() = scroller.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        val tail = position()
+        assertTrue("expected scrollable content at tail, got $tail", tail > 30f * dp)
+        scroller.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -20f * dp) }
+        ui.waitForIdle()
+        val held = position()
+        assertTrue("reader did not move", held < tail - dp)
+        sample("reading")
+        val next = long + "\n新增内容不应抢回阅读位置。"
+        mainThread { source.value = live(next) }
+        text.assertTextEquals(next)
+        sample("append")
+        assertTrue("lost reader position", kotlin.math.abs(position() - held) <= 1f)
+        capture("reading-append")
+        mainThread { source.value = live(next).copy(state = "已思考") }
+        ui.onNodeWithText("复制全文").assertIsDisplayed()
+        sample("finished")
+        java.io.File(dir, "edge.txt").writeText(samples.joinToString("\n"))
     }
 
     fun testThreeLineReaderTracksLiveAppendAndStaysOnFinishedThought() {

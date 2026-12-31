@@ -151,6 +151,7 @@ internal fun ChatPageHost(
     coveredEditor: Long? = null,
     content: PageContent,
 ) {
+    val hostStart = ReplayFrameProbe.beginSample()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Only the resumed edge affects draw eligibility. A retained owner can
     // cross CREATED and STARTED in the same apply. Deliver its actual edge
@@ -357,6 +358,7 @@ internal fun ChatPageHost(
             }
         }
     }
+    ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HOST, hostStart)
 }
 
 // Keep these two bounded phase totals after compiler sampling stops, not on normal scrolls.
@@ -371,6 +373,7 @@ private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
 private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, authorized: Boolean,
     report: (Boolean) -> Unit,
 ) {
+    val visitStart = ReplayFrameProbe.beginSample()
     val body = live?.value ?: visit.content
     val cap = ChatPageHostProbe.replayFlingCap
     if (cap == null) body(authorized, report) else {
@@ -384,4 +387,5 @@ private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, autho
             body(authorized, report)
         }
     }
+    ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.VISIT, visitStart)
 }

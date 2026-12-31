@@ -180,8 +180,18 @@ data class ChatScreenState(
 /** The host copies chrome state on each binding. Compare that state only within one
  * immutable rows publication: a fresh list must invalidate even if its contents are equal. */
 internal class ChatPageSnapshotKey(private val state: ChatScreenState) {
-    override fun equals(other: Any?) = other is ChatPageSnapshotKey &&
-        state.turns === other.state.turns && state == other.state
+    override fun equals(other: Any?): Boolean {
+        if (other !is ChatPageSnapshotKey) return false
+        val start = ReplayFrameProbe.beginSample()
+        val sameTurns = state.turns === other.state.turns
+        val equal = sameTurns && state == other.state
+        if (start != 0L) ReplayFrameProbe.finishSample(when {
+            !sameTurns -> ReplayFrameProbe.Work.KEY_TURNS
+            equal -> ReplayFrameProbe.Work.KEY_SAME
+            else -> ReplayFrameProbe.Work.KEY_OTHER
+        }, start)
+        return equal
+    }
     override fun hashCode() = System.identityHashCode(state.turns)
 }
 

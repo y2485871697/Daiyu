@@ -25,6 +25,14 @@ internal object ReplayFrameProbe {
         LAYER_FIRST, LAYER_REPEAT, LAYER_WAITING, LAYER_RETAINED,
         PROJECTION_CURRENT, PROJECTION_PREFIX, PROJECTION_WAIT,
     }
+    // Subtypes of already timed work, or standalone observations. Never use
+    // the inclusive detail times as additional contributions to a frame.
+    enum class Work {
+        WINDOW_SAME, WINDOW_TRIM, WINDOW_FRESH, WINDOW_REENTER, WINDOW_REBIND, WINDOW_MIXED,
+        TABLE_ABOVE, TABLE_BELOW, TABLE_ROWS, TABLE_OTHER,
+        BODY_FIRST, BODY_MOVE, BODY_REPEAT, ANCHOR_FIRST, ANCHOR_REPLACE, ANCHOR_AGAIN,
+        BIND, VOICE, ACTIONS, KEY_TURNS, KEY_OTHER, KEY_SAME, NEW_CONTENT, HOST, VISIT, SCREEN,
+    }
     enum class Source { UNKNOWN, DIRECT, ROUTE, RETURN, CHAT, ROW, STREAM, VIEWPORT, DRAG,
         INK, INK_PAINT, SELECTION, TABLE, LIFECYCLE, PAGE, GESTURE, MOTION, DERIVED, MUTABLE }
 
@@ -48,7 +56,8 @@ internal object ReplayFrameProbe {
         bootLost
     }
     interface Sink {
-        fun region(area: Area, start: Long, end: Long)
+        fun region(area: Area, start: Long, end: Long, work: Work? = null)
+        fun sample(work: Work, start: Long, end: Long)
         fun event(kind: Event)
         fun source(kind: Source, state: Any)
         // At most one classified descendant of each outer compiler span. No compiler
@@ -66,6 +75,20 @@ internal object ReplayFrameProbe {
         val tap = sink ?: return block()
         val from = System.nanoTime()
         return try { block() } finally { if (tap === sink) tap.region(area, from, System.nanoTime()) }
+    }
+    inline fun <T> classified(area: Area, work: Work, block: () -> T): T {
+        val tap = sink ?: return block()
+        val start = System.nanoTime()
+        return try { block() } finally { if (tap === sink) tap.region(area, start, System.nanoTime(), work) }
+    }
+    fun point(work: Work) {
+        val tap = sink ?: return
+        val now = System.nanoTime()
+        tap.sample(work, now, now)
+    }
+    fun beginSample() = if (sink == null) 0L else System.nanoTime()
+    fun finishSample(work: Work, start: Long) {
+        if (start != 0L) sink?.sample(work, start, System.nanoTime())
     }
     private const val CHAT = "app.daiyu.android.ui.screens.chat.conversation."
     fun composition(tap: Sink, info: String) {

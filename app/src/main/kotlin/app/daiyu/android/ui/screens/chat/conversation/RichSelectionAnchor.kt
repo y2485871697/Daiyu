@@ -88,9 +88,9 @@ internal class RichAnchor(private val controller: SelectionController?) {
     // same selectable's geometry, semantics and background under the glyphs.
     val modifier = (controller?.modifier ?: Modifier).then(AnchorElement(this))
     fun drawSelection(scope: ContentDrawScope) { controller?.draw(scope) }
-    fun register() {
+    fun register(work: ReplayFrameProbe.Work) {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.REGISTER)
-        ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_BIND) { controller?.onPlaced() }
+        ReplayFrameProbe.classified(ReplayFrameProbe.Area.SELECT_BIND, work) { controller?.onPlaced() }
     }
     fun unregister() {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.UNREGISTER)
@@ -119,18 +119,24 @@ private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), Layo
         drawContent()
     }
     private var placed = false
+    private var seen = false
     private var here: LayoutCoordinates? = null
     fun replace(next: RichAnchor) {
         if (anchor === next) return
         if (placed) anchor.unregister()
         anchor = next
+        seen = placed
         if (placed) {
-            anchor.register()
+            anchor.register(ReplayFrameProbe.Work.ANCHOR_REPLACE)
             here?.takeIf { it.isAttached }?.let(anchor::positioned)
         }
     }
     override fun onPlaced(coordinates: LayoutCoordinates) {
-        if (!placed) { anchor.register(); placed = true }
+        if (!placed) {
+            anchor.register(if (seen) ReplayFrameProbe.Work.ANCHOR_AGAIN else ReplayFrameProbe.Work.ANCHOR_FIRST)
+            seen = true
+            placed = true
+        }
     }
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         here = coordinates

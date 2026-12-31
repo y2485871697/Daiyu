@@ -137,7 +137,10 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     // Preserve v1 times 0..48 and event keys n50..n58. New regions start at 60.
     private fun code(area: ReplayFrameProbe.Area) = if (area.ordinal < COMPOSE) area.ordinal
         else EXTRA + area.ordinal - COMPOSE
-    override fun region(area: ReplayFrameProbe.Area, start: Long, end: Long) = add(code(area), start, end)
+    override fun region(area: ReplayFrameProbe.Area, start: Long, end: Long, work: ReplayFrameProbe.Work?) =
+        add(code(area), start, end, if (work == null) 0 else BREAKDOWN + work.ordinal)
+    override fun sample(work: ReplayFrameProbe.Work, start: Long, end: Long) =
+        add(OBSERVATION, start, end, BREAKDOWN + work.ordinal)
     override fun record(phase: NavigationFrameWork.Phase, start: Long, end: Long) {
         // Detail labels duplicate the layer duration. Keep one interval only.
         if (phase.ordinal <= NavigationFrameWork.Phase.RETURN_PREVIEW_DRAW.ordinal)
@@ -178,8 +181,8 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private var previousTotal = 0L
     private val sums = LongArray(EVENT)
     private val hits = IntArray(144)
-    private val measured = IntArray(49)
-    private val work = LongArray(49)
+    private val measured = IntArray(BREAKDOWN + ReplayFrameProbe.Work.entries.size)
+    private val work = LongArray(measured.size)
     private val inclusive = LongArray(EVENT)
     private val longest = LongArray(EVENT)
     private var rows = 0
@@ -190,6 +193,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     fun prepare(emit: (String) -> Unit) {
         dispatch.join()
         check(code(ReplayFrameProbe.Area.entries.last()) < EVENT && EVENT + ReplayFrameProbe.Event.entries.size <= GLOBAL_LAYOUT)
+        check(measured.lastIndex <= Byte.MAX_VALUE && OBSERVATION in hits.indices)
         check(closedAt > 0)
         edges = LongArray(count * 2)
         var n = 0
@@ -197,7 +201,9 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             val at = starts[i] - base
             if (durations[i] == 0 && kinds[i].toInt() < EVENT) continue
             edges[n++] = (at shl SHIFT) or OPEN or i.toLong()
-            if (durations[i] != 0) edges[n++] = ((at + durations[i]) shl SHIFT) or i.toLong()
+            // Observations have one opening marker only. Their duration is
+            // attributed by start below, never swept into exclusive time.
+            if (durations[i] != 0 && kinds[i].toInt() != OBSERVATION) edges[n++] = ((at + durations[i]) shl SHIFT) or i.toLong()
         }
         java.util.Arrays.sort(edges, 0, n)
         winners = ByteArray(n)
@@ -205,7 +211,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         for (i in 0 until n) {
             val edge = edges[i]
             val id = (edge and MASK).toInt()
-            if (durations[id] != 0) {
+            if (durations[id] != 0 && kinds[id].toInt() != OBSERVATION) {
                 if (edge and OPEN != 0L) active.add(id) else active.remove(id)
             }
             winners[i] = if (active.isEmpty()) (-1).toByte() else kinds[active.first()].toByte()
@@ -366,6 +372,8 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         emit("pf_count=$rows pf_slow=$slow pf_invalid=$invalid pf_missing=$gaps")
     }
     companion object {
+        private const val BREAKDOWN = 49 // keep text m1..m48 and t1..t48 intact
+        private const val OBSERVATION = 143 // outside events and traversal marks
         private const val CAP = 458752
         private const val SHIFT = 20
         private const val OPEN = 1L shl 19

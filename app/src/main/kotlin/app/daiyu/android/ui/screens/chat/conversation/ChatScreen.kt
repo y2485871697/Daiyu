@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import android.util.Log
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -429,6 +430,7 @@ internal fun DaiyuChatScreen(
     activityReturns: ChatActivityReturns? = null,
     historyMotionStream: HistoryMotionStream? = null,
 ) {
+    val screenStart = ReplayFrameProbe.beginSample()
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
     val actions = if (presentationActive) actions else remember(actions) { coveredChatActions(actions) }
@@ -849,5 +851,6 @@ internal fun DaiyuChatScreen(
             motion = motionState)
     }
     }
-}
+    }
+    ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.SCREEN, screenStart)
 }

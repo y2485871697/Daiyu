@@ -3146,6 +3146,7 @@ class MainActivity : ComponentActivity() {
                         onOpenPermissions = { dismissSidebarState(); retainedPage = "permission-check" },
                     ) {
                             val work = app.daiyu.android.diagnostics.WindowFramePerformance.forContext(this@MainActivity)?.navigationWork
+                            val bindingStart = ReplayFrameProbe.beginSample()
                             val bindingWork = work?.begin(NavigationStage.BIND)
                             val messageSpeech by speechHost.state.collectAsStateWithLifecycle()
                             val speechMessageId = messageSpeech.requestId.takeIf {
@@ -3215,11 +3216,13 @@ class MainActivity : ComponentActivity() {
                             val mediaParameters = rememberMediaParameters(confirmedGptSpeed,
                                 pageState.conversationKey, editorGeneration, images.items.isNotEmpty(),
                                 active = routeActive && selectionReady && pageState.conversationKey == chatState.conversationKey)
+                            val actionStart = ReplayFrameProbe.beginSample()
                             val actionWork = work?.begin(NavigationStage.ACTIONS)
                             val pageGeneration = editorGeneration
                             val pageActions = rememberRetainedPageActions(routeActive, pageState.conversationKey,
                                 pageGeneration, chatActions(completionReadAction(), mediaParameters))
                             actionWork?.finish()
+                            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.ACTIONS, actionStart)
                             val switchDrawOwner = pageState.conversationKey
                             val reportSwitchDraw: () -> Unit = remember(switchDrawOwner, pageGeneration) {
                                 { reportSidebarSwitchDraw(switchDrawOwner, pageGeneration) }
@@ -3293,6 +3296,7 @@ class MainActivity : ComponentActivity() {
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive, awaitPlacement = true)
                             bindingWork?.finish(if (routeActive) 0 else 1)
+                            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BIND, bindingStart)
                             app.daiyu.android.ui.screens.chat.conversation.ChatPageHost(
                                 owner = pageState.conversationKey, modifier = Modifier.fillMaxSize(), routeVisible = routeActive && retainedPage == "chat",
                                 activityVisit = lifecycleTraceId,
@@ -3309,6 +3313,7 @@ class MainActivity : ComponentActivity() {
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
+                                ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT)
                                 @Composable { presented, onReady ->
                             // Observe owner changes here, not the streaming payload of another visit.
                             val pageCurrent = pageState.conversationKey == frameChatOwner && pageGeneration == editorGeneration
@@ -5216,6 +5221,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable private fun projectedVoiceComposer(): ComposerUi {
+        val voiceStart = ReplayFrameProbe.beginSample()
         val system by dictationHost.state.collectAsStateWithLifecycle()
         val offline by offlineHost.state.collectAsStateWithLifecycle()
         val remote by remoteVoice.listeningTarget.collectAsStateWithLifecycle()
@@ -5227,7 +5233,9 @@ class MainActivity : ComponentActivity() {
             selectionStart = projection?.cursor ?: chatState.composer.selectionStart,
             selectionEnd = projection?.cursor ?: chatState.composer.selectionEnd,
             dictationPreview = projection != null,
-            listening = composerListening(system, offline, remote, universal))
+            listening = composerListening(system, offline, remote, universal)).also {
+                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.VOICE, voiceStart)
+            }
     }
 
     private fun composerListening(

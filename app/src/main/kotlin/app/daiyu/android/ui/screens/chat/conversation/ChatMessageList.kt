@@ -859,6 +859,9 @@ internal fun StreamingTailContainer(
                 "body" to body.height, "reserve" to reserve, "bounded" to state.bounded, "catchup" to state.followCatchup)
             // Position-dependent clipping is resolved after this item's current origin is placed.
             val height = if (state.bounded) minOf(extent, currentViewportHeight) else body.height
+            // Per measure, not per message: an identical y does not imply an
+            // unchanged descendant. Do not store any coordinates or placement.
+            val lastSampleOffset = if (ReplayFrameProbe.sink != null) intArrayOf(Int.MIN_VALUE) else null
             layout(body.width, height) {
                 val y = -state.scrollOffset.roundToInt()
                 // Move a real child layer, not a translation in draw: coordinates,
@@ -867,7 +870,13 @@ internal fun StreamingTailContainer(
                 // clipping; descendants still invalidate their own display lists.
                 // A waiting turn or workflow still needs a real body draw on resume.
                 val moveLayer = documentFollow && trackViewport && state.bounded && body.height > height
-                ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_PLACE) {
+                val placement = when (lastSampleOffset?.get(0)) {
+                    null, Int.MIN_VALUE -> ReplayFrameProbe.Work.BODY_FIRST
+                    y -> ReplayFrameProbe.Work.BODY_REPEAT
+                    else -> ReplayFrameProbe.Work.BODY_MOVE
+                }
+                if (lastSampleOffset != null) lastSampleOffset[0] = y
+                ReplayFrameProbe.classified(ReplayFrameProbe.Area.BODY_PLACE, placement) {
                     if (trackViewport && preserveTextClearance) {
                         state.textClearance.placeBody(listCoordinates()) {
                             if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)

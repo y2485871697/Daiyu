@@ -379,8 +379,20 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     // to be placed. Only widen; never omit a column requested by this pass.
     fun cover(index: Int, requested: Int) = if (full[index] && factory != null) -1 else requested
 
+    // Reference identity in this exact table, never a key or a text hash.
+    // A slot can be cached after its native composition was disposed.
+    private var incomingKinds = 0
+    val windowWork get() = when (incomingKinds) {
+        -1 -> ReplayFrameProbe.Work.WINDOW_SAME
+        0 -> ReplayFrameProbe.Work.WINDOW_TRIM
+        1 -> ReplayFrameProbe.Work.WINDOW_FRESH
+        2 -> ReplayFrameProbe.Work.WINDOW_REENTER
+        4 -> ReplayFrameProbe.Work.WINDOW_REBIND
+        else -> ReplayFrameProbe.Work.WINDOW_MIXED
+    }
     private var picked = false
     fun begin() {
+        incomingKinds = 0
         if (picked) wanted.fill(null)
         picked = false
         size = 0
@@ -388,6 +400,14 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     fun admit(index: Int, mask: Int) {
         picked = true
         active[size++] = index
+        if (ReplayFrameProbe.sink != null) {
+            incomingKinds = incomingKinds or when {
+                slots[index] == null -> 1
+                masks[index] != mask -> 4
+                previous?.get(index) == null -> 2
+                else -> 0
+            }
+        }
         wanted[index] = row(index, mask)
     }
     fun retain(index: Int, existing: @Composable () -> Unit) {
@@ -424,7 +444,10 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
         repeat(size) { full[active[it]] = masks[active[it]] == -1 }
         ReplayFrameProbe.sink?.event(if (same)
             ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
-        if (same) return checkNotNull(batch)
+        if (same) {
+            incomingKinds = -1
+            return checkNotNull(batch)
+        }
         val frozen = wanted.copyOf()
         val next = arrayOfNulls<@Composable () -> Unit>((frozen.size + 3) / 4)
         for (band in next.indices) {
@@ -589,7 +612,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         }
         fun composeWindow(): List<Measurable> {
             val render = nativeRows?.window() ?: return emptyList()
-            return ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
+            return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
                 subcompose(NativeRowContent::class, render)
             }
         }
@@ -662,6 +685,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             layout(width, edges.last()) {
                 val frameProbe = ReplayFrameProbe.sink
                 val frameStart = if (frameProbe == null) 0L else System.nanoTime()
+                var path = ReplayFrameProbe.Work.TABLE_OTHER
                 try {
                 // A placement-only scroll may see the retraction first. The measure
                 // read above also invalidates the old extent; don't place stale ink.
@@ -729,6 +753,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // cutoffs. A partial table still takes the exact per-row path.
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last(), list, top))) {
+                    path = ReplayFrameProbe.Work.TABLE_ABOVE
                     keepOmitted(count, count)
                     composeWindow()
                     deferred?.pending(false)
@@ -746,6 +771,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         playback != null && !playback.paused && !playback.control.stopped &&
                         !playback.control.finished && !selection.value && guard.detachedList(host) && ownsPrefix()
                     if (guard == null || fenced || away) {
+                        path = ReplayFrameProbe.Work.TABLE_BELOW
                         if (guard != null) {
                             checkNotNull(deferred).pending(true)
                             shortTrace?.short(ShortEvent.DEFERRED, count)
@@ -796,6 +822,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // A real horizontal scroll invalidates this placement, not composition
                 // of the entire reply. Only static baselines or strictly spent cells
                 // with BOTH detached owners may omit fully clipped siblings.
+                path = ReplayFrameProbe.Work.TABLE_ROWS
                 val canClip = witnesses != null && pixels != null && horizontal != null &&
                     attached && top.isFinite() && !selection.value &&
                     (stableShort && guard == null && playback == null ||
@@ -920,7 +947,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
                 } finally {
                     if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
-                        frameProbe.region(ReplayFrameProbe.Area.TABLE_PASS, frameStart, System.nanoTime())
+                        frameProbe.region(ReplayFrameProbe.Area.TABLE_PASS, frameStart, System.nanoTime(), path)
                 }
             }
         }

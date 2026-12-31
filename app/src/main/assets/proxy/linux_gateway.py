@@ -299,7 +299,7 @@ def serve():
     from wbspy.login_session import LoginSessionManager
     from wbspy.pool import _can_refresh
     from wbspy.daiyu_pool import DaiyuPool
-    from wbspy.credit_book import CreditBook, OPTIONS
+    from wbspy.credit_book import OPTIONS
     from wbspy.store import load_accounts, load_config, save_config
     from wbspy.usage import LEDGER
     providers = chat_catalog(CHANNELS)
@@ -318,7 +318,7 @@ def serve():
         pass
     accounts = load_accounts()
     pool = LocalPool(accounts)
-    pool.credit_book = CreditBook()
+    pool.credit_book = daily_credit_book()
     # Old profiles may override renewal. Restore adapter defaults before workers start.
     for key in ('auto_renew', 'ahead_days'):
         pool.credit_book.options[key] = OPTIONS[key][0]
@@ -394,6 +394,8 @@ def serve():
         today = datetime.date.today()
         stats = LEDGER.summary()
         day = stats.get(str(today), {})
+        docs = load_accounts()
+        spent = pool.credit_book.by_day(docs, providers)
         week = []
         with usage_lock:
             for i in range(6, -1, -1):
@@ -403,9 +405,9 @@ def serve():
                 streams = detail if isinstance(detail, int) else detail['streams']
                 totals = {} if isinstance(detail, int) else detail['channels']
                 week.append(dict(stream=streams, tokens=stat.get('prompt_tokens', 0) + stat.get('completion_tokens', 0),
+                                 credits=spent.get(date, {}),
                                  channels={k: v[0] for k, v in totals.items() if k in providers},
                                  latency={k: round(v[1]/v[0]) for k, v in totals.items() if k in providers and v[0]}))
-        docs = load_accounts()
         now = int(time.time() * 1000)
         for cid in providers:
             accounts = []

@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.TextAutoSize
+import java.math.BigDecimal
+import java.math.RoundingMode
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,7 +97,10 @@ internal fun ProxyTiles(vararg values: Pair<String, String>) {
         values.forEachIndexed { i, (value, label) ->
             if (i > 0) Box(Modifier.size(1.dp, 42.dp).background(ink.copy(.15f)))
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(value, fontSize = if (value.length > 7) 16.sp else 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                if (values.size == 4) {
+                    Text(value, maxLines = 1, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 20.sp))
+                } else Text(value, fontSize = if (value.length > 7) 16.sp else 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 Text(label, Modifier.padding(top = 4.dp), color = sub, fontSize = 12.sp)
             }
         }
@@ -326,6 +332,15 @@ internal fun ProxyAccess(s: ProxyState, copy: () -> Unit, port: () -> Unit, scop
     }
 }
 
+internal fun usedCredits(value: BigDecimal?, partial: Boolean = false): String {
+    if (value == null) return "—"
+    val large = value >= BigDecimal(10000)
+    val amount = if (large) value.movePointLeft(4) else value
+    val rounded = amount.setScale(if (large) 1 else 2, if (partial) RoundingMode.DOWN else RoundingMode.HALF_UP)
+    if (!partial && value.signum() > 0 && rounded.signum() == 0) return "<0.01"
+    return (if (partial) "≥" else "") + rounded.stripTrailingZeros().toPlainString() + if (large) " 万" else ""
+}
+
 @Composable
 internal fun ProxyUsage(s: ProxyState, day: Int, select: (Int) -> Unit, detail: (String) -> Unit) {
     val labels = listOf("6 天前", "5 天前", "4 天前", "3 天前", "前天", "昨天", "今天")
@@ -362,14 +377,32 @@ internal fun ProxyUsage(s: ProxyState, day: Int, select: (Int) -> Unit, detail: 
                 }
             }
             val streams = record?.stream?.takeIf { it in 0..count }
-            ProxyTiles((record?.let { compactCount(it.tokens) } ?: "—") to "Token", (streams?.let(::compactCount) ?: "—") to "流式",
+            ProxyTiles((record?.let { compactCount(it.tokens) } ?: "—") to "Token",
+                usedCredits(record?.totalCredits, record?.partialCredits == true) to "积分",
+                (streams?.let(::compactCount) ?: "—") to "流式",
                 (streams?.let { compactCount(count - it) } ?: "—") to "非流式")
         }
         SettingsSectionTitle("渠道用量")
         val channels = s.channels.filter { (record?.channels?.get(it.provider.id) ?: 0L) > 0L }
         if (channels.isEmpty()) ProxyBlank("暂无渠道用量", ProxyArt.channel)
         else SettingsCard {
-            channels.forEach { c -> Link(c.name, ProxyArt.channel, c.provider.tone(), "${record?.channels?.get(c.provider.id)} 次") { detail(c.provider.id) } }
+            channels.forEach { c ->
+                val id = c.provider.id
+                val value = "${record?.channels?.get(id)} 次 · ${usedCredits(record?.credits?.get(id))} 积分"
+                Row(Modifier.fillMaxWidth().testTag("settings-row:${c.name}").spaceTap { detail(id) }
+                    .heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    ProxyIcon(ProxyArt.channel, c.provider.tone())
+                    Spacer(Modifier.width(8.dp))
+                    Text(c.name, Modifier.weight(1.1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 16.sp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(value, Modifier.weight(1f), color = sub, fontSize = 14.sp, textAlign = TextAlign.End, maxLines = 2,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 14.sp))
+                    ProxyArrow()
+                }
+            }
         }
     }
 }

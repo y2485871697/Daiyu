@@ -1,5 +1,6 @@
 package app.daiyu.android.proxy
 
+import java.math.BigDecimal
 import org.json.JSONObject
 
 internal data class ProxyAccount(val name: String, val status: String, val credits: String, val identity: String = "—",
@@ -99,7 +100,31 @@ internal data class GatewayLog(val time: String, val source: String, val code: I
     val authIssue: String? = null) {
     val success get() = authIssue == null && code in 200..299
 }
-internal data class GatewayDay(val stream: Long, val tokens: Long, val channels: Map<String, Long>, val latency: Map<String, Long>)
+internal data class GatewayDay(
+    val stream: Long, val tokens: Long, val channels: Map<String, Long>, val latency: Map<String, Long>,
+    val credits: Map<String, BigDecimal> = emptyMap(),
+) {
+    val totalCredits: BigDecimal? get() = credits.values.reduceOrNull(BigDecimal::add)
+    val partialCredits: Boolean get() = channels.any { (id, hits) -> hits > 0 && id !in credits }
+
+    companion object {
+        fun read(day: JSONObject, providers: Map<String, ProxyProvider>): GatewayDay {
+            fun counts(key: String) = day.getJSONObject(key).let { map ->
+                map.keys().asSequence().associateWith { map.getLong(it) }
+            }
+            val channels = counts("channels")
+            val source = day.optJSONObject("credits")
+            val credits = buildMap<String, BigDecimal> {
+                if (source != null) for ((id, hits) in channels) {
+                    if (hits <= 0 || providers[id]?.unit != "credits") continue
+                    val amount = source.optString(id).toBigDecimalOrNull() ?: continue
+                    if (amount.signum() >= 0) put(id, amount)
+                }
+            }
+            return GatewayDay(day.getLong("stream"), day.getLong("tokens"), channels, counts("latency"), credits)
+        }
+    }
+}
 // Equivalent to the guest's _route_id. Strip one owning lane only, never a model namespace.
 internal data class ProxyModelRoute(val provider: ProxyProvider, val rawId: String, val opened: Boolean) {
     val modelId: String = rawId.removePrefix(if (provider.id == "buddy") "workbuddy:" else "${provider.id}:")
@@ -146,9 +171,6 @@ internal data class ProxyState(
         val rows = json.getJSONArray("channels")
         val daily = json.getJSONArray("days")
         require(daily.length() == 7)
-        fun JSONObject.counts(key: String) = getJSONObject(key).let { map ->
-            map.keys().asSequence().associateWith { map.getLong(it) }
-        }
         val week = json.getJSONArray("week")
         require(week.length() == 7)
         val events = json.getJSONArray("logs")
@@ -182,8 +204,7 @@ internal data class ProxyState(
                     event.getInt("code"), event.getLong("ms"),
                     authIssueLabel(event.optString("auth_issue"), event.getInt("code")))
             }, week = List(7) {
-                val d = week.getJSONObject(it)
-                GatewayDay(d.getLong("stream"), d.getLong("tokens"), d.counts("channels"), d.counts("latency"))
+                GatewayDay.read(week.getJSONObject(it), byId)
             }, tokens = json.getLong("tokens"),
             stream = json.getLong("stream"), floor = json.getString("floor").removeSuffix(".0"), threshold = json.getString("threshold").removeSuffix(".0"))
     }

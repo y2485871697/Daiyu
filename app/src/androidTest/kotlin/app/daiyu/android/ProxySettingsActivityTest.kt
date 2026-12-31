@@ -181,6 +181,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     private fun fixture(
         running: Boolean = true,
         withCreditChart: Boolean = false,
+        usageExample: Boolean = false,
         busy: () -> Boolean = { false },
         appearance: () -> AppearanceSettings = { AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT) },
     ): MutableList<Pair<String, String>> {
@@ -189,16 +190,25 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val primary = ProxyChannel(provider, true, listOf(ProxyAccount("测试账号", "可用", "526", "••••7231")),
             listOf("workbuddy:alpha", "workbuddy:beta"), setOf("workbuddy:beta"))
         val secondary = ProxyChannel(other, true, emptyList(), emptyList())
-        val channels = if (withCreditChart) listOf(
+        val trae = provider.copy(id = "trae", name = "TRAE")
+        val channels = if (usageExample) listOf(primary, secondary, ProxyChannel(trae, true, emptyList(), emptyList()))
+        else if (withCreditChart) listOf(
             primary.copy(accounts = listOf(ProxyAccount("A", "可用", "200.25"), ProxyAccount("B", "可用", "99.75"))),
             secondary.copy(accounts = listOf(ProxyAccount("C", "可用", "100"), ProxyAccount("D", "可用", "—"))),
             ProxyChannel(other.copy(id = "qoder", name = "Qoder 国际版"), true, listOf(ProxyAccount("E", "待授权", "—")), emptyList()),
             ProxyChannel(other.copy(id = "cline", name = "Cline", unit = "dollars"), true, listOf(ProxyAccount("F", "可用", "9000")), emptyList()),
         ) else listOf(primary, secondary)
-        val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, 8L)
+        val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, if (usageExample) 75L else 8L)
         val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
-            providers = listOf(provider, other), days = days, tokens = 800L, stream = 4L,
-            week = days.map { GatewayDay(it / 2, it * 100, mapOf("buddy" to it), mapOf("buddy" to 325L)) },
+            providers = channels.map { it.provider }, days = days, tokens = 800L, stream = 4L,
+            week = days.mapIndexed { index, hits ->
+                when {
+                    usageExample && index == 6 -> GatewayDay(75, 5975000, mapOf("buddy" to 48L, "trae" to 27L),
+                        emptyMap(), mapOf("buddy" to "12.5".toBigDecimal(), "trae" to "3.25".toBigDecimal()))
+                    index == 5 -> GatewayDay(2, 500, mapOf("buddy" to 5L), emptyMap(), mapOf("buddy" to "2.5".toBigDecimal()))
+                    else -> GatewayDay(hits / 2, hits * 100, mapOf("buddy" to hits), mapOf("buddy" to 325L))
+                }
+            },
             poolSettings = PoolSettings(), strategy = "优先级", floor = "6.5", threshold = "24", logs = listOf(GatewayLog("11:12:23", provider.name, 200, 325),
                 GatewayLog("10:21:04", "TRAE 国服", 0, 12, authIssueLabel("code_format", 0)),
                 GatewayLog("09:03:21", "本机网关", 503, 52)))
@@ -539,13 +549,23 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
     }
 
     fun testNestedUsageAndDiagnostics() {
-        fixture()
+        fixture(usageExample = true)
         follow("用量统计")
-        ui.onNodeWithText("8 次").assertIsDisplayed()
+        val token = ui.onNodeWithText("Token").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val credits = ui.onNodeWithText("积分").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val stream = ui.onNodeWithText("流式").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(token.right < credits.left && credits.right < stream.left)
+        ui.onNodeWithText("15.75").assertIsDisplayed()
+        ui.onNodeWithText("48 次 · 12.5 积分").assertIsDisplayed()
         capture("week")
+        ui.onNodeWithText("27 次 · 3.25 积分").assertExists()
+        node("proxy-day:4").performClick()
+        ui.onNodeWithText("11 次 · — 积分").assertIsDisplayed()
         node("proxy-day:5").performClick()
         ui.onNodeWithText("500").assertIsDisplayed()
-        ui.onNodeWithText("5 次").assertIsDisplayed()
+        ui.onNodeWithText("2.5").assertIsDisplayed()
+        ui.onNodeWithText("5 次 · 2.5 积分").assertIsDisplayed()
+        ui.onNodeWithText("27 次 · 3.25 积分").assertDoesNotExist()
         capture("yesterday")
         follow("WorkBuddy 国内版", "用量统计")
         follow("连接诊断", "渠道详情")

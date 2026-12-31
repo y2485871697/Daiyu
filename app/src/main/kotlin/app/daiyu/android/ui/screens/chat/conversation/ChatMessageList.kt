@@ -235,6 +235,50 @@ private class SidebarHistoryAnchor {
     }
 }
 
+// On a cold mount, LazyColumn holds the leading item's TOP while its prose
+// arrives. The reader is crossing its bottom edge. Pay just the measured growth,
+// never the drag/fling displacement, and never seek or cancel the ongoing scroll.
+private class SealedReadingEdge {
+    private var key: Any? = null
+    private var index = -1
+    private var height = 0
+    private var gesture = -1L
+    private var size = androidx.compose.ui.unit.IntSize.Zero
+    private var count = -1
+
+    fun clear() { key = null }
+
+    fun beforeDraw(state: androidx.compose.foundation.lazy.LazyListState, epoch: Long,
+        measure: Remeasurement, candidates: Map<String, ChatTurnUi.Assistant>,
+        ready: (ChatTurnUi.Assistant) -> Boolean) {
+        val layout = state.layoutInfo
+        val row = layout.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex } ?: return clear()
+        if (row.offset >= 0 || row.index + 1 >= layout.totalItemsCount) return clear()
+        val turn = candidates[row.key as? String ?: return clear()] ?: return clear()
+        if (!turn.workflowPrefixSealed || turn.isStreaming || turn.stopRequested) return clear()
+        val same = key == row.key && row.index == index && epoch == gesture &&
+            size == layout.viewportSize && count == layout.totalItemsCount
+        clear()
+        val complete = ready(turn)
+        if (same && complete) measure.forceRemeasure()
+        val current = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == row.index && it.key == row.key } ?: return
+        val growth = current.size - height
+        if (same && growth > 0 && state.canScrollForward) {
+            val consumed = state.dispatchRawDelta(growth.toFloat())
+            if (consumed > 0f) measure.forceRemeasure()
+            if (ChatGeometryTrace.active) ChatGeometryTrace.sample("sealed_edge_growth",
+                "gesture" to epoch, "growth_px" to growth, "consumed_px" to consumed)
+        }
+        if (complete || current.offset + current.size >= layout.viewportEndOffset) return
+        key = current.key
+        index = current.index
+        height = current.size
+        gesture = epoch
+        size = layout.viewportSize
+        count = layout.totalItemsCount
+    }
+}
+
 // A standalone notice has a regular LazyColumn gap before it. Use only that guaranteed
 // blank space; report the shorter height so the bottom edge and normal rows stay aligned.
 private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = layout { measurable, constraints ->
@@ -1149,7 +1193,6 @@ private fun ChatMessageListContent(
     val turnSnapshot = TurnSnapshotKey(turns)
     val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = turns }
-    val sealedBodies = rememberSealedBodies(turnSnapshot)
     val currentRetainingRows by rememberUpdatedState(retainingRows)
     SideEffect { if (incomingTurns.isNotEmpty() || !retainUnconfirmedRows) retainedTurns = incomingTurns }
     val reconnects = remember(timeline) {
@@ -1184,6 +1227,7 @@ private fun ChatMessageListContent(
     val reconnectPartsByKey = remember(timelineSplit, placement) {
         TimelinePlacement.Lookup(timelineSplit?.earlier?.parts, placement.parts)
     }
+    val sealedBodies = rememberSealedBodies(turnSnapshot, reconnectPartsByKey)
     val fallbackAfter = remember(timelineSplit, placement) {
         TimelinePlacement.Lookup(timelineSplit?.earlier?.after, placement.after)
     }
@@ -2078,10 +2122,18 @@ private fun ChatMessageListContent(
     DisposableEffect(chatView, disclosureViewport) {
         // Run outside positioned callbacks; correction may synchronously remeasure the list.
         val observer = chatView.viewTreeObserver
+        val sealedEdge = SealedReadingEdge()
         var lastPrefix = -1
         var lastTotal = -1
         val listener = android.view.ViewTreeObserver.OnPreDrawListener {
             disclosureViewport.correctBeforeDraw()
+            val edgeMeasure = clearanceLayout.remeasurement
+            if (edgeMeasure != null && !followBottom && touchEpoch > 0 && pageActive && scrollResumed &&
+                presentationActive && !initialPositionPending && !currentRetainingRows && !exactNavigationOwnsScroll &&
+                !currentNestedTail.migrating && !clearanceLayout.correcting && disclosureViewport.active == null &&
+                currentRevisionExit == null && (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial)) {
+                sealedEdge.beforeDraw(listState, touchEpoch, edgeMeasure, currentAssistants, ::projectionReady)
+            } else sealedEdge.clear()
             if (pageActive && presentationActive) {
                 // A wider live tail can replace already painted archive rows in place.
                 // Give newly live, completed replies one layout pass before that draw.

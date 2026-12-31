@@ -185,6 +185,105 @@ class ChatTimelineDividerTest : WiredActivityTestCase() {
         }
     }
 
+    fun testSealedReconnectKeepsFirstPaintAndColdReadingEdge() {
+        val text = "回看上一段已经完成的分析，检查工作流程与正文的位置。".repeat(10)
+        val prefixStep = WorkStepUi("before", "检查记录", "", WorkStepState.OK)
+        val suffixStep = WorkStepUi("after", "整理记录", "", WorkStepState.OK)
+        val content = listOf(MessageContentUi.Tool(prefixStep), MessageContentUi.Text("body", text),
+            MessageContentUi.Tool(suffixStep))
+        val previous = ChatTurnUi.Assistant("sealed", listKey = anchor.listKey, status = RunStatus.RUNNING,
+            workflowPrefixSealed = true, content = content,
+            reconnectSource = ReconnectSourceUi(anchor, 0L, content),
+            workProcess = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(prefixStep, suffixStep))), "已完成", running = false))
+        val tail = ChatTurnUi.Assistant("live", status = RunStatus.RUNNING, finalText = "正在核对后续结果。")
+        val cut = ChatTimelineEntry.Reconnect("retry", anchor, 1L, "failed", 0L, "NETWORK", 1,
+            "main-model", ReconnectPosition(text.length + 1L))
+        val divider = ChatTimelineEntry.Compression("reading", anchor, 2L, "summary", null, 1, null, null)
+        val folder = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/sealed-reading").apply { mkdirs() }
+        val isolated = MarkdownProjectionCache(constrained = { true })
+        val holder = SealedBodies(constrained = { true }, cache = isolated)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val delayed: (String) -> List<app.daiyu.android.MarkdownBlock> = { source ->
+            if (source == text) {
+                started.countDown()
+                check(release.await(30, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            app.daiyu.android.MarkdownParser.parse(source)
+        }
+        val list = ui.onNodeWithTag("chat-messages")
+        val line = ui.onNodeWithTag("timeline:reading")
+        fun capture(name: String): Float {
+            val image = list.captureToImage().asAndroidBitmap()
+            java.io.File(folder, "$name.png").outputStream().use { out ->
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+            }
+            return line.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.y
+        }
+        val events = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        app.daiyu.android.diagnostics.ChatGeometryTrace.observe { event ->
+            if (event.optString("event") in setOf("sealed_edge_growth", "compression_boundary", "reply_text_draw")) events.add(event)
+        }.use {
+            try {
+                for (cold in listOf(false, true)) {
+                    markdownProjectionCache.clear()
+                    mainThread { activity.setContent { androidx.compose.runtime.key(cold) {
+                        AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                            Box(Modifier.fillMaxWidth().statusBarsPadding().height(360.dp).background(MiuixTheme.colorScheme.background)) {
+                                CompositionLocalProvider(LocalSealedBodyFactory provides { holder },
+                                    LocalMarkdownParser provides (if (cold) delayed else defaultMarkdownParser)) {
+                                    ChatMessageList(listOf(previous, tail), ChatScreenActions(), timeline = listOf(cut, divider),
+                                        scrollRequest = ChatScrollRequest(1), turnExtras = { row ->
+                                            if (row.id == tail.id) Spacer(Modifier.height(448.dp))
+                                        })
+                                }
+                            }
+                        }
+                    } } }
+                    if (!cold) ui.waitUntil(6000) { holder.ready.any { projection ->
+                        projection.sources == listOf(text) && projection.windows.singleOrNull()?.source == text
+                    } }
+                    ui.waitForIdle()
+                    assertEquals(0L, isolated.sourceCharge())
+                    markdownProjectionCache.clear()
+                    line.assertIsNotDisplayed()
+                    val start = events.size
+                    for (i in 1..6) {
+                        list.performTouchInput {
+                            down(center.copy(y = height * .20f))
+                            for (n in 1..12) moveTo(center.copy(y = height * (.20f + n * .031f)), 32L)
+                            advanceEventTime(160L)
+                            up()
+                        }
+                        awaitVisualIdle()
+                        if (line.isDisplayed() && line.fetchSemanticsNode().boundsInRoot.center.y >
+                            list.fetchSemanticsNode().boundsInRoot.top + list.fetchSemanticsNode().boundsInRoot.height * .18f) break
+                    }
+                    fun paints() = events.drop(start).filter { it.optString("event") == "reply_text_draw" &&
+                        it.optInt("source_chars") == text.length }
+                    if (!cold) {
+                        capture("prepared")
+                        assertEquals("first paint of the actual reconnect window", text.length, paints().first().getInt("visible_chars"))
+                    } else {
+                        assertEquals(0L, started.count)
+                        val before = capture("before")
+                        val mark = events.size
+                        release.countDown()
+                        ui.waitUntil(6000) { paints().any { it.optInt("visible_chars") == text.length } }
+                        awaitVisualIdle()
+                        val after = capture("after")
+                        assertEquals("late prose moved the visible divider", before, after, 2f)
+                        assertTrue(events.drop(mark).any { it.optString("event") == "sealed_edge_growth" &&
+                            it.optInt("growth_px") > 0 && abs(it.getDouble("consumed_px") - it.getInt("growth_px")) <= 1 })
+                    }
+                }
+            } finally {
+                release.countDown()
+                java.io.File(folder, "draws.jsonl").writeText(events.joinToString("\n"))
+            }
+        }
+    }
+
     fun testCompressionLineCentersInGapWithExternalSpacing() {
         val entry = ChatTimelineEntry.Compression("center-compression", anchor, 1L, "summary", null, 4, null, null)
         for (gap in listOf(ChatTurnSpacing, ChatTailClearance + ChatComposerVisualTopInset)) {

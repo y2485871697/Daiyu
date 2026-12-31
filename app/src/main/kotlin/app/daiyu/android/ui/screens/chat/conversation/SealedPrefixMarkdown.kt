@@ -23,6 +23,10 @@ internal val LocalSealedBodies = staticCompositionLocalOf<List<MarkdownProjectio
 private const val SmallBodyBudget = 4_096L
 internal val LocalSealedBodyFactory = staticCompositionLocalOf<() -> SealedBodies> { { SealedBodies() } }
 
+// Keep only the two selected rows and their actual display partitions, not the
+// whole timeline. A later cut can change the windows without replacing the turn.
+internal data class SealedBodyRow(val snapshot: ReplySnapshotKey, val split: NavigationInput<ReconnectParts?>)
+
 internal class SealedBodies(
     private val constrained: () -> Boolean = ChatCacheBudget::constrained,
     private val cache: MarkdownProjectionCache = markdownProjectionCache,
@@ -32,12 +36,17 @@ internal class SealedBodies(
     @Volatile var ready: List<MarkdownProjection> = emptyList()
         private set
 
-    suspend fun prepare(rows: List<ReplySnapshotKey>) {
+    suspend fun prepare(rows: List<SealedBodyRow>) {
         val requests = withContext(Dispatchers.Default) {
             var remaining = if (constrained()) SmallBodyBudget else 32_768L
             buildList<Pair<MarkdownProjectionRequest, Long>> {
                 for (row in rows) {
-                    for (section in row.reply.workflowContent().presentationSections().asReversed()) {
+                    // A reconnect can split a text item and reclassify workflow prose.
+                    // Use the same sections and source coordinates as BoundAssistantTurn.
+                    val parts = row.split.value?.parts.orEmpty()
+                    val workflows = if (parts.isEmpty()) sequenceOf(row.snapshot.reply.workflowContent())
+                        else parts.asReversed().asSequence().map { it.workflow }
+                    for (workflow in workflows) for (section in workflow.presentationSections().asReversed()) {
                         val inputs = section.admitAnswerTail(true).bodyTypingSources()
                         if (inputs.isEmpty() || inputs.any { it.window?.streaming == true }) continue
                         val cost = inputs.sumOf { input ->
@@ -75,22 +84,22 @@ internal class SealedBodies(
 }
 
 @Composable
-internal fun rememberSealedBodies(publication: TurnSnapshotKey): SealedBodies? {
+internal fun rememberSealedBodies(publication: TurnSnapshotKey, splits: TimelinePlacement.Lookup<ReconnectParts>): SealedBodies? {
     if (LocalMarkdownParser.current !== defaultMarkdownParser) return null
-    val rows = remember(publication) {
+    val rows = remember(publication, splits) {
         val turns = publication.turns
-        buildList<ReplySnapshotKey> {
+        buildList<SealedBodyRow> {
             for (index in turns.lastIndex - 1 downTo (turns.size - 9).coerceAtLeast(0)) {
                 val row = turns[index] as? ChatTurnUi.Assistant ?: continue
                 if (!row.workflowPrefixSealed || row.isStreaming || row.stopRequested) continue
-                add(ReplySnapshotKey(row))
+                add(SealedBodyRow(ReplySnapshotKey(row), NavigationInput(splits[row.listKey])))
                 if (size == 2) break
             }
         }
     }
     if (rows.isEmpty()) return null
     val factory = LocalSealedBodyFactory.current
-    val holder = remember(rows.first().listKey, factory) { factory() }
+    val holder = remember(rows.first().snapshot.listKey, factory) { factory() }
     val current = rememberUpdatedState(rows)
     LaunchedEffect(holder) {
         snapshotFlow { current.value }.conflate().collect { holder.prepare(it) }

@@ -569,6 +569,35 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { report(value) }
     }
 
+    @Test fun feedRetainsOnlyUnconfirmedRowsAndReleasesOnConfirmedEmpty() = runBlocking {
+        val host = Host(this)
+        val first = listOf(ChatTurnUi.User("q", "same"))
+        val rows = mutableStateOf<List<ChatTurnUi>>(first, androidx.compose.runtime.referentialEqualityPolicy())
+        val waiting = mutableStateOf(false)
+        lateinit var shown: ChatFeed
+        try {
+            host.composition.setContent {
+                val feed = rememberChatFeed(TurnSnapshotKey(rows.value), null, 0, waiting.value)
+                SideEffect { shown = feed }
+            }
+            host.settle()
+            assertSame(first, shown.turns)
+            val fresh = listOf(ChatTurnUi.User("q", "same"))
+            rows.value = fresh; host.settle()
+            assertSame(fresh, shown.turns)
+            waiting.value = true; rows.value = emptyList(); host.settle()
+            assertTrue(shown.retaining)
+            assertTrue(shown.incoming.isEmpty())
+            assertSame(fresh, shown.snapshot.turns)
+            waiting.value = false; host.settle()
+            assertFalse(shown.retaining)
+            assertTrue(shown.turns.isEmpty())
+            waiting.value = true; host.settle()
+            assertFalse(shown.retaining)
+            assertTrue(shown.turns.isEmpty())
+        } finally { host.close() }
+    }
+
     @Test fun newWindowRequiresBothFreshSignalsAndChromeCannotSwitchPages() = runBlocking {
         val host = Host(this)
         val request = ChatScrollRequest(1L, allowPendingProjection = true)

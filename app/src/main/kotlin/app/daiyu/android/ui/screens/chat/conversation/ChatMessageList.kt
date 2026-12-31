@@ -1178,59 +1178,29 @@ private fun ChatMessageListContent(
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions)
     val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
-    val incomingTurns = remember(publication, physicalHistory, physicalPrefix) {
-        physicalHistory?.recentTurns(physicalPrefix, publication.turns) ?: publication.turns
-    }
+    val feed = rememberChatFeed(publication, physicalHistory, physicalPrefix, retainUnconfirmedRows)
+    val incomingTurns = feed.incoming
+    val joinedSupplement = feed.joined
+    val retainingRows = feed.retaining
+    val turns = feed.turns
+    val stream = turns as? StreamingTurns
+    val turnSnapshot = feed.snapshot
     val exploration = rememberChatTouchExploration()
     val publishedHistory = remember(physicalHistory, exploration) {
         physicalHistory?.listView(exploration)
     }
     val publishedPrefix = publishedHistory?.listCount(physicalPrefix) ?: physicalPrefix
-    val joinedSupplement = incomingTurns !== publication.turns
-    var retainedTurns by remember { mutableStateOf(incomingTurns, androidx.compose.runtime.referentialEqualityPolicy()) }
-    val retainingRows = retainUnconfirmedRows && !joinedSupplement && incomingTurns.isEmpty() && retainedTurns.isNotEmpty()
-    val turns = if (retainingRows) retainedTurns else incomingTurns
-    val turnSnapshot = TurnSnapshotKey(turns)
     val currentTurns by remember { mutableStateOf(turns, androidx.compose.runtime.referentialEqualityPolicy()) }
         .apply { value = turns }
     val currentRetainingRows by rememberUpdatedState(retainingRows)
-    SideEffect { if (incomingTurns.isNotEmpty() || !retainUnconfirmedRows) retainedTurns = incomingTurns }
-    val reconnects = remember(timeline) {
-        timeline.filterIsInstance<app.daiyu.android.timeline.ChatTimelineEntry.Reconnect>()
-    }
-    // A durable stop, compression receipt or reconnect elsewhere in the chat
-    // must not rebuild the entire historical placement index on every live token.
-    // The fixed result never retains the stream list or its previous live reply.
+    val content = rememberChatFeedTimeline(turnSnapshot, timeline, compressionActivity, compressionActivities)
+    val reconnects = content.reconnects
+    val reconnectPartsByKey = content.parts
+    val fallbackAfter = content.after
+    val allCompressions = content.notices
+    val compressionAfter = content.compressionAfter
     val noReconnect = remember { ReconnectParts(emptyList(), emptySet()) }
-    val stream = turns as? StreamingTurns
-    val timelineSplit = if (stream == null || timeline.isEmpty()) null else remember(stream.stamp, timeline) {
-        TimelinePlacement.split(stream, timeline)
-    }
-    val runReconnects = timelineSplit?.reconnects ?: reconnects
-    val reconnectProjection = if (runReconnects.isEmpty()) null else remember { ReconnectProjection() }
-    val placement = when {
-        timeline.isEmpty() || timelineSplit?.current?.isEmpty() == true -> TimelinePlacement.Empty
-        timelineSplit != null && runReconnects.isEmpty() -> {
-            val run = checkNotNull(stream).runRows
-            val keys = remember(turnSnapshot) { TimelinePlacement.footerKeys(run) }
-            remember(timelineSplit, keys) {
-                TimelinePlacement.project(run, timelineSplit.current, emptyList())
-            }
-        }
-        else -> remember(turnSnapshot, timeline, timelineSplit) {
-            val rows = if (timelineSplit == null) turns else checkNotNull(stream).runRows
-            TimelinePlacement.project(rows, timelineSplit?.current ?: timeline, runReconnects, reconnectProjection)
-        }
-    }
-    // A page rebind alone does not replace the lookups captured by the lazy rows.
-    // Both keys have reference identity; never compare or flatten their maps.
-    val reconnectPartsByKey = remember(timelineSplit, placement) {
-        TimelinePlacement.Lookup(timelineSplit?.earlier?.parts, placement.parts)
-    }
     val sealedBodies = rememberSealedBodies(turnSnapshot, reconnectPartsByKey)
-    val fallbackAfter = remember(timelineSplit, placement) {
-        TimelinePlacement.Lookup(timelineSplit?.earlier?.after, placement.after)
-    }
     val followIntentState = rememberSaveable { mutableStateOf(true) }
     var followBottom by followIntentState
     var wasDragged by remember { mutableStateOf(false) }
@@ -1260,11 +1230,6 @@ private fun ChatMessageListContent(
     val indexedPrefixSize = publishedPrefix - hidden
     val indexedHistory = if (hidden == 0) publishedHistory else remember(publishedHistory, hidden) {
         publishedHistory?.visibleSuffix(hidden)
-    }
-    val allCompressions = if (compressionActivity == null) compressionActivities
-        else compressionActivities + compressionActivity
-    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turnSnapshot, allCompressions, timeline) {
-        compressionNoticesForTurns(turns, allCompressions, timeline)
     }
     val tailCompressions = compressionAfter[null].orEmpty()
     val compressionTrace = app.daiyu.android.diagnostics.ChatGeometryTrace

@@ -1,11 +1,15 @@
-// Keep Central as the metadata authority. A second artifact URL can supply a
-// missing JAR even when Gradle has already bound its POM to this repository.
+// Select a single source for metadata and JARs before Gradle binds the module.
+// Limit the mirror to Linux checks and Central dependencies used by JVM tests.
 if (System.getenv('GITHUB_ACTIONS') == 'true' && System.getenv('RUNNER_OS') == 'Linux') {
-    gradle.settingsEvaluated { settings ->
-        settings.dependencyResolutionManagement.repositories.withType(
-                org.gradle.api.artifacts.repositories.MavenArtifactRepository).each { repo ->
-            if (repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
-                repo.artifactUrls('https://maven-central.storage-download.googleapis.com/maven2/')
+    gradle.beforeSettings { settings ->
+        settings.dependencyResolutionManagement.repositories.maven { repo ->
+            repo.name = 'CentralTestMirror'
+            repo.url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+            repo.content {
+                onlyForConfigurations('debugUnitTestCompileClasspath', 'debugUnitTestRuntimeClasspath')
+                ['com.almworks.sqlite4java', 'com.google.auto.value', 'com.google.guava', 'com.google.jimfs',
+                 'com.ibm.icu', 'com.squareup.okhttp3', 'javax.annotation', 'org.bouncycastle', 'org.json',
+                 'org.ow2.asm', 'org.robolectric'].each { group -> includeGroup(group) }
             }
         }
     }

@@ -5862,26 +5862,26 @@ class MainActivity : ComponentActivity() {
                     if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.taskStatus = statuses + visit.taskStatus
                 }
             }
-            // Do not mount an empty sheet while the first cold read is outstanding.
-            if (visit.busy && visit.sessions.isEmpty() && visit.history.isEmpty() && visit.feed.error == null) return@key
-            app.daiyu.android.ui.screens.terminal.TerminalTasksDialog(
-                busy = visit.busy,
-                rows = visit.sessions.map { session ->
-                    val state = visit.taskStatus[session.taskRowKey]
-                    app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
-                        session.plan.command, terminalTaskSummary(session, state),
-                        id = session.taskRowKey,
-                        onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
-                        onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }),
-                        hasExited = state == "exited" || state == "stopped")
-                }, history = visit.history.toList(), historyRow = { record ->
-                    app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
-                    record.command ?: record.jobId, app.daiyu.android.ui.screens.terminal.terminalTaskHistorySummary(record.exitCode), id = record.jobId,
-                    onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalHistoryPage(visit, record, 0) }) },
-                output = app.daiyu.android.ui.screens.terminal.terminalTaskOutput(visit.output),
-                outputId = visit.outputId,
-                error = visit.historyError ?: visit.feed.error,
-                onDismiss = { if (dialogActionsCurrent(lease) && terminalJobsVisit === visit) revokeTerminalJobsVisit() })
+            if (!visit.listing || visit.sessions.isNotEmpty() || visit.history.isNotEmpty() || visit.feed.error != null) {
+                app.daiyu.android.ui.screens.terminal.TerminalTasksDialog(
+                    busy = visit.busy,
+                    rows = visit.sessions.map { session ->
+                        val state = visit.taskStatus[session.taskRowKey]
+                        app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
+                            session.plan.command, terminalTaskSummary(session, state),
+                            id = session.taskRowKey,
+                            onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
+                            onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }),
+                            hasExited = state == "exited" || state == "stopped")
+                    }, history = visit.history.toList(), historyRow = { record ->
+                        app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
+                        record.command ?: record.jobId, app.daiyu.android.ui.screens.terminal.terminalTaskHistorySummary(record.exitCode), id = record.jobId,
+                        onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalHistoryPage(visit, record, 0) }) },
+                    output = app.daiyu.android.ui.screens.terminal.terminalTaskOutput(visit.output),
+                    outputId = visit.outputId,
+                    error = visit.historyError ?: visit.feed.error,
+                    onDismiss = { if (dialogActionsCurrent(lease) && terminalJobsVisit === visit) revokeTerminalJobsVisit() })
+            }
         }
     }
     private fun terminalTaskSummary(session: app.daiyu.android.integration.tools.TerminalJobSession, state: String?): String {

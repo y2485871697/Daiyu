@@ -72,6 +72,17 @@ def install_credit_tasks(api):
     api.checkin_sweep = reconcile
 
 
+def checkin_detail(text):
+    if text in ('失败：需重新授权', '失败：签到异常'):
+        return text
+    if text == '失败：未确认本次领取':
+        return '失败：旧记录未确认领取，未记录阶段'
+    match = re.fullmatch(r'失败：([^ ]+) · ([^（]+)(?:（HTTP ([1-5][0-9]{2})）)?', text)
+    if match and match[1] in _CHECK_STEPS and match[2] in _CHECK_REASONS:
+        return text
+    return '失败'
+
+
 class Credits:
     """One scheduler per guest. Never expose upstream logs, exceptions or raw payloads."""
     def __init__(self):
@@ -177,7 +188,10 @@ class Credits:
                                       ('streak', '连续签到'), ('lottery', '抽奖'), ('makeup', '补签')]:
                         if key in summary:
                             text = str(summary[key])
-                            result.append(name + ('失败' if text.startswith('失败') else '：' + text[:48]))
+                            if key == 'checkin' and text.startswith('失败') and str(account.get('uid', '')).startswith('trae:'):
+                                result.append(name + checkin_detail(text))
+                            else:
+                                result.append(name + ('失败' if text.startswith('失败') else '：' + text[:48]))
                     if 'error' in summary:
                         result.append('执行异常')
                     title = str(account['label'])

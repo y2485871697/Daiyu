@@ -101,26 +101,80 @@ def trae_login(ticket):
         raise ValueError('TRAE identity unavailable') from None
 
 
+# Observe only this call's HTTP status before the locked parser maps 403 to 401.
+_check_http = contextvars.ContextVar('check_http', default=None)
+
+
+def check_parser(parse):
+    def read(response):
+        if _check_http.get() is not None:
+            code = response.status_code
+            if type(code) is int and 100 <= code <= 599:
+                _check_http.set(code)
+        return parse(response)
+    return read
+
+
+_CHECK_STEPS = ('查询状态', '领取积分', '复查到账')
+_CHECK_REASONS = ('未通过认证', '访问被拒', '请求过频', '服务异常', '请求失败', '网络超时',
+                  '连接失败', '响应解析失败', '业务未通过', '缺少业务码', '业务码格式异常',
+                  '签到状态异常', '仍显示未签到', '执行异常')
+
+
 def trae_checkin(client):
-    def status():
-        data = client._post('status')
-        if type(data.get('code')) is bool or data.get('code', 0) not in (0, '0'):
-            raise ValueError('status')
-        return client._flags(data)
+    from requests.exceptions import Timeout, ConnectionError
+    from wbspy.upstream import UpstreamError
+
+    def fail(reason):
+        http = _check_http.get()
+        suffix = f'（HTTP {http}）' if http else ''
+        return {'checkin': f'失败：{step} · {reason}{suffix}'}
+
+    token = _check_http.set(0)
     try:
-        before = status()
-        if before['checked_in'] is True:
-            return {'checkin': '今日已签'}
-        if before['enable'] is False:
-            return {'checkin': '未开放签到活动'}
-        if before['checked_in'] is False:
-            code = client._post('claim').get('code')
-            if type(code) in (int, str) and code in (0, '0') and status()['checked_in'] is True:
-                credits = _positive(before.get('credits'))
+        for step in _CHECK_STEPS:
+            _check_http.set(0)
+            claim = step == '领取积分'
+            data = client._post('claim' if claim else 'status')
+            if not isinstance(data, dict):
+                return fail('响应解析失败')
+            if claim and 'code' not in data:
+                return fail('缺少业务码')
+            code = data.get('code', 0)
+            if type(code) is bool or (claim and type(code) not in (int, str)):
+                return fail('业务码格式异常')
+            if code not in (0, '0'):
+                return fail('业务未通过' if type(code) in (int, str) else '业务码格式异常')
+            if claim:
+                continue
+            state = client._flags(data)
+            checked = state['checked_in']
+            if step == '查询状态':
+                if checked is True:
+                    return {'checkin': '今日已签'}
+                if state['enable'] is False:
+                    return {'checkin': '未开放签到活动'}
+                if checked is not False:
+                    return fail('签到状态异常')
+                credits = _positive(state.get('credits'))
+            elif checked is True:
                 return {'checkin': '签到成功' + (f' +{credits} 积分' if credits else '')}
+            else:
+                return fail('仍显示未签到' if checked is False else '签到状态异常')
+    except Timeout:
+        return fail('网络超时')
+    except ConnectionError:
+        return fail('连接失败')
+    except UpstreamError as exc:
+        http = _check_http.get()
+        if http >= 400:
+            return fail({401: '未通过认证', 403: '访问被拒', 429: '请求过频'}.get(
+                http, '服务异常' if http >= 500 else '请求失败'))
+        return fail('响应解析失败' if isinstance(exc.__cause__, ValueError) else '请求失败')
     except Exception:
-        pass
-    return {'checkin': '失败：未确认本次领取'}
+        return fail('执行异常')
+    finally:
+        _check_http.reset(token)
 
 
 class InvalidRenewal(Exception):
@@ -365,6 +419,7 @@ def install_trae_policy():
     from wbspy.login_flows import trae
     from wbspy.credit_book import CreditBook
     trae.poll = trae_login
+    benefits._json_or = check_parser(benefits._json_or)
     benefits.TraeCheckin.run = trae_checkin
     trae_client.models = trae_models
     trae_native.NativeResponse = native_response(trae_native.NativeResponse)

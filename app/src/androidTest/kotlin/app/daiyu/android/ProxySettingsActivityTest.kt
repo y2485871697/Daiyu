@@ -84,7 +84,11 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             creditChannels(auto, providers))
     }
     fun testCreditsScheduleEditor() {
-        val status = checkinStatus()
+        val diagnostic = "签到失败：领取积分 · 请求过频（HTTP 429）"
+        val status = checkinStatus().copy(history = listOf(
+            CreditRun("01-01 02:42 · 自动 · TRAE · 示例", diagnostic),
+            CreditRun("01-01 01:44 · 自动补签 · TRAE · 示例", "签到失败：复查到账 · 仍显示未签到（HTTP 200）")
+        ))
         assertEquals(1, status.count)
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
@@ -104,12 +108,13 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("TRAE").assertIsDisplayed()
         ui.onNodeWithText("1 个账号").assertIsDisplayed()
         ui.onNodeWithText("0 个账号").assertIsDisplayed()
-        capture("credits")
         ui.onNodeWithText("立即跑一轮").performClick()
         ui.runOnIdle { assertEquals(listOf("credits_run" to ""), commands); commands.clear() }
         for (name in listOf("Cline", "Qoder 国际版", "Qoder 国内版", "ZCode", "托管节奏")) {
             ui.onNodeWithText(name).assertDoesNotExist()
         }
+        ui.onNodeWithText(diagnostic).scrollToVisible().assertIsDisplayed()
+        capture("credits")
         reveal("settings-row:轮询间隔", "积分自动化").performClick()
         ui.onNodeWithText("每日定点").assertDoesNotExist()
         ui.onNodeWithText("固定间隔轮询").assertDoesNotExist()

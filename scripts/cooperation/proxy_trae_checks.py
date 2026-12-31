@@ -187,3 +187,63 @@ def test_no_replay_after_role_only_and_disconnect():
     with pytest.raises(UpstreamError):
         pool.send(disconnected=lambda: True)
     assert len(pool.calls) == 1
+
+
+@pytest.mark.parametrize('prefix,problem,expected', [
+    ([], 401, '查询状态 · 未通过认证（HTTP 401）'),
+    ([], 403, '查询状态 · 访问被拒（HTTP 403）'),
+    ([], 503, '查询状态 · 服务异常（HTTP 503）'),
+    ([], {'code': 200}, '查询状态 · 业务未通过（HTTP 200）'),
+    ([], {'checked_in': 0}, '查询状态 · 签到状态异常（HTTP 200）'),
+    ([], 'invalid', '查询状态 · 响应解析失败（HTTP 200）'),
+    ([{'checked_in': False}], 429, '领取积分 · 请求过频（HTTP 429）'),
+    ([{'checked_in': False}], {'code': 'not-public'}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}], {'code': False}, '领取积分 · 业务码格式异常（HTTP 200）'),
+    ([{'checked_in': False}], {}, '领取积分 · 缺少业务码（HTTP 200）'),
+    ([{'checked_in': False}], 'timeout', '领取积分 · 网络超时'),
+    ([{'checked_in': False}, {'code': '0'}], 'connection', '复查到账 · 连接失败'),
+    ([{'checked_in': False}, {'code': 0}], {'checked_in': False}, '复查到账 · 仍显示未签到（HTTP 200）'),
+    ([{'checked_in': False}, {'code': 0}], {}, '复查到账 · 签到状态异常（HTTP 200）'),
+    ([{'checked_in': False}, {'code': 0}], 'unknown', '复查到账 · 执行异常'),
+])
+def test_checkin_stage_and_safe_http(prefix, problem, expected, monkeypatch):
+    from wbspy import benefits, automation
+    from requests.exceptions import Timeout, ConnectionError
+    canary = 'private-fixture-do-not-retain'
+    def reply(item):
+        if item == 'timeout':
+            return Timeout(canary)
+        if item == 'connection':
+            return ConnectionError(canary)
+        if item == 'unknown':
+            return RuntimeError(canary)
+        body = Mock(side_effect=ValueError(canary))
+        if isinstance(item, dict):
+            body = Mock(return_value=dict(item, message=canary))
+        return Obj(status_code=item if type(item) is int else 200, json=body)
+    post = Mock(side_effect=[reply(item) for item in [*prefix, problem]])
+    monkeypatch.setattr(benefits.requests, 'post', post)
+    monkeypatch.setattr(benefits, '_json_or', g['check_parser'](benefits._json_or))
+    result = g['trae_checkin'](TraeCheckin(account()))
+    assert result == {'checkin': '失败：' + expected}
+    assert automation._failed({'fixture': result}) == ['fixture']
+    assert g['checkin_detail'](result['checkin']) == result['checkin']
+    assert g['_check_http'].get() is None
+    assert [call.args[0].rsplit('/', 1)[-1] for call in post.call_args_list] == ['status', 'claim', 'status'][:len(prefix)+1]
+
+
+def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
+    path = tmp_path / 'mock-history.json'
+    good = '失败：领取积分 · 请求过频（HTTP 429）'
+    data = [('trae:fixture', good), ('trae:fixture', '失败：未确认本次领取'),
+            ('trae:fixture', good + ' private'), ('trae:fixture', '失败：查询状态 · private'),
+            ('trae:fixture', '失败：查询状态 · 连接失败（HTTP 999）'), ('other', good),
+            ('trae:fixture', '今日已签'), ('trae:fixture', '签到成功 +5 积分')]
+    rows = [dict(uid=uid, label='TRAE · 示例', summary={'checkin': text}) for uid, text in data]
+    path.write_text(json.dumps([dict(results=rows, at=NOW, source=source)
+                                for source in ('retry', 'scheduled', 'manual')]), encoding='utf-8')
+    credits = object.__new__(g['Credits'])
+    credits.api, credits.saved = Obj(HISTORY_PATH=path), None
+    assert [row['detail'] for row in credits.recent()] == [
+        '签到' + good, '签到失败：旧记录未确认领取，未记录阶段', *(['签到失败'] * 4),
+        '签到：今日已签', '签到：签到成功 +5 积分'] * 3

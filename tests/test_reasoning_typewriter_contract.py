@@ -91,7 +91,16 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('completion.value && publication.settled(target)', typing)
         self.assertIn('published[it.source.id] == it.source', typing)
         self.assertNotIn('clearance?.paintPending', typing)
-        self.assertIn('val ready: Boolean get() = pending.isEmpty()', typing)
+        start = typing.index('internal class MarkdownPaintPublication(')
+        gate = ' '.join(typing[start:typing.index('internal data class MarkdownTypingFrame(', start)].split())
+        # A batch can have no pending paint yet still be installing the current target.
+        self.assertIn('private val publicationReady = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) '
+                      '{ pending.isEmpty() && installing.isEmpty() }', gate)
+        self.assertIn('val ready: Boolean get() = publicationReady.value', gate)
+        self.assertIn('val isReady = pending.isEmpty() && installing.isEmpty() '
+                      'readyState.value = isReady if (isReady) wake()', gate)
+        self.assertIn('if (ready && published[source.id] == source && drawn[source.id] != source) '
+                      'drawn[source.id] = source', gate)
         self.assertIn('if (sourceReady && blocks != null) reveal.presented(partId)', (CHAT / 'MessageMarkdown.kt').read_text())
         self.assertIn('firstPresentation || hasDisplayText || queuedEmptyBaseline && arrived', card)
         scope = (CHAT / 'WorkflowNarration.kt').read_text()

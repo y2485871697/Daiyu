@@ -12,10 +12,24 @@ class ChatImeHotpathContractTest(unittest.TestCase):
         self.assertNotIn('import androidx.compose.foundation.layout.imePadding', host)
         self.assertNotIn('.imePadding()', host)
         start = host.index('val contextUsageLabels = ')
-        wrapper = host[start:host.index('DaiyuChatScreen(', start)]
-        self.assertIn('BoxWithConstraints(Modifier.fillMaxSize())', wrapper)
-        self.assertIn('val extrasMaxHeight = minOf(200.dp, maxHeight * 0.35f)', wrapper)
+        screen_call = host.index('DaiyuChatScreen(', start)
+        end = host.index('.testTag("chat-extra-actions")', screen_call)
+        wrapper = host[start:end]
         self.assertNotIn('WindowInsets.ime', wrapper)
+        self.assertNotIn('BoxWithConstraints(', wrapper)
+        self.assertNotIn('SubcomposeLayout(', wrapper)
+        self.assertIn('Box(Modifier.fillMaxSize())', host[start:screen_call])
+        self.assertIn('Column(Modifier.fillMaxSize())', host[start:screen_call])
+        self.assertIn('DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f)', wrapper)
+        # Only the unweighted extras lane measures its cap, before scrolling.
+        extra = host.index('Column(Modifier.fillMaxWidth().layout { child, bounds ->', screen_call, end)
+        limit = ' '.join(host[extra:end].split())
+        self.assertIn('val limit = if (bounds.hasBoundedHeight) '
+                      'minOf(200.dp, bounds.maxHeight.toDp() * 0.35f) else 200.dp', limit)
+        self.assertIn('child.measure(bounds.copy(maxHeight = '
+                      'limit.roundToPx().coerceIn(bounds.minHeight, bounds.maxHeight)))', limit)
+        self.assertIn('layout(measured.width, measured.height) { measured.placeRelative(0, 0) }', limit)
+        self.assertTrue(limit.endswith('.verticalScroll(rememberScrollState())'))
         screen = (MAIN / 'ui/screens/chat/conversation/ChatScreen.kt').read_text()
         self.assertEqual(1, screen.count('WindowInsets.navigationBars.union(WindowInsets.ime)'))
         self.assertIn('ChatConversationLayers(Modifier.weight(1f)', screen)

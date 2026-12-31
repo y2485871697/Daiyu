@@ -369,9 +369,20 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     // Compose must never read them. Retained rows are NOT measured.
     private val wanted: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val positions = IntArray(count)
+    // Admissions come first, then disjoint held prefix/suffix picks. Only
+    // the first placedRows indices may be measured and placed by the caller.
     val active = IntArray(count)
-    private var size = 0
+    private var picked = 0
+    var hasAdmissions = false
+        private set
+    private var sameSlots = false
     private var previous: Array<(@Composable () -> Unit)?>? = null
+    var windowSize = 0
+        private set
+    var firstRow = 0
+        private set
+    var lastRow = 0
+        private set
     val keys = Array((count + ROW_BAND - 1) / ROW_BAND) { NativeBandKey(it) }
     // Only a lambda whose entire set of slots survived by reference may be
     // reused. Removing a whole band doesn't recompose a neighbour.
@@ -381,7 +392,10 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     // A return or selection can require a wider set than the horizontal clip.
     // Do not immediately tear down those real anchors if the same row continues
     // to be placed. Only widen; never omit a column requested by this pass.
-    fun cover(index: Int, requested: Int) = if (full[index] && factory != null) -1 else requested
+    // full is updated on each pick (false for a parked row). Entries outside
+    // the previous window are scratch, never evidence of continuous placement.
+    fun cover(index: Int, requested: Int) =
+        if (factory != null && full[index] && current(index) != null) -1 else requested
 
     // Reference identity in this exact table, never a key or a text hash.
     // A slot can be cached after its native composition was disposed.
@@ -394,16 +408,19 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
         4 -> ReplayFrameProbe.Work.WINDOW_REBIND
         else -> ReplayFrameProbe.Work.WINDOW_MIXED
     }
-    private var picked = false
     fun begin() {
         incomingKinds = 0
-        if (picked) wanted.fill(null)
-        picked = false
-        size = 0
+        picked = 0
+        hasAdmissions = false
+        sameSlots = previous != null
+    }
+    private fun pick(index: Int, render: @Composable () -> Unit, wide: Boolean) {
+        if (sameSlots && current(index) !== render) sameSlots = false
+        active[picked++] = index
+        wanted[index] = render
+        full[index] = wide
     }
     fun admit(index: Int, mask: Int) {
-        picked = true
-        active[size++] = index
         if (ReplayFrameProbe.sink != null) {
             incomingKinds = incomingKinds or when {
                 slots[index] == null -> 1
@@ -412,12 +429,12 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
                 else -> 0
             }
         }
-        wanted[index] = row(index, mask)
+        hasAdmissions = true
+        pick(index, row(index, mask), mask == -1)
     }
     fun retain(index: Int, existing: @Composable () -> Unit) {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_KEPT)
-        picked = true
-        wanted[index] = existing
+        pick(index, existing, false)
     }
     fun position(index: Int) = positions[index]
 
@@ -427,48 +444,56 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
         val prior = previous
         // A completely absent grid normally stays absent for many placements.
         // Forget the prior window once, then avoid touching any per-row arrays.
-        if (!picked) {
+        if (picked == 0) {
             if (prior != null) {
-                full.fill(false)
+                windowSize = 0
                 previous = null
                 bands = null
             }
             return null
         }
-        var same = prior != null
-        var n = 0
-        full.fill(false)
-        for (i in wanted.indices) {
-            val next = wanted[i]
-            if (same && prior?.get(i) !== next) same = false
-            if (next != null) positions[i] = n++
-        }
-        repeat(size) { full[active[it]] = masks[active[it]] == -1 }
+        // Each index is picked at most once. Equal cardinality plus the exact
+        // reference at every picked index also rules out any missing old slot.
+        // A parked/active transition alone doesn't change child positions.
+        val same = sameSlots && picked == windowSize
         ReplayFrameProbe.sink?.event(if (same)
             ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
         if (same) {
             incomingKinds = -1
             return checkNotNull(bands)
         }
-        val frozen = wanted.copyOf()
-        val next = arrayOfNulls<@Composable () -> Unit>(keys.size)
-        for (band in next.indices) {
+        val frozen = arrayOfNulls<@Composable () -> Unit>(wanted.size)
+        firstRow = wanted.size
+        lastRow = -1
+        repeat(picked) {
+            val index = active[it]
+            frozen[index] = wanted[index]
+            firstRow = minOf(firstRow, index)
+            lastRow = maxOf(lastRow, index)
+        }
+        val nextBands = arrayOfNulls<@Composable () -> Unit>(keys.size)
+        var n = 0
+        for (band in firstRow / ROW_BAND..lastRow / ROW_BAND) {
             val start = band * ROW_BAND
             val stop = minOf(start + ROW_BAND, frozen.size)
-            var occupied = false
+            val before = n
             var unchanged = prior != null
             for (i in start until stop) {
-                if (frozen[i] != null) occupied = true
+                val next = frozen[i]
+                if (next != null) positions[i] = n++
                 if (prior?.get(i) !== frozen[i]) unchanged = false
             }
+            val occupied = n != before
             if (!occupied) continue
             // Capture this band only, not a chain of retired windows.
-            next[band] = if (unchanged) checkNotNull(bands)[band]
+            nextBands[band] = if (unchanged) checkNotNull(bands)[band]
+                else if (keys.size == 1) rowBand(start, frozen)
                 else rowBand(start, frozen.copyOfRange(start, stop))
         }
-        bands = next
+        windowSize = n
+        bands = nextBands
         previous = frozen
-        return next
+        return nextBands
     }
 }
 
@@ -607,13 +632,20 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         fun composeWindow(): List<Measurable> {
             val bands = nativeRows?.window() ?: return emptyList()
             return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
-                val children = ArrayList<Measurable>(count)
+                // A single occupied band is already in native order. Consume
+                // its current children directly; never save them across passes.
+                val firstBand = nativeRows.firstRow / ROW_BAND
+                if (firstBand == nativeRows.lastRow / ROW_BAND)
+                    return@classified subcompose(nativeRows.keys[firstBand], checkNotNull(bands[firstBand]))
+                // Held-only bands still require subcompose for their leases,
+                // but no consumer will index or measure their children.
+                val children = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
                 for (band in bands.indices) {
                     val render = bands[band] ?: continue
                     val group = subcompose(nativeRows.keys[band], render)
-                    for (i in group.indices) children.add(group[i])
+                    if (children != null) for (i in group.indices) children.add(group[i])
                 }
-                children
+                children ?: emptyList()
             }
         }
         fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
@@ -698,7 +730,6 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     return@layout
                 }
                 visits?.next()
-                nativeRows?.begin()
                 val here = coordinates
                 val list = viewport.list()
                 val attached = here != null && list != null && here.isAttached && list.isAttached &&
@@ -716,14 +747,18 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
                     if (seats == null || nativeRows == null || !nativeRows.hadWindow || !attached || !top.isFinite() ||
-                        prefixEnd == 0 && suffixStart == count || playback == null || guard == null ||
-                        playback.paused || playback.control.stopped || playback.control.finished ||
+                        playback == null || guard == null) return
+                    // Only indices in the last native window can own a seat.
+                    val prefix = minOf(prefixEnd, nativeRows.lastRow + 1)
+                    val suffix = maxOf(suffixStart, nativeRows.firstRow)
+                    if (prefix <= nativeRows.firstRow && suffix > nativeRows.lastRow) return
+                    val reach = height.toFloat() + margin
+                    if (top >= height + reach || top + edges.last() <= -reach) return
+                    if (playback.paused || playback.control.stopped || playback.control.finished ||
                         selection.value || !guard.detachedList(checkNotNull(list))) return
                     // Sealed earlier parts leave the detached clock. They may retain *existing*
                     // slots only under the same exact-source proof as their deferred suffix.
                     if (!ownsPrefix()) return
-                    val reach = height.toFloat() + margin
-                    if (top >= height + reach || top + edges.last() <= -reach) return
                     val start = if (clock != null) System.nanoTime() else 0L
                     var held = 0
                     // Active rows already called returning(). Only previously
@@ -749,11 +784,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             held++
                         }
                     }
-                    for (i in prefixEnd - 1 downTo 0) {
+                    for (i in prefix - 1 downTo nativeRows.firstRow) {
                         if (top + edges[i + 1] <= -reach) break
                         keep(i)
                     }
-                    for (i in suffixStart until count) {
+                    for (i in suffix..nativeRows.lastRow) {
                         if (top + edges[i] >= height + reach) break
                         keep(i)
                     }
@@ -770,8 +805,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (!pinEndpoint && attached && top.isFinite() && top + edges.last() < -margin - 1f &&
                     (guard == null || guard.whollyAboveViewport(here, edges.last(), list, top))) {
                     path = ReplayFrameProbe.Work.TABLE_ABOVE
-                    keepOmitted(count, count)
-                    composeWindow()
+                    // Retire or age a real previous window once per pass. An
+                    // already empty table has no slot bookkeeping to repeat.
+                    if (nativeRows?.hadWindow == true) {
+                        nativeRows.begin()
+                        keepOmitted(count, count)
+                        composeWindow()
+                    }
                     deferred?.pending(false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
@@ -791,15 +831,18 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         if (guard != null) {
                             checkNotNull(deferred).pending(true)
                             shortTrace?.short(ShortEvent.DEFERRED, count)
-                            if (away) {
-                                keepOmitted(0, 0)
-                                if (spent?.value == true) clock?.detachedSuffix(count)
-                                else if (clock != null) RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count)
+                            if (away && clock != null) {
+                                if (spent?.value == true) clock.detachedSuffix(count)
+                                else RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count)
                             }
                         }
                         // A fenced or static disappearance must retire the
                         // window too. No row may be admitted by this branch.
-                        composeWindow()
+                        if (nativeRows?.hadWindow == true) {
+                            nativeRows.begin()
+                            if (away) keepOmitted(0, 0)
+                            composeWindow()
+                        }
                         ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                         return@layout
                     }
@@ -839,6 +882,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // of the entire reply. Only static baselines or strictly spent cells
                 // with BOTH detached owners may omit fully clipped siblings.
                 path = ReplayFrameProbe.Work.TABLE_ROWS
+                nativeRows?.begin()
                 val canClip = witnesses != null && pixels != null && horizontal != null &&
                     attached && top.isFinite() && !selection.value &&
                     (stableShort && guard == null && playback == null ||

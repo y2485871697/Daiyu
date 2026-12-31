@@ -1139,7 +1139,8 @@ private fun MarkdownBlockBody(block: MarkdownBlock, openLink: (String) -> Unit, 
                 offset += lengths[index]
             }
         }
-        is MarkdownBlock.Table -> MarkdownTable(block, openLink, visibility, paintOffset = paintOffset)
+        is MarkdownBlock.Table -> MarkdownTable(block, openLink, visibility, paintOffset = paintOffset,
+            bodyWidth = inlineWidth)
         MarkdownBlock.Rule -> {
             val ink = LocalMarkdownInk.current
             val control = LocalReplyPlayback.current?.control
@@ -1240,7 +1241,7 @@ private class TableMeasureProbe {
 /** Header widths and row-major reveal offsets do not move when body rows are appended. */
 @Composable
 private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit,
-    visibility: State<Int>, cellOffsets: List<List<Int>>? = null, paintOffset: Int = 0,
+    visibility: State<Int>, cellOffsets: List<List<Int>>? = null, paintOffset: Int = 0, bodyWidth: Int? = null,
 ) {
     // Offsets and reveal budgets must agree. Walk each cell's inline tree only once.
     val plan = if (cellOffsets == null && table.header.size in 1..32 && table.rows.size in 1..127) {
@@ -1283,7 +1284,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     val headerBackground = MiuixTheme.colorScheme.surfaceVariant
     val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
     val probe = if (trace.active) remember { TableMeasureProbe() } else null
-    BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
+    val gridContent: @Composable (Constraints) -> Unit = { constraints ->
+        val maxWidth = with(LocalDensity.current) { constraints.maxWidth.toDp() }
         val minimumWidth = minimumWidths.fold(0.dp) { total, width -> total + width }
         val extra = if (constraints.hasBoundedWidth)
             (maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size else 0.dp
@@ -1500,6 +1502,19 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 } else render()
             }
         }
+    }
+    // In the live body's unweighted Column every direct child receives the
+    // body's maxWidth. Only share this pixel limit, never a measurement or a
+    // reveal result. The Box still measures the real grid with the incoming
+    // height. Quotes, list items, groups and standalone tables own their width.
+    if (bodyWidth != null) {
+        Box(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.BODY_TABLE_WIDTH)
+            gridContent(Constraints(maxWidth = bodyWidth))
+        }
+    } else BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
+        ReplayFrameProbe.point(ReplayFrameProbe.Work.LOCAL_TABLE_WIDTH)
+        gridContent(constraints)
     }
 }
 

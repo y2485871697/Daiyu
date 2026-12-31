@@ -106,6 +106,28 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertIn(token, compose)
         self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
 
+    def test_only_direct_body_tables_share_the_parent_width(self):
+        self.assertIn('inlineWidth = width, prepared = plan', self.message)
+        self.assertIn('bodyWidth = inlineWidth', self.message)
+        self.assertIn('MarkdownTable(group, openLink, visibility, groupOffsets[index], paintOffset)', self.message)
+        table = self.message.split('private fun MarkdownTable(', 1)[1].split('internal class MarkdownTableColumn', 1)[0]
+        self.assertIn('bodyWidth: Int? = null', table)
+        self.assertIn('gridContent(Constraints(maxWidth = bodyWidth))', table)
+        self.assertIn('else BoxWithConstraints(Modifier.fillMaxWidth()', table)
+        self.assertIn('gridContent(constraints)', table)
+        self.assertEqual(1, table.count('WindowedTableRows('))
+
+    def test_sparse_window_matches_identity_and_quantity_and_keeps_held_rows_out_of_measure(self):
+        content = self.viewport.split('private class NativeRowContent(', 1)[1].split('private fun rowBand(', 1)[0]
+        self.assertIn('current(index) !== render', content)
+        self.assertIn('val same = sameSlots && picked == windowSize', content)
+        self.assertIn('pick(index, existing, false)', content)
+        self.assertIn('full[index] && current(index) != null', content)
+        self.assertIn('for (band in firstRow / ROW_BAND..lastRow / ROW_BAND)', content)
+        self.assertIn('if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize)', self.viewport)
+        self.assertIn('repeat(placedRows) { placeNative(nativeRows.active[it], group) }', self.viewport)
+        self.assertEqual(2, self.viewport.count('if (nativeRows?.hadWindow == true)'))
+
     def test_return_band_decision_precedes_age_change_and_never_admits(self):
         keep = self.viewport.split('fun keepOmitted(', 1)[1].split('clock.kept(', 1)[0]
         steps = ['if (!ownsPrefix()) return', 'val existing = nativeRows.current(i) ?: return',

@@ -87,6 +87,23 @@ class ChatImeLifecycleContractTest(unittest.TestCase):
         for forbidden in ('onSizeChanged', 'mutableIntStateOf', 'mutableStateOf'):
             self.assertNotIn(forbidden, layers)
 
+    def test_message_update_reaches_its_own_slot_without_replacing_the_measure_host(self):
+        layers = self.read(CHAT / 'ChatComposerSurface.kt')
+        relay, host = layers.split('private fun MeasuredChatLayers(', 1)
+        self.assertIn('currentMessages.value(topInset, bottomInset, source)', relay)
+        self.assertIn('MeasuredChatLayers(modifier, header != null, headerContent, editorContent, messageContent, floatingContent)', relay)
+        self.assertNotIn('currentMessages', host)
+        self.assertIn('subcompose("messages", messageContent.forInsets(topInset, bottomInset))', host)
+        screen = self.read(CHAT / 'ChatScreen.kt')
+        self.assertIn('remember(conversationInsets, callCoordinates, drawnDrawerImeTrace, presentationActive)', screen)
+        self.assertIn('latestCallAnchorChanged(anchor)', screen)
+        activity = self.read(MAIN / 'MainActivity.kt')
+        lane = activity.split('composerAttachments = { if (routeActive && !sidebarVisible)', 1)[1].split('} })', 1)[0]
+        self.assertIn('val hideDraft = pageState.composer.mediaSubmissionKey != null', activity)
+        self.assertIn('key(editorGeneration)', lane)
+        self.assertIn('VideoComposerPanel(hideDraft)', lane)
+        self.assertNotIn('pageState.', lane)
+
     def test_background_does_not_dismiss_or_restore_chat_input(self):
         helper = self.read(MAIN / 'ui/components/ChatInputIme.kt')
         composer = self.read(CHAT / 'ChatComposer.kt')

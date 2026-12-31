@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.ui.components.captureForTopBar
 import app.daiyu.android.ui.components.rememberTopBarBackdrop
 import top.yukonga.miuix.kmp.blur.BlurColors
@@ -200,11 +201,28 @@ internal fun ChatConversationLayers(
         val source = ChatMessageBackdrop(backdrop, background)
         MessageLayerContent { topInset, bottomInset -> currentMessages.value(topInset, bottomInset, source) }
     }
+    // Keep a restart boundary between the message relay and SubcomposeLayout.
+    // Re-entering the latter forces *all* slots to recompose, even at identical
+    // insets. A replacement bar, floating panel or backdrop still reaches it.
+    MeasuredChatLayers(modifier, header != null, headerContent, editorContent, messageContent, floatingContent)
+}
+
+@Composable
+private fun MeasuredChatLayers(
+    modifier: Modifier,
+    hasHeader: Boolean,
+    headerContent: @Composable () -> Unit,
+    editorContent: @Composable () -> Unit,
+    messageContent: MessageLayerContent,
+    floatingContent: (@Composable () -> Unit)?,
+) {
+    ReplayFrameProbe.point(ReplayFrameProbe.Work.LAYER_HOST)
     SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
+        val layerStart = ReplayFrameProbe.beginSample()
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val overlayConstraints = constraints.copy(minWidth = width, minHeight = 0)
-        val bar = if (header == null) null else subcompose("header", headerContent).single().measure(overlayConstraints)
+        val bar = if (!hasHeader) null else subcompose("header", headerContent).single().measure(overlayConstraints)
         val editor = subcompose("composer", editorContent).single().measure(overlayConstraints)
         val topInset = (bar?.height ?: 0).toDp()
         val bottomInset = editor.height.toDp()
@@ -216,6 +234,7 @@ internal fun ChatConversationLayers(
         val floating = floatingContent?.let { panel ->
             subcompose("media-parameters", panel).single().measure(Constraints.fixed(width, floatHeight))
         }
+        ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.LAYER_MEASURE, layerStart)
         layout(width, height) {
             content.placeRelative(0, 0)
             floating?.placeRelative(0, floatTop)

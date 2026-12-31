@@ -766,9 +766,10 @@ internal fun DaiyuChatScreen(
     Column(
         Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background),
     ) {
-        ChatConversationLayers(Modifier.weight(1f)
-            .windowInsetsPadding(conversationInsets)
-            .drawWithContent {
+        // The draw node reads the latest callbacks and the live insets. A new row
+        // snapshot alone must not replace the modifier on the subcomposition host.
+        val layerFrame = remember(conversationInsets, callCoordinates, drawnDrawerImeTrace, presentationActive) {
+            Modifier.windowInsetsPadding(conversationInsets).drawWithContent {
                 // Compose may finish an insets-driven layout after Android's pre-draw callback.
                 // Publish only the coordinates of the frame the user is about to see.
                 if (presentationActive) callCoordinates.read()?.copy(imeInsets = latestCallIme())?.let { anchor ->
@@ -779,7 +780,9 @@ internal fun DaiyuChatScreen(
                 }
                 traceDrawerIme(drawnDrawerImeTrace)
                 drawContent()
-            }, header = { backdrop ->
+            }
+        }
+        ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = { backdrop ->
                 val headerStart = ReplayFrameProbe.beginSample()
                 // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
                 Column(Modifier.windowInsetsPadding(stableStatusBars)) {

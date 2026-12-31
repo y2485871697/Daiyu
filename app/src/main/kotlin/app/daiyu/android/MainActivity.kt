@@ -3332,6 +3332,9 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxSize()) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
+                                    // A token publication changes pageState, not the attachment lane.
+                                    // Keep its actual inputs (including the live editor gate) in that slot.
+                                    val hideDraft = pageState.composer.mediaSubmissionKey != null
                                     DaiyuChatScreen(pageState, pageActions, modifier = Modifier.weight(1f), mediaParameters = mediaParameters,
                                         modelPickerVisible = { chatModelPickerVisible }, turnExtras = { turn ->
                                         if (routeActive && pageCurrent && presented && turn.segmentIndex == 0) {
@@ -3355,7 +3358,7 @@ class MainActivity : ComponentActivity() {
                                             pageState.conversationKey?.let { HistoryMotionStream(it, pageGeneration, ::bindReadingStream) }
                                         },
                                         onViewportCheckpoint = { bookmark ->
-                                            val owner = pageState.conversationKey
+                                            val owner = switchDrawOwner
                                             if (owner != null && routeActive && presented && !sidebarVisible &&
                                                 retainedPage == "chat" && activityUsable() && voiceForeground &&
                                                 owner == chatState.conversationKey && pageGeneration == editorGeneration)
@@ -3383,7 +3386,6 @@ class MainActivity : ComponentActivity() {
                                         composerAttachments = { if (routeActive && !sidebarVisible) key(editorGeneration) {
                                             val editor = inlineMessageEditor
                                             if (editor == null) {
-                                                val hideDraft = pageState.composer.mediaSubmissionKey != null
                                                 if (pageCurrent && presented) {
                                                     VideoComposerPanel(hideDraft) { videoChips -> ImageComposerPanel(videoChips) }
                                                 } else if (!hideDraft) ImageComposerPanel()

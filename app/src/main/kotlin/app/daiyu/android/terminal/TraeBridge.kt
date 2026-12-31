@@ -95,15 +95,7 @@ internal class TraeBridge(private val listener: ServerSocket, proof: String) : C
             TraeAgentV3Upstream.chat(body, token, uid, client, write, cancel, finish)
         }
         if (cancel.isCancelled) return
-        val end = when (failure) {
-            null -> "data: [DONE]\n\n"
-            "agent:4011", "agent:429", "agent:http:429" -> "error:rate\n"
-            "agent:content_security", "agent:access_rejected", "agent:context_too_long", "agent:4026",
-            "agent:compaction_required", "agent:http:400", "agent:http:413", "agent:http:422" -> "error:rejected\n"
-            "agent:4008" -> "error:quota\n"
-            "agent:401", "agent:http:401" -> "error:auth\n"
-            else -> "error:upstream\n"
-        }
+        val end = terminalFrame(failure)
         output.write(end.toByteArray())
     }
 
@@ -116,6 +108,20 @@ internal class TraeBridge(private val listener: ServerSocket, proof: String) : C
     }
 
     companion object {
+        // Only classify the final failure, after any eligible same-account V5 → V3 fallback.
+        // A rejected request must not cool a healthy account or fan out to other channels.
+        internal fun terminalFrame(failure: String?): String = when (failure) {
+            null -> "data: [DONE]\n\n"
+            "agent:429", "agent:http:429", "agent:3004", "agent:4017" -> "error:rate\n"
+            "agent:4011", "agent:4011_denied", "agent:1001", "agent:1005", "agent:4001", "agent:4023",
+            "agent:image_remote", "agent:image_invalid", "agent:image_too_large", "agent:image_too_many",
+            "agent:content_security", "agent:access_rejected", "agent:context_too_long", "agent:4026",
+            "agent:compaction_required", "agent:http:400", "agent:http:413", "agent:http:422" -> "error:rejected\n"
+            "agent:4008", "agent:1008" -> "error:quota\n"
+            "agent:401", "agent:http:401" -> "error:auth\n"
+            else -> "error:upstream\n"
+        }
+
         internal fun allowFallback(emitted: Boolean, cancelled: Boolean, failure: String?): Boolean =
             !emitted && !cancelled && TraeAgentV5Upstream.shouldFallbackV5ToV3(failure)
     }

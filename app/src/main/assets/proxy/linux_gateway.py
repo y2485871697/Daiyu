@@ -437,6 +437,9 @@ def serve():
                         raise ValueError('callback')
                     try:
                         params = trae_callback(parts.query)
+                    except MissingTraeRefresh:
+                        diagnostic = 'missing' if login.provider == 'trae' else None
+                        raise
                     except InvalidTraeCode:
                         diagnostic = 'code_format' if login.provider == 'trae' else None
                         raise

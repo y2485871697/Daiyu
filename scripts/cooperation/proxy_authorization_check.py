@@ -54,11 +54,18 @@ import json
 
 sessions = LoginSessionManager()
 login = InteractiveLogin(sessions)
-auth = login.start(catalog['trae'])
+with patch.dict('os.environ', {'WBSPY_PUBLIC_SHARECODE': 'fixture-only'}):
+    auth = login.start(catalog['trae'])
 assert '127.0.0.1:18080' in auth['hint']
 assert 'code_challenge' not in auth['url']
 assert 'code_verifier_session' not in auth['url']
 assert 'sharecode' not in auth['url'].lower()
+assert 'fixture-only' not in auth['url']
+fields = dict(parse_qsl(urlsplit(auth['url']).query))
+assert not {'codechallenge', 'codechallengemethod', 'codeverifiersession', 'sharecode'}.intersection(map(_key_name, fields))
+callback = urlsplit(fields['auth_callback_url'])
+assert callback.netloc == '127.0.0.1:18080' and callback.path == '/authorize' and not callback.query
+assert fields['login_trace_id'] == sessions._tickets[login.ticket].state
 try:
     sessions.paste_trae(login.ticket, {'state':'unrelated', 'code':'example'})
     raise AssertionError('unrelated login accepted')

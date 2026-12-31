@@ -29,9 +29,16 @@ def _legacy_trae_url(url):
     the RefreshToken ExchangeToken request.
     """
     parts = urlsplit(url)
-    blocked = {'code_challenge', 'code_challenge_method', 'code_verifier_session', 'sharecode'}
-    pairs = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-             if _key_name(key) not in blocked]
+    blocked = {'codechallenge', 'codechallengemethod', 'codeverifiersession', 'sharecode'}
+    pairs = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        name = _key_name(key)
+        if name in blocked:
+            continue
+        if name == 'authcallbackurl':
+            # wbspy can append sharecode inside the encoded callback, not just at the top level.
+            value = urlsplit(value)._replace(query='', fragment='').geturl()
+        pairs.append((key, value))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
 
 
@@ -46,15 +53,22 @@ def trae_callback(query):
         parsed = _parse_callback(params)
     except (ValueError, TypeError, json.JSONDecodeError):
         raise InvalidTraeCode() from None
-    if not parsed.get('refresh'):
-        raise InvalidTraeCode()
+    code_keys = {'code', 'authcode', 'authorizationcode', 'authcodeinfo'}
+    if not parsed.get('refresh', '').strip():
+        if any(_key_name(key) in code_keys for key in params):
+            raise InvalidTraeCode()
+        raise MissingTraeRefresh()
     for key in list(params):
-        if _key_name(key) in {'code', 'authcode', 'authorizationcode', 'authcodeinfo'}:
+        if _key_name(key) in code_keys:
             params.pop(key, None)
     return params
 
 
 class InvalidTraeCode(ValueError):
+    pass
+
+
+class MissingTraeRefresh(InvalidTraeCode):
     pass
 
 
@@ -77,6 +91,7 @@ class InteractiveLogin:
             if ticket is not None:
                 ticket.auth_url = auth['auth_url']
                 ticket.qr_content = auth['auth_url']
+                ticket.qr_svg = ''
         try:
             url = urlsplit(auth['auth_url'])
             if (auth['kind'] not in ('browser', 'device') or url.scheme != 'https'

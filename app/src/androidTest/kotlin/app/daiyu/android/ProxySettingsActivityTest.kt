@@ -295,6 +295,17 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         check(!bridge.allowFallback(true, false, "agent:http:503"))
         check(!bridge.allowFallback(false, true, "agent:silent"))
         check(!bridge.allowFallback(false, false, "agent:4008"))
+        check(bridge.allowFallback(false, false, "agent:4011"))
+        for (reason in listOf("4011", "4011_denied", "image_remote", "image_invalid", "image_too_many",
+            "image_too_large", "1001", "1005", "4001", "4023", "content_security")) {
+            check(bridge.terminalFrame("agent:$reason") == "error:rejected\n")
+        }
+        for (reason in listOf("429", "http:429", "3004", "4017")) {
+            check(bridge.terminalFrame("agent:$reason") == "error:rate\n")
+        }
+        check(bridge.terminalFrame("agent:1008") == "error:quota\n")
+        check(bridge.terminalFrame("agent:http:503") == "error:upstream\n")
+        check(bridge.terminalFrame(null) == "data: [DONE]\n\n")
     }
 
     fun testCopyKeyAndBusySwitchColors() {

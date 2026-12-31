@@ -25,6 +25,9 @@ impute missing samples. Expose only aggregate numeric output, not the raw trace.
   In builds with `zc`, `pm_ui=0` also gives the **subset** overlapping the
   previous UI interval: `vc` total, `vx` unattributed, `vK` exclusive kind K,
   all in ns. Require `vx + sum(vK) == vc`; absent when no predecessor is known.
+  With `pc_path=1`, verify this partition even at sub-microsecond precision and
+  independently intersect adjacent frames on the same clock. `previous_overlap`
+  returns None for an unknown or non-adjacent predecessor, not an inferred zero.
   Never add this subset to the previous frame or to the delay. For each slice,
   `zc` counts existing sampler midpoints in [start,end); `ziN` is a visit-local
   sample ordinal (deduplicate across slices), `zoN` the relative offset in us,

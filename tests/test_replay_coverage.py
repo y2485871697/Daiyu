@@ -359,18 +359,40 @@ class PrivateLedgerTest(unittest.TestCase):
         rows[3] += (' cr=2 jn=2 jx=1 jt=8000 jm=6 jo=0 j1=8000 jls=1 jlg=36 jlh=-1'
                     ' jlm=0 jli=-3 jle=500 jlb=1000 jlz=9000')
         rows[4] += ' qr=4 qo=1 q0=0 q1=1 q2=2 q3=0 m100=1 y100=444'
-        rows[5] += ' un137=4'
+        rows[5] += ' un137=4 pf_tn=1000 pf_c=-1 pf_prev=-1'
         rows[6] += ' cr=1 jn=0 jx=0 jt=0 jm=0 jo=0'
+        rows[7] += ' vc=1 vx=0 v12=1'
         rows[8] += ' qr=0 qo=0 q0=0 q1=0 q2=0 q3=0'
+        rows[9] += ' pf_tn=13344 pf_c=0 pf_prev=32000 pf_gap=12'
         self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(rows)))
         for i, old, new in [(3, 'jt=8000', 'jt=9000'), (3, 'jlz=9000', 'jlz=13000'),
                             (3, 'jle=500', 'jle=-1'), (3, 'jlh=-1', 'wrong=0'),
                             (4, 'q0=0', 'q0=1'), (4, 'y100=444', 'y100=12345'),
-                            (5, 'un137=4', 'un137=3'), (6, 'jm=0', 'jm=4')]:
+                            (5, 'un137=4', 'un137=3'), (6, 'jm=0', 'jm=4'),
+                            (7, 'vx=0', 'vx=1'), (9, 'pf_gap=12', 'pf_gap=11')]:
             changed = rows.copy()
             changed[i] = rows[i].replace(old, new)
             with self.subTest(old=old), self.assertRaises(ValueError):
                 self.ledger.verify(self.wire(changed))
+
+    def test_previous_ui_delay_is_not_the_previous_total_or_the_current_work(self):
+        overlap = self.ledger.previous_overlap
+        ms = 1_000_000
+        previous = dict(pf_i=70, pf_tn=10*ms, pf_in=19*ms, pf_en=44*ms, pf_ttl=55*ms)
+        current = dict(pf_i=71, pf_tn=26*ms, pf_in=30*ms, pf_c=25000, pf_prev=55000,
+                       pf_gap=16000, pf_en=36*ms, pf_ttl=39*ms)
+        pre = dict(vc=25*ms, vx=4*ms, v61=21*ms)
+        self.assertEqual(25*ms, overlap(previous, current, pre))
+        self.assertIsNone(overlap(dict(previous, pf_i=69), current, pre))
+        self.assertIsNone(overlap(None, current, pre))
+        self.assertIsNone(overlap(previous, dict(pf_i=71, pf_tn=26*ms, pf_in=30*ms, pf_c=-1, pf_prev=-1), {}))
+        early = dict(previous, pf_in=ms, pf_en=16*ms)
+        self.assertEqual(0, overlap(early, dict(current, pf_c=0), dict(vc=0, vx=0)))
+        for ns in (24*ms, 25*ms+1, 28*ms, 30*ms):
+            with self.subTest(ns=ns), self.assertRaisesRegex(ValueError, 'intersection'):
+                overlap(previous, dict(current, pf_c=ns // 1000), dict(vc=ns, vx=ns))
+        with self.assertRaisesRegex(ValueError, 'partition'):
+            overlap(previous, current, dict(pre, v60=1))
 
     def test_transport_rejects_loss_duplication_reorder_mutation_and_truncation(self):
         wire = self.wire(self.rows)

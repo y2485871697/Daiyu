@@ -5,6 +5,7 @@ import android.os.Process
 import android.view.ViewTreeObserver
 import app.daiyu.android.diagnostics.FrameUiRange
 import app.daiyu.android.diagnostics.NavigationFrameWork
+import app.daiyu.android.diagnostics.ReplayBandRows
 import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ReplayFrameProbe.Work
 import app.daiyu.android.diagnostics.ScrollDrawTiming
@@ -186,8 +187,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private val measured = IntArray(BREAKDOWN + ReplayFrameProbe.Work.entries.size)
     private val work = LongArray(measured.size)
     private val firstWork = LongArray(measured.size)
-    private val bandRows = IntArray(4)
-    private var rowsOutsideBand = 0
+    private val bandRows = ReplayBandRows()
     private val inclusive = LongArray(EVENT)
     private val longest = LongArray(EVENT)
     private var rows = 0
@@ -249,9 +249,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         input: Long = 0L, animation: Long = 0L, layout: Long = 0L) {
         if (until <= from) return
         sums.fill(0L); hits.fill(0); ticks.fill(-1L)
-        firstWork.fill(-1L); bandRows.fill(0); rowsOutsideBand = 0
-        var bandEnd = from
-        var bandIndex = -1
+        firstWork.fill(-1L); bandRows.reset()
         if (prior != null) previousUi.fill(0L)
         inclusive.fill(0L); longest.fill(0L); measured.fill(0); work.fill(0L)
         val animationAt = from + input
@@ -277,15 +275,10 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
                     measured[detail]++; work[detail] += durations[item].toLong()
                     if (firstWork[detail] < 0) firstWork[detail] = start - from
                     val which = detail - BREAKDOWN - Work.BAND_KEPT.ordinal
-                    if (which in bandRows.indices) {
-                        // Never transfer a partial call from a different slice. Count a
-                        // nested/ambiguous band as unseen, not as a second execution.
-                        bandIndex = if (start < bandEnd) 3 else which
-                        bandEnd = maxOf(bandEnd, start + durations[item])
-                    }
+                    if (which in bandRows.counts.indices) bandRows.open(which, start, start + durations[item])
                 }
                 if (id == EVENT + ReplayFrameProbe.Event.SLOT_EXECUTED.ordinal) {
-                    if (start < bandEnd) bandRows[bandIndex]++ else rowsOutsideBand++
+                    bandRows.executed(start)
                 }
                 if (id < EVENT) {
                     inclusive[id] += durations[item].toLong()
@@ -341,9 +334,9 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         }
         if (prefix == 'u') {
             val executions = hits[EVENT + ReplayFrameProbe.Event.SLOT_EXECUTED.ordinal]
-            check(bandRows.sum() + rowsOutsideBand == executions)
-            line.append(" qr=$executions qo=$rowsOutsideBand")
-            for (k in bandRows.indices) line.append(" q$k=${bandRows[k]}")
+            check(bandRows.counts.sum() + bandRows.outside == executions)
+            line.append(" qr=$executions qo=${bandRows.outside}")
+            for (k in bandRows.counts.indices) line.append(" q$k=${bandRows.counts[k]}")
             for (k in BREAKDOWN until measured.size) if (firstWork[k] >= 0L) {
                 val key = Work.entries[k - BREAKDOWN]
                 if (key.ordinal >= Work.LANDING_DRAWN.ordinal || key == Work.NEW_CONTENT ||

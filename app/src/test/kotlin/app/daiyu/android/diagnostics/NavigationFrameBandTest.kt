@@ -28,6 +28,8 @@ class NavigationFrameBandTest {
         val path = ReplayPathCoverage(110L, 190L)
         path.add(t, 20L, 110L)
         path.add(s, 100L, 130L)
+        assertEquals(0, path.nested)
+        assertEquals(20L, path.total)
         path.add(t, 118L, 124L)
         path.add(t, 120L, 155L)
         path.add(s, 165L, 202L)
@@ -36,6 +38,31 @@ class NavigationFrameBandTest {
         assertEquals(25L, path.occupied[t])
         assertEquals(70L, path.total)
         assertEquals(2, path.nested)
+    }
+
+    @Test fun sameBandCanSkipOrExecuteRowsAndDoesNotLeakIntoNextSlice() {
+        val rows = ReplayBandRows()
+        val kept = ReplayFrameProbe.Work.BAND_KEPT.ordinal
+        fun open(work: ReplayFrameProbe.Work, start: Long, end: Long) =
+            rows.open(work.ordinal - kept, start, end)
+        open(ReplayFrameProbe.band(true, true), 10L, 20L)
+        assertEquals(0, rows.counts.sum())
+        open(ReplayFrameProbe.band(true, true), 20L, 30L)
+        rows.executed(21L)
+        rows.executed(29L)
+        rows.executed(30L)
+        open(ReplayFrameProbe.band(false, true), 31L, 41L)
+        rows.executed(32L)
+        open(ReplayFrameProbe.band(false, false), 42L, 65L)
+        rows.executed(43L)
+        open(ReplayFrameProbe.band(true, true), 44L, 48L)
+        rows.executed(46L)
+        assertArrayEquals(intArrayOf(2, 1, 1, 1), rows.counts)
+        assertEquals(1, rows.outside)
+        rows.reset()
+        rows.executed(50L)
+        assertEquals(1, rows.outside)
+        assertEquals(0, rows.counts.sum())
     }
 
     @Test fun onlyAnAlreadyPresentedUnchangedVisitMayBridgeResume() {

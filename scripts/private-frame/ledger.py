@@ -83,6 +83,35 @@ def _path(scope, ui, frame, duration):
                  for k, v in ui.items() if re.fullmatch(r'y[0-9]+', k)), 'work offset')
 
 
+def previous_overlap(previous, frame, pre):
+    """Return paired UI overlap (ns) or None; never bridge a gap in the emitted rows."""
+    start = frame['pf_in']
+    carry = frame.get('pf_c', -2)
+    parts = [v for k, v in pre.items() if re.fullmatch(r'v[0-9]+', k)]
+    _require(carry >= -1 and 'pf_tn' in frame, 'previous UI flags')
+    if carry == -1 or not start:
+        _require('vc' not in pre and 'vx' not in pre and not parts and carry <= 0, 'unexpected carry')
+        if carry == -1:
+            _require(frame.get('pf_prev') == -1 and 'pf_gap' not in frame, 'unknown predecessor')
+            return None
+        observed = 0
+    else:
+        observed = pre.get('vc', -1)
+        gap = pre.get('vx', -1)
+        _require(0 <= gap <= observed <= start and observed // 1000 == carry and
+                 all(v > 0 for v in parts) and sum(parts) + gap == observed, 'carry partition')
+    if previous is None or previous['pf_i'] + 1 != frame['pf_i']:
+        return None
+    delta = frame['pf_tn'] - previous['pf_tn']
+    _require(delta > 0 and frame.get('pf_gap') == delta // 1000 and
+             frame.get('pf_prev') == previous['pf_ttl'] // 1000, 'predecessor identity')
+    # Relative to this vsync. Exclude the previous input wait and the entire render tail.
+    left = max(0, previous['pf_in'] - delta)
+    right = min(start, previous['pf_en'] - delta)
+    _require(observed == max(0, right - left), 'previous UI intersection')
+    return observed
+
+
 def verify(wire):
     """Check the actual ledger. Return counts only, not a score."""
     records = transport(wire)
@@ -109,6 +138,7 @@ def verify(wire):
              header.get('pf_compose_errors') == 0, 'span coverage')
     frames = slow = calls = 0
     last = -1
+    previous = None
     while at('pc_i'):
         scope = take('pc_i')
         index = scope['pc_i']
@@ -116,6 +146,7 @@ def verify(wire):
         last = index
         detail = take('pm_i')
         before = detail.get('pm_ui') == 0
+        pre = detail if before else {}
         if before:
             _require(detail['pm_i'] == index and 'pm_overflow' not in detail, 'pre-input detail')
             detail = take('pm_i')
@@ -127,6 +158,8 @@ def verify(wire):
         _require(frame.get('pf_s') == int(total > 32_000_000), 'slow flag')
         if path:
             _path(scope, detail, frame, end - start)
+            previous_overlap(previous, frame, pre)
+            previous = frame
         frames += 1
         slow += frame['pf_s']
     while at('pr_id'):

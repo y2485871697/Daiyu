@@ -333,7 +333,7 @@ private data class NativeBandKey(val number: Int)
 // never store a Measurable, Placeable or coordinates in a return seat.
 private class NativeRowContent(count: Int, private val content: State<@Composable (Int) -> Unit>,
     val seats: Array<ShortRowSeat>? = null, private val plan: MovingTable?,
-    private val factory: SpentRowFactory?,
+    private val factory: SpentRowFactory?, private val directStatic: Boolean,
 ) {
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val masks = IntArray(count) { -1 }
@@ -353,9 +353,15 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             // The shared grant proves the entire plain table, including the end
             // of this cell. Keep the fallback for retractions, paused playback,
             // missing measurements and any non-standard row content.
-            val line = if (factory != null && seat != null && plan != null && plan.admitted(true))
+            // The same static grant as MarkdownTableRow, without installing
+            // three per-row locals and observing a second visibility state.
+            // Keep this call site for all masks, including selection expansion.
+            val direct = directStatic || factory != null && seat != null
+            val line = if (direct && plan != null && plan.admitted(!directStatic))
                 remember(plan, index, mask) { plan.observedLine(index, mask) }.value else null
-            if (line != null && plan != null && seat != null && factory != null) {
+            if (line != null && plan != null && directStatic) {
+                plan.Row(index, line, Modifier, null)
+            } else if (line != null && plan != null && seat != null && factory != null) {
                 factory.Render(plan, index, mask, seat, line)
             } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
                 LocalNativeColumns provides mask, LocalRowPlan provides plan) { content.value(index) }
@@ -544,7 +550,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
     offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
-    horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null,
+    horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null, directStatic: Boolean = false,
     content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
@@ -605,7 +611,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         // Only fallback rows consume this lambda. A new wrapper around the
         // same grid must not recreate all the complete row slots on resume.
         val fallback = androidx.compose.runtime.rememberUpdatedState(content)
-        remember(count, seats, moving, factory) { NativeRowContent(count, fallback, seats, moving, factory) }
+        val plain = directStatic && stableShort && guard == null && playback == null
+        remember(count, seats, moving, factory, plain) {
+            NativeRowContent(count, fallback, seats, moving, factory, plain)
+        }
     } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     ReplayFrameProbe.sink?.let { tap ->
@@ -640,7 +649,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // Held-only bands still require subcompose for their leases,
                 // but no consumer will index or measure their children.
                 val children = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
-                for (band in bands.indices) {
+                for (band in firstBand..nativeRows.lastRow / ROW_BAND) {
                     val render = bands[band] ?: continue
                     val group = subcompose(nativeRows.keys[band], render)
                     if (children != null) for (i in group.indices) children.add(group[i])

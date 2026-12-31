@@ -16,6 +16,12 @@ class PrivateFrameOutputTest : InstrumentationTestCase() {
         check(target.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
         val args = InstrumentationRegistry.getArguments()
         check(args.getString("frameWireFixture") == "v1" && args.getString("privateChatDigest") == null)
+        val actions = PrivateActionOutput(instrumentation)
+        for (step in 1..11) {
+            actions.row("iso_cost=$step iso_samples_action=2")
+            actions.row("iso_step=$step iso_us=123 iso_front=-1")
+        }
+        actions.requireComplete()
         val output = PrivateFrameOutput(instrumentation)
         val columns = (0 until 240).joinToString("") { " k$it=12345678" }
         repeat(8192) { i ->

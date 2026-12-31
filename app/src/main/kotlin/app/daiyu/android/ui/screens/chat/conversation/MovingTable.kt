@@ -86,6 +86,16 @@ internal class MovingTable(
     private val dx = with(env.density) { 10.dp.roundToPx() }
     private val dy = with(env.density) { 7.dp.roundToPx() }
     private val pixels = widths.toList()
+    // Immutable, table-local pixel geometry only. No retained row or draw
+    // receipt. Header and body have different top strokes; only share bodies.
+    private class BodyGrid(val height: Int, val rects: List<MarkdownTableGridRect>)
+    private var lastBodyGrid: BodyGrid? = null
+    private fun grid(header: Boolean, height: Int): List<MarkdownTableGridRect> {
+        if (!header) lastBodyGrid?.let { if (it.height == height) return it.rects }
+        val rects = markdownTableGridRects(pixels, height, paint.stroke, !header, rtl)
+        if (!header) lastBodyGrid = BodyGrid(height, rects)
+        return rects
+    }
     private val pool = viewport.paragraphs.bind(env)
     // A fully restored table can end exactly on the baseline. Its last row
     // stays native; the grant only covers the strict prefix before that row.
@@ -150,7 +160,7 @@ internal class MovingTable(
         }
         val h = tallest + 2 * dy
         if (h !in 1..8190 || cells.isEmpty()) return null
-        return MovingLine(h, cells, markdownTableGridRects(pixels, h, paint.stroke, i != 0, rtl),
+        return MovingLine(h, cells, grid(i == 0, h),
             paintOffset + offsets[i][0])
     }
 

@@ -9,7 +9,15 @@ target=app.daiyu.android.PrivateFrameOutputTest#testNumericTransport
 timeout 90 adb shell -T am instrument -w -r -e class "$target" -e frameWireFixture v1 \
   app.daiyu.android.synthetic.test/androidx.test.runner.AndroidJUnitRunner |
   LC_ALL=C awk -v target="$target" -v receipt="$temp/receipt" -v stats="$temp/stats" -f scripts/private-frame/status.awk >"$temp/wire"
-cmp "$temp/stats" <(printf '%s\n' runner=1 runner=0 test_ok=1 runner=-1)
+cmp "$temp/stats" <(
+  echo runner=1
+  for i in {1..11}; do
+    echo "iso_cost=$i iso_samples_action=2"
+    echo "iso_step=$i iso_us=123 iso_front=-1"
+  done
+  printf '%s\n' runner=0 test_ok=1 runner=-1
+)
+echo live_action_fixture=22
 python3 -B scripts/acceptance/instrumentation_result.py --output "$temp/receipt" --expected-tests 1 --expected-target "$target"
 PYTHONPATH=scripts/private-frame python3 -B - "$temp/wire" <<'PY'
 from pathlib import Path

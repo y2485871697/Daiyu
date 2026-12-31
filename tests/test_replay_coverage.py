@@ -347,3 +347,67 @@ class PrivateLedgerTest(unittest.TestCase):
                          ('pc_i=84', 'pc_i=84 text=private'), ('pf_en=14567', 'pf_en=0')]:
             with self.subTest(change=new), self.assertRaises(ValueError):
                 self.ledger.verify(self.wire([r.replace(old, new) for r in self.rows]))
+
+
+class LiveActionReceiptTest(unittest.TestCase):
+    def test_single_lane_uses_independent_live_and_drained_channels(self):
+        base = ROOT / 'app/src/performanceTest/kotlin/app/daiyu/android'
+        source = (base / 'PrivateIsolation.kt').read_text()
+        self.assertIn('actions = if (ledger != null) PrivateActionOutput(driver) else null', source)
+        self.assertIn('if (sink == null) log(line) else sink.row(line)', source)
+        ordered = ['val elapsed = System.nanoTime() - start', 'stats.closeAction(step, counts)',
+                   'live(cost)', 'live(summary)', 'it.add(cost); it.add(summary)',
+                   'footprint(4)', 'actions?.requireComplete()', '"echo_$it"', 'reportFrames()']
+        self.assertEqual(sorted(map(source.index, ordered)), list(map(source.index, ordered)))
+        writer = (base / 'PrivateActionOutput.kt').read_text()
+        self.assertIn('driver.sendStatus(2, Bundle().apply { putString("dy_action", line) })', writer)
+        self.assertNotIn('Thread.sleep', writer)
+        self.assertNotIn('Log.', writer)
+
+    def test_action_filter_requires_both_records_in_order_before_frames(self):
+        import subprocess
+        import tempfile
+        actions = [line for i in range(1, 12) for line in
+                   (f'iso_cost={i} iso_samples_action=2', f'iso_step={i} iso_us=123 iso_front=-1')]
+        identity = 'INSTRUMENTATION_STATUS: class=App\nINSTRUMENTATION_STATUS: test=run\n'
+        status = 'INSTRUMENTATION_STATUS_CODE: '
+        footer = 'INSTRUMENTATION_STATUS: dy_frame=dy_rows=1 dy_bytes=10 dy_crc=1\n' + status + '2\n'
+        def send(lines, after=''):
+            values = ''.join('INSTRUMENTATION_STATUS: dy_action=' + x + '\n' + status + '2\n' for x in lines)
+            raw = (identity + status + '1\n' + values + footer + after + identity + status + '0\n'
+                   + 'OK (1 test)\nINSTRUMENTATION_CODE: -1\n')
+            with tempfile.TemporaryDirectory() as folder:
+                stats = Path(folder) / 'stats'
+                result = subprocess.run(['awk', '-v', 'target=App#run', '-v', 'stats=' + str(stats),
+                    '-f', str(ROOT / 'scripts/private-frame/status.awk')], input=raw, text=True, capture_output=True)
+                if not result.returncode:
+                    self.assertEqual(['runner=1', *actions, 'runner=0', 'test_ok=1', 'runner=-1'],
+                                     stats.read_text().splitlines())
+                    self.assertEqual('dy_rows=1 dy_bytes=10 dy_crc=1\n', result.stdout)
+                return result.returncode
+        self.assertEqual(0, send(actions))
+        for bad in [[], actions[:12] + actions[14:], actions[:-1], actions[:12] + actions[10:],
+                    actions[:12] + actions[12:14][::-1] + actions[14:],
+                    [actions[0] + ' iso_cost=1', *actions[1:]], [actions[0] + ' text=a', *actions[1:]],
+                    [actions[0] + ' iso_extra=' + '1' * 21, *actions[1:]]]:
+            self.assertNotEqual(0, send(bad))
+        self.assertNotEqual(0, send(actions, 'INSTRUMENTATION_STATUS: dy_action=' + actions[0] + '\n' + status + '2\n'))
+
+    def test_runner_and_logcat_agree_including_every_prefix(self):
+        spec = importlib.util.spec_from_file_location('actions', ROOT / 'scripts/private-frame/ledger.py')
+        actions = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(actions)
+        rows = [r for i in range(1, 12) for r in
+                (f'iso_cost={i} iso_samples_action=2', f'iso_step={i} iso_us=123 iso_front=-1')]
+        stats = ['runner=1', *rows, 'runner=0', 'test_ok=1', 'runner=-1']
+        echo = [' '.join('echo_' + f for f in r.split()) for r in rows]
+        self.assertEqual(22, actions.verify_actions(stats, echo))
+        for invalid in (echo[:12] + echo[14:], echo[::-1], echo + echo[-1:],
+                        [echo[0].replace('echo_iso_samples', 'iso_samples'), *echo[1:]],
+                        [*echo[:-1], echo[-1].replace('123', '124')]):
+            with self.assertRaises(ValueError):
+                actions.verify_actions(stats, invalid)
+        for invalid in (stats[:13] + stats[15:], stats[:-1], stats + ['test_ok=1'],
+                        [*stats[:1], *rows[::-1], *stats[-3:]]):
+            with self.assertRaises(ValueError):
+                actions.verify_actions(invalid, echo)

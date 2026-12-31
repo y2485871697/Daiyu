@@ -1471,7 +1471,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
                         visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
-                        directInk = spentRows.takeIf { shortTrace == null }) { rowIndex ->
+                        directInk = spentRows.takeIf { shortTrace == null },
+                        directStatic = stableShort && shortTrace == null) { rowIndex ->
                         val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,

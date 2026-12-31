@@ -34,6 +34,17 @@ impute missing samples. Expose only aggregate numeric output, not the raw trace.
   dependencies, layout/draw-only reads and work outside app UI windows are not
   assigned an invented cause. A change preceding work does not prove cost saved.
 
+Before the frame stream, single-lane instrumentation sends two numeric
+`dy_action` records per action over status 2: `iso_cost`, then `iso_step`,
+in order from 1 through 11. These replace only the live action logcat calls.
+`status.awk` writes them to `stats` between the start and finish receipts.
+Require every field of all 22 records to match the independent post-drain
+`echo_` lines from logcat. Use `ledger.verify_actions(stats, echoes)` with
+all runner stats lines and all prefixed audit lines, in their original order
+without line terminators. Compare the prefix on **every** field. Reject
+missing, duplicate, reordered or mismatched lines on either side. Do not
+substitute echo rows, combine visits, or add action rows to the frame CRC.
+
 The reduced ledger uses `am instrument -w -r` status 2, key `dy_frame`, only
 **after** owner drain and the last footprint. Retain each numeric value in wire
 order with an LF, including the terminal `dy_rows` record. Run `ledger.verify`

@@ -1,4 +1,4 @@
-"""Verify just the ordered dy_frame values from a single raw instrumentation run.
+"""Verify ordered frame values and independent action receipts from one run.
 
 No logcat fallback, gap filling, reordering or duplicate suppression. This gate
 is in addition to (not a replacement for) workload, draw and trace checks.
@@ -21,6 +21,22 @@ def _record(data):
     row = {k.decode('ascii'): int(v) for k, v in (f.split(b'=') for f in fields)}
     _require(len(row) == len(fields), 'duplicate field')
     return row
+
+
+def verify_actions(stats, echoes):
+    """Verify the entire runner stats stream against the separate drain log."""
+    _require(len(stats) == 26 and stats[:1] == ['runner=1'] and
+             stats[-3:] == ['runner=0', 'test_ok=1', 'runner=-1'], 'runner receipts')
+    _require(len(echoes) == 22, 'action count')
+    for i, line in enumerate(stats[1:-3]):
+        name = 'iso_cost' if i % 2 == 0 else 'iso_step'
+        _require(line.startswith(f'{name}={i // 2 + 1} ') and len(line) <= 1024, 'action sequence')
+        fields = line.split(' ')
+        _require(all(re.fullmatch(r'iso_[a-z][a-z0-9_]{0,75}=-?[0-9]{1,20}', f) for f in fields),
+                 'action field')
+        _require(len({f.split('=')[0] for f in fields}) == len(fields), 'duplicate action field')
+        _require(echoes[i] == ' '.join('echo_' + f for f in fields), 'action disagreement')
+    return len(echoes)
 
 
 def transport(wire):

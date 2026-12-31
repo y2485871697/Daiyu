@@ -71,10 +71,14 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             info.getMemoryStat("summary.graphics")?.toLongOrNull()?.let { append(" iso_graphics_kib=$it") }
         })
     }
-    // Keep the exact numeric records, not action objects, text or clocks. A
-    // missing logcat pair must be distinguishable from an unexecuted action.
-    // The original live writes and all measurement boundaries stay in place.
+    // Live runner receipts and a separate post-drain log must agree exactly.
+    // A missing action on either channel invalidates the visit; never backfill.
+    private var actions: PrivateActionOutput? = null
     private var audit: ArrayList<String>? = null
+    private fun live(line: String) {
+        val sink = actions
+        if (sink == null) log(line) else sink.row(line)
+    }
     private fun measure(step: Int, action: () -> Unit) {
         val rt = Runtime.getRuntime()
         val stats = checkNotNull(heap.privateProfile)
@@ -97,7 +101,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val advancing = initial.indices.count { latest[it] > initial[it] }
         val front = if (initial.isEmpty()) 0 else latest.last() - initial.last()
         val body = sessions.lastOrNull()?.emitted?.get() ?: 0
-        log(cost)
+        live(cost)
         val summary = buildString {
             append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
             append(" iso_before=$initialUsed iso_after=$finalUsed")
@@ -108,7 +112,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
                 append(" iso_${fields[i].replace('-', '_')}=${after[i] - before[i]}")
             }
         }
-        log(summary)
+        live(summary)
         audit?.let { it.add(cost); it.add(summary) }
     }
     private fun record(c: Conversation, ledger: PrivateFrameLedger?): () -> Unit {
@@ -193,6 +197,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val evidence = JSONObject()
         footprint(0) // parked, before send preparation
         val ledger = if (load == IsolationLoad.ONE) PrivateFrameLedger() else null
+        actions = if (ledger != null) PrivateActionOutput(driver) else null
         audit = if (ledger != null) ArrayList(22) else null
         heap.ledger = ledger
         val reportFrames: () -> Unit
@@ -248,6 +253,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         footprint(3) // drained; no forced collection or disposal of the visible chat
         Thread.sleep(5_000L)
         footprint(4)
+        actions?.requireComplete()
         audit?.let { lines ->
             check(lines.size == 22)
             lines.forEach { line -> log(line.split(' ').joinToString(" ") { "echo_$it" }) }

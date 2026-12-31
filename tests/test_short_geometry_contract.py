@@ -26,7 +26,7 @@ class ShortGeometryContract(unittest.TestCase):
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
         self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
-                      'directInk = spentRows.takeIf { shortTrace == null })', ' '.join(self.message.split()))
+                      'directInk = spentRows.takeIf { shortTrace == null }, directStatic = stableShort && shortTrace == null)', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -101,10 +101,27 @@ class ShortGeometryContract(unittest.TestCase):
         for token in ('Measurable', 'Placeable', 'LayoutCoordinates'):
             self.assertNotIn(token, content)
         compose = self.viewport.split('fun composeWindow()', 1)[1].split('fun native(', 1)[0]
-        for token in ('nativeRows?.window() ?: return emptyList()', 'for (band in bands.indices)',
+        for token in ('nativeRows?.window() ?: return emptyList()', 'for (band in firstBand..nativeRows.lastRow / ROW_BAND)',
                       'subcompose(nativeRows.keys[band], render)', 'for (i in group.indices) children.add(group[i])'):
             self.assertIn(token, compose)
         self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
+
+    def test_static_direct_slot_requires_current_grant_and_preserves_fallback(self):
+        self.assertIn('directStatic: Boolean = false', self.viewport)
+        self.assertIn('val plain = directStatic && stableShort && guard == null && playback == null', self.viewport)
+        self.assertIn('remember(count, seats, moving, factory, plain)', self.viewport)
+        body = self.viewport.split('private fun row(index: Int, mask: Int)', 1)[1].split('masks[index] = mask', 1)[0]
+        checks = ['directStatic || factory != null && seat != null', 'plan.admitted(!directStatic)',
+                  'plan.observedLine(index, mask)', 'line != null && plan != null && directStatic',
+                  'plan.Row(index, line, Modifier, null)', 'factory.Render(plan, index, mask, seat, line)',
+                  'LocalNativeColumns provides mask', 'content.value(index)']
+        locations = [body.index(x) for x in checks]
+        self.assertEqual(sorted(locations), locations)
+        moving = (UI / 'MovingTable.kt').read_text()
+        self.assertIn('i == table.rows.size && nativeEndpoint) return null', moving)
+        self.assertIn('if (!header) lastBodyGrid?.let { if (it.height == height) return it.rects }', moving)
+        self.assertIn('markdownTableGridRects(pixels, height, paint.stroke, !header, rtl)', moving)
+        self.assertIn('MovingLine(h, cells, grid(i == 0, h)', moving)
 
     def test_only_direct_body_tables_share_the_parent_width(self):
         self.assertIn('inlineWidth = width, prepared = plan', self.message)

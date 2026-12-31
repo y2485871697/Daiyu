@@ -19,13 +19,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import app.daiyu.android.MarkdownBlock
@@ -359,7 +357,7 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         assertEquals(id, last.fetchSemanticsNode().id)
     }
 
-    fun testRestoredWideColumnsExpandForFirstSelectionWithoutReplacingTarget() {
+    private fun mountRestoredWide(): androidx.compose.runtime.MutableState<Int> {
         val blocks = MarkdownParser.parse(wide)
         val projection = MarkdownProjection(listOf(wide), mapOf(wide to blocks), defaultMarkdownParser)
         var list: LayoutCoordinates? = null
@@ -384,6 +382,11 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
                 }
             }
         } }
+        return shift
+    }
+
+    fun testRestoredWideColumnsExpandForFirstSelectionWithoutReplacingTarget() {
+        val shift = mountRestoredWide()
         val initialId = moveWide(shift, "alpha")
         saveWide("settled-drag")
         val motionId = ui.onNodeWithText("alpha", useUnmergedTree = true).fetchSemanticsNode().id
@@ -398,6 +401,60 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         ui.waitForIdle()
         ui.onNodeWithText("omega", useUnmergedTree = true).assertExists()
         assertEquals(target, first.fetchSemanticsNode().id)
+    }
+
+    fun testFirstHoldAfterHorizontalDragExpandsRestoredTableInPlace() {
+        val shift = mountRestoredWide()
+        moveWide(shift, "alpha")
+        val grid = ui.onNodeWithTag("markdown-table", useUnmergedTree = true)
+        val left = ui.onNodeWithText("alpha", useUnmergedTree = true)
+        val right = ui.onNodeWithText("omega", useUnmergedTree = true)
+        val handle = SemanticsMatcher("native selection handle") { node ->
+            node.config.any { it.key.name == "SelectionHandleInfo" }
+        }
+        fun handles() = ui.onAllNodes(handle, useUnmergedTree = true).fetchSemanticsNodes().size
+        awaitNodeTouchReady(grid)
+        val axis = grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue(axis.maxValue() > 0f)
+        assertEquals(0f, axis.value(), .01f)
+        left.assertIsDisplayed()
+        right.assertDoesNotExist()
+        // Real touch drags from inside the inset. Settle at the far edge without
+        // a fling; do not use scroll-to, a preparatory tap or a second hold.
+        for (drag in 1..5) {
+            if (axis.value() >= axis.maxValue() - .5f) break
+            val previous = axis.value()
+            grid.performTouchInput {
+                down(Offset(width * .9f, center.y))
+                for (n in 1..8) moveTo(Offset(width * (.9f - n * .1f), center.y), delayMillis = 28L)
+                moveTo(Offset(width * .1f, center.y), delayMillis = 180L)
+                up()
+            }
+            awaitVisualIdle()
+            assertTrue("horizontal drag $drag did not move the table", axis.value() > previous)
+        }
+        val scroll = axis.value()
+        assertTrue(scroll > 0f && scroll >= axis.maxValue() - .5f)
+        right.assertIsDisplayed()
+        left.assertDoesNotExist()
+        awaitNodeTouchReady(right)
+        val target = right.fetchSemanticsNode().id
+        val layouts = mutableListOf<TextLayoutResult>()
+        right.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val point = layouts.single().getBoundingBox(2).center
+        assertEquals(0, handles())
+        right.performTouchInput { longClick(point) }
+        ui.waitForIdle()
+        val deadline = android.os.SystemClock.uptimeMillis() + 5_000L
+        while (handles() != 2 && android.os.SystemClock.uptimeMillis() < deadline) awaitVisualIdle()
+        left.assertExists()
+        for (text in listOf("beta", "charlie", "delta", "echo"))
+            ui.onNodeWithText(text, useUnmergedTree = true).assertExists()
+        right.assertIsDisplayed()
+        assertEquals(target, right.fetchSemanticsNode().id)
+        val after = grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertEquals(scroll, after.value(), .5f)
+        assertEquals(2, handles())
     }
 
     fun testShortReturnBudgetHasNoAdmissionOrCrossSlotTransfer() {

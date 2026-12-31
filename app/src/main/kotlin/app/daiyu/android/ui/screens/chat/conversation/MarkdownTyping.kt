@@ -498,16 +498,19 @@ internal fun rememberMarkdownReveal(
             if (end < current.total) motion.pause(current)
         }
     }
-    val typingPending by remember(frame, target, canAdvance, advanceLimit) { derivedStateOf {
+    // Observe both edges in composition, not inside SideEffect. A one-character
+    // append can finish entirely in the leaf without recomposing this caller.
+    // Publish only after apply; the ink and native paint gates remain independent.
+    val typingPending = remember(frame, target, canAdvance, advanceLimit) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
         canAdvance && target != null && frame.value.let { progress ->
             (if (progress.target === target) progress.visible else target.start) < minOf(target.total, advanceLimit)
         }
-    } }
-    val presentationPending by remember(frame, target, enabled, sourcesCompatible) { derivedStateOf {
+    } }.value
+    val presentationPending = remember(frame, target, enabled, sourcesCompatible) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
         enabled && sourcesCompatible && target != null && frame.value.let { progress ->
             (if (progress.target === target) progress.visible else target.start) < target.total
         }
-    } }
+    } }.value
     SideEffect { if (!cursorDetached) playback?.control?.reportPending(motion, presentationPending) }
     val currentCursorDetached by rememberUpdatedState(cursorDetached)
     DisposableEffect(playback?.control, motion, retainedLane) {

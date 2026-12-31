@@ -21,7 +21,9 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.main = (APP / 'MainActivity.kt').read_text()
 
     def test_return_keeps_cleanup_order_guards_and_only_the_final_refresh(self):
-        returned = body(self.main, 'private fun returnToChat(refreshState: Boolean)')
+        entry = body(self.main, 'private fun returnToChat(refreshState: Boolean)')
+        self.assertEqual('commitChatReturn(refreshState)', entry.strip())
+        returned = body(self.main, 'private fun commitChatReturn(refreshState: Boolean)')
         for cleanup in ('dismissSidebarState()', 'dismissChatModels()', 'cancelRestorePreview()', 'retainedPage = "chat"'):
             self.assertIn(cleanup, returned)
         self.assertIn('chatReturnRefresh = ChatReturnRefresh(selected?.id, editorGeneration, refreshState)', returned)
@@ -30,7 +32,9 @@ class ChatReturnRefreshContractTest(unittest.TestCase):
         self.assertIn('chatState = chatState.copy(composer = withComposerAdmission(chatState.composer))', returned)
         self.assertNotIn('refresh()', returned)
         self.assertNotIn('publishChat(', returned)
-        settled = body(self.main, 'private fun finishChatReturn(')
+        idle = body(self.main, 'private fun finishChatReturn(')
+        self.assertEqual('settleChatReturn(request)', idle.strip())
+        settled = body(self.main, 'private fun settleChatReturn(')
         for guard in ('chatReturnRefresh !== request', '!activityUsable()', '!voiceForeground',
                       'retainedPage != "chat"', 'Lifecycle.State.RESUMED', 'request.conversation != selected?.id',
                       'request.editor != editorGeneration'):

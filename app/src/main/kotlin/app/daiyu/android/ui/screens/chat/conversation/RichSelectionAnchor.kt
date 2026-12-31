@@ -47,6 +47,29 @@ internal fun rememberRichAnchor(): RichAnchor {
     }
 }
 
+// One save provider per mounted row, not per cell. Keep the individual
+// selectable ids, controllers, pin, text semantics and gestures. Save only
+// selected ids; an unmounted row keeps no layout or registrar in its seat.
+@Composable
+internal fun rememberRowAnchors(count: Int): (Int) -> RichAnchor {
+    val registrar = LocalSelectionRegistrar.current ?: return remember { { _: Int -> RichAnchor(null) } }
+    val color = LocalTextSelectionColors.current.backgroundColor
+    val pin = LocalPinnableContainer.current
+    val ids = rememberSaveable(registrar, count, saver = Saver<LongArray, LongArray>(
+        save = { current ->
+            val saved = LongArray(current.size) { i ->
+                current[i].takeIf { it != 0L && registrar.hasSelection(it) } ?: 0L
+            }
+            saved.takeIf { it.any { id -> id != 0L } }
+        }, restore = { it.takeIf { row -> row.size == count } })) { LongArray(count) }
+    return remember(registrar, color, pin, ids) {
+        { column: Int ->
+            val id = ids[column].takeUnless { it == 0L } ?: registrar.nextSelectableId().also { ids[column] = it }
+            RichAnchor(SelectionController(id, registrar, color).apply { updatePinnableContainer(pin) })
+        }
+    }
+}
+
 internal class RichAnchor(private val controller: SelectionController?) {
     var layout by mutableStateOf<TextLayoutResult?>(null, referentialEqualityPolicy())
         private set

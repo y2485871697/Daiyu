@@ -187,8 +187,9 @@ internal class MovingTable(
                 frameProbe.region(ReplayFrameProbe.Area.ROW_DRAW, frameStart, System.nanoTime())
         }, content = {
             val epoch = LocalSelectionSignal.current?.recovery?.epoch
+            val anchors = key(epoch) { rememberRowAnchors(widths.size) }
             for (cell in line.cells) key(cell.column, epoch) {
-                val anchor = rememberRichAnchor()
+                val anchor = remember(anchors) { anchors(cell.column) }
                 Layout(content = {}, modifier = Modifier.traceSelectionLeaf(cell.layout.layoutInput.text,
                     cell.offset, "row").then(anchor.modifier)) { _, bounds ->
                     anchor.update(cell.layout)

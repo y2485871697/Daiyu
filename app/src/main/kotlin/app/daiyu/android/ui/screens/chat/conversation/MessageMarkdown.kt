@@ -116,6 +116,12 @@ internal fun MessageMarkdown(text: String, modifier: Modifier = Modifier, markdo
 internal val LocalScrollTextOrigin = staticCompositionLocalOf<ScrollTextTiming.Origin?> { null }
 internal val LocalMarkdownParser = staticCompositionLocalOf<(String) -> List<MarkdownBlock>> { defaultMarkdownParser }
 
+// A fallback for the next request, not a second source of invalidations
+// for the projection just rendered. Advance it only after a successful apply.
+private class AppliedProjection {
+    var value: Pair<List<MarkdownTypingSource>, MarkdownProjection>? = null
+}
+
 /** Parse completed parts normally, including when the live part has identical text. */
 @Composable
 internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, streamingTail: Boolean): MarkdownProjection? {
@@ -137,7 +143,7 @@ internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, st
             else -> prefix.followedBy(active)
         }
     }
-    val published = remember { mutableStateOf<Pair<List<MarkdownTypingSource>, MarkdownProjection>?>(null) }
+    val published = remember { AppliedProjection() }
     val previous = published.value?.takeIf { markdownTypingAppends(it.first, sources) }?.second
     // When the tail becomes settled, keep its last projection until the new parser catches up.
     val projected = if (candidate != null && (previous == null || isMarkdownAppend(previous.sources, candidate.sources)))

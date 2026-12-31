@@ -249,17 +249,20 @@ internal fun rememberRetainedPageActions(active: Boolean, owner: String?, genera
     return androidx.compose.runtime.key(owner, generation) {
         // A fresh closure isn't a new page. Keep the relay within the exact visit:
         // an outgoing page must never call the next editor's actions.
-        if (active) return@key rememberStableChatActions(supplied, retainReadOwner = true)
-        // Never retain or forward the original bundle. Only these two callbacks
-        // can change during a covered visit without changing the page content.
-        val read = rememberUpdatedState(supplied.readBackgroundReply)
-        val advance = rememberUpdatedState(supplied.onBackgroundTextAdvance)
-        val appearance = actionAppearance(supplied)
-        remember(appearance) {
-            appearance.covered(
-                readBackgroundReply = { key -> read.value(key) },
-                onBackgroundTextAdvance = { key, reasoning -> advance.value(key, reasoning) },
-            )
+        if (active) {
+            rememberStableChatActions(supplied, retainReadOwner = true)
+        } else {
+            // Never retain or forward the original bundle. Only these two callbacks
+            // can change during a covered visit without changing the page content.
+            val read = rememberUpdatedState(supplied.readBackgroundReply)
+            val advance = rememberUpdatedState(supplied.onBackgroundTextAdvance)
+            val appearance = actionAppearance(supplied)
+            remember(appearance) {
+                appearance.covered(
+                    readBackgroundReply = { key -> read.value(key) },
+                    onBackgroundTextAdvance = { key, reasoning -> advance.value(key, reasoning) },
+                )
+            }
         }
     }
 }

@@ -332,7 +332,10 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
 ) {
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val masks = IntArray(count) { -1 }
-    fun current(index: Int) = slots[index]
+    // slots[] also caches content *after* disposal. Only the last mounted
+    // window can supply a return candidate, and the seat must still own it.
+    val hadWindow get() = previous != null
+    fun current(index: Int) = previous?.get(index)
     private fun row(index: Int, mask: Int): @Composable () -> Unit {
         if (masks[index] == mask) slots[index]?.let {
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_REUSED)
@@ -372,16 +375,20 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     // to be placed. Only widen; never omit a column requested by this pass.
     fun cover(index: Int, requested: Int) = if (full[index] && factory != null) -1 else requested
 
+    private var picked = false
     fun begin() {
-        wanted.fill(null)
+        if (picked) wanted.fill(null)
+        picked = false
         size = 0
     }
     fun admit(index: Int, mask: Int) {
+        picked = true
         active[size++] = index
         wanted[index] = row(index, mask)
     }
     fun retain(index: Int, existing: @Composable () -> Unit) {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_KEPT)
+        picked = true
         wanted[index] = existing
     }
     fun position(index: Int) = positions[index]
@@ -391,6 +398,16 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     // current placement still owns the returned measurables.
     fun window(): (@Composable () -> Unit)? {
         val prior = previous
+        // A completely absent grid normally stays absent for many placements.
+        // Forget the prior window once, then avoid touching any per-row arrays.
+        if (!picked) {
+            if (prior != null) {
+                full.fill(false)
+                previous = null
+                batch = null
+            }
+            return null
+        }
         var same = prior != null
         var n = 0
         full.fill(false)
@@ -398,11 +415,6 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             val next = wanted[i]
             if (same && prior?.get(i) !== next) same = false
             if (next != null) positions[i] = n++
-        }
-        if (n == 0) {
-            previous = null
-            batch = null
-            return null
         }
         repeat(size) { full[active[it]] = masks[active[it]] == -1 }
         ReplayFrameProbe.sink?.event(if (same)
@@ -648,7 +660,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     cursor?.value == true && sealedBody != null && detachedInk != null && publication != null &&
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
-                    if (seats == null || nativeRows == null || !attached || !top.isFinite() ||
+                    if (seats == null || nativeRows == null || !nativeRows.hadWindow || !attached || !top.isFinite() ||
                         prefixEnd == 0 && suffixStart == count || playback == null || guard == null ||
                         playback.paused || playback.control.stopped || playback.control.finished ||
                         selection.value || !guard.detachedList(checkNotNull(list))) return
@@ -708,11 +720,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             shortTrace?.short(ShortEvent.DEFERRED, count)
                             if (away) {
                                 keepOmitted(0, 0)
-                                composeWindow()
                                 if (spent?.value == true) clock?.detachedSuffix(count)
                                 else if (clock != null) RuntimeDiagnostics.checkpointPressure?.visitProbe?.sealedTableSuffix(count)
                             }
                         }
+                        // A fenced or static disappearance must retire the
+                        // window too. No row may be admitted by this branch.
+                        composeWindow()
                         ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                         return@layout
                     }

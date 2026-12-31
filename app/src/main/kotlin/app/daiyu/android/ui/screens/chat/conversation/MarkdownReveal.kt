@@ -71,7 +71,12 @@ private fun collectLeafEnds(blocks: List<MarkdownBlock>, slots: MutableList<Trip
     if (slots != null && previous != null) {
         while (shared < minOf(previous.slots.size, blocks.size)) {
             val slot = previous.slots[shared]
-            if (slot.first !== blocks[shared]) break
+            val block = blocks[shared]
+            // Re-parsing an appended stream can allocate a fresh but identical
+            // grid. Only lend an immutable table after exact value equality
+            // (all cells, alignment, header and continuation metadata). A
+            // different root still cuts off reuse for every following slot.
+            if (slot.first !== block && (block !is MarkdownBlock.Table || slot.first != block)) break
             slots.add(slot)
             offset += slot.third
             shared++

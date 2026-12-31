@@ -355,7 +355,10 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         slice(line, 'u', range.input, range.drawEnd, input, animation, layout)
         if (range.drawEnd > range.input) detail(index, 'u', emit)
         if (line.length < 3450) emit(line.toString()) else { gaps++; emit("pf_i=$index pf_w=$window pf_status=4") }
-        if (rows % 20 == 0) Thread.sleep(10L) // logcat only, never while gestures are running
+        // Export only, after the collector has drained. A frame can produce
+        // four separate log records. Keep bursts small on the single pipe;
+        // no resending, merging or filling missing records.
+        if (rows % 4 == 0) Thread.sleep(12L)
     }
     fun summary(emit: (String) -> Unit) {
         calls(emit)

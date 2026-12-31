@@ -342,8 +342,13 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     val restored = ink != null && ink === LocalRestoredBodyInk.current && ink.baselineEnd == leafEnds.lastOrNull()
     SideEffect { ink?.layoutLeaves(leafEnds) }
     val control = LocalReplyPlayback.current?.control
-    val visible = remember(admitted, ink, control) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
-        ink?.layoutEnd(admitted.value, control?.stopped == true) ?: admitted.value
+    // Hand over the *source* at the body, before it fans out into every
+    // block, row and cell. Keep observing the new admission even when its
+    // first value equals the old one. Never freeze a frontier across stop.
+    val currentAdmission = rememberUpdatedState(admitted)
+    val visible = remember(ink, control) { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+        val limit = currentAdmission.value.value
+        ink?.layoutEnd(limit, control?.stopped == true) ?: limit
     } }
     val clearance = LocalStreamingTextClearance.current
     val painted = if (clearance != null) remember(clearance) { mutableMapOf<Int, TextLayoutResult>() } else null
@@ -704,18 +709,18 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         // A refresh has just read this height on the same thread. Never
         // carry a projection across a callback or into the draw pass.
         fun admitAt(coordinates: LayoutCoordinates, sampled: Float?) = ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.TEXT_POSITION) {
-            frame.coordinates = coordinates
+            if (frame.coordinates !== coordinates) frame.coordinates = coordinates
             val available = sampled ?: clearance.availableHeight(coordinates)
-            frame.availableHeight = available
+            if (frame.availableHeight != available) frame.availableHeight = available
             frame.layout?.let { candidate ->
-                val previous = frame.committed ?: paintOffset?.let { painted[it] }
+                val committed = frame.committed
+                val previous = committed ?: paintOffset?.let { painted[it] }
                 val accepted = when {
                     playback?.paused == true -> frame.drawn
                     inkHeight(candidate) <= available + .01f -> candidate
                     previous?.canPaintPrefixOf(candidate) == true -> previous
                     else -> null
                 }
-                val committed = frame.committed
                 if (committed !== accepted && (committed?.layoutInput != accepted?.layoutInput || committed?.size != accepted?.size))
                     frame.committed = accepted
             }
@@ -785,7 +790,11 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         }.onPlaced { coordinates ->
             // Admission also runs from its own observers; paint receipts must not reschedule placement.
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { placed(coordinates) }
-        }.onGloballyPositioned(::placed).drawWithContent {
+        }.onGloballyPositioned { coordinates ->
+            // Same synchronous admission as onPlaced. The observer node and
+            // draw still read live geometry in their own observation scopes.
+            Snapshot.withoutReadObservation { placed(coordinates) }
+        }.drawWithContent {
             val available = minOf(frame.availableHeight, clearance.availableHeight(frame.coordinates))
             val frozen = playback?.paused == true
             val selected = if (frozen) frame.drawn else frame.committed

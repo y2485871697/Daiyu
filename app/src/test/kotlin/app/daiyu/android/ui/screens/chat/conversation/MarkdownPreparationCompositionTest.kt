@@ -6,8 +6,10 @@ import androidx.compose.runtime.Composition
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
 import kotlinx.coroutines.CoroutineStart
@@ -31,6 +33,70 @@ class MarkdownPreparationCompositionTest {
         override fun move(from: Int, to: Int, count: Int) = Unit
         override fun remove(index: Int, count: Int) = Unit
         override fun onClear() = Unit
+    }
+
+    @Test fun movingFenceRechecksFitWithoutPreparingTheSameCandidateAgain() {
+        val height = mutableStateOf<Int?>(null)
+        val available = mutableStateOf(0f)
+        var measures = 0
+        val candidate = MarkdownCandidateFit { measures++; height.value }
+        val fits = derivedStateOf { candidate.fits(available.value, attached = true) }
+        assertFalse(candidate.fits(120f, attached = false))
+        assertTrue(candidate.fits(Float.POSITIVE_INFINITY, attached = false))
+        assertEquals(0, measures)
+        assertFalse(fits.value)
+        height.value = 48
+        for (pixels in listOf(0f, 19f, 47.98f, 47.995f, 48f, 96f, 35f, 48f)) {
+            available.value = pixels
+            assertEquals(pixels >= 47.99f, fits.value)
+        }
+        assertEquals("One unknown size and one measured height, not one measure per move", 2, measures)
+        height.value = 72
+        assertFalse(fits.value)
+        available.value = 72f
+        assertTrue(fits.value)
+        assertEquals(3, measures)
+    }
+
+    @Test fun firstNativeReceiptWakesReadersButNotTheDrawThatReportedIt() {
+        val ink = MarkdownInk(4)
+        val observer = SnapshotStateObserver { it() }
+        val invalidations = mutableListOf<String>()
+        val invalidate: (String) -> Unit = { invalidations.add(it) }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observer.observeReads("reader", invalidate) { assertFalse(ink.hasPaintedGlyph) }
+            observer.observeReads("draw", invalidate) { ink.baselineDraw(0, 4) }
+            Snapshot.sendApplyNotifications()
+            assertEquals(listOf("reader"), invalidations)
+            assertTrue(ink.hasPaintedGlyph)
+            assertEquals(4, ink.paintedLength(0))
+            assertEquals(4.0, ink.diagnosticDrawCursor, 0.0)
+        } finally { observer.stop(); observer.clear() }
+    }
+
+    @Test fun spentDrawDropsTheSuffixSubscriptionButKeepsExactEndpointsAndAppends() {
+        val ink = MarkdownInk(0)
+        val draw = MarkdownInkDrawCursor(ink, 0)
+        ink.restorePrefix(4)
+        var reads = 0
+        Snapshot.observe({ reads++ }, null) {
+            assertEquals(Double.POSITIVE_INFINITY, draw.read(3, 0), 0.0)
+        }
+        assertEquals(0, reads)
+        assertEquals("Hidden LF still owns the exact endpoint", 4.0, draw.read(3, 1), 0.0)
+        val text = "字".repeat(100)
+        ink.detached = true
+        ink.bodyBelowViewport(true)
+        ink.advanceDetachedGraphemes(text, MarkdownTextBoundaries(text), .01, viewportBody = true)
+        assertTrue(ink.feedbackFrontier > 4)
+        assertEquals("Feedback cannot outrun visible ink", 4.0, draw.read(4, 0), 0.0)
+        ink.bodyBelowViewport(false)
+        assertEquals(Double.POSITIVE_INFINITY, draw.read(4, 0), 0.0)
+        assertEquals(ink.position, draw.read(text.length, 0), 0.0)
+        assertFalse(ink.hasPaintedGlyph)
+        assertEquals(-1.0, ink.diagnosticDrawCursor, 0.0)
     }
 
     @Test fun nextLineSpacePreparesOnlyAShortFollowingTail() {

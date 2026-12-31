@@ -632,12 +632,16 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
         val frame = remember(clearance, paintOffset) {
             MarkdownTextFrame(nativeResult).apply {
-                committed = paintOffset?.let { painted[it] }?.takeIf { previous ->
+                // Seed both histories from the same receipt. Reading committed here would
+                // subscribe composition directly to the first placement's write, bypassing
+                // the native-input decision below even when BasicText already has that text.
+                val restored = paintOffset?.let { painted[it] }?.takeIf { previous ->
                     val input = previous.layoutInput
                     input.style == style && input.softWrap == softWrap && text.length >= input.text.length &&
                         text.subSequence(0, input.text.length) == input.text
                 }
-                drawn = committed
+                committed = restored
+                drawn = restored
             }
         }
         val playback = LocalReplyPlayback.current
@@ -648,6 +652,16 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val latestCandidateText by rememberUpdatedState(text)
         val displayedText by remember(frame, playback, measurements, style, softWrap, ink, inkOffset, inkControl, paintOffset,
             density.density, density.fontScale, direction) {
+            val candidate = MarkdownCandidateFit {
+                frame.measureConstraints?.let { constraints ->
+                    val measurer = measurements.candidate()
+                    val prepared = ScrollTextTiming.timed(Part.PREPARE) {
+                        measurer.measure(latestCandidateText, style, softWrap = softWrap,
+                            constraints = constraints.copy(minHeight = 0))
+                    }
+                    inkHeight(prepared)
+                }
+            }
             derivedStateOf {
                 if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
                 else {
@@ -691,17 +705,8 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     }
                     val coordinates = frame.coordinates?.takeIf { it.isAttached }
                     val available = clearance.availableHeight(coordinates)
-                    if (available == Float.POSITIVE_INFINITY) latestCandidateText
-                    else {
-                        val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->
-                            val measurer = measurements.candidate()
-                            ScrollTextTiming.timed(Part.PREPARE) { measurer.measure(latestCandidateText, style, softWrap = softWrap,
-                                constraints = constraints.copy(minHeight = 0)) }
-                        } else null
-                        // Prepare the native input before placement; only the real layout and draw publish it.
-                        if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText
-                        else fallback
-                    }
+                    // Only choose the native input. Placement and draw still recheck live geometry.
+                    if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback
                 }
             }
         }
@@ -741,6 +746,9 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 val previous = committed ?: paintOffset?.let { painted[it] }
                 val accepted = when {
                     playback?.paused == true -> frame.drawn
+                    // Its own prefix on either side of the fence. Space, future line
+                    // reservation and publication still need this placement.
+                    committed === candidate -> return@let
                     inkHeight(candidate) <= available + .01f -> candidate
                     previous?.canPaintPrefixOf(candidate) == true -> previous
                     else -> null
@@ -752,15 +760,22 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             publication?.setPending(owner, !published(available))
         }
         fun placed(coordinates: LayoutCoordinates) = admitAt(coordinates, null)
-        val admission = rememberUpdatedState(MarkdownAdmissionInputs(
-            read = {
-                val available = clearance.availableHeight(frame.coordinates)
-                MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
-                    publication == null || published(available))
-            },
-            admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } },
-            report = { publication?.setPending(owner, !it) },
-        ))
+        // The observer reads live layout, text and playback state itself. Don't invalidate
+        // it just because composition allocated a fresh set of identical callbacks. The
+        // frame already identifies the clearance, paint offset and line reservation.
+        val admission = rememberUpdatedState(
+            remember(frame, playback, publication, ink, inkOffset, NavigationInput(painted)) {
+                MarkdownAdmissionInputs(
+                    read = {
+                        val available = clearance.availableHeight(frame.coordinates)
+                        MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
+                            publication == null || published(available))
+                    },
+                    admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } },
+                    report = { publication?.setPending(owner, !it) },
+                )
+            }
+        )
         SideEffect { publication?.setPending(owner, !published()) }
         DisposableEffect(clearance, publication, owner) { onDispose {
             owner.update(0)

@@ -122,11 +122,14 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'measurer.measure(latestCandidateText, style, softWrap = softWrap,',
                       'frame.measureConstraints?.let { constraints ->',
                       'constraints = constraints.copy(minHeight = 0)',
-                      'inkHeight(prepared) <= available + .01f',
+                      'inkHeight(prepared)',
+                      'if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback',
                       'val fallback = frame.committed?.layoutInput?.text',
                       'if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText',
                       'else fallback'):
             self.assertIn(token, native_input)
+        fit = (CHAT.parent / 'MarkdownVisibility.kt').read_text().split('internal class MarkdownCandidateFit', 1)[1]
+        self.assertIn('attached && required.value?.let { it <= available + .01f } == true', fit)
         self.assertNotIn('frame.layout', native_input)
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',
                           'publication?.setPending', 'painted[paintOffset] ='):

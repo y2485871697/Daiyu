@@ -175,7 +175,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             firstGlyphCursor = Snapshot.withoutReadObservation { position }
             firstGlyphRoute = lastAdvanceRoute ?: "initial"
         }
-        if (end > 0 && !hasPaintedGlyph) hasPaintedGlyph = true
+        // This is a receipt, not an input to this draw. The state setter already
+        // suppresses equal writes; the first true must wake readers, not the writer.
+        if (end > 0) hasPaintedGlyph = true
         archiveMount?.paintedLeaf(this, offset, whole)
     }
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) =
@@ -603,6 +605,11 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
         // A restored prefix cannot rewind. A strictly earlier range never participates
         // in boundary acknowledgement; keep the exact endpoint and all live glyphs observed.
         if (upper < ink.baselineEnd) return Double.POSITIVE_INFINITY
+        // The same ink only advances; rewrites get a different ink. A later network
+        // append or a hidden LF can extend this leaf, so test the current upper bound
+        // on every draw. Detached feedback alone may be ahead of published layout.
+        if (upper < ink.feedbackFrontier && Snapshot.withoutReadObservation { ink.layoutPosition > upper })
+            return Double.POSITIVE_INFINITY
         if (end != upper) {
             end = upper
             cursor = ink.paintCursor(offset, upper)

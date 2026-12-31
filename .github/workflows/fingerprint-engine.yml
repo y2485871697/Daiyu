@@ -1,0 +1,48 @@
+name: 代鱼指纹引擎同步检查
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: dubias 完整提交 SHA
+        type: string
+        required: true
+  schedule:
+    - cron: '27 3 * * *'
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/fingerprint
+      - name: 固定同一上游提交，核对许可
+        env:
+          REV: ${{ inputs.revision }}
+        run: |
+          set -eu
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then REV=$(git ls-remote https://github.com/Ikaleio/dubias.git refs/heads/main | cut -f1); fi
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]]
+          mkdir upstream
+          curl -fsSL --retry 2 "https://codeload.github.com/Ikaleio/dubias/tar.gz/$REV" | tar -xz -C upstream --strip-components=1 "dubias-$REV/shared" "dubias-$REV/data" "dubias-$REV/LICENSE"
+          grep -Fx 'MIT License' upstream/LICENSE
+          cp scripts/fingerprint/engine.js scripts/fingerprint/package.cjs upstream/
+          echo "REV=$REV" >> "$GITHUB_ENV"
+      - name: 离线检测算法与分词器定向验证
+        working-directory: upstream
+        run: |
+          set -eu
+          node --version
+          npm exec --yes --package=esbuild@0.25.12 -- esbuild engine.js --bundle --target=chrome90 --platform=browser --format=cjs --outfile=compiled.cjs
+          node -e "globalThis.crypto ||= require('node:crypto').webcrypto;require('./package.cjs')"
+          npm exec --yes --package=esbuild@0.25.12 -- esbuild engine.js --bundle --target=chrome90 --platform=browser --global-name=Finger --outfile=out/engine.js
+          echo "$REV" > out/source.txt
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fingerprint-engine
+          path: upstream/out/
+          retention-days: 5

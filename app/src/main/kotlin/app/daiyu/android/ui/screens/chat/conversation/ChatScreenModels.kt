@@ -195,23 +195,57 @@ internal class ChatPageSnapshotKey(val state: ChatScreenState) {
     override fun hashCode() = System.identityHashCode(state.turns)
 }
 
+/** A sidebar request stays on the state after its one-shot landing. Evidence belongs to
+ * one exact visit. The UI-thread draw only records a fact; it must not request a frame,
+ * change readiness, or mutate the immutable publication held by a previous reader. */
+internal class ChatPageLanding(private val owner: String, private val generation: Long, private val serial: Long) {
+    var drawn = false
+        private set
+    fun confirm(request: Long?, consumed: Long?) {
+        if (!drawn && request == serial && consumed == serial) {
+            drawn = true
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.LANDING_DRAWN)
+        }
+    }
+    fun matches(state: ChatScreenState, editor: Long) = drawn && owner == state.conversationKey &&
+        generation == editor && state.scrollRequest?.serial == serial
+}
+
+@androidx.compose.runtime.Composable
+internal fun rememberChatPageLanding(state: ChatScreenState, generation: Long, live: Boolean): ChatPageLanding? {
+    val request = state.scrollRequest
+    val owner = state.conversationKey
+    if (!live || !state.historyReady || owner == null || request?.allowPendingProjection != true) return null
+    return androidx.compose.runtime.remember(owner, generation, request.serial) {
+        ChatPageLanding(owner, generation, request.serial)
+    }
+}
+
 /** Only the live screen subscribes to this cell. An inactive, unconfirmed or
  * switchable page must still capture a frozen publication: the host also uses
  * content identity as proof that a ready sidebar candidate has not changed.
  * A stamp identifies the publisher, NOT equality of the published tail. */
 @androidx.compose.runtime.Composable
 internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generation: Long,
-    live: Boolean,
+    live: Boolean, landing: ChatPageLanding? = null,
 ): androidx.compose.runtime.State<ChatScreenState> {
     val current = androidx.compose.runtime.remember(snapshot) { snapshot.state }
     val stream = current.turns as? StreamingTurns
+    val sidebar = current.scrollRequest?.allowPendingProjection == true
+    val pending = sidebar && landing?.matches(current, generation) != true
     val stamp = if (live && stream != null && current.historyReady &&
-        current.conversationKey == stream.runOwner.conversationId &&
-        current.scrollRequest?.allowPendingProjection != true && current.submissionPreview == null &&
-        current.acceptedMediaPreviews.isEmpty()) stream.stamp else null
+        current.conversationKey == stream.runOwner.conversationId && !pending &&
+        current.submissionPreview == null && current.acceptedMediaPreviews.isEmpty()) stream.stamp else null
+    if (ReplayFrameProbe.sink != null) ReplayFrameProbe.point(when {
+        pending -> ReplayFrameProbe.Work.PAGE_PENDING
+        stamp == null -> ReplayFrameProbe.Work.PAGE_FROZEN
+        sidebar -> ReplayFrameProbe.Work.PAGE_LANDED
+        else -> ReplayFrameProbe.Work.PAGE_STREAM
+    })
     // Disjoint slots: returning after a cover, an editor change or a different
     // publisher cannot write through a cell held by the outgoing visit.
-    val cell = androidx.compose.runtime.remember(current.conversationKey, generation, stamp ?: snapshot) {
+    val cell = androidx.compose.runtime.remember(current.conversationKey, generation, landing, stamp ?: snapshot) {
+        ReplayFrameProbe.point(ReplayFrameProbe.Work.PAGE_CELL_CREATED)
         mutableStateOf(current, referentialEqualityPolicy())
     }
     // Same mutable snapshot as the readers; no post-apply delivery or equality

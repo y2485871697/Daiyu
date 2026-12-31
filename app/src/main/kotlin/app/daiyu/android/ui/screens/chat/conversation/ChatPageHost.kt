@@ -52,6 +52,7 @@ import app.daiyu.android.ui.navigation.LocalPageContentActive
 import app.daiyu.android.ui.navigation.LocalPageInputOwned
 
 internal val LocalChatPresentationActive = compositionLocalOf { true }
+internal val LocalChatPageLanding = compositionLocalOf<ChatPageLanding?> { null }
 internal val LocalChatPresentationProgress = compositionLocalOf<ChatPresentationObserver?> { null }
 
 /** Instrumentation can delay a ready page, never grant production readiness. */
@@ -149,6 +150,7 @@ internal fun ChatPageHost(
     onSidebarSwitchListDraw: SidebarSwitchListDrawObserver? = null,
     completeSidebarWindow: Boolean = false,
     coveredEditor: Long? = null,
+    landing: ChatPageLanding? = null,
     content: PageContent,
 ) {
     val hostStart = ReplayFrameProbe.beginSample()
@@ -267,6 +269,7 @@ internal fun ChatPageHost(
                 }
             CompositionLocalProvider(
                 LocalChatPresentationActive provides authorized,
+                LocalChatPageLanding provides (if (authorized && routeVisible && visit.ready && visit.placed) landing else null),
                 LocalPageInputOwned provides inputOwned,
                 LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
                 LocalSidebarSwitchListDraw provides listDraw,

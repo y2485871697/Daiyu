@@ -3645,6 +3645,7 @@ private fun ChatMessageListContent(
         }
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
+    val pageLanding = LocalChatPageLanding.current
     // Keep sampling the mounted reply independently of the short list-motion budget. Bind to this
     // mounted running reply, but read the latest source and cuts on every sample.
     val switchVisit = remember(runningReply?.listKey, reopenedControl, resumeFollowEpoch) { Any() }
@@ -4162,6 +4163,12 @@ private fun ChatMessageListContent(
                     if (!initialPositionPending) chatScrollTrace("daiyu.chat.list.draw") { drawContent() }
                     traceTailFollowDraw()
                     if (!initialPositionPending) {
+                        // A settled, actually drawn list can retire this visit's freeze. This does
+                        // not consume the scroll command or participate in deciding the handoff.
+                        if (pageLanding != null && !pageLanding.drawn && !sidebarLandingPending &&
+                            presentationActive && pageActive && scrollResumed && !retainingRows) {
+                            pageLanding.confirm(currentScrollSerial, consumedScrollSerial)
+                        }
                         if (presentationActive && pageActive && scrollResumed && !retainingRows &&
                             scrollRequest?.snapToTarget == true && scrollRequest.serial == consumedScrollSerial) {
                             val targetKey = requestSlot?.key

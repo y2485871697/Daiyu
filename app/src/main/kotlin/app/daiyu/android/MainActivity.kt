@@ -3296,8 +3296,10 @@ class MainActivity : ComponentActivity() {
                             val pageUserMessageEntrance = app.daiyu.android.ui.screens.chat.conversation.rememberUserMessageEntrance(
                                 pageState.userMessageEntrance, routeActive, awaitPlacement = true)
                             // The page wrapper owns the editor and media gates, not the live rows.
+                            val pageLanding = rememberChatPageLanding(pageState, pageGeneration,
+                                live = routeActive && chatBodyVisible && retainedPage == "chat")
                             val pagePublication = rememberChatPagePublication(ChatPageSnapshotKey(pageState),
-                                pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat")
+                                pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat", landing = pageLanding)
                             val draftAvailable = pageState.composer.mediaSubmissionKey == null
                             bindingWork?.finish(if (routeActive) 0 else 1)
                             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BIND, bindingStart)
@@ -3309,6 +3311,7 @@ class MainActivity : ComponentActivity() {
                                 completeSidebarWindow = pageState.historyReady && pageState.scrollRequest?.let {
                                     it.allowPendingProjection && it.followBottom && !it.bottomAlignRecentWindow && it.messageId == null
                                 } == true || pageState.canHandOffIndexedSidebar(),
+                                landing = pageLanding,
                                 onPresentedDraw = reportSwitchDraw,
                                 onPresentationProgress = reportSwitchProgress,
                                 onSidebarSwitchListDraw = reportSwitchListDraw,

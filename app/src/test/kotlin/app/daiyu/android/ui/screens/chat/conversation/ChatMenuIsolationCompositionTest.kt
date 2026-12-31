@@ -628,6 +628,70 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun sidebarStreamReusesOnlyAfterItsOwnConsumedListDraw() = runBlocking {
+        val host = Host(this)
+        val owner = WorkStepOwnerUi("A", "run", "answer")
+        val answer = ChatTurnUi.Assistant("answer", finalText = "one")
+        fun append(rows: List<ChatTurnUi>, text: String) =
+            StreamingTurns.join(rows, 1, listOf(answer.copy(finalText = text)), owner)
+        val first = append(listOf(ChatTurnUi.User("u", "question")), "one")
+        val request = ChatScrollRequest(8L, allowPendingProjection = true)
+        val state = mutableStateOf(ChatScreenState("title", conversationKey = "A", turns = first, scrollRequest = request),
+            androidx.compose.runtime.referentialEqualityPolicy())
+        val live = mutableStateOf(true)
+        val generation = mutableStateOf(1L)
+        val receipts = mutableListOf<ChatPageLanding?>()
+        val cells = mutableListOf<State<ChatScreenState>>()
+        val shown = mutableListOf<ChatScreenState>()
+        val report: (ChatScreenState) -> Unit = { shown.add(it) }
+        try {
+            host.composition.setContent {
+                val value = state.value
+                val proof = rememberChatPageLanding(value, generation.value, live.value)
+                val cell = rememberChatPagePublication(ChatPageSnapshotKey(value), generation.value, live.value, proof)
+                SideEffect { receipts.add(proof); cells.add(cell) }
+                PublicationReader(cell, report)
+            }
+            host.settle()
+            val old = cells.last()
+            val proof = checkNotNull(receipts.last())
+            proof.confirm(8L, 7L); proof.confirm(9L, 9L)
+            assertFalse(proof.drawn)
+            val before = append(first, "two")
+            state.value = state.value.copy(turns = before); host.settle()
+            val frozen = cells.last()
+            assertNotSame(old, frozen)
+            assertSame(first, old.value.turns)
+            proof.confirm(8L, 8L)
+            assertTrue(proof.drawn)
+            assertFalse(proof.matches(state.value, 2L))
+            assertFalse(proof.matches(state.value.copy(conversationKey = "B"), 1L))
+            val after = append(before, "three")
+            state.value = state.value.copy(turns = after); host.settle()
+            val landed = cells.last()
+            assertNotSame(frozen, landed)
+            val equal = append(after, "three")
+            state.value = state.value.copy(turns = equal); host.settle()
+            assertSame(landed, cells.last())
+            assertSame(equal, shown.last().turns)
+            assertSame(before, frozen.value.turns)
+            state.value = state.value.copy(scrollRequest = request.copy(serial = 9L)); host.settle()
+            assertNotSame(landed, cells.last())
+            val next = checkNotNull(receipts.last())
+            assertNotSame(proof, next)
+            assertFalse(next.drawn)
+            next.confirm(9L, 9L)
+            live.value = false; host.settle()
+            assertTrue(receipts.last() == null)
+            live.value = true; host.settle()
+            assertFalse(checkNotNull(receipts.last()).drawn)
+            val resumed = receipts.last()
+            generation.value++; host.settle()
+            assertNotSame(resumed, receipts.last())
+            assertSame(equal, landed.value.turns)
+        } finally { host.close() }
+    }
+
     @Test fun pageSnapshotChecksRowsByReferenceAndStillTracksOtherScreenState() {
         val turn = ChatTurnUi.Assistant("same", finalText = "before")
         val state = ChatScreenState("title", turns = listOf(turn))

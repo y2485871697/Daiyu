@@ -9,6 +9,8 @@ import org.junit.Test
 import java.io.File
 
 class RunOrdinaryGenerationToolsTest {
+    @get:org.junit.Rule val liveOwners = LiveRunnerOwners()
+
     @Test fun transientReadsStayOnOriginalVideoAndDoNotResetOnPending() {
         val handle = GenerationHandle(GenerationIdentity("op", "item"), "plan", "task", "poll", "content")
         val reads = OriginalVideoReads(handle)
@@ -60,16 +62,28 @@ class RunOrdinaryGenerationToolsTest {
             GenerationProfileSettings("clip", "video", protocol.kind, protocol, "https://api.123336.xyz/v1/videos",
                 StVideoApi.H3, "fixture")), 4, false, emptySet()))
         val saved = app.daiyu.android.storage.ModelSettings("https://api.123336.xyz", StVideoApi.H3, "fixture", false)
-        val scope = RunOrdinaryGenerationTools(owner, auth, null, null, assets,
-            latestConfiguration = { OrdinaryGenerationConfiguration(snapshot, mapOf("clip" to saved)) { MediaTaskAdmission({ true }) } }) { true }
-        try {
-            val args = """{"prompt":"test","source_asset_ids":["source","mask"],"generation_options":{"aspect_ratio":"16:9","resolution":"480p","duration":5}}"""
-            rejected { prepare(scope, args, true) }
+        fun toolsFor(token: app.daiyu.android.domain.runtime.RunExecutionOwner) =
+            RunOrdinaryGenerationTools(token, auth, null, null, assets,
+                latestConfiguration = { OrdinaryGenerationConfiguration(snapshot, mapOf("clip" to saved)) { MediaTaskAdmission({ true }) } }) { true }
+        fun queryMenu(scope: RunOrdinaryGenerationTools, token: app.daiyu.android.domain.runtime.RunExecutionOwner): DispatchOutcome {
             val query = scope.tools.single { it.definition.name == "get_generation_options" }
             val dispatcher = ToolDispatcher(ToolRegistry().register(query).snapshot(),
                 SessionCapabilities("s", setOf(RunGenerationTools.CAPABILITY)), ToolLedger(InMemoryToolLedgerStore()))
-            val outcome = dispatcher.dispatchOwned(auth, listOf(ToolInvocation(ToolCallId("menu"), query.definition.name,
-                """{"profile_id":"clip","input":"image"}""")), owner).single().outcome as DispatchOutcome.Confirmed
+            return dispatcher.dispatchOwned(auth, listOf(ToolInvocation(ToolCallId("menu"), query.definition.name,
+                """{"profile_id":"clip","input":"image"}""")), token).single().outcome
+        }
+        val args = """{"prompt":"test","source_asset_ids":["source","mask"],"generation_options":{"aspect_ratio":"16:9","resolution":"480p","duration":5}}"""
+        // runnerOwner returns after completion: a matching identity alone must not start a tool.
+        toolsFor(owner).use { ended ->
+            assertEquals(DispatchOutcome.NotExecuted("cancelled_before_execution"), queryMenu(ended, owner))
+            rejected { prepare(ended, args, true) }
+        }
+        val active = liveOwners.issue(message)
+        val scope = toolsFor(active)
+        try {
+            rejected { prepare(scope, args, true) }
+            val outcome = queryMenu(scope, active)
+            check(outcome is DispatchOutcome.Confirmed) { "get_generation_options: $outcome" }
             assertTrue(outcome.payload.contains("image_to_video")); assertFalse(outcome.payload.contains("fixture"))
             val first = prepare(scope, args, true)
             assertNotNull(first.writeEffect)

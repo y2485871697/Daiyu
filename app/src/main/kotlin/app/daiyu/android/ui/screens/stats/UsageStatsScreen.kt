@@ -5,6 +5,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -660,7 +661,16 @@ private fun ModelMetricRow(label: String, value: String, highlight: Boolean = fa
 
 @Composable
 private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boolean) {
-    val today = LocalDate.now()
+    ConversationHeatmap(conversationsPerDay, available, LocalDate.now())
+}
+
+@Composable
+internal fun ConversationHeatmap(
+    conversationsPerDay: Map<LocalDate, Int>,
+    available: Boolean,
+    today: LocalDate,
+    scrollState: ScrollState = rememberScrollState(initial = Int.MAX_VALUE),
+) {
     val startSunday = today
         .with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
         .minusWeeks(52)
@@ -668,7 +678,6 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
     val (q1, q2, q3) = remember(conversationsPerDay) { heatmapQuartiles(conversationsPerDay.values) }
     val cellSize = 11.dp
     val cellSpacing = 2.dp
-    val monthLabelHeight = 14.dp
     val dowLabels = listOf(
         "",
         stringResource(R.string.stats_page_dow_mon),
@@ -678,7 +687,6 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
         stringResource(R.string.stats_page_dow_fri),
         "",
     )
-    val scrollState = rememberScrollState(initial = Int.MAX_VALUE)
     val colors = statsColors()
     val unavailableDescription = stringResource(R.string.stats_page_heatmap_unavailable)
     var picked by remember(today, available) { mutableStateOf<LocalDate?>(null) }
@@ -701,13 +709,13 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
         modifier = Modifier.testTag("usage-heatmap-grid").semantics {
             if (!available) stateDescription = unavailableDescription
         },
+        verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Column(
             modifier = Modifier.width(12.dp),
             verticalArrangement = Arrangement.spacedBy(cellSpacing),
         ) {
-            Spacer(Modifier.height(monthLabelHeight + 2.dp))
             dowLabels.forEach { label ->
                 Box(
                     modifier = Modifier.size(cellSize),
@@ -727,31 +735,46 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>, available: Boo
             modifier = Modifier.horizontalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(cellSpacing)) {
-                for (weekIdx in 0 until numWeeks) {
-                    val weekStart = startSunday.plusDays((weekIdx * 7).toLong())
-                    val labelDate = (0..6)
-                        .map { weekStart.plusDays(it.toLong()) }
-                        .firstOrNull { it.dayOfMonth == 1 }
-                    Box(
-                        modifier = Modifier
-                            .width(cellSize)
-                            .height(monthLabelHeight),
-                        contentAlignment = Alignment.BottomStart,
-                    ) {
-                        if (labelDate != null) {
-                            Text(
-                                text = if (labelDate.monthValue == 1) {
-                                    labelDate.year.toString()
-                                } else {
-                                    labelDate.month.getDisplayName(JavaTextStyle.SHORT, LocalConfiguration.current.locales[0])
-                                },
-                                modifier = Modifier.wrapContentWidth(unbounded = true),
-                                fontSize = 9.sp,
-                                color = colors.muted,
-                                maxLines = 1,
-                            )
-                        }
+            val locale = LocalConfiguration.current.locales[0]
+            val months = remember(startSunday, locale) {
+                (0 until numWeeks).mapNotNull { week ->
+                    // The week contains the first of a month iff Saturday is in its first seven days.
+                    val saturday = startSunday.plusWeeks(week.toLong()).plusDays(6)
+                    if (saturday.dayOfMonth > 7) return@mapNotNull null
+                    val label = if (saturday.monthValue == 1) {
+                        saturday.year.toString()
+                    } else {
+                        saturday.month.getDisplayName(JavaTextStyle.SHORT, locale)
+                    }
+                    week to label
+                }
+            }
+            Layout(content = {
+                months.forEach { (week, label) ->
+                    Text(label, modifier = Modifier.testTag("usage-heatmap-month:$week"),
+                        fontSize = 9.sp, color = colors.muted, maxLines = 1)
+                }
+            }) { measurables, constraints ->
+                // Match the grid's separately rounded cells and gaps, not a rounded total in dp.
+                val cell = cellSize.roundToPx()
+                val gap = cellSpacing.roundToPx()
+                val pitch = cell + gap
+                val labels = measurables.map { it.measure(constraints) }
+                val height = maxOf(14.dp.roundToPx(), labels.maxOfOrNull { it.height } ?: 0)
+                val inset = 1.dp.roundToPx()
+                layout(numWeeks * pitch - gap, height) {
+                    // Follow the visible week centers during scrolling, without remeasuring text.
+                    val start = scrollState.value
+                    val end = start + scrollState.viewportSize
+                    var nextFree = start + inset
+                    labels.forEachIndexed { index, label ->
+                        val center = months[index].first * pitch + cell / 2
+                        if (center !in start until end) return@forEachIndexed
+                        val last = end - inset - label.width
+                        if (last < nextFree) return@forEachIndexed
+                        val x = (center - label.width / 2).coerceIn(nextFree, last)
+                        label.placeRelative(x, height - label.height)
+                        nextFree = x + gap + label.width
                     }
                 }
             }

@@ -2,9 +2,19 @@ package app.daiyu.android
 
 import android.database.sqlite.SQLiteDatabase
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toPixelMap
@@ -33,6 +43,8 @@ import app.daiyu.android.storage.ConversationUsageStore
 import app.daiyu.android.storage.UsageStatisticsStore
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.components.UsagePalette
+import app.daiyu.android.ui.screens.stats.ConversationHeatmap
+import app.daiyu.android.ui.screens.stats.StatsUsageSurface
 import app.daiyu.android.ui.screens.stats.UsageStatsScreen
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicInteger
@@ -446,6 +458,57 @@ class UsagePresentationActivityTest : WiredActivityTestCase() {
 
     private fun heatmapCell(date: LocalDate) =
         ui.onNodeWithTag("usage-heatmap-cell:$date", useUnmergedTree = true)
+
+    fun testHeatmapDatesFitBothEndsAndMovingViewport() {
+        // Both outer weeks contain New Year's Day, independently of the emulator clock.
+        val today = LocalDate.of(2027, 1, 1)
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/heatmap").apply { mkdirs() }
+        for (scale in listOf(1f, 1.4f)) {
+            val scroll = ScrollState(Int.MAX_VALUE)
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            StatsUsageSurface(Modifier.width(300.dp)) {
+                                Column(Modifier.padding(12.dp)) {
+                                    ConversationHeatmap(emptyMap(), true, today, scroll)
+                                }
+                            }
+                        }
+                    }
+                }
+            } }
+            awaitUniqueTag("usage-heatmap-grid")
+            awaitVisualIdle()
+            val grid = node("usage-heatmap-grid")
+            val right = grid.fetchSemanticsNode().boundsInRoot.right
+            val left = right - scroll.viewportSize
+            val cell = heatmapCell(today).fetchSemanticsNode().size.width
+            val pitch = (scroll.maxValue + scroll.viewportSize - cell) / 52
+            fun verify(week: Int, atStart: Boolean) {
+                awaitVisualIdle()
+                val label = ui.onNodeWithTag("usage-heatmap-month:$week", useUnmergedTree = true).assertIsDisplayed()
+                if (week == 0 || week == 52) label.assertTextEquals(if (week == 0) "2026" else "2027")
+                val text = label.fetchSemanticsNode()
+                val bounds = text.boundsInRoot
+                assertEquals(text.size.width.toFloat(), bounds.width, .5f)
+                assertTrue("$bounds outside $left..$right", bounds.left > left && bounds.right < right)
+                val edgeGap = if (atStart) bounds.left - left else right - bounds.right
+                assertTrue("Label should stay near its week: $edgeGap", edgeGap < cell)
+                java.io.File(dir, "week-$week-$scale.png").outputStream().use {
+                    check(grid.captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            fun moveTo(offset: Int) = mainThread { scroll.dispatchRawDelta((offset - scroll.value).toFloat()) }
+            verify(52, false)
+            moveTo(0)
+            verify(0, true)
+            moveTo(22 * pitch + cell / 2 - 1)
+            verify(22, true) // June 1, with its week center just inside the left edge.
+            moveTo(35 * pitch + cell / 2 + 1 - scroll.viewportSize)
+            verify(35, false) // September 1, just inside the right edge.
+        }
+    }
 
     private fun assertHeatmapCellContrastsWithCard(date: LocalDate) {
         val grid = node("usage-heatmap-grid")

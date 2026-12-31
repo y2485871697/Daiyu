@@ -1399,7 +1399,18 @@ private fun ChatMessageListContent(
     val turnHeights = remember { mutableStateMapOf<String, Int>() }
     val replacementSpace = remember { RegenerationTailSpace() }
     val bottomRegeneration = submissionPreview?.takeIf { it.replaceFromKey != null && it.text == null }
-    val anchoredReplacement = submissionPreview.takeUnless { it === bottomRegeneration }
+    // A foreground edit is a new send, not a passive replacement of the reader's viewport.
+    // Text can commit before the old suffix fades; media edits have no entrance motion.
+    val editPreview = submissionPreview?.takeIf { it.isEdit }
+    val editRequest = userMessageEntrance?.request?.takeIf { it.editReplacement }
+    val editKey = editPreview?.key ?: editRequest?.key
+    val editOrigin = remember(editKey) {
+        if (editKey != null && (editPreview != null || editRequest?.claimed == false) &&
+            pageActive && scrollResumed && presentationActive) touchEpoch to scrollRequest?.serial else null
+    }
+    val anchoredReplacement = submissionPreview.takeUnless {
+        it === bottomRegeneration || (it === editPreview && editOrigin != null)
+    }
     val replacementViewportHeight by remember(listState, anchoredReplacement?.replaceFromKey) {
         derivedStateOf {
             if (anchoredReplacement?.replaceFromKey == null) 0
@@ -2647,6 +2658,26 @@ private fun ChatMessageListContent(
         } finally {
             if (unwrapped && !committed) nestedTail.bounded = true
             nestedTail.migrating = false
+        }
+    }
+    // Request the real tail in the cut's measure, before the entrance can be revealed.
+    // LazyColumn clamps to its scroll range: a short conversation stays at the top.
+    // Once placed, normal following owns IME changes and the preview-to-reply handoff.
+    var editPlaced by remember(editKey) { mutableStateOf(false) }
+    if (editOrigin != null && !editPlaced && revisionExit == null && !retainingRows &&
+        pageActive && scrollResumed && presentationActive && !dragging && tailIndex >= 0 &&
+        touchEpoch == editOrigin.first && scrollRequest?.serial == editOrigin.second) {
+        val user = lastUser ?: turns.getOrNull(turns.lastIndex - 1) as? ChatTurnUi.User
+        val settledId = editPreview?.settledUserId ?: editRequest?.takeIf { it.key == editKey }?.messageId
+        if (user != null && (user.listKey == editKey || user.id == editKey ||
+                (settledId != null && user.id == settledId && user.listKey != editPreview?.replaceFromKey))) {
+            SideEffect {
+                disclosureViewport.cancelAnchor()
+                listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
+                followBottom = true
+                wasDragged = false
+                editPlaced = true
+            }
         }
     }
     var placedRegeneration by remember(regeneration?.key) { mutableStateOf<Boolean?>(null) }

@@ -16,6 +16,14 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
 }) {
     override val requiresWindowDraw = true
 
+    private val preparing = java.util.concurrent.CountDownLatch(1)
+    private val allowCommit = java.util.concurrent.CountDownLatch(1)
+    internal override fun createFixture() = RunControlFixture(instrumentation.targetContext, beforeModel = {
+        preparing.countDown()
+        check(allowCommit.await(30, TimeUnit.SECONDS))
+    })
+    override fun tearDown() { allowCommit.countDown(); super.tearDown() }
+
     fun testEditedLatestUserAppearsWithoutASwipe() = editAndResend(editEarlier = false)
     fun testEditedEarlierUserAppearsWithoutASwipeAfterLongSuffixIsRemoved() = editAndResend(editEarlier = true)
 
@@ -82,9 +90,38 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
             row.optBoolean("row_projected") && !row.optBoolean("preview", true) &&
                 row.optBoolean("visible") && row.optInt("entrance_progress_bucket") >= 5
         } == true && editedRowText.isDisplayed()
+        fun checkPosition(phase: String) {
+            ui.mainClock.advanceTimeBy(650)
+            ui.waitForIdle()
+            awaitNativeWindowDraw(activity.window.decorView)
+            val text = editedRowText.fetchSemanticsNode().boundsInRoot
+            val composer = node("chat-composer-surface").fetchSemanticsNode().boundsInRoot
+            val viewport = list.fetchSemanticsNode().boundsInRoot
+            val gap = composer.top - text.bottom
+            val name = when { editFirst -> "short"; editEarlier -> "earlier"; else -> "latest" }
+            val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics/edit-landing").apply { mkdirs() }
+            val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                java.io.File(dir, "$name-$phase.png").outputStream().use {
+                    check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { screen.recycle() }
+            ui.onNodeWithTag("revision-tail-space").assertDoesNotExist()
+            editedRowText.assertIsDisplayed()
+            val detail = "$name-$phase text=$text composer=$composer viewport=$viewport draw=${lastDraw.get()}"
+            if (editFirst) {
+                assertTrue(detail, text.bottom < (viewport.top + composer.top) / 2)
+            } else {
+                assertTrue(detail, gap in 0f..(140 * activity.resources.displayMetrics.density))
+            }
+        }
         val autoAdvance = ui.mainClock.autoAdvance
         try {
             node("chat-send").assertIsEnabled().performTouchInput { click() }
+            assertTrue("preparation started", preparing.await(10, TimeUnit.SECONDS))
+            awaitControl("pending edit projected") { state().submissionPreview?.text == editedText }
+            checkPosition("preview")
+            allowCommit.countDown()
             assertTrue("replacement request started", session.entered.await(10, TimeUnit.SECONDS))
             val persisted = fixture.database.messages(conversation.id)
             assertEquals(1, persisted.count { (_, row) -> row.role == Message.USER_ROLE &&
@@ -114,6 +151,7 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
                     "beforeDraw=$beforeDraw; beforePlacement=$beforePlacement; " +
                     "afterDraw=${lastDraw.get()}; afterPlacement=${lastPlacement.get()}")
             }
+            checkPosition("accepted")
             assertEquals(1, fixture.opens.get())
         } finally {
             ui.mainClock.autoAdvance = autoAdvance

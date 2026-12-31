@@ -151,8 +151,21 @@ class JankDiagnosticsContract(unittest.TestCase):
 
     def test_chat_scroll_sections_use_only_tracing_and_discrete_reply_details(self):
         helper = (APP / 'diagnostics/ChatScrollFrameContext.kt').read_text()
-        self.assertIn('if (!chatSystemTraceEnabled()) return block()', helper)
-        self.assertIn('try { block() } finally { Trace.endSection() }', helper)
+        # Disabled tracing must remain a direct call in production. Only an
+        # installed replay probe needs a timing span without a system section.
+        trace = helper.split('inline fun <T> chatScrollTrace(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()', helper)
+        self.assertIn(' '.join((
+            'val probe = ReplayFrameProbe.sink', 'val system = chatSystemTraceEnabled()',
+            'if (!system && probe == null) return block()',
+            'val start = if (probe == null) 0L else System.nanoTime()',
+            'if (system) Trace.beginSection(name)',
+            'return try { block() } finally {', 'if (system) Trace.endSection()',
+            'if (probe != null) ReplayFrameProbe.named(probe, name, start, System.nanoTime())', '}',
+        )), ' '.join(trace.split()))
+        self.assertEqual(trace.count('Trace.beginSection('), 1)
+        self.assertEqual(trace.count('Trace.endSection('), 1)
+        self.assertNotIn('Log.', trace)
         self.assertNotIn('ChatGeometryTrace', helper)
         chat = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         label = chat.split('readChatScrollContext = {', 1)[1].split('}) {', 1)[0]

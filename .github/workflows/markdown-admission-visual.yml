@@ -145,6 +145,7 @@ jobs:
           name: database-markdown-admission-visual
           path: |
             db-replay/markdown-admission.png
+            db-replay/wide-*.png
             db-replay/visual-source.json
           if-no-files-found: error
       - name: 严格校验失败时单独保存候选画面

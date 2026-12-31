@@ -106,6 +106,33 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertIn(token, compose)
         self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
 
+    def test_short_trial_changes_only_eligible_shells_and_counts_actual_admitted_windows(self):
+        gradle = (SRC.parent / 'build.gradle.kts').read_text()
+        builds = gradle.split('    buildTypes {', 1)[1]
+        debug, release = builds.split('        release {', 1)
+        self.assertIn('buildConfigField("boolean", "PERF_TABLE_AB", "false")', debug)
+        self.assertIn('"PERF_TABLE_AB", (daiyuPhysicalPerformance && daiyuSyntheticApplication).toString()', release)
+        self.assertEqual(gradle.count('"PERF_TABLE_AB"'), 2)
+        self.assertIn('val eligible = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)', self.viewport)
+        self.assertIn('if (BuildConfig.PERF_TABLE_AB && eligible > 0) ShortTableTrial.current else null', self.viewport)
+        self.assertIn('val shells = if (trial?.bands == true) 0 else eligible', self.viewport)
+        self.assertIn('if (shells == 0) SubcomposeLayoutState()', self.viewport)
+        self.assertIn('NativeRowContent(count, fallback, seats, moving, factory, plain, shells > 0)', self.viewport)
+        self.assertIn('trial != null && nativeRows.hasAdmissions) trial.window(rowKeys != null)', ' '.join(self.viewport.split()))
+        self.assertEqual(self.viewport.count('trial.'), 1)
+        trial = (UI / 'ShortTableTrial.kt').read_text()
+        self.assertIn('BuildConfig.PERF_TABLE_AB && BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic"', trial)
+        self.assertIn('if (!visual && ReplayFrameProbe.sink == null) return', trial)
+        self.assertIn('check(current === this)', trial)
+        self.assertNotIn('privateShortTable', (MAIN / 'MainActivity.kt').read_text())
+        runner = (PERF / 'StorageSessionPressureTest.kt').read_text()
+        self.assertIn('isolation == IsolationLoad.ONE && (strategy == "row" || strategy == "band")', runner)
+        entry = runner.split('val strategy = args.getString("privateShortTable")', 1)[1].split('val archiveLoad =', 1)[0]
+        commands = ['main { trial.enter() }', 'try {', 'runPrivate(', 'trial.verify()', 'table_arm=',
+                    'table_row_windows=', 'table_band_windows=', '} finally {', 'main { trial.leave() }']
+        places = [entry.index(command) for command in commands]
+        self.assertEqual(places, sorted(places))
+
     def test_live_row_shells_never_admit_hidden_children_or_retain_selection(self):
         self.assertIn('shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)', self.viewport)
         self.assertIn('SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))', self.viewport)

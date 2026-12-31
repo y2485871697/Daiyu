@@ -160,10 +160,12 @@ android {
     }
     buildTypes {
         debug {
+            buildConfigField("boolean", "PERF_TABLE_AB", "false")
             if (daiyuSyntheticApplication) applicationIdSuffix = ".synthetic"
             if (fixedSigning) signingConfig = signingConfigs.getByName("release")
         }
         release {
+            buildConfigField("boolean", "PERF_TABLE_AB", (daiyuPhysicalPerformance && daiyuSyntheticApplication).toString())
             isMinifyEnabled = false
             isDebuggable = false
             isProfileable = daiyuPhysicalPerformance || daiyuJankDiagnostics

@@ -36,6 +36,15 @@ if sum(lines[i:i + len(expected)] == expected for i in range(len(lines))) != 1:
     sys.exit(1)
 PY_OCR
     then
+        # Older frozen sources only have the two-column capture. Never mix a
+        # partial new sequence into an older, single-screenshot result.
+        wide=${expected%/*}/wide
+        if adb shell test -s "$wide-0.png"; then
+            for i in 0 1 2; do
+                adb pull "$wide-$i.png" "db-replay/wide-$i.png"
+                test -s "db-replay/wide-$i.png"
+            done
+        fi
         mv -- "$candidate" db-replay/markdown-admission.png
         echo 'markdown_admission_visible_lines=3'
         echo 'markdown_admission_visual=passed'

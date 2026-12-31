@@ -35,6 +35,7 @@ import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.screens.chat.conversation.ShortTableTrial
 import app.daiyu.android.ui.screens.chat.conversation.ClearanceText
 import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownInk
 import app.daiyu.android.ui.screens.chat.conversation.LocalMarkdownPaintPublication
@@ -93,12 +94,117 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
             try {
                 val activity = instrumentation.startActivitySync(Intent(target, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-                try { verifyAndCapture(target, activity) }
+                try {
+                    verifyAndCapture(target, activity)
+                    val rows = wideReturn(activity, bands = false)
+                    try {
+                        val groups = wideReturn(activity, bands = true)
+                        try {
+                            for (i in rows.indices) check(rows[i].sameAs(groups[i])) { "wide_policy_pixels_$i" }
+                            val root = checkNotNull(target.getExternalFilesDir("db-replay"))
+                            for (i in groups.indices) File(root, "wide-$i.png").outputStream().use {
+                                check(groups[i].compress(Bitmap.CompressFormat.PNG, 100, it))
+                            }
+                        } finally { groups.forEach { it.recycle() } }
+                    } finally { rows.forEach { it.recycle() } }
+                }
                 finally {
                     main { activity.finish() }
                     await("visual_activity_not_destroyed") { activity.isDestroyed }
                 }
             } finally { main { app.controller = original } }
+        }
+    }
+
+    // Additional emulator-only check. The original two-column capture cannot exercise
+    // the guarded wide-row path. Retire a complete screenful, then come back to it.
+    private fun wideReturn(activity: MainActivity, bands: Boolean): List<Bitmap> {
+        val trial = ShortTableTrial(bands, visual = true)
+        val text = buildString {
+            append("|项目|进度|开始|结束|人员|备注|\n|---|---|---|---|---|---|\n")
+            repeat(48) { append("|项目$it|已完成|周一|周五|甲组|归档|\n") }
+            append("\nDone.")
+        }
+        val blocks = MarkdownParser.parse(text)
+        val ink = MarkdownInk(0).apply { restorePrefix(markdownBlocksDisplayText(blocks).length); detached = true }
+        val control = ReplyPlayback(ReplyPresentationControl("wide", true), false)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val mounted = mutableStateOf(false)
+        val step = mutableIntStateOf(0)
+        var placed = -1
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        val shots = ArrayList<Bitmap>()
+        main { trial.enter() }
+        try {
+            main {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                        if (mounted.value) Box(Modifier.fillMaxSize().background(Color.White).padding(36.dp)) {
+                            Layout(content = {
+                                CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                                    LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                                    LocalReplyPlayback provides control, LocalReplyCursorDetached provides true,
+                                    LocalMarkdownPaintPublication provides publication) {
+                                    Box { ParsedMessageMarkdown(text, blocks) }
+                                }
+                            }, modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth().height(320.dp)
+                                .clipToBounds().onPlaced {
+                                    list = it
+                                    guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                                }) { items, constraints ->
+                                val child = items.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    val n = step.intValue
+                                    child.placeRelative(0, if (n == 1) constraints.maxHeight - child.height else 0)
+                                    placed = n
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            repeat(3) { n ->
+                // A draw, not just a changed scroll value, has to precede every capture.
+                val committed = java.util.concurrent.CountDownLatch(1)
+                main {
+                    val decor = activity.window.decorView
+                    val tree = decor.viewTreeObserver
+                    tree.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                        override fun onPreDraw(): Boolean {
+                            if (placed == n) {
+                                tree.removeOnPreDrawListener(this)
+                                tree.registerFrameCommitCallback { decor.postOnAnimation { committed.countDown() } }
+                            }
+                            return true
+                        }
+                    })
+                    mounted.value = true
+                    step.intValue = n
+                }
+                check(committed.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "wide_not_submitted_$n" }
+                instrumentation.waitForIdleSync()
+                val bounds = main {
+                    val node = checkNotNull(list)
+                    check(node.isAttached && activity.hasWindowFocus() && viewport.returns.held == 0 && !publication.ready)
+                    trial.verify()
+                    val position = node.positionOnScreen()
+                    android.graphics.Rect(position.x.roundToInt(), position.y.roundToInt(),
+                        position.x.roundToInt() + node.size.width, position.y.roundToInt() + node.size.height)
+                }
+                val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    shots.add(Bitmap.createBitmap(image, bounds.left, bounds.top, bounds.width(), bounds.height()))
+                } finally { image.recycle() }
+            }
+            check(!shots[0].sameAs(shots[1]) && shots[0].sameAs(shots[2])) { "wide_return_pixels" }
+            return shots
+        } finally {
+            try {
+                main { mounted.value = false }
+                await("wide_unmounted") { publication.ready && viewport.returns.held == 0 }
+            } finally { main { trial.leave() } }
         }
     }
 

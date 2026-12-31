@@ -8,6 +8,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun ordinaryBuildCannotInstallEitherShortTableTrial() {
+        for (bands in listOf(false, true)) {
+            val trial = ShortTableTrial(bands, visual = true)
+            assertThrows(IllegalStateException::class.java) { trial.enter() }
+            assertNull(ShortTableTrial.current)
+            assertThrows(IllegalStateException::class.java) { trial.verify() }
+            trial.window(!bands)
+            trial.verify()
+            trial.window(bands)
+            assertThrows(IllegalStateException::class.java) { trial.verify() }
+        }
+    }
+
     @Test fun onlyGuardedShortWideRowsRecycleWithinOneBandAnd32Cells() {
         for (columns in 4..32) {
             val limit = shortRowShells(128, columns, true, 8192)

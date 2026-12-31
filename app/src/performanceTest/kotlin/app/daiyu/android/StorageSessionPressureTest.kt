@@ -14,6 +14,7 @@ import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.domain.runtime.ReplyAdmissionGate
 import app.daiyu.android.storage.ConversationDatabase
+import app.daiyu.android.ui.screens.chat.conversation.ShortTableTrial
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Random
@@ -188,13 +189,26 @@ class StorageSessionPressureTest : InstrumentationTestCase() {
                 args.getString("privateEditOnly") == null && args.getString("privateSweep") == null)
             IsolationLoad.entries.single { it.argument == name }
         }
+        val strategy = args.getString("privateShortTable")
+        require(strategy == null || (isolation == IsolationLoad.ONE && (strategy == "row" || strategy == "band")))
         args.getString("privateChatDigest")?.let { hash ->
             check(args.getString("privateChatLocalOnly") == "true" && args.getString("dbArchiveLoad") == null)
             check(expanded && workflow && rich && motion && !storageOnly && sendPressure && lanes == 20 && seconds == 120)
             val single = args.getString("privateSweep")
             require(single == null || (single == "once20_v1" && plan == null && args.getString("privateEditOnly") == null))
             if (handset != null) HandsetHistoryInput.stage(instrumentation, hash)
-            runPrivate(PrivateChatReplay(hash), plan, single != null, isolation)
+            val trial = strategy?.let { ShortTableTrial(bands = it == "band") }
+            if (trial != null) main { trial.enter() }
+            try {
+                runPrivate(PrivateChatReplay(hash), plan, single != null, isolation)
+                if (trial != null) {
+                    trial.verify()
+                    android.util.Log.i("DyPrivate", "table_arm=${if (trial.bands) 1 else 0} " +
+                        "table_row_windows=${trial.rows} table_band_windows=${trial.groups}")
+                }
+            } finally {
+                if (trial != null) main { trial.leave() }
+            }
             return
         }
         require(args.getString("privateSweep") == null)

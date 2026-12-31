@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.daiyu.android.BuildConfig
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownInline
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
@@ -637,7 +638,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             SpentRowFactory(directInk, guard, publication, playback, painted,
                 with(density) { 7.dp.roundToPx() }, columns.size)
         } else null
-    val shells = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)
+    val eligible = shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)
+    val trial = if (BuildConfig.PERF_TABLE_AB && eligible > 0) ShortTableTrial.current else null
+    val shells = if (trial?.bands == true) 0 else eligible
     val rowLayout = remember(shells) {
         if (shells == 0) SubcomposeLayoutState()
         else SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))
@@ -678,6 +681,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             val bands = nativeRows?.window() ?: return emptyList()
             return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
                 val rowKeys = nativeRows.rowKeys
+                if (BuildConfig.PERF_TABLE_AB && trial != null && nativeRows.hasAdmissions)
+                    trial.window(rowKeys != null)
                 if (rowKeys != null) {
                     // SubcomposeLayout owns deactivation. A retired SpentRow's
                     // effects are disposed; a reused node must run the incoming

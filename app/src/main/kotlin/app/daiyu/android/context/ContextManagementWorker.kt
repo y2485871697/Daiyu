@@ -255,7 +255,7 @@ internal class ContextManagementWorker(
         try {
             val policy = policies.resolve(selected.copy(automatic = true))
             val bound = freezeCandidate(lease, saved, candidate, nextUsage())
-            val summarizer = OrderedSummary(bound, { checkLease(lease) }, ::nextUsage) { model, next ->
+            val summarizer = OrderedSummary(bound, { checkLease(lease) }, ::nextUsage, automatic = false) { model, next ->
                 if (policy.tokenTail) HarnessContextSummarizer(model, lease.cancellation, nextModel = next,
                     archiveToolResult = service::archiveToolResult)
                 else ModelContextSummarizer(model, lease.cancellation, nextModel = next)

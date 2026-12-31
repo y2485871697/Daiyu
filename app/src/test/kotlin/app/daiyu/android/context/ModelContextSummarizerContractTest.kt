@@ -103,6 +103,59 @@ class ModelContextSummarizerContractTest {
         assertEquals(2, f.bindings); assertEquals(2, f.prompts.size)
         assertTrue(f.prompts.last().contains("只修复"))
     }
+    @Test fun orderedRoutesRepairOnceBeforeFallbackWithFreshAdmissions() {
+        for (replay in listOf(true, false)) for (repairWorks in listOf(true, false)) {
+            val calls = mutableListOf<String>()
+            val cancellation = ContextPreparationCancellation()
+            var claims = 0
+            fun port() = BoundSummaryUsagePort("c", { claims++ }) {}
+            fun bind(route: String, usage: BoundSummaryUsagePort): BoundSummaryModel {
+                val transport = SummaryModelTransport { history, _ ->
+                    usage.claim()
+                    val prompt = (history.last().blocks.single() as MessageBlock.Text).text
+                    val repair = "校验失败：" in prompt
+                    if (repair) {
+                        assertEquals(1, history.size)
+                        assertFalse(prompt.contains("source-only"))
+                    } else assertEquals(replay, history.size > 1)
+                    calls += "$route:$repair"
+                    object : ModelSession {
+                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                            val ok = route == "B" || (repair && repairWorks)
+                            sink(ModelEvent.TextFinal("answer", if (ok) checkpoint() else "## 未识别的标题"))
+                        }
+                        override fun cancel() = Unit
+                    }
+                }
+                return BoundSummaryModel(SummaryModelBinding("provider", route), transport, 4000, 2500,
+                    { SummaryRequestDeadline(10000) }, requireCheckpointFormat = true).also { model ->
+                    model.rebind = { fresh -> bind(route, fresh) }
+                }
+            }
+            val first = resolveSummaryQueue(listOf("A", "B"), port(), cancellation::check) { route, usage ->
+                bind(route, checkNotNull(usage))
+            }
+            val result = OrderedSummary(first, cancellation::check, ::port, automatic = true) { current, next ->
+                if (replay) HarnessContextSummarizer(current, cancellation, nextModel = next)
+                else ModelContextSummarizer(current, cancellation, next)
+            }.summarize(input("source-only"))
+            assertEquals(checkpoint(), result)
+            assertEquals(if (repairWorks) listOf("A:false", "A:true") else listOf("A:false", "A:true", "B:false"), calls)
+            assertEquals(calls.size, claims)
+        }
+    }
+
+    @Test fun orderedShardsRepairOnlyTheInvalidCheckpointBeforeMerging() {
+        val f = Fixture { if (it == 1) "## unexpected" else checkpoint() }
+        val first = f.model().also { it.fallback = SummaryFallback { error("unexpected fallback") } }
+        val result = ModelContextSummarizer(first, ContextPreparationCancellation(), f::model)
+            .summarize(input("facts ".repeat(3800)))
+        assertEquals(checkpoint(), result)
+        assertEquals(1, f.prompts.count { "校验失败：" in it })
+        assertTrue("中间摘要顺序" in f.prompts.last())
+        assertEquals(f.prompts.size, f.bindings)
+    }
+
     @Test fun oversizedUnicodeEvidenceActuallyChunksAndMergesWithinEveryFullPromptBudget() {
         val f = Fixture { checkpoint() }
         val result = ModelContextSummarizer(f.model(), ContextPreparationCancellation(), f::model)

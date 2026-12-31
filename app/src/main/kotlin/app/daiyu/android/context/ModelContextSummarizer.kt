@@ -88,6 +88,7 @@ data class BoundSummaryModel(
     val reasoningLevels: List<app.daiyu.android.model.SummaryReasoningLevel> = listOf(app.daiyu.android.model.SummaryReasoningLevel.OFF),
     val inputLimitBytes: Long = DaiyuCompaction.MAX_INPUT_BYTES,
 ) {
+    internal var queuePosition: Int? = null
     internal var recovery: SummaryRecovery? = null
     internal var fallback: SummaryFallback? = null
     internal var rebind: ((BoundSummaryUsagePort) -> BoundSummaryModel)? = null
@@ -170,19 +171,19 @@ class ModelContextSummarizer(
             if (!bound.requireCheckpointFormat) return candidate
             val diagnostics = CheckpointDiagnostics(worker)
             SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return it }
-            if (bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
+            if (nextModel == null && bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
             RuntimeDiagnostics.event(Stage.SUMMARY_PREPARE, Code.FORMAT_REPAIR, count = worker.attempts.toLong())
             worker.part = part?.copy(repair = true)
             val repairDeadline = worker.startRequest()
             if (part?.phase == SummaryTrace.Phase.SINGLE) trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repairTask = "只修复下列完整候选摘要的八节格式，不添加事实、不继续任务；保留所有有效事实。\n" +
                 diagnostics.repairHint()
-            require(planner.fits(candidate, repairTask)) { "摘要格式修复输入超限" }
+            if (!planner.fits(candidate, repairTask)) throw SummaryCapacityFailure("摘要格式修复输入超限")
             repairDeadline.check()
             return RuntimeDiagnostics.measure(Stage.SUMMARY_REPAIR) {
-                requireNotNull(SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker)) {
+                SummaryCheckpoint.validate(request(candidate, repairTask, repairDeadline, worker)) {
                     diagnostics.rejected(it)
-                }, diagnostics::message)
+                } ?: diagnostics.invalidRepair(bound.fallback)
             }
         }
         fun shardTask(index: Int, count: Int) = "这是历史证据分片 $index/$count，按给定前缀记录，不推断后续结果。"

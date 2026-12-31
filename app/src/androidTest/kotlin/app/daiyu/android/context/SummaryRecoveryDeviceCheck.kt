@@ -136,6 +136,30 @@ object SummaryRecoveryDeviceCheck {
         println("PASS provider 429 -> 503 -> partial SSE EOF -> complete, claims=$ids reported=$reported")
     }
 
+    private fun formatRepair() {
+        for (repairWorks in listOf(true, false)) {
+            val cancellation = ContextPreparationCancellation()
+            val calls = mutableListOf<String>()
+            var claims = 0
+            fun port() = BoundSummaryUsagePort("owner", { claims++ }) {}
+            val first = resolveSummaryQueue(listOf("a", "b"), port(), cancellation::check) { route, usage ->
+                simulated(checkNotNull(usage), 64_000) { body, sink ->
+                    val repairing = "校验失败：" in body
+                    check(repairing == ("row-1" !in body))
+                    calls += if (repairing) "$route-repair" else route
+                    val valid = route == "b" || (repairing && repairWorks)
+                    sink(ModelEvent.TextFinal("summary", if (valid) summaryCheckpointFixture() else "## 无效标题"))
+                }
+            }
+            val result = OrderedSummary(first, cancellation::check, ::port, automatic = true) { model, next ->
+                ModelContextSummarizer(model, cancellation, next)
+            }.summarize(input())
+            check("retained summary fact" in result)
+            check(calls == if (repairWorks) listOf("a", "a-repair") else listOf("a", "a-repair", "b"))
+            check(claims == calls.size)
+        }
+    }
+
     private fun stopped() {
         val cancellation = ContextPreparationCancellation()
         val started = CountDownLatch(1)
@@ -184,6 +208,7 @@ object SummaryRecoveryDeviceCheck {
     @JvmStatic fun main(args: Array<String>) {
         check(args.isEmpty())
         wire()
+        formatRepair()
         shards(2)
         shards(2, twice = true)
         shards(0, twice = true)

@@ -9,6 +9,7 @@ import app.daiyu.android.model.SummaryReasoningLevel
 import java.util.concurrent.CancellationException
 
 internal interface DaiyuSummaryOutputPolicy {
+    val diagnosticRoute: SummaryTrace.Route get() = SummaryTrace.Route.UNKNOWN
     val protocol: ProviderProtocol? get() = null
     val initialOutputLimit: Int
     fun retryLimit(current: Int): Int?

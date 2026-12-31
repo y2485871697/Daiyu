@@ -54,17 +54,18 @@ internal class HarnessContextSummarizer(
             if (!bound.requireCheckpointFormat) return candidate
             val diagnostics = CheckpointDiagnostics(requests)
             SummaryCheckpoint.validate(candidate) { diagnostics.rejected(it) }?.let { return finish(it) }
-            if (bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
+            if (nextModel == null && bound.fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
             requests.part = requests.part?.copy(repair = true)
             val repairDeadline = requests.startRequest()
             trace?.stage(SummaryTrace.Phase.REPAIR, 1) { repairDeadline.idleExpired }
             val repair = instruction.copy(blocks = listOf(MessageBlock.Text("compaction-repair",
                 SummaryCheckpoint.repairPrompt(candidate, input.checkpointTargetBytes, diagnostics))))
             val repairBytes = DaiyuCompaction.payloadBytes(listOf(repair))
-            require(repairBytes <= budget) { "摘要格式修复输入超限" }
+            if (repairBytes > budget) throw SummaryCapacityFailure("摘要格式修复输入超限")
             repairDeadline.check()
             val repaired = requests.complete(repairDeadline, listOf(repair), repairBytes)
-            return finish(requireNotNull(SummaryCheckpoint.validate(repaired) { diagnostics.rejected(it) }, diagnostics::message))
+            return finish(SummaryCheckpoint.validate(repaired) { diagnostics.rejected(it) }
+                ?: diagnostics.invalidRepair(bound.fallback))
         }
         val next = nextModel ?: return complete(DaiyuSummaryRequest(bound, cancellation, deadline, null))
         return SummaryBatch(deadline, cancellation, 1).use { batch -> complete(batch.requests(bound, next)) }

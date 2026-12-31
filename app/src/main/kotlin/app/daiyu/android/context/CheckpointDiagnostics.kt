@@ -1,5 +1,8 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.domain.ModelFailure
+import app.daiyu.android.domain.ModelRequestException
+
 /** Only fixed reasons and one-based positions. Never retain the model's headings or body. */
 internal data class CheckpointIssue(
     val reason: Reason,
@@ -54,6 +57,12 @@ internal class CheckpointDiagnostics(private val worker: DaiyuSummaryRequest) {
             if (target != null) append("第${target}节的标题行必须逐字写成「## ${SummaryCheckpoint.sections[target - 1]}」。")
             append("八个英文标题均须独占一行；多余标题改为正文要点，保留事实，不凭位置改写事实归属。")
         }
+    }
+
+    // Only an invalid, completed repair is a route failure. Keep the final model's safe explanation.
+    fun invalidRepair(fallback: SummaryFallback?): Nothing {
+        if (fallback != null) throw ModelRequestException(ModelFailure.PROTOCOL)
+        throw IllegalArgumentException(message())
     }
 
     fun message(): String = buildString {

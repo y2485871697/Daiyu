@@ -115,6 +115,17 @@ internal class ProviderSummaryModelPort(
     private val usagePort: BoundSummaryUsagePort? = null,
     private val oauthHeaders: (app.daiyu.android.model.oauth.CodexAuth) -> Map<String, String> = app.daiyu.android.model.oauth.CodexOAuthRuntime::headers,
 ) : ModelPort, SummaryModelTransport, DaiyuSummaryOutputPolicy {
+    // Match the configured local listener, not a provider label or an arbitrary loopback service.
+    override val diagnosticRoute: SummaryTrace.Route get() = try {
+        val uri = providerBaseUri(configuration.provider.endpoint)
+        val host = uri.host.lowercase().removeSuffix(".")
+        when {
+            host !in setOf("localhost", "127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]") -> SummaryTrace.Route.OTHER
+            uri.scheme.equals("http", true) && uri.port == app.daiyu.android.proxy.ProxyRuntime.state.value.port ->
+                SummaryTrace.Route.LOCAL_PROXY_ENDPOINT
+            else -> SummaryTrace.Route.LOOPBACK
+        }
+    } catch (_: Exception) { SummaryTrace.Route.UNKNOWN }
     override val protocol get() = configuration.provider.protocol
     override val initialOutputLimit get() = configuration.maxOutputTokens
     // Grow the wire cap only after a confirmed output-limit rejection. Never
@@ -316,6 +327,7 @@ private class TerminalSession(
                 lengths[id] = length
                 return true
             }
+            probe?.dispatch()
             delegate.next(emptyList()) { event ->
                 checkLive()
                 // Responses may emit growing snapshots as TextFinal, not just deltas.

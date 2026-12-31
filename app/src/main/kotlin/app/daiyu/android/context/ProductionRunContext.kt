@@ -178,7 +178,7 @@ internal class ProductionRunContext(
                 cancellation.check()
             }
             val archive = if (model.fallback == null) archiveToolResult else summaryArchiveOnce(archiveToolResult)
-            val text = OrderedSummary(model, ::checkCurrent, ::usage, onModel = { selected ->
+            val text = OrderedSummary(model, ::checkCurrent, ::usage, automatic = automatic, onModel = { selected ->
                 val updated = activity.copy(model = selected.displayIdentity)
                 activityState.lastActivity = updated
                 progress(updated)

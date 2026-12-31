@@ -1,5 +1,6 @@
 package app.daiyu.android.context
 
+import app.daiyu.android.diagnostics.SummaryTrace
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.ModelDeliveryRejectedException
 import app.daiyu.android.domain.ModelPreparationChangedException
@@ -55,9 +56,13 @@ internal fun <T> resolveSummaryQueue(items: List<T>, usage: BoundSummaryUsagePor
                 continue
             }
             checkCurrent()
-            if (fallback == null) return model
+            if (fallback == null) return model.copy().also {
+                it.rebind = model.rebind
+                it.queuePosition = index + 1
+            }
             // Do not mutate a resolver's cached model. Every shard retains this same failure fence.
             fun bind(source: BoundSummaryModel): BoundSummaryModel = source.copy().also { bound ->
+                bound.queuePosition = index + 1
                 bound.fallback = fallback
                 bound.rebind = source.rebind?.let { rebind ->
                     { fresh: BoundSummaryUsagePort -> bind(rebind(fresh.guarded(fallback))) }
@@ -80,14 +85,18 @@ internal class OrderedSummary(
     private val checkCurrent: () -> Unit,
     private val nextUsage: (() -> BoundSummaryUsagePort)?,
     private val onModel: (BoundSummaryModel) -> Unit = {},
+    private val automatic: Boolean? = null,
     private val create: (BoundSummaryModel, (() -> BoundSummaryModel)?) -> ContextSummarizer,
 ) : ContextSummarizer {
     override val displayIdentity get() = model.displayIdentity
 
     override fun summarize(input: CompressionInput): String {
         val recovery = if (model.fallback != null && nextUsage != null) SummaryRecovery() else null
+        var switches = 0
         while (true) {
             checkCurrent()
+            input.traceBatch?.selection = SummaryTrace.Selection(automatic, model.queuePosition, switches,
+                model.outputPolicy?.diagnosticRoute ?: SummaryTrace.Route.UNKNOWN)
             val current = recovery?.bind(model) ?: model
             val next = nextUsage?.let { usage -> current.rebind?.let { rebind ->
                 { current.fallback?.accounting { rebind(usage()) } ?: rebind(usage()) }
@@ -107,6 +116,7 @@ internal class OrderedSummary(
                 checkCurrent()
                 model = fallback.next(nextUsage?.invoke())
                 checkCurrent()
+                switches++
                 onModel(model)
             }
         }

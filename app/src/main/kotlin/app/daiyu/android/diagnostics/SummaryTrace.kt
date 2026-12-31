@@ -8,7 +8,10 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicLong
 
 /** No conversation identifiers, wire data, exception strings or model output. */
-internal class SummaryTrace private constructor(private val epoch: Long, private val batch: Long) {
+internal class SummaryTrace private constructor(private val epoch: Long, private val batch: Long,
+    private val selection: Selection?) {
+    enum class Route { LOCAL_PROXY_ENDPOINT, LOOPBACK, OTHER, UNKNOWN }
+    data class Selection(val automatic: Boolean?, val position: Int?, val switches: Int, val route: Route)
     enum class Phase { PREPARE, REPLAY, SINGLE, SHARD, MERGE, REPAIR }
     data class Part(val trace: SummaryTrace, val phase: Phase, val index: Int = 1,
         val count: Int = 1, val layer: Int = 0, val repair: Boolean = false)
@@ -47,6 +50,11 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
                 request.diagnostic?.transport != null -> "TRANSPORT"
                 else -> "UNKNOWN"
             })
+            selection?.let {
+                row.put("route", it.route.name).put("switches", it.switches)
+                it.position?.let { index -> row.put("priority", index) }
+                it.automatic?.let { auto -> row.put("automatic", auto) }
+            }
             row.fields()
             RuntimeDiagnostics.retainSummary(epoch, row)
         } catch (_: Exception) { /* A diagnostic must never change the outcome. */ }
@@ -72,6 +80,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
         private val level: app.daiyu.android.model.SummaryReasoningLevel? = null) {
         private var admitted = -1L
         private var opened = -1L
+        private var dispatched = false
         @Volatile private var firstEvent = -1L
         @Volatile private var firstText = -1L
         @Volatile private var firstReasoning = -1L
@@ -82,6 +91,8 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
         private fun elapsed() = (System.nanoTime() - start) / 1_000_000
         fun admitted() { admitted = elapsed() }
         fun opened() { opened = elapsed() }
+        // Entry into the provider delegate, not a claim that the server received any bytes.
+        fun dispatch() { dispatched = true }
         fun event(text: Boolean, reasoning: Boolean, advanced: Boolean, completed: Boolean) {
             val now = elapsed()
             if (firstEvent < 0) firstEvent = now
@@ -101,7 +112,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
                 put("admitted_ms", admitted).put("opened_ms", opened).put("first_event_ms", firstEvent)
                 put("first_text_ms", firstText).put("first_reasoning_ms", firstReasoning)
                 put("last_progress_ms", last).put("idle_ms", if (last < 0) end else end - last)
-                put("terminal", terminal)
+                put("terminal", terminal).put("provider_started", dispatched)
                 level?.let { put("reasoning_level", it.name) }
                 val error = original ?: (failure as? ModelRequestException)
                 error?.let { put("underlying_failure", it.failure.name) }
@@ -124,6 +135,8 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
     // Reduction happens after the model returns. Keep its correlation local to the input,
     // not the thread or last completed request (multiple conversations may finish together).
     class Batch(val epoch: Long, val id: Long) {
+        // Written by OrderedSummary after draining the previous route. Each trace freezes its own copy.
+        var selection: Selection? = null
         fun reduction(code: RuntimeDiagnostics.Code, before: Long, candidate: Long, target: Long?) {
             try {
                 RuntimeDiagnostics.retainSummary(epoch, JSONObject().put("time_ms", System.currentTimeMillis())
@@ -140,7 +153,7 @@ internal class SummaryTrace private constructor(private val epoch: Long, private
             Batch(RuntimeDiagnostics.currentEpoch(), ids.incrementAndGet()) else null
         fun <T> measure(batch: Batch? = newBatch(), block: (SummaryTrace?) -> T): T {
             if (batch == null || !RuntimeDiagnostics.enabled) return block(null)
-            val trace = SummaryTrace(batch.epoch, batch.id)
+            val trace = SummaryTrace(batch.epoch, batch.id, batch.selection)
             var error: Throwable? = null
             try { return block(trace) }
             catch (failure: Throwable) { error = failure; throw failure }

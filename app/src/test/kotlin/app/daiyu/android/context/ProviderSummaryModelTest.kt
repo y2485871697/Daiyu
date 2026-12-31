@@ -522,6 +522,46 @@ class ProviderSummaryModelTest {
         }
     }
 
+    @Test fun routeTraceSeparatesSkippedPriorityFromProviderFallbackWithoutAddresses() = tracing {
+        val protocol = ProviderProtocol.CHAT_COMPLETIONS
+        val config = configuration(protocol)
+        fun route(url: String): SummaryTrace.Route {
+            val provider = ProviderSnapshot.capture(ModelSettings(url, binding.modelId, "synthetic-summary-key", false,
+                protocol = protocol))
+            return resolver(config.copy(provider = provider), Connection("")).resolve(binding)!!.outputPolicy!!.diagnosticRoute
+        }
+        assertEquals(SummaryTrace.Route.LOCAL_PROXY_ENDPOINT, route(app.daiyu.android.proxy.ProxyRuntime.state.value.address))
+        assertEquals(SummaryTrace.Route.LOOPBACK, route("http://localhost:23451/v1"))
+        assertEquals(SummaryTrace.Route.OTHER, route("https://localhost.example.invalid/v1"))
+        val cancellation = ContextPreparationCancellation()
+        fun port() = BoundSummaryUsagePort("owner", {}) {}
+        val bad = chatChunk(JSONObject().put("role", "assistant").put("content", "## private-heading")) +
+            chatChunk(JSONObject(), "stop") + "data: [DONE]\n\n"
+        val wires = listOf(Connection(bad), Connection(bad), Connection(chatSummary()))
+        var index = 0
+        val first = resolveSummaryQueue(listOf(1, 2, 3), port(), cancellation::check) { priority, usage ->
+            if (priority == 1) error("private-lookup-error")
+            ProviderSummaryModelResolver({ config }, { wires[index++] }, ManualDeadline(), usage).resolve(binding)!!
+        }
+        val result = OrderedSummary(first, cancellation::check, ::port, automatic = true) { model, next ->
+            ModelContextSummarizer(model, cancellation, next)
+        }.summarize(input())
+        assertEquals(checkpointText(), result)
+        assertTrue(wires.all { it.posts == 1 })
+        RuntimeDiagnostics.awaitWrites()
+        val rows = RuntimeDiagnostics.exportSummaries()
+        val events = (0 until rows.length()).map { rows.getJSONObject(it) }
+        val attempts = events.filter { it.getString("event") == "ATTEMPT" }
+        assertEquals(listOf(2, 2, 3), attempts.map { it.getInt("priority") })
+        assertEquals(listOf(0, 0, 1), attempts.map { it.getInt("switches") })
+        assertEquals(listOf(false, true, false), attempts.map { it.getBoolean("repair") })
+        assertTrue(attempts.all { it.getBoolean("provider_started") })
+        assertTrue(events.all { it.getBoolean("automatic") && it.getString("route") == "OTHER" })
+        assertEquals(1, events.map { it.getLong("batch") }.distinct().size)
+        for (canary in listOf("private-", "example.invalid", binding.modelId, binding.providerId, "synthetic-summary-key", "历史事实"))
+            assertFalse(rows.toString().contains(canary))
+    }
+
     @Test fun timeoutTraceSurvivesOtherEventsAndContainsOnlyMetadata() = tracing {
         val protocol = ProviderProtocol.RESPONSES
         val clock = ManualDeadline()

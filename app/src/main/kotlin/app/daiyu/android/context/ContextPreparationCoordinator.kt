@@ -166,7 +166,7 @@ class ContextPreparationCoordinator(
         val runtimeModel: ((BoundSummaryUsagePort) -> BoundSummaryModel)? = if (policy.enabled && runtimeSnapshot != null)
             { usage -> runtimeSnapshot().resolve(usage) } else bound?.rebind
         return FrozenContextPreparation(this, conversationId, settings, policy, pending,
-            bound?.let { first -> OrderedSummary(first, cancellation::check, nextSummaryUsage) { model, next ->
+            bound?.let { first -> OrderedSummary(first, cancellation::check, nextSummaryUsage, automatic = true) { model, next ->
                 ModelContextSummarizer(model, cancellation, nextModel = next)
             } }, cancellation, runtimeModel, bound?.displayIdentity, runtimeSnapshot)
     }

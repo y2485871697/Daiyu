@@ -1,3 +1,16 @@
+// Keep Central as the metadata authority. A second artifact URL can supply a
+// missing JAR even when Gradle has already bound its POM to this repository.
+if (System.getenv('GITHUB_ACTIONS') == 'true' && System.getenv('RUNNER_OS') == 'Linux') {
+    gradle.settingsEvaluated { settings ->
+        settings.dependencyResolutionManagement.repositories.withType(
+                org.gradle.api.artifacts.repositories.MavenArtifactRepository).each { repo ->
+            if (repo.url.toString().replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+                repo.artifactUrls('https://maven-central.storage-download.googleapis.com/maven2/')
+            }
+        }
+    }
+}
+
 gradle.taskGraph.whenReady { graph ->
     def forbidden = graph.allTasks.findAll { t ->
         t.name ==~ /(?i)^(assemble|sign|install|uninstall|connected|managedDevice).*/ ||

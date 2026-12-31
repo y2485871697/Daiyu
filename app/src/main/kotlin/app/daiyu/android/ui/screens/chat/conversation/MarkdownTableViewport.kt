@@ -55,6 +55,7 @@ internal class SealedTableBody(private val source: MarkdownTypingSource, private
             ink.position == length.toDouble() && ink.layoutPosition == length.toDouble() &&
             ink.covers(source, length) && ink.pastTable(offset, end)
 }
+internal val LocalTableCursor = androidx.compose.runtime.compositionLocalOf<State<Boolean>?> { null }
 internal val LocalSealedTableBody = androidx.compose.runtime.compositionLocalOf<SealedTableBody?> { null }
 
 internal fun plainWindowRows(table: MarkdownBlock.Table): Boolean {
@@ -327,6 +328,7 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
 // never store a Measurable, Placeable or coordinates in a return seat.
 private class NativeRowContent(count: Int, private val content: @Composable (Int) -> Unit,
     val seats: Array<ShortRowSeat>? = null, private val plan: MovingTable?,
+    private val factory: SpentRowFactory?,
 ) {
     private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
     private val masks = IntArray(count) { -1 }
@@ -340,7 +342,14 @@ private class NativeRowContent(count: Int, private val content: @Composable (Int
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
-            androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
+            // The shared grant proves the entire plain table, including the end
+            // of this cell. Keep the fallback for retractions, paused playback,
+            // missing measurements and any non-standard row content.
+            val line = if (factory != null && seat != null && plan != null && plan.admitted(true))
+                remember(plan, index, mask) { plan.observedLine(index, mask) }.value else null
+            if (line != null && plan != null && seat != null && factory != null) {
+                factory.Render(plan, index, mask, seat, line)
+            } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
                 LocalNativeColumns provides mask, LocalRowPlan provides plan) { content(index) }
         }
         masks[index] = mask
@@ -435,7 +444,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
     offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
-    horizontal: ShortTableColumns? = null,
+    horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null,
     content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
@@ -453,8 +462,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     if (deferred != null) DisposableEffect(deferred) { onDispose { deferred.pending(false) } }
     // Both the route and the actual cursor must be detached. Merely turning
     // off follow, losing coordinates, or a gap during handoff is not enough.
-    val detachedInk = if (deferred != null && playback != null && paintOffset >= 0 &&
-        LocalReplyCursorDetached.current) LocalMarkdownInk.current else null
+    val detachedInk = if (deferred != null && playback != null && paintOffset >= 0) LocalMarkdownInk.current else null
+    // Subscribe in placement rather than restarting every table on a route edge.
+    val cursor = if (detachedInk == null) null else LocalTableCursor.current ?:
+        androidx.compose.runtime.rememberUpdatedState(LocalReplyCursorDetached.current)
     val sealedBody = if (detachedInk != null) LocalSealedTableBody.current else null
     // Bind seats before detachment. Switching lanes must not remount all visible cells.
     val seats = if (deferred != null && playback != null && columns.size in 1..32 && paintOffset >= 0 &&
@@ -465,9 +476,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 ShortRowSeat(viewport.returns, columns.size, next - offsets[i][0])
             }
         } else null
-    val spent = if (detachedInk != null) remember(detachedInk, paintOffset, end) {
+    val spent = if (detachedInk != null && cursor != null) remember(detachedInk, cursor, paintOffset, end) {
         derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
-            detachedInk.detached && detachedInk.pastTable(paintOffset, end)
+            cursor.value && detachedInk.detached && detachedInk.pastTable(paintOffset, end)
         }
     } else null
     val clock = if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
@@ -483,8 +494,15 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         end in 1..8192 && (guard == null || deferred != null))
         rememberMovingTable(viewport, table, columns, pixels, offsets, paintOffset, end, visibility,
             selection, guard, playback, horizontal.paint) else null
+    val painted = if (directInk != null && directInk === detachedInk && seats != null && moving != null)
+        LocalMarkdownPaintedText.current else null
+    val factory = if (directInk != null && painted != null && guard != null && playback != null && publication != null)
+        remember(directInk, guard, publication, playback, NavigationInput(painted), density.density, columns.size) {
+            SpentRowFactory(directInk, guard, publication, playback, painted,
+                with(density) { 7.dp.roundToPx() }, columns.size)
+        } else null
     val nativeRows = if (batch == null && count in 4..128)
-        remember(count, content, seats, moving) { NativeRowContent(count, content, seats, moving) } else null
+        remember(count, content, seats, moving, factory) { NativeRowContent(count, content, seats, moving, factory) } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
     ReplayFrameProbe.sink?.let { tap ->
         tap.event(ReplayFrameProbe.Event.TABLE_BODY)
@@ -608,7 +626,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // viewport and both frontiers are rechecked on the next pass.
                 var prefixGrant: Boolean? = null
                 fun ownsPrefix(): Boolean = prefixGrant ?: (spent?.value == true ||
-                    sealedBody != null && detachedInk != null && publication != null &&
+                    cursor?.value == true && sealedBody != null && detachedInk != null && publication != null &&
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
                     if (seats == null || nativeRows == null || !attached || !top.isFinite() ||

@@ -47,7 +47,7 @@ import app.daiyu.android.ui.navigation.PageBackHandler as BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -3323,8 +3323,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             chatPageState.SaveableStateProvider(pageState.conversationKey ?: "new-chat") {
-                            BoxWithConstraints(Modifier.fillMaxSize()) {
-                                val extrasMaxHeight = minOf(200.dp, maxHeight * 0.35f)
+                            Box(Modifier.fillMaxSize()) {
                                 Column(Modifier.fillMaxSize()) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
@@ -3438,7 +3437,16 @@ class MainActivity : ComponentActivity() {
                                             }
                                         } })
                                     }
-                                    Column(Modifier.fillMaxWidth().heightIn(max = extrasMaxHeight)
+                                    // The screen is weighted. This is the only unweighted child, so its
+                                    // incoming maximum is the full page height. Keep the original dp
+                                    // rounding without subcomposing the whole visit for this one limit.
+                                    Column(Modifier.fillMaxWidth().layout { child, bounds ->
+                                        val limit = if (bounds.hasBoundedHeight)
+                                            minOf(200.dp, bounds.maxHeight.toDp() * 0.35f) else 200.dp
+                                        val measured = child.measure(bounds.copy(maxHeight =
+                                            limit.roundToPx().coerceIn(bounds.minHeight, bounds.maxHeight)))
+                                        layout(measured.width, measured.height) { measured.placeRelative(0, 0) }
+                                    }
                                         .verticalScroll(rememberScrollState()).testTag("chat-extra-actions")) {
                                         if (routeActive && pageCurrent && presented) {
                                             DictationComposerEntry()

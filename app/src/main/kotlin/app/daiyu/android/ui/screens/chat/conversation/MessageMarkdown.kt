@@ -224,10 +224,13 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
         val length = reveal.limit(partId)
         remember(partId, text, length) { SealedTableBody(MarkdownTypingSource(partId, text), length) }
     } else null
+    val cursor = if (bodyPaintFeedback && ink != null && LocalStreamingTextClearance.current != null)
+        rememberUpdatedState(LocalReplyCursorDetached.current) else null
     CompositionLocalProvider(LocalMarkdownPaintPublication provides publication, LocalMarkdownInk provides ink,
-        LocalRestoredBodyInk provides restored, LocalSealedTableBody provides sealedBody) {
+        LocalRestoredBodyInk provides restored, LocalSealedTableBody provides sealedBody,
+        LocalTableCursor provides cursor) {
         val clearance = LocalStreamingTextClearance.current
-        val presented = if (ink != null && bodyPaintFeedback && clearance != null && LocalReplyCursorDetached.current) {
+        val presented = if (ink != null && clearance != null && cursor?.value == true) {
             DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }
             modifier.onGloballyPositioned { body ->
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_POSITION) {
@@ -1420,7 +1423,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 val grid = rememberEqualNavigationInput(NavigationInput(table))
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                        visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal) { rowIndex ->
+                        visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
+                        directInk = spentRows.takeIf { shortTrace == null }) { rowIndex ->
                         val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
@@ -1625,11 +1629,8 @@ private class SpentRow(
             },
             report = { if (!parked) publication?.setPending(this, !it) },
         )) }
-        if (seat != null) DisposableEffect(this, seat) {
-            seat.bind(this@SpentRow)
-            onDispose { seat.unbind(this@SpentRow) }
-        }
         DisposableEffect(this) {
+            seat?.bind(this@SpentRow)
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MOUNT)
             publication?.setPending(this@SpentRow, true)
             if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic")
@@ -1637,16 +1638,20 @@ private class SpentRow(
             onDispose {
                 ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.DISPOSE)
                 publication?.setPending(this@SpentRow, false)
+                seat?.unbind(this@SpentRow)
             }
         }
-        return Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
-            if (parked) return@drawWithContent
-            ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
-                drawingSpace = minOf(placedSpace, available())
-                drawContent()
-                Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
-            }
-        }.then(MarkdownAdmissionObserver(LocalView.current, inputs))
+        val view = LocalView.current
+        return remember(this, view, inputs) {
+            Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
+                if (parked) return@drawWithContent
+                ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
+                    drawingSpace = minOf(placedSpace, available())
+                    drawContent()
+                    Snapshot.withoutReadObservation { publication?.setPending(this@SpentRow, !published(drawingSpace)) }
+                }
+            }.then(MarkdownAdmissionObserver(view, inputs))
+        }
     }
 
     override fun bind(column: Int, result: TextLayoutResult) { native[column] = result }
@@ -1697,6 +1702,23 @@ private class SpentRow(
             BasicText(input, leaf.traceSelectionLeaf(input, offset, "clearance"), style,
                 onTextLayout = { native[column] = it })
         }
+    }
+}
+
+// Inputs shared by every fully admitted plain row of one exact table. No native
+// row, selection controller, layout or draw receipt is stored in this factory.
+internal class SpentRowFactory(
+    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val publication: MarkdownPaintPublication, private val playback: ReplyPlayback,
+    private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, private val columns: Int,
+) {
+    @Composable
+    fun Render(plan: MovingTable, index: Int, mask: Int, seat: ShortRowSeat, line: MovingLine) {
+        val row = remember(this, plan, index, seat) {
+            SpentRow(ink, guard, publication, playback, painted, inset, columns, seat)
+        }
+        if (mask != -1) SideEffect { row.omitted(mask) }
+        plan.Row(index, line, Modifier, row)
     }
 }
 

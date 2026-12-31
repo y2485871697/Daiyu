@@ -179,7 +179,9 @@ internal class MarkdownPaintPublication(val inks: MutableMap<String, MarkdownInk
     fun wake() { wakeups.trySend(Unit) }
     suspend fun awaitWakeup() { wakeups.receive() }
     private fun refreshReady() {
-        val isReady = ready
+        // The writer already knows a map changed. Do not rebuild the observed
+        // derivation on each blocker inside one batch of row admissions.
+        val isReady = pending.isEmpty() && installing.isEmpty()
         readyState.value = isReady
         if (isReady) wake()
     }

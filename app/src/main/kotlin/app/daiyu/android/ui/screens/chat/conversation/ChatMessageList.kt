@@ -380,10 +380,12 @@ internal class StreamingTextClearance {
     private data class ViewportMembership(val list: LayoutCoordinates, val viewport: LayoutCoordinates, val listHeight: Int)
     // A table projects its own origin during placement. Tail scroll, content
     // height and the editor inset are not evidence that its host has changed.
-    private val membership = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
-        viewportGeometry?.let { ViewportMembership(checkNotNull(it.list), checkNotNull(it.viewport), it.listHeight) }
-    }
-    private val hasFence = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { geometry != null }
+    // A pixel of scroll changes the projection but not the identity of the clip.
+    // Publish membership separately at the sole geometry writer. Read it directly
+    // during placement, without revalidating a derived dependency for each table.
+    private var membership by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT,
+        mutableStateOf<ViewportMembership?>(null))
+    private var hasFence by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
     // A single synchronous descent of this body has one list clip. Don't carry the
     // clip through another placement, a draw, a global callback or an anchor repair.
     private var projecting: LayoutCoordinates? = null
@@ -458,6 +460,13 @@ internal class StreamingTextClearance {
             if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y else 0f,
             if (attached) viewport!!.size.height else 0)
         viewportGeometry = placed.takeIf { attached }
+        Snapshot.withoutReadObservation {
+            val old = membership
+            if (!attached) membership = null
+            else if (old == null || old.list !== list || old.viewport !== viewport || old.listHeight != placed.listHeight)
+                membership = ViewportMembership(checkNotNull(list), checkNotNull(viewport), placed.listHeight)
+            hasFence = protect
+        }
         geometry = if (protect) placed else null
         positioned = true
     }
@@ -506,8 +515,8 @@ internal class StreamingTextClearance {
     // is NOT an admission test. Only a fully spent, detached prefix can use
     // this extent, and it must still hold its publication until remounted.
     fun detachedList(list: LayoutCoordinates): Boolean {
-        val placed = membership.value ?: return false
-        return positioned && !hasFence.value && placed.list === list && list.isAttached &&
+        val placed = membership ?: return false
+        return positioned && !hasFence && placed.list === list && list.isAttached &&
             placed.viewport.isAttached && list.size.height > 0 && placed.listHeight == list.size.height
     }
 
@@ -521,7 +530,7 @@ internal class StreamingTextClearance {
         // Only tables pass the live host and a same-pass projection. Other observers
         // must independently read their full geometry dependencies, even in this pass.
         if (host != null && projectedTop.isFinite()) {
-            val placed = membership.value ?: return false
+            val placed = membership ?: return false
             if (placed.list === host && host.isAttached && placed.viewport.isAttached) {
                 return projectedTop + height <= listClip(host)
             }

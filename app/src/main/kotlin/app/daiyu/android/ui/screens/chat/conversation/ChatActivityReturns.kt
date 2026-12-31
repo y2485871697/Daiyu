@@ -14,11 +14,13 @@ internal class ReplyReturn(val revision: Long, val snapshot: ChatTurnUi.Assistan
  * Never hold a page, its history or its callbacks across the stop. */
 internal class ChatActivityReturns {
     private data class Target(val conversation: String, val row: String?, val owner: String, val control: String?,
-                              val sealedPrefix: Boolean = false) {
+                              val sealedPrefix: Boolean = false, val failed: Boolean = false) {
         // Compression seals a display row, not the underlying running message.
         // Only the stop -> publish edge may change rows, never publish -> bind.
         fun continues(previous: Target): Boolean = conversation == previous.conversation && owner == previous.owner &&
-            (if (row == previous.row) !previous.sealedPrefix && control == previous.control
+            (if (failed) !previous.sealedPrefix && row == previous.row && owner.isNotBlank() &&
+                (previous.control == null || previous.control == owner)
+             else if (row == previous.row) !previous.sealedPrefix && control == previous.control
              else owner.isNotBlank() && control == owner && previous.control == owner)
     }
     private class Ticket(val target: Target, val entry: ReplyReturn)
@@ -35,6 +37,18 @@ internal class ChatActivityReturns {
         if (page.submissionPreview != null || page.composer.phase != ComposerPhase.RUNNING ||
             reply == null || reply.status != RunStatus.RUNNING || reply.stopRequested || reply.workflowPrefixSealed) return null
         return Target(conversation, reply.listKey, reply.ownerMessageId, page.composer.controlOwnerKey)
+    }
+
+    // A retained child can miss the entire interval from RUNNING to FAILED.
+    // Idle releases the composer owner, not the identity of the saved reply.
+    // Never use a failure as a stop origin, or infer a cross-row continuation.
+    private fun destination(page: ChatScreenState, reply: ChatTurnUi.Assistant?): Target? {
+        if (page.composer.phase != ComposerPhase.IDLE) return target(page, reply)
+        val conversation = page.conversationKey ?: return null
+        if (page.submissionPreview != null || reply == null || reply.status != RunStatus.FAILED ||
+            reply.isStreaming || reply.stopRequested || reply.workflowPrefixSealed ||
+            page.composer.controlOwnerKey?.let { it != reply.ownerMessageId } == true) return null
+        return Target(conversation, reply.listKey, reply.ownerMessageId, page.composer.controlOwnerKey, failed = true)
     }
 
     // A divider can already be the last visible item *before* stop. Its sealed
@@ -64,7 +78,7 @@ internal class ChatActivityReturns {
         val saved = stopped ?: return
         stopped = null
         val tail = presentationReply(page.turns)
-        val current = target(page, tail)?.takeIf { it.continues(saved) }
+        val current = destination(page, tail)?.takeIf { it.continues(saved) }
         if (current != null) pending = Ticket(current, ReplyReturn(page.contentRevision, tail.takeIf { page.historyReady }))
         trace("publish", page, current != null, current != null && saved.row != current.row, saved.sealedPrefix)
     }
@@ -84,7 +98,7 @@ internal class ChatActivityReturns {
     fun bind(page: ChatScreenState, reply: ChatTurnUi.Assistant?, ready: Boolean): ReplyReturn? {
         val ticket = pending ?: return null
         if (!ready || page.contentRevision < ticket.entry.revision) return null
-        val same = ticket.target == target(page, reply)
+        val same = ticket.target == destination(page, reply)
         // Drop an invalidated owner only once a current, authorized page commits.
         SideEffect {
             if (pending === ticket) {

@@ -31,7 +31,36 @@ import org.json.JSONObject
 class ChatReturnBoundaryTest : WiredActivityTestCase() {
     override val requiresWindowDraw: Boolean = true
 
-    fun testReturnedTallFailureYieldsAtTheMeasuredEnd() {
+    fun testReturnedTallFailureYieldsAtTheMeasuredEnd() = checkTallFailure(false)
+
+    fun testSecondStopWithFailedWorkflowDoesNotReplayReceivedSteps() = checkTallFailure(true)
+
+    fun testFailureReturnRequiresSameRunningOwnerAndRow() {
+        val turn = ChatTurnUi.Assistant("row", ownerMessageId = "owner", status = RunStatus.RUNNING)
+        val page = ChatScreenState("chat", conversationKey = "chat", turns = listOf(turn), contentRevision = 1L,
+            composer = ComposerUi(phase = ComposerPhase.RUNNING, controlOwnerKey = "owner"))
+        val failed = turn.copy(status = RunStatus.FAILED)
+        mainThread {
+            val returns = ChatActivityReturns()
+            val guard = checkNotNull(returns.placementGuard(page, turn))
+            fun accepted(result: ChatTurnUi.Assistant, conversation: String = "chat"): Boolean {
+                returns.stop(page)
+                returns.resumed(page.copy(conversationKey = conversation, turns = listOf(result),
+                    composer = ComposerUi(), contentRevision = 2L))
+                return guard()
+            }
+            assertTrue(accepted(failed))
+            assertFalse(accepted(failed, "other"))
+            assertFalse(accepted(failed.copy(ownerMessageId = "other")))
+            assertFalse(accepted(failed.copy(listKey = "other")))
+            assertFalse(accepted(failed.copy(stopRequested = true)))
+            assertFalse(accepted(failed.copy(isStreaming = true)))
+            assertFalse(accepted(failed.copy(workflowPrefixSealed = true)))
+            assertFalse(accepted(failed.copy(status = RunStatus.STOPPED)))
+        }
+    }
+
+    private fun checkTallFailure(failedAway: Boolean) {
         val conversation = "return-boundary"
         val key = "return-reply"
         val returns = ChatActivityReturns()
@@ -48,9 +77,19 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
                     WorkStepUi("record-$step", "读取记录 $step", "", WorkStepState.OK)
                 })
         }
-        val received = ChatTurnUi.Assistant(key, status = RunStatus.RUNNING,
-            workProcess = WorkProcessUi(segments, "核对中", running = true))
-        val initial = received.copy(workProcess = WorkProcessUi(segments.take(1), "核对中", running = true))
+        // Four sections; the second stop has no background composition. The
+        // retained tail grows from 54 to 82 parts before IDLE releases control.
+        fun pair(n: Int) = listOf(MessageContentUi.Reasoning(ReportedReasoning("thought-$n", "已核对第 $n 组。")),
+            MessageContentUi.Tool(WorkStepUi("record-$n", "读取记录 $n", "", WorkStepState.OK)))
+        val parts = (1..4).flatMap(::pair) + MessageContentUi.Text("a", "首批核对完成。") +
+            (5..6).flatMap(::pair) + MessageContentUi.Text("b", "继续核对。") +
+            (7..14).flatMap(::pair) + MessageContentUi.Text("c", "最后一批。") +
+            MessageContentUi.Tool(WorkStepUi("extra", "准备核对", "", WorkStepState.OK)) + (15..39).flatMap(::pair)
+        val received = if (failedAway) ChatTurnUi.Assistant(key, status = RunStatus.RUNNING, content = parts.take(54))
+            else ChatTurnUi.Assistant(key, status = RunStatus.RUNNING,
+                workProcess = WorkProcessUi(segments, "核对中", running = true))
+        val initial = if (failedAway) received.copy(content = parts.take(4))
+            else received.copy(workProcess = WorkProcessUi(segments.take(1), "核对中", running = true))
         val failed = received.copy(status = RunStatus.FAILED, error = "连接中断",
             workProcess = WorkProcessUi(segments, "已结束", running = false))
         var page by mutableStateOf(ChatScreenState("核对进度", conversationKey = conversation,
@@ -60,7 +99,8 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
             val registry = LifecycleRegistry(this)
             override val lifecycle: Lifecycle get() = registry
         }
-        val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/return-boundary")
+        val folder = File(activity.getExternalFilesDir(null), if (failedAway) "visual-diagnostics/return-failed-away"
+            else "visual-diagnostics/return-boundary")
         check(folder.isDirectory || folder.mkdirs())
         val rows = CopyOnWriteArrayList<JSONObject>()
         val watched = setOf("workflow_reopen_snapshot", "workflow_reopen_section", "workflow_node_animation_start",
@@ -114,6 +154,37 @@ class ChatReturnBoundaryTest : WiredActivityTestCase() {
                 page = page.copy(turns = history + received, contentRevision = 2L)
                 returns.resumed(page)
                 owner.registry.currentState = Lifecycle.State.RESUMED
+            }
+            if (failedAway) {
+                awaitStep(25)
+                frames(8)
+                capture("01-running")
+                assertEquals(51, events("workflow_reopen_snapshot").single().getInt("steps"))
+                rows.clear()
+                mainThread {
+                    owner.registry.currentState = Lifecycle.State.CREATED
+                    returns.stop(page)
+                    val terminal = received.copy(content = parts, status = RunStatus.FAILED, error = "连接中断")
+                    page = page.copy(turns = history + terminal, composer = ComposerUi(), contentRevision = 3L)
+                    returns.resumed(page)
+                    page = page.copy(contentRevision = 4L)
+                    owner.registry.currentState = Lifecycle.State.RESUMED
+                }
+                frames(6)
+                capture("02-failed")
+                val snapshot = events("workflow_reopen_snapshot").single()
+                assertEquals(79, snapshot.getInt("steps"))
+                assertEquals(4, snapshot.getInt("sections"))
+                assertEquals(listOf(8, 4, 16, 51), events("workflow_reopen_section").map { it.getInt("admitted_entries") })
+                frames(65)
+                capture("03-settled")
+                assertEquals(1, events("workflow_reopen_snapshot").size)
+                assertTrue(events("workflow_node_animation_start").toString(), events("workflow_node_animation_start").isEmpty())
+                val last = events("chat_tail_follow_draw").last()
+                assertTrue(last.toString(), last.optString("status") == "FAILED" && last.optBoolean("visible") &&
+                    last.optBoolean("draw_enabled") && !last.optBoolean("resume_pending") && !last.optBoolean("outer_can_scroll"))
+                assertFalse(control.hasTerminalDrawReceipt(page.turns.last() as ChatTurnUi.Assistant))
+                return
             }
             awaitStep(15)
             frames(8)

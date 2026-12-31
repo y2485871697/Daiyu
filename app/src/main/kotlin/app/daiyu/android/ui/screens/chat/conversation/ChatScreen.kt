@@ -518,12 +518,16 @@ internal fun DaiyuChatScreen(
     val sameBinding = routeReturn && state.submissionPreview == null && state.conversationKey != null &&
         runtimePhase == ComposerPhase.RUNNING && !presentation.pauseRequested && !presentation.stopped &&
         !presentation.finished && visit.resumeInPlace(reply, activityReturn)
+    // Only the Activity's matched stop ticket can retire an unplayed backlog
+    // on failure. A foreground failure must still drain and fold normally.
+    val failedWhileStopped = activityReturn && runtimePhase == ComposerPhase.IDLE &&
+        reply?.status == app.daiyu.android.domain.RunStatus.FAILED && !reply.isStreaming
     val returnedWorkflow = if (!returning || sameBinding) null else (activityEntry?.snapshot ?: reply)?.takeIf {
-        state.submissionPreview == null && state.conversationKey != null &&
-            runtimePhase == ComposerPhase.RUNNING && it.status == app.daiyu.android.domain.RunStatus.RUNNING &&
+        state.submissionPreview == null && state.conversationKey != null && reply != null &&
+            it.status == reply.status && (failedWhileStopped || runtimePhase == ComposerPhase.RUNNING &&
+                it.status == app.daiyu.android.domain.RunStatus.RUNNING) &&
             !it.stopRequested && !it.reasoningStopped && !presentation.pauseRequested &&
-            reply != null && !reply.stopRequested && !reply.reasoningStopped &&
-            reply.status == app.daiyu.android.domain.RunStatus.RUNNING &&
+            !reply.stopRequested && !reply.reasoningStopped &&
             !presentation.stopped && !presentation.finished && it.hasSourceSteps()
     }
     val reopenedRunningReply = returnedWorkflow ?: visit.snapshot

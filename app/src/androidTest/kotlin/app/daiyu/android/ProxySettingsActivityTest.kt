@@ -74,7 +74,18 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText(ProxyRuntime.PACKAGES).assertIsDisplayed()
         capture("preparing")
     }
+    private fun checkinStatus(): CreditStatus {
+        val providers = listOf("buddy" to "WorkBuddy 国内版", "trae" to "TRAE", "qoder" to "Qoder 国际版",
+            "qodercn" to "Qoder 国内版", "zcode" to "ZCode", "cline" to "Cline").map { (id, name) ->
+            ProxyProvider(id, name, "browser", "网页授权", "credits")
+        }
+        val auto = org.json.JSONObject("""{"checkins":{"buddy":0,"trae":1,"qoder":null,"qodercn":null,"zcode":null}}""")
+        return CreditStatus(false, false, false, "interval", 180, "09:00", "", "UTC", "", emptyList(),
+            creditChannels(auto, providers))
+    }
     fun testCreditsScheduleEditor() {
+        val status = checkinStatus()
+        assertEquals(1, status.count)
         val commands = mutableListOf<Pair<String, String>>()
         mainThread {
             activity.setContent {
@@ -82,8 +93,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
                     app.daiyu.android.ui.screens.settings.SettingsScaffoldPage("积分自动化", {}) {
                         item {
                             app.daiyu.android.ui.screens.settings.ProxyCreditsPanel(
-                                app.daiyu.android.proxy.CreditStatus(false, false, false, 1, "interval", 180,
-                                    "09:00", "", "UTC", "", emptyList(), traeCount = 1), false,
+                                status, false,
                             ) { op, value -> commands.add(op to value) }
                         }
                     }
@@ -97,7 +107,13 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("credits")
         ui.onNodeWithText("立即跑一轮").performClick()
         ui.runOnIdle { assertEquals(listOf("credits_run" to ""), commands); commands.clear() }
-        node("settings-row:托管节奏").performClick()
+        ui.onNodeWithText("Cline").assertDoesNotExist()
+        ui.onNodeWithText("暂不支持自动签到").scrollToVisible().assertIsDisplayed()
+        for (name in listOf("Qoder 国际版", "Qoder 国内版", "ZCode")) {
+            node("settings-row:$name").scrollToVisible().assertIsDisplayed().assertHasNoClickAction()
+        }
+        capture("credits-channels")
+        reveal("settings-row:托管节奏", "积分自动化").performClick()
         capture("schedule", true)
         node("credits-value").performTextReplacement("4")
         ui.onNodeWithContentDescription("保存").performClick()

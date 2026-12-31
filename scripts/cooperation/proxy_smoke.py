@@ -236,7 +236,9 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             gw = json.loads(cfg.read_text())['gateway']
             assert gw['enabled'] and gw['vision'] and not gw['aggregate'] and not gw['memory_inject'] and not gw['fallback_groups']
             auto = state['automation']
-            assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == auto['trae_count'] == 0
+            assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == 0
+            assert set(auto['checkins']) == {cid for cid in expected if 'checkin' in channels[cid].capabilities}
+            assert auto['checkins'] == {'buddy': 0, 'trae': 0, 'qoder': None, 'qodercn': None, 'zcode': None}
             assert call('credits_daily','08:45')['automation']['daily_at'] == '08:45'
             assert call('credits_enabled','true')['automation']['alive']
             assert call('credits_interval','20')['automation']['interval_minutes'] == 20

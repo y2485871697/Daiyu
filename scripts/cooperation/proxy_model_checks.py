@@ -144,6 +144,7 @@ def test_trae_only_manual_and_scheduled_with_same_uid_as_buddy(tmp_path, monkeyp
     trae, buddy, blocked = doc('trae'), doc('buddy'), doc('trae')
     blocked.raw['traeReauth'] = True
     docs = [trae, doc('trae', False), blocked, doc('workbuddy'), doc('cline')]
+    docs.extend(doc(cid) for cid in ('qoder', 'qodercn', 'zcode'))
     monkeypatch.setattr(store, 'load_accounts', lambda: docs)
     monkeypatch.setattr(store, 'load_config', lambda: {'automation': {'enabled': True}})
     monkeypatch.setattr(api, 'load_config', store.load_config)
@@ -156,7 +157,7 @@ def test_trae_only_manual_and_scheduled_with_same_uid_as_buddy(tmp_path, monkeyp
     monkeypatch.setattr(benefits.TraeCheckin, '_post', post)
     credits = guest['Credits']()
     snap = credits.snapshot(docs)
-    assert snap['count'] == snap['trae_count'] == 1
+    assert snap['count'] == snap['checkins']['trae'] == 1
     credits.action('credits_run', '')
     credits.manual.join(5)
     assert post.call_count == 1 and not credits.busy()
@@ -166,8 +167,15 @@ def test_trae_only_manual_and_scheduled_with_same_uid_as_buddy(tmp_path, monkeyp
     assert api._dispatch(docs, api._day(), credits.report, stop) == 0
     assert post.call_count == 4
     rows = credits.snapshot(docs)
-    assert rows['count'] == 2 and rows['trae_count'] == 1
+    assert rows['count'] == 2 and rows['checkins']['trae'] == rows['checkins']['buddy'] == 1
     assert any('TRAE · 示例' in row['title'] and '签到成功' in row['detail'] for row in rows['history'])
     assert 'same' not in str(rows['history'])
     api._dispatch(docs, api._day(), credits.report, stop, interval=True)
     assert post.call_count == 5
+
+
+def test_checkin_catalog_does_not_schedule_desktop_only_flows():
+    docs = [SimpleNamespace(channel_id=cid, capabilities={'checkin'}, api_ready=True, raw={})
+            for cid in ('qoder', 'qodercn', 'zcode')]
+    assert all(d.channel_id in guest['credit_channels']() for d in docs)
+    assert guest['credit_accounts'](docs) == []

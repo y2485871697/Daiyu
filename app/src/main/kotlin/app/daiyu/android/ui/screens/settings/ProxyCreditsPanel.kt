@@ -21,13 +21,29 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
         SettingsCard {
             SettingsSwitchRow("自动签到", auto?.enabled == true, auto != null, "proxy-auto", busy = !ready,
                 summary = auto?.status ?: "反代未开启") { submit("credits_enabled", it.toString()) }
-            SettingsRow("WorkBuddy 国内版", summary = "签到 · 猫猫旅行 · 成长任务",
-                trailing = { Text(auto?.let { "${it.count - it.traeCount} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
-            SettingsRow("TRAE", summary = "每日签到",
-                trailing = { Text(auto?.let { "${it.traeCount} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
+            auto?.channels?.forEach { channel ->
+                val count = channel.count ?: return@forEach
+                SettingsRow(channel.provider.name,
+                    summary = if (channel.provider.id == "buddy") "签到 · 猫猫旅行 · 成长任务" else "每日签到",
+                    trailing = { Text("$count 个账号", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
+            }
+            if (auto == null) SettingsRow("开启反代后可查看签到渠道")
             Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                 ProxyAction(if (auto?.running == true) "执行中" else "立即跑一轮", ready && (auto?.count ?: 0) > 0) {
                     submit("credits_run", "")
+                }
+            }
+        }
+        val unavailable = auto?.channels.orEmpty().filter { it.count == null }
+        if (unavailable.isNotEmpty()) {
+            SettingsSectionTitle("暂不支持自动签到")
+            SettingsCard {
+                unavailable.forEach { channel ->
+                    SettingsRow(channel.provider.name, summary = when (channel.provider.id) {
+                        "qoder", "qodercn" -> "请在官方客户端查看每日积分活动"
+                        "zcode" -> "请在官方客户端查看限时活动"
+                        else -> "请在官方客户端查看活动"
+                    })
                 }
             }
         }

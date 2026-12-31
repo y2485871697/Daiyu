@@ -18,9 +18,22 @@ class TraeTask:
         return 'TRAE · ' + account_name(self.doc)
 
 
+# Upstream checkin is a catalog hint, not permission to run desktop flows.
+# Only adapters usable with the guest's interactive authorization are executable.
+_CREDIT_TASKS = {'buddy': lambda d: d, 'trae': TraeTask}
+
+
+def credit_channels():
+    from wbspy.channels import CHANNELS
+    return [cid for cid, ch in CHANNELS.items()
+            if 'chat' in ch.capabilities and 'checkin' in ch.capabilities]
+
+
 def credit_accounts(docs):
-    return [TraeTask(d) if d.channel_id == 'trae' else d for d in docs
-            if d.channel_id in ('buddy', 'trae') and d.api_ready and 'checkin' in d.capabilities
+    channels = credit_channels()
+    return [_CREDIT_TASKS[d.channel_id](d) for d in docs
+            if d.channel_id in channels and d.channel_id in _CREDIT_TASKS
+            and d.api_ready and 'checkin' in d.capabilities
             and not d.raw.get('traeReauth')]
 
 
@@ -168,7 +181,10 @@ class Credits:
             history = []
             self.notice = '记录读取失败'
         eligible = credit_accounts(docs)
+        counts = collections.Counter(d.channel_id for d in eligible)
+        # null means unavailable, zero means supported but awaiting an account.
+        checkins = {cid: counts[cid] if cid in _CREDIT_TASKS else None for cid in credit_channels()}
         return dict(enabled=bool(auto['enabled']), alive=self.alive(), running=self.busy(),
-                    count=len(eligible), trae_count=sum(d.channel_id == 'trae' for d in eligible),
+                    count=len(eligible), checkins=checkins,
                     next=self.next_at, notice=self.notice,
                     zone=time.strftime('%Z'), history=history, **self.api._poll_cfg())

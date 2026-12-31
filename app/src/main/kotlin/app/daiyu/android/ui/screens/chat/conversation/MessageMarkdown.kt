@@ -151,10 +151,16 @@ internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, st
         }
     }
     val published = remember { AppliedProjection() }
-    val previous = published.value?.takeIf { markdownTypingAppends(it.first, sources) }?.second
-    // When the tail becomes settled, keep its last projection until the new parser catches up.
-    val projected = if (candidate != null && (previous == null || isMarkdownAppend(previous.sources, candidate.sources)))
-        candidate else previous
+    // A route or input gate can recompose the whole body without replacing
+    // any input. Retest the physical prefix on every new immutable publication,
+    // including the first read after SideEffect advanced the applied baseline.
+    val applied = published.value
+    val projected = remember(NavigationInput(applied), NavigationInput(sources), candidate) {
+        val previous = applied?.takeIf { markdownTypingAppends(it.first, sources) }?.second
+        // When the tail settles keep its last projection until parsing catches up.
+        if (candidate != null && (previous == null || candidate === previous ||
+                isMarkdownAppend(previous.sources, candidate.sources))) candidate else previous
+    }
     SideEffect {
         if (projected == null) published.value = null
         else if (published.value?.second !== projected) {
@@ -202,8 +208,19 @@ internal fun rememberMarkdownProjection(sources: List<String>, streaming: Boolea
     val completed by produceState<MarkdownProjection?>(cached, parserIdentity) {
         collectMarkdownRequests(snapshotFlow { requested }, parser) { value = it }
     }
-    return cached ?: completed?.takeIf { it.parser === parser && isMarkdownAppend(it.sources, sources) &&
-        markdownWindowsAppend(it.windows, requestedWindows) }
+    if (cached != null) return cached
+    val result = completed
+    val compatible = remember(result, parserIdentity, NavigationInput(sources), NavigationInput(requestedWindows)) {
+        result?.takeIf { it.parser === parser && isMarkdownAppend(it.sources, sources) &&
+            markdownWindowsAppend(it.windows, requestedWindows) }
+    }
+    // A miss at remember-time is NOT necessarily a pending parse now.
+    ReplayFrameProbe.sink?.event(when {
+        compatible == null -> ReplayFrameProbe.Event.PROJECTION_WAIT
+        compatible.sources == sources && compatible.windows == requestedWindows -> ReplayFrameProbe.Event.PROJECTION_CURRENT
+        else -> ReplayFrameProbe.Event.PROJECTION_PREFIX
+    })
+    return compatible
 }
 
 private val LocalRestoredBodyInk = staticCompositionLocalOf<MarkdownInk?> { null }

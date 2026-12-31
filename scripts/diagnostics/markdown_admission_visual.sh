@@ -57,7 +57,10 @@ known_reason = ('original_controller_not_ready', 'visual_controller_not_ready',
                 'visual_activity_not_destroyed', 'table_full', 'table_short', 'table_partial', 'table_return',
                 'detached_prefix_deferred', 'detached_early_mount', 'detached_early_receipt',
                 'detached_prefix_drawn', 'detached_prefix_parked_again', 'foreground_restores_offscreen_rows',
-                'foreground_native_draw', 'detached_pause_native', 'detached_resume_deferred', 'detached_resume_drawn')
+                'foreground_native_draw', 'detached_pause_native', 'detached_resume_deferred', 'detached_resume_drawn',
+                'sealed_prefix_blocked', 'sealed_early_draw', 'sealed_prefix_returned',
+                'returned_frame_not_submitted', 'returned_grid_bounds', 'returned_grid_bottom') + tuple(
+                    f'returned_grid_cell_{row}_{col}' for row in range(4) for col in range(2))
 def shape(text):
     lines = []
     for i, line in enumerate(text.split('\n'), 1):

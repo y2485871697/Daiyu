@@ -16,16 +16,18 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.SemanticsModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.UnplacedAwareModifierNode
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.getTextLayoutResult
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.TextLayoutResult
 
@@ -82,10 +84,10 @@ internal class RichAnchor(private val controller: SelectionController?) {
         layout = result
         controller?.updateTextLayout(result)
     }
-    val modifier = (controller?.modifier ?: Modifier).then(AnchorElement(this)).semantics {
-        layout?.let { text = it.layoutInput.text }
-        getTextLayoutResult { out -> layout?.let { out.add(it) } ?: false }
-    }.drawBehind { controller?.draw(this) }
+    // Keep the Foundation gesture chain outside the leaf. One node owns the
+    // same selectable's geometry, semantics and background under the glyphs.
+    val modifier = (controller?.modifier ?: Modifier).then(AnchorElement(this))
+    fun drawSelection(scope: ContentDrawScope) { controller?.draw(scope) }
     fun register() {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.REGISTER)
         ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_BIND) { controller?.onPlaced() }
@@ -107,7 +109,15 @@ private data class AnchorElement(val anchor: RichAnchor) : ModifierNodeElement<A
 
 // A retained but unplaced lazy item must not be in the selectable range.
 private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), LayoutAwareModifierNode,
-    GlobalPositionAwareModifierNode, UnplacedAwareModifierNode {
+    GlobalPositionAwareModifierNode, UnplacedAwareModifierNode, SemanticsModifierNode, DrawModifierNode {
+    override fun SemanticsPropertyReceiver.applySemantics() {
+        anchor.layout?.let { text = it.layoutInput.text }
+        getTextLayoutResult { out -> anchor.layout?.let { out.add(it) } ?: false }
+    }
+    override fun ContentDrawScope.draw() {
+        anchor.drawSelection(this)
+        drawContent()
+    }
     private var placed = false
     private var here: LayoutCoordinates? = null
     fun replace(next: RichAnchor) {

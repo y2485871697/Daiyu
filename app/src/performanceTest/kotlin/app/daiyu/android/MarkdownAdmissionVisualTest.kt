@@ -24,6 +24,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionOnScreen
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
@@ -133,6 +135,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         val detachedPublication = MarkdownPaintPublication().apply { active = true; inks[bodySource.id] = owner }
         val detachedGuard = StreamingTextClearance()
         val playback = ReplyPlayback(ReplyPresentationControl("table", initiallyLive = true), runtimePaused = false)
+        var gridBounds: android.graphics.Rect? = null
         var list: LayoutCoordinates? = null
         val detachedView = MarkdownTableViewport { list }
         val tableSource = source.substringBefore("\n\n")
@@ -168,7 +171,14 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                                 LocalSealedTableBody provides sealedPermit.value,
                                 LocalMarkdownPaintPublication provides detachedPublication,
                                 LocalMarkdownInk provides (if (sealedPermit.value == null) owner else sealedOwner)) {
-                                Layout(content = { Box { ParsedMessageMarkdown(tableSource, tableBlocks) } },
+                                Layout(content = {
+                                    Box(Modifier.onGloballyPositioned { node ->
+                                        val topLeft = node.positionOnScreen()
+                                        val x = topLeft.x.roundToInt()
+                                        val y = topLeft.y.roundToInt()
+                                        gridBounds = android.graphics.Rect(x, y, x + node.size.width, y + node.size.height)
+                                    }) { ParsedMessageMarkdown(tableSource, tableBlocks) }
+                                },
                                     modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().height(232.dp)
                                         .clipToBounds().onPlaced {
                                             list = it
@@ -220,6 +230,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         await("table_partial") { painted == last + 1 && measured > shortHeight }
         main { frontier.intValue = full }
         await("table_return") { painted == full && measured == originalHeight && publication.ready && activity.hasWindowFocus() }
+        val submitted = java.util.concurrent.CountDownLatch(1)
         ScrollTextTiming.beginReplay(timing)
         try {
             main { detachedCase.value = true }
@@ -274,6 +285,23 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
             val returned = main {
                 check(!sealedOwner.hasPaintedGlyph && sealedOwner.diagnosticDrawCursor < 0.0) { "sealed_early_draw" }
                 val count = clock.snapshot()[ScrollTextTiming.Admission.RETURNED.ordinal * 4]
+                // A draw receipt alone does not mean that the display has
+                // presented the returned rows. Observe submission, never force
+                // a redraw or accept a second screenshot on an empty frame.
+                val decor = activity.window.decorView
+                check(decor.isHardwareAccelerated)
+                val tree = decor.viewTreeObserver
+                tree.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (!parked.value && clock.snapshot()[ScrollTextTiming.Admission.RETURNED.ordinal * 4] >= count + 4L) {
+                            tree.removeOnPreDrawListener(this)
+                            tree.registerFrameCommitCallback {
+                                decor.postOnAnimation { submitted.countDown() }
+                            }
+                        }
+                        return true
+                    }
+                })
                 parked.value = false
                 count
             }
@@ -283,7 +311,9 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                     cellStarts.all { row -> row.all { sealedOwner.paintedLength(it) == 2 } }
             }
         } finally { ScrollTextTiming.endReplay(timing) }
+        check(submitted.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "returned_frame_not_submitted" }
         instrumentation.waitForIdleSync()
+        val bounds = main { checkNotNull(gridBounds) }
         val original = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             val width = minOf(original.width, 480)
@@ -293,6 +323,35 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 val output = File(checkNotNull(target.getExternalFilesDir("db-replay")), "markdown-admission.png")
                 output.outputStream().use { check(scaled.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { if (scaled !== original) scaled.recycle() }
+            verifyReturnedGrid(original, bounds)
         } finally { original.recycle() }
+    }
+
+    // Only this light-theme, two-column fixture: four equal-height single-line
+    // rows. Inspect the actual screen, not the layer or the text layout result.
+    private fun verifyReturnedGrid(screen: Bitmap, bounds: android.graphics.Rect) {
+        check(!bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0 &&
+            bounds.right <= screen.width && bounds.bottom <= screen.height) { "returned_grid_bounds" }
+        val image = checkNotNull(screen.copy(Bitmap.Config.ARGB_8888, false))
+        try {
+            val width = bounds.width()
+            val height = bounds.height()
+            val pixels = IntArray(width * height)
+            image.getPixels(pixels, 0, width, bounds.left, bounds.top, width, height)
+            fun green(x: Int, y: Int) = android.graphics.Color.green(pixels[y * width + x])
+            for (row in 0..3) for (column in 0..1) {
+                val left = column * width / 2
+                val top = row * height / 4
+                val bottom = (row + 1) * height / 4
+                var ink = 0
+                for (y in top + 2 until bottom - 2) for (x in left + 2 until left + width / 2 - 2) {
+                    if (green(x, y) < 150) ink++
+                }
+                check(ink >= 8) { "returned_grid_cell_${row}_$column" }
+            }
+            check((maxOf(0, height - 3) until height).any { y ->
+                (0 until width).count { x -> green(x, y) < 249 } > width * 3 / 4
+            }) { "returned_grid_bottom" }
+        } finally { image.recycle() }
     }
 }

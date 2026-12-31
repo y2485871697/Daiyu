@@ -368,6 +368,10 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     private var size = 0
     private var previous: Array<(@Composable () -> Unit)?>? = null
     private var batch: (@Composable () -> Unit)? = null
+    // An entering row shouldn't force a walk of the keys of every other
+    // mounted row. Bands contain no layout nodes. Only a lambda whose entire
+    // set of slots survived by reference may be used in the next window.
+    private var bands: Array<(@Composable () -> Unit)?>? = null
     private val full = BooleanArray(count)
 
     // A return or selection can require a wider set than the horizontal clip.
@@ -404,6 +408,7 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             if (prior != null) {
                 full.fill(false)
                 previous = null
+                bands = null
                 batch = null
             }
             return null
@@ -421,17 +426,43 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
         if (same) return checkNotNull(batch)
         val frozen = wanted.copyOf()
+        val next = arrayOfNulls<@Composable () -> Unit>((frozen.size + 3) / 4)
+        for (band in next.indices) {
+            val start = band * 4
+            val stop = minOf(start + 4, frozen.size)
+            var occupied = false
+            var unchanged = prior != null
+            for (i in start until stop) {
+                if (frozen[i] != null) occupied = true
+                if (prior?.get(i) !== frozen[i]) unchanged = false
+            }
+            if (!occupied) continue
+            // Capture this band only, not a chain of retired windows.
+            next[band] = if (unchanged) checkNotNull(bands)[band]
+                else rowBand(start, frozen.copyOfRange(start, stop))
+        }
         val render: @Composable () -> Unit = {
-            for (i in frozen.indices) {
-                val entry = frozen[i] ?: continue
-                key(i) { entry() }
+            for (band in next.indices) {
+                val group = next[band] ?: continue
+                key(band) { NativeRowBand(group) }
             }
         }
+        bands = next
         previous = frozen
         batch = render
         return render
     }
 }
+
+private fun rowBand(start: Int, slots: Array<(@Composable () -> Unit)?>): @Composable () -> Unit = {
+    for (slot in slots.indices) {
+        val row = slots[slot] ?: continue
+        key(start + slot) { row() }
+    }
+}
+
+@Composable
+private fun NativeRowBand(render: @Composable () -> Unit) { render() }
 
 // Keep the original float addition order. One live guard check at the deepest
 // eligible bottom proves every preceding bottom; otherwise use per-row checks.

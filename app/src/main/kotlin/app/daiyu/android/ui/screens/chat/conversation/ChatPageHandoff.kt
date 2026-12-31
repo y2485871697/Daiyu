@@ -13,7 +13,12 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import app.daiyu.android.diagnostics.ReplayFrameProbe
 
-internal typealias ChatPageContent = @Composable (Boolean, (Boolean) -> Unit) -> Unit
+/** A visit owns the captures of one binding, not a composable lambda slot. Compose can
+ * update a slot's captures in place when its caller changes owners. A SAM object is
+ * an ordinary value: replacing the requested renderer cannot retarget the front one. */
+internal fun interface ChatPageContent {
+    @Composable operator fun invoke(presented: Boolean, report: (Boolean) -> Unit)
+}
 
 /** The sole write port for the requested body. A visit is never recycled for another owner. */
 internal class ChatPageVisit(val owner: Any?) {

@@ -3317,7 +3317,7 @@ class MainActivity : ComponentActivity() {
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT);
-                                @Composable { presented, onReady ->
+                                app.daiyu.android.ui.screens.chat.conversation.ChatPageContent { presented, onReady ->
                             // Observe owner changes here, not the streaming payload of another visit.
                             val pageCurrent = switchDrawOwner == frameChatOwner && pageGeneration == editorGeneration
                             if (mediaParameters != null && mediaParameters.target.hasImage && routeActive && pageCurrent &&

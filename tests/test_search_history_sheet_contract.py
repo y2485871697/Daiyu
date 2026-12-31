@@ -20,7 +20,7 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertIn('pendingGalleries = pendingMediaGalleries', body)
         self.assertIn('suppliedUserMessageEntrance = pageUserMessageEntrance', body)
         self.assertIn('call.sessionKey == floatingCallMotionKey', body)
-        self.assertIn('@Composable { presented, onReady ->', body)
+        self.assertIn('ChatPageContent { presented, onReady ->', body)
         self.assertIn('chatPageState.SaveableStateProvider(switchDrawOwner ?: "new-chat")', body)
         self.assertIn('switchDrawOwner == frameChatOwner && pageGeneration == editorGeneration', body)
         self.assertIn('val switchDrawOwner = pageState.conversationKey', host)

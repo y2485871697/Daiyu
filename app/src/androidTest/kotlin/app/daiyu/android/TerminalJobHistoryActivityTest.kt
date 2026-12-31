@@ -2,12 +2,18 @@ package app.daiyu.android
 
 import androidx.compose.ui.test.*
 import app.daiyu.android.domain.Conversation
+import app.daiyu.android.domain.RunId
+import app.daiyu.android.domain.tools.TaskAuthorization
+import app.daiyu.android.integration.tools.TerminalJobPlan
+import app.daiyu.android.integration.tools.TerminalJobSession
+import app.daiyu.android.integration.tools.TerminalJobTransport
+import app.daiyu.android.integration.tools.TerminalPtyLaunch
 import app.daiyu.android.terminal.TerminalJobHistoryReader
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/** Mounted production task dialog with zero live sessions. No shell, real provider or restored control. */
+/** Mounted production task dialog with synthetic sessions or history only. No shell, real provider or restored control. */
 class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
     override val engineeringUi: Boolean = true
     private val created = mutableListOf<File>()
@@ -43,6 +49,71 @@ class TerminalJobHistoryActivityTest : WiredActivityTestCase() {
     }
     override fun tearDown() {
         try { super.tearDown() } finally { created.forEach { it.delete() } }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun testSameReplyJobsKeepIndependentStatusExpansionAndLogs() {
+        val conversation = fixture.database.create("default")
+        val run = RunId(UUID.randomUUID().toString())
+        val retained = ChatController::class.java.getDeclaredField("retainedTerminalJobs")
+            .apply { isAccessible = true }.get(fixture.controller) as MutableList<TerminalJobSession>
+        // Identical commands and owner, distinct tasks. No process or real terminal is opened.
+        val sessions = listOf("running", "exited").mapIndexed { index, state ->
+            val plan = TerminalJobPlan(conversation.id, run,
+                TerminalPtyLaunch.Android(listOf("/system/bin/sh"), emptyMap(), fixture.application.filesDir),
+                "检查项目文件", "async")
+            val token = TaskAuthorization(plan.sessionId, run.value, setOf(plan.effect))
+            val session = TerminalJobSession.approved(plan, token) { error("no dispatch") }
+            val jobId = UUID.randomUUID().toString()
+            val transport = object : TerminalJobTransport {
+                override fun execute(name: String, arguments: JSONObject): JSONObject = error("no commands")
+                override fun inspect(id: String): JSONObject {
+                    check(id == jobId)
+                    return JSONObject().put("ok", true).put("state", state).put("stdout", "任务 ${index + 1} 的日志")
+                }
+                override fun stop(id: String) = JSONObject().put("ok", true).put("stopped", true)
+                override fun awaitOrdinaryTermination(timeoutMillis: Long) = true
+                override fun awaitJobTermination(id: String, timeoutMillis: Long) = true
+                override fun awaitManagedAsyncTermination(id: String, timeoutMillis: Long) = true
+                override fun close() = Unit
+            }
+            session.javaClass.getDeclaredField("job").apply { isAccessible = true }.set(session, jobId)
+            session.javaClass.getDeclaredField("backend").apply { isAccessible = true }.set(session, transport)
+            session
+        }
+        synchronized(fixture.controller) { retained.addAll(sessions) }
+        try {
+            val visit = open(conversation)
+            awaitControl("both task statuses") { (property(visit, "getTaskStatus") as Map<*, *>).size == 2 }
+            awaitDialogEnter(node("terminal-task-row:0"))
+            node("terminal-task-stop:0").assertIsEnabled()
+            node("terminal-task-stop:1").assertDoesNotExist()
+            fun log(index: Int) = ui.onNode(hasText("任务 ${index + 1} 的日志") and
+                hasAnyAncestor(hasTestTag("terminal-task-row:$index")), useUnmergedTree = true)
+            for (index in 0..1) {
+                node("terminal-task-read:$index").performClick()
+                awaitControl("log $index") { property(visit, "getBusy") == false &&
+                    property(visit, "getOutput").toString().contains("任务 ${index + 1} 的日志") }
+                awaitVisualIdle()
+                log(index).assertIsDisplayed()
+            }
+            log(0).assertIsDisplayed()
+            node("terminal-task-stop:0").assertIsEnabled()
+            node("terminal-task-stop:1").assertDoesNotExist()
+            val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/terminal").apply { mkdirs() }
+                File(dir, "same-reply-jobs.png").outputStream().use {
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { image.recycle() }
+            node("terminal-task-read:0").performClick()
+            log(0).assertDoesNotExist()
+            log(1).assertIsDisplayed()
+        } finally {
+            synchronized(fixture.controller) { retained.removeAll(sessions.toSet()) }
+            sessions.forEach { it.close() }
+        }
     }
 
     fun testHistoryScrollRequestsNextBatchWithoutLosingLogAccess() {

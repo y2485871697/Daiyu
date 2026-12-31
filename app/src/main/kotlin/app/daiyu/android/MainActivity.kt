@@ -5763,6 +5763,11 @@ class MainActivity : ComponentActivity() {
         publishChat()
     }
 
+    // One reply can dispatch multiple jobs. The plan's per-job scope stays stable even
+    // before a jobId arrives; the prefix separates live UI state from history UUIDs.
+    private val app.daiyu.android.integration.tools.TerminalJobSession.taskRowKey: String
+        get() = "live:${plan.transportScope}"
+
     private class TerminalJobsVisit(val conversation: ConversationId?, val editorGeneration: Long,
         sessions: List<app.daiyu.android.integration.tools.TerminalJobSession>, val terminalPage: Any) {
         var sessions by mutableStateOf(sessions)
@@ -5814,7 +5819,7 @@ class MainActivity : ComponentActivity() {
                 visit.sessions = live
                 if (live.isNotEmpty()) launch {
                     val statuses = withContext(Dispatchers.IO) {
-                        live.associate { session -> session.plan.runId.value to
+                        live.associate { session -> session.taskRowKey to
                             runCatching { controller.inspectTerminalJobOnWorker(conversation, session).optString("state") }
                                 .getOrDefault("") }
                     }
@@ -5849,10 +5854,10 @@ class MainActivity : ComponentActivity() {
                 more = demand,
                 busy = visit.busy,
                 rows = visit.sessions.map { session ->
-                    val state = visit.taskStatus[session.plan.runId.value]
+                    val state = visit.taskStatus[session.taskRowKey]
                     app.daiyu.android.ui.screens.terminal.TerminalTaskRow(
                         session.plan.command, terminalTaskSummary(session, state),
-                        id = session.plan.runId.value,
+                        id = session.taskRowKey,
                         onRead = { if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, false) },
                         onStop = if (session.jobId == null) null else ({ if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) terminalJobAction(visit, session, true) }),
                         hasExited = state == "exited" || state == "stopped")
@@ -5910,7 +5915,7 @@ class MainActivity : ComponentActivity() {
         if (!terminalJobsCurrent(visit) || visit.busy || session !in visit.sessions) return
         val conversation = visit.conversation ?: return
         visit.historyPage = null; visit.hasMore = false; visit.nextOffset = 0
-        if (!stop) { visit.outputId = session.plan.runId.value; visit.output = "" }
+        if (!stop) { visit.outputId = session.taskRowKey; visit.output = "" }
         val lease = ordinaryDialogLease ?: return
         visit.busy = true
         lifecycleScope.launch {
@@ -5927,7 +5932,7 @@ class MainActivity : ComponentActivity() {
                     if (!stop) visit.output = result.toString(2)
                     else if (!result.optBoolean("ok") || !result.optBoolean("stopped")) visit.historyError =
                         result.optString("error").ifBlank { "任务尚未确认停止" }
-                    visit.taskStatus = visit.taskStatus + (session.plan.runId.value to result.optString("state"))
+                    visit.taskStatus = visit.taskStatus + (session.taskRowKey to result.optString("state"))
                 }
             } catch (_: Exception) {
                 if (terminalJobsPresented(visit)) {

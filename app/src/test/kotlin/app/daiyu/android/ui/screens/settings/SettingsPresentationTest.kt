@@ -1,6 +1,9 @@
 package app.daiyu.android.ui.screens.settings
 
 import app.daiyu.android.model.ProviderProtocol
+import app.daiyu.android.proxy.GatewayDay
+import app.daiyu.android.proxy.ProxyProvider
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
@@ -8,6 +11,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsPresentationTest {
+    @Test
+    fun usageCreditsAreDailyAndNeverInferredFromRequestsOrBalances() {
+        val providers = listOf("buddy", "trae", "cline").associateWith {
+            ProxyProvider(it, it, "", "", if (it == "cline") "dollars" else "credits")
+        }
+        val json = JSONObject("""{"stream":2,"tokens":500,"channels":{"buddy":3,"trae":4},"latency":{}}""")
+        fun read() = GatewayDay.read(json, providers)
+        assertEquals("—", usedCredits(read().totalCredits))
+        val amounts = JSONObject("""{"buddy":12.5,"trae":3.25,"other":90}""")
+        json.put("credits", amounts)
+        assertEquals("15.75", usedCredits(read().totalCredits))
+        assertFalse(read().partialCredits)
+        assertEquals("3.25", usedCredits(read().credits["trae"]))
+        json.getJSONObject("channels").put("cline", 1)
+        amounts.put("cline", 800).put("trae", -1)
+        assertEquals(setOf("buddy"), read().credits.keys)
+        assertEquals("≥12.5", usedCredits(read().totalCredits, read().partialCredits))
+        amounts.put("buddy", 0)
+        assertEquals("0", usedCredits(read().credits["buddy"]))
+        assertEquals("<0.01", usedCredits("0.00001".toBigDecimal()))
+        assertEquals("1.3 万", usedCredits(12500.toBigDecimal()))
+    }
+
     @Test
     fun visitsReuseOnlyTheProductInventoryWithoutChangingSearchOrRoutes() {
         val first = SettingsCatalog.visibleGroups()

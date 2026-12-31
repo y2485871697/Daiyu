@@ -247,3 +247,54 @@ def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
     assert [row['detail'] for row in credits.recent()] == [
         '签到' + good, '签到失败：旧记录未确认领取，未记录阶段', *(['签到失败'] * 4),
         '签到：今日已签', '签到：签到成功 +5 积分'] * 3
+
+
+def test_daily_credit_book_samples_are_atomic_and_channel_scoped(tmp_path, monkeypatch):
+    import datetime
+    monkeypatch.setattr(store, 'ROOT', tmp_path)
+    docs = [Obj(channel_id=cid, storage_scope=cid, uid=uid) for cid, uid in
+            [('buddy', 'a'), ('buddy', 'b'), ('trae', 'a'), ('cline', 'c')]]
+    providers = {d.channel_id: dict(unit='dollars' if d.channel_id == 'cline' else 'credits') for d in docs}
+    book = g['daily_credit_book']()
+    start = datetime.datetime(2026, 12, 31, 12).timestamp()
+    with patch('time.time', return_value=start):
+        for doc in docs:
+            book.record(doc, dict(total=80, counters={'0': 20}))
+        assert book.by_day(docs, providers) == {}
+    with patch('time.time', return_value=start + 600):
+        for doc, n in zip(docs, [22.1, 20.4, 23.25, 65]):
+            book.record(doc, dict(total=60, counters={'0': n}))
+            book.record(doc, dict(total=90, counters={'0': n}))
+        book.configure('minimum', '50')
+        book.record(docs[0], dict(total=5))
+    expected = {'2026-12-31': {'buddy': 2.5, 'trae': 3.25}}
+    assert book.by_day(docs, providers) == expected
+    book = g['daily_credit_book']()
+    assert book.by_day(docs, providers) == expected
+    with patch('time.time', return_value=start + 1200):
+        with patch.object(store, '_atomic_write', side_effect=OSError), pytest.raises(OSError):
+            book.record(docs[0], dict(total=1, counters={'0': 23.1}))
+        assert book.by_day(docs, providers) == expected
+        book.record(docs[0], dict(total=1, counters={'0': 23.1}))
+    assert book.by_day(docs, providers)['2026-12-31']['buddy'] == 3.5
+
+
+def test_daily_credit_book_midnight_and_retention(tmp_path, monkeypatch):
+    import datetime
+    monkeypatch.setattr(store, 'ROOT', tmp_path)
+    doc = Obj(channel_id='trae', storage_scope='trae', uid='test')
+    providers = {'trae': dict(unit='credits')}
+    book = g['daily_credit_book']()
+    midnight = datetime.datetime(2027, 1, 1).timestamp()
+
+    def sample(minutes, consumed):
+        with patch('time.time', return_value=midnight + minutes * 60):
+            book.record(doc, dict(total=80, consumed=consumed))
+        return book.by_day([doc], providers)
+
+    assert sample(-15, 48) == {}
+    assert sample(-5, 50) == {'2026-12-31': {'trae': 2}}
+    assert sample(5, 51) == {'2026-12-31': {'trae': 2}, '2027-01-01': {'trae': 1}}
+    assert '2027-01-02' not in sample(1440, 100)
+    assert sample(1450, 100)['2027-01-02'] == {'trae': 0}
+    assert sample(9 * 1440, 150) == {}

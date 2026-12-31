@@ -1,3 +1,42 @@
+def daily_credit_book():
+    from wbspy.credit_book import CreditBook
+    from wbspy.store import account_key
+
+    class DailyBook(CreditBook):
+        def _save(self, accounts, options):
+            # CreditBook replaces counters only for metered samples. Commit the
+            # daily delta under its lock, atomically with the cumulative value.
+            for key, row in accounts.items():
+                old = self.accounts.get(key, {})
+                if row.get('counters') is old.get('counters'):
+                    continue
+                now = row['meter_at'] = row['at']
+                before = old.get('meter_at', old.get('at', 0))
+                day = datetime.date.fromtimestamp(now / 1000)
+                start = str(day - datetime.timedelta(days=6))
+                daily = row['daily'] = {d: n for d, n in old.get('daily', {}).items() if start <= d <= str(day)}
+                # Baseline on first sample or after a long gap across midnight.
+                if 'used' in old and before <= now and (
+                        now - before <= 1200000 or datetime.date.fromtimestamp(before / 1000) == day):
+                    delta = max(0, row['used'] - old['used'])
+                    daily[str(day)] = round(daily.get(str(day), 0) + delta, 6)
+            super()._save(accounts, options)
+
+        def by_day(self, docs, providers):
+            rows = self.accounts
+            result = {}
+            for doc in docs:
+                cid = doc.channel_id
+                if providers.get(cid, {}).get('unit') != 'credits':
+                    continue
+                for date, amount in rows.get(account_key(doc), {}).get('daily', {}).items():
+                    totals = result.setdefault(date, {})
+                    totals[cid] = round(totals.get(cid, 0) + amount, 6)
+            return result
+
+    return DailyBook()
+
+
 def account_name(doc):
     name = str(doc.nickname or '').strip()
     if not name or name == str(doc.uid) or (doc.channel_id == 'trae' and name == 'TRAE 用户 ' + str(doc.uid)[-4:]):

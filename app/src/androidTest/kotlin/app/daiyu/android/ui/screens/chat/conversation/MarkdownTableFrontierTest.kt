@@ -220,6 +220,52 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
     private val wide = "|head|b|c|d|e|right|\n|---|---|---|---|---|---|\n" +
         "|alpha|beta|charlie|delta|echo|omega|\n|next|2|3|4|5|tail|\n|last|B|C|D|E|end|\n\nDone."
 
+    fun testColumnChangeCarriesOnlySameRowCellsInBothDirections() {
+        val table = MarkdownParser.parse(wide).first() as MarkdownBlock.Table
+        val offsets = markdownTableCellOffsets(table)
+        val end = markdownBlockLength(table)
+        val ink = MarkdownInk(0).apply { restorePrefix(end + 1) }
+        val viewport = MarkdownTableViewport { null }
+        val limit = mutableIntStateOf(end)
+        val selecting = mutableStateOf(false)
+        val direction = mutableStateOf(androidx.compose.ui.unit.LayoutDirection.Ltr)
+        val paint = TablePaint(1, androidx.compose.ui.graphics.Color.Black, androidx.compose.ui.graphics.Color.White)
+        lateinit var plan: MovingTable
+        mainThread { activity.setContent {
+            CompositionLocalProvider(LocalMarkdownInk provides ink,
+                androidx.compose.ui.platform.LocalLayoutDirection provides direction.value) {
+                val inset = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.roundToPx() }
+                val widths = IntArray(6) { 160 + 2 * inset }
+                val columns = List(6) { MarkdownTableColumn(Modifier, 160, TextStyle.Default, TextStyle.Default) }
+                val grid = checkNotNull(rememberMovingTable(viewport, table, columns, widths, offsets,
+                    0, end, limit, selecting, null, null, paint))
+                androidx.compose.runtime.SideEffect { plan = grid }
+            }
+        } }
+        ui.waitForIdle()
+        fun verify(rtl: Boolean): MovingLine {
+            val left = checkNotNull(plan.observedLine(1, 0b001011).value)
+            val overlap = checkNotNull(plan.observedLine(1, 0b101110).value)
+            val full = checkNotNull(plan.observedLine(1, -1).value)
+            assertEquals(listOf(1, 2, 3, 5), overlap.cells.map { it.column })
+            assertSame(left.cells[1], overlap.cells[0])
+            assertSame(left.cells[2], overlap.cells[2])
+            for (cell in overlap.cells) assertSame(cell, full.cells[cell.column])
+            assertEquals(listOf("alpha", "beta", "charlie", "delta", "echo", "omega"),
+                full.cells.map { it.layout.layoutInput.text.text })
+            assertEquals(offsets[1], full.cells.map { it.offset })
+            assertEquals(rtl, full.cells.first().origin.x > full.cells.last().origin.x)
+            val next = checkNotNull(plan.observedLine(2, -1).value)
+            assertEquals("next", next.cells.first().layout.layoutInput.text.text)
+            assertTrue(next.cells.first() !== full.cells.first())
+            return full
+        }
+        lateinit var first: MovingLine
+        mainThread { first = verify(false); direction.value = androidx.compose.ui.unit.LayoutDirection.Rtl }
+        ui.waitForIdle()
+        mainThread { assertTrue(first.cells[1] !== verify(true).cells[1]) }
+    }
+
     private fun saveWide(name: String) {
         ui.waitForIdle()
         val dir = File(activity.getExternalFilesDir(null), "visual-diagnostics/table-guard")
@@ -305,8 +351,10 @@ class MarkdownTableFrontierTest : WiredActivityTestCase() {
         saveWide("end")
         ui.onNodeWithText("omega", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("alpha", useUnmergedTree = true).assertDoesNotExist()
+        val picked = ui.onNodeWithText("omega", useUnmergedTree = true).fetchSemanticsNode().id
         mainThread { assertFalse(publication.ready); ink.detached = false }
         ui.waitUntil(5_000) { publication.ready }
+        assertEquals(picked, ui.onNodeWithText("omega", useUnmergedTree = true).fetchSemanticsNode().id)
         ui.onNodeWithText("alpha", useUnmergedTree = true).assertExists()
         saveWide("follow")
     }

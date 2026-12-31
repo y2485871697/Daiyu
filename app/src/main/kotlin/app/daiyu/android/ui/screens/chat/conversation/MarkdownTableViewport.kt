@@ -347,6 +347,10 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             return it
         }
         ReplayFrameProbe.sink?.event(if (slots[index] == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
+        if (ReplayFrameProbe.sink != null && slots[index] != null) {
+            ReplayFrameProbe.point(if (mask == -1) ReplayFrameProbe.Work.COLUMNS_GROWN
+                else ReplayFrameProbe.Work.COLUMNS_SHIFTED)
+        }
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
@@ -577,6 +581,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     val seats = if (deferred != null && playback != null && columns.size in 1..32 && paintOffset >= 0 &&
         count in 4..128 && end in 1..8192)
         remember(viewport, boundaries, offsets, end, paintOffset, playback, deferred) {
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_SEATS_CREATED)
             Array(count) { i ->
                 val next = if (i + 1 == count) end else offsets[i + 1][0]
                 ShortRowSeat(viewport.returns, columns.size, next - offsets[i][0])
@@ -604,6 +609,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         LocalMarkdownPaintedText.current else null
     val factory = if (directInk != null && painted != null && guard != null && playback != null && publication != null)
         remember(directInk, guard, publication, playback, NavigationInput(painted), density.density, columns.size) {
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_FACTORY_CREATED)
             SpentRowFactory(directInk, guard, publication, playback, painted,
                 with(density) { 7.dp.roundToPx() }, columns.size)
         } else null
@@ -613,6 +619,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         val fallback = androidx.compose.runtime.rememberUpdatedState(content)
         val plain = directStatic && stableShort && guard == null && playback == null
         remember(count, seats, moving, factory, plain) {
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_SLOTS_CREATED)
             NativeRowContent(count, fallback, seats, moving, factory, plain)
         }
     } else null
@@ -751,8 +758,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // Only share proofs inside this placement. The owner, source,
                 // viewport and both frontiers are rechecked on the next pass.
                 var prefixGrant: Boolean? = null
+                var cursorPresent = false
                 fun ownsPrefix(): Boolean = prefixGrant ?: (spent?.value == true ||
-                    cursor?.value == true && sealedBody != null && detachedInk != null && publication != null &&
+                    (cursor?.value == true).also { cursorPresent = it } && sealedBody != null && detachedInk != null && publication != null &&
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
                     if (seats == null || nativeRows == null || !nativeRows.hadWindow || !attached || !top.isFinite() ||
@@ -892,15 +900,28 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // with BOTH detached owners may omit fully clipped siblings.
                 path = ReplayFrameProbe.Work.TABLE_ROWS
                 nativeRows?.begin()
+                var listRejected = false
                 val canClip = witnesses != null && pixels != null && horizontal != null &&
                     attached && top.isFinite() && !selection.value &&
                     (stableShort && guard == null && playback == null ||
                         guard == null && moving?.allowed() == true ||
                         deferred != null && guard != null && playback != null &&
                         !playback.paused && !playback.control.stopped && !playback.control.finished &&
-                        guard.detachedList(checkNotNull(list)) && ownsPrefix())
+                        guard.detachedList(checkNotNull(list)).also { listRejected = !it } && ownsPrefix())
                 val visible = if (canClip && horizontal != null && pixels != null)
                     visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
+                // Only outcomes of existing short-circuited reads. No extra
+                // subscriptions, cursor samples, masks or coordinates on the wire.
+                if (frameProbe != null && horizontal != null && columns.size >= 4) {
+                    ReplayFrameProbe.point(when {
+                        visible != -1 -> ReplayFrameProbe.Work.COLUMNS_CLIPPED
+                        canClip -> ReplayFrameProbe.Work.COLUMNS_VISIBLE_ALL
+                        listRejected -> ReplayFrameProbe.Work.COLUMNS_NO_LIST
+                        prefixGrant == false && !cursorPresent -> ReplayFrameProbe.Work.COLUMNS_NO_ROUTE
+                        prefixGrant == false -> ReplayFrameProbe.Work.COLUMNS_NO_PREFIX
+                        else -> ReplayFrameProbe.Work.COLUMNS_OTHER
+                    })
+                }
                 // No scroll-state branch. A stopped fling and a slow horizontal drag
                 // use the same keyed row display lists and native selection anchors.
                 var heldBelow = false

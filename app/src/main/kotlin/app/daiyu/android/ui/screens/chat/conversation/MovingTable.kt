@@ -122,6 +122,11 @@ internal class MovingTable(
     // The derived state continues to observe resolver changes even on pool hits.
     // Bound retained work by both row count and the number of shaped cells.
     private val outlines = LayoutWindow<Long, State<MovingLine?>>(8, 32)
+    // A change of horizontal coverage is not a change of the text, origin or
+    // constraints of the intersection. A hint never pins an evicted outline.
+    // Each plan owns exactly one immutable grid and shaping environment.
+    private val recent = if (widths.size in 4..32)
+        arrayOfNulls<java.lang.ref.WeakReference<MovingLine>>(table.rows.size + 1) else null
     fun observedLine(i: Int, mask: Int): State<MovingLine?> {
         val key = (i.toLong() shl 32) or (mask.toLong() and 0xffffffffL)
         outlines[key]?.let { return it }
@@ -138,6 +143,8 @@ internal class MovingTable(
             i == table.rows.size && nativeEndpoint) return null
         val row = if (i == 0) table.header else table.rows[i - 1]
         val cells = ArrayList<MovingCell>(minOf(mask.countOneBits(), widths.size))
+        val previous = recent?.get(i)?.get()?.cells
+        var next = 0
         var x = 0
         var tallest = 0
         // The viewport includes the real tallest column in the mask. Its native
@@ -146,22 +153,36 @@ internal class MovingTable(
         for (j in widths.indices) {
             val w = widths[j]
             if (mask and (1 shl j) != 0) {
-                val column = columns[j]
-                val text = (row[j].single() as MarkdownInline.Text).text
-                if (w <= 2 * dx || column.innerPx != w - 2 * dx) return null
-                val result = pool.layout(env, measurer, AnnotatedString(text),
-                    if (i == 0) column.header else column.body, Constraints.fixedWidth(w - 2 * dx))
-                tallest = maxOf(tallest, result.size.height)
-                val left = if (rtl) width - x - w else x
-                cells.add(MovingCell(result, paintOffset + offsets[i][j],
-                    Offset((left + dx).toFloat(), dy.toFloat()), j))
+                // Merge in logical column order (also RTL). Read font validity
+                // INSIDE this outline's observer, even on a direct hit. Never
+                // borrow another line's height, mask, approval or draw receipt.
+                if (previous != null) while (next < previous.size && previous[next].column < j) next++
+                val prior = previous?.getOrNull(next)
+                val cell = if (prior != null && prior.column == j &&
+                    !prior.layout.multiParagraph.intrinsics.hasStaleResolvedFonts) {
+                    ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.CELL_CARRIED)
+                    prior
+                } else {
+                    val column = columns[j]
+                    val text = (row[j].single() as MarkdownInline.Text).text
+                    if (w <= 2 * dx || column.innerPx != w - 2 * dx) return null
+                    val result = pool.layout(env, measurer, AnnotatedString(text),
+                        if (i == 0) column.header else column.body, Constraints.fixedWidth(w - 2 * dx))
+                    val left = if (rtl) width - x - w else x
+                    MovingCell(result, paintOffset + offsets[i][j],
+                        Offset((left + dx).toFloat(), dy.toFloat()), j)
+                }
+                tallest = maxOf(tallest, cell.layout.size.height)
+                cells.add(cell)
             }
             x += w
         }
         val h = tallest + 2 * dy
         if (h !in 1..8190 || cells.isEmpty()) return null
         return MovingLine(h, cells, grid(i == 0, h),
-            paintOffset + offsets[i][0])
+            paintOffset + offsets[i][0]).also { line ->
+            if (recent != null) recent[i] = java.lang.ref.WeakReference(line)
+        }
     }
 
     // One draw owner per row in every phase, including a stationary table. A cell
@@ -254,6 +275,7 @@ internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: Markdow
     return remember(viewport, NavigationInput(grid), columns, pixels, offsets, paintOffset, end, visible, selection,
         resolver, density, density.density, density.fontScale, direction, config, measurer,
         ink, guard, playback, paint) {
+        ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_PLAN_CREATED)
         MovingTable(viewport, grid, columns, pixels, offsets, paintOffset, end, visible, selection,
             TableEnvironment(density, resolver, direction, config), measurer, ink, guard, playback, paint)
     }

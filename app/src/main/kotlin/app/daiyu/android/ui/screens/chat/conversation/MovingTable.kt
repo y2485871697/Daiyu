@@ -106,6 +106,20 @@ internal class MovingTable(
 
     fun admitted(guarded: Boolean) = guarded == (guard != null) && complete.value
 
+    // One grid owns these observations. A row may leave the keyed window and
+    // come back under exactly the same mask. Keep its observed immutable plan,
+    // NOT the anchor, admission, constraints result of a child, or draw receipt.
+    // The derived state continues to observe resolver changes even on pool hits.
+    // Bound retained work by both row count and the number of shaped cells.
+    private val outlines = LayoutWindow<Long, State<MovingLine?>>(8, 32)
+    fun observedLine(i: Int, mask: Int): State<MovingLine?> {
+        val key = (i.toLong() shl 32) or (mask.toLong() and 0xffffffffL)
+        outlines[key]?.let { return it }
+        val next = derivedStateOf { line(i, mask) }
+        outlines.put(key, next, minOf(mask.countOneBits(), widths.size))
+        return next
+    }
+
     fun line(i: Int, mask: Int): MovingLine? =
         ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_BUILD) { buildLine(i, mask) }
 

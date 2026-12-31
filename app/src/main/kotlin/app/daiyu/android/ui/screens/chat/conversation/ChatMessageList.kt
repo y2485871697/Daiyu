@@ -794,12 +794,15 @@ internal fun StreamingTailContainer(
                 state.bounded && preserveTextClearance && follows() && protectClearance() && followIntent())
             val handoff = state.handoffReserve(proseHandoff, body.width, body.height + reserve, tailGap.roundToPx())
             val previousHeight = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { state.contentHeight }
-            state.contentHeight = body.height + reserve + handoff
+            // The outer extent still observes every height change. Its producer
+            // uses the value just measured instead of subscribing to its own write.
+            val extent = body.height + reserve + handoff
+            state.contentHeight = extent
             // A capped viewport keeps its size, so the outer extent only re-reads H in the next frame and its
             // placement would still show the old end: the new line lands under the edge for one frame. Advance
             // the pinned end here, in the measure that saw the growth; the outer pass recomputes the same value.
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
-                val growth = state.contentHeight - previousHeight
+                val growth = extent - previousHeight
                 // Only an already capped extent: short content must never use its partial height as an offset.
                 if (state.bounded && growth != 0 && previousHeight >= currentViewportHeight && state.maxOffset > 0 &&
                     !paceDocumentFollow && follows() && !state.followCatchup && state.scrollOffset >= state.maxOffset - 1f) {
@@ -816,7 +819,7 @@ internal fun StreamingTailContainer(
                 "row" to ChatGeometryTrace.replayOwnerId(itemKey), "handoff" to handoff,
                 "body" to body.height, "reserve" to reserve, "bounded" to state.bounded, "catchup" to state.followCatchup)
             // Position-dependent clipping is resolved after this item's current origin is placed.
-            val height = if (state.bounded) minOf(state.contentHeight, currentViewportHeight) else body.height
+            val height = if (state.bounded) minOf(extent, currentViewportHeight) else body.height
             layout(body.width, height) {
                 val y = -state.scrollOffset.roundToInt()
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_PLACE) {
@@ -1697,7 +1700,7 @@ private fun ChatMessageListContent(
     // capture different derived states. Keep layout out of the Activity callback.
     val activityBackground = {
         (!scrollResumed || !pageInputOwned || !pageActive || !presentationActive) && !currentRetainingRows &&
-            tailAssistant?.let { actions.readBackgroundReply(it.listKey) } != null
+            tailOwner?.let { actions.readBackgroundReply(it) } != null
     }
     // While covered, the reader tracks each selected stream revision. Only the
     // background collector needs those revisions; rows need the ownership edge.
@@ -4371,6 +4374,8 @@ private fun ChatMessageListContent(
                             // their final update must re-run the row receipt without a new gesture.
                             val detachedControlsReady = turn.listKey == tailOwner && detachedBody.value &&
                                 playback?.control?.canReleaseDetachedControls(turn) == true
+                            val feedbackKey = turn.listKey
+                            val feedbackRunning = turn.status == RunStatus.RUNNING
                             androidx.compose.runtime.CompositionLocalProvider(
                             LocalReasoningReader provides reader,
                             LocalSealedBodies provides (if (turn.workflowPrefixSealed) sealedBodies?.ready.orEmpty() else emptyList()),
@@ -4397,13 +4402,13 @@ private fun ChatMessageListContent(
                             LocalToolCardPaintFeedback provides { callId, header ->
                                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                                 if (!waitingForBaseline && list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&
-                                    !currentRetainingRows && !initialPositionPending && turn.status == RunStatus.RUNNING) {
+                                    !currentRetainingRows && !initialPositionPending && feedbackRunning) {
                                     val headerBounds = header.boundsInWindow()
                                     val listBounds = list.boundsInWindow()
                                     val visibleBottom = minOf(listBounds.bottom, list.positionInWindow().y + list.size.height - currentOcclusionPx)
                                     if (headerBounds.width > 0f && headerBounds.height > 0f &&
                                         headerBounds.bottom > listBounds.top && headerBounds.top < visibleBottom) {
-                                        actions.onVisibleToolCard(turn.listKey, callId)
+                                        actions.onVisibleToolCard(feedbackKey, callId)
                                     } else false
                                 } else false
                             },

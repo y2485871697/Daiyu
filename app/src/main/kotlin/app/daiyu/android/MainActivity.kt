@@ -3310,7 +3310,8 @@ class MainActivity : ComponentActivity() {
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 @Composable { presented, onReady ->
-                            val pageCurrent = pageState.conversationKey == chatState.conversationKey && pageGeneration == editorGeneration
+                            // Observe owner changes here, not the streaming payload of another visit.
+                            val pageCurrent = pageState.conversationKey == frameChatOwner && pageGeneration == editorGeneration
                             if (mediaParameters != null && mediaParameters.target.hasImage && routeActive && pageCurrent &&
                                 presented && !sidebarVisible && inlineMessageEditor == null && pageState.composer.mediaSubmissionKey == null) {
                                 val first = images.items.firstOrNull() as? ImageAttachmentItem.Ready

@@ -431,9 +431,9 @@ internal fun DaiyuChatScreen(
 ) {
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
-    val actions = if (presentationActive) actions else coveredChatActions(actions)
+    val actions = if (presentationActive) actions else remember(actions) { coveredChatActions(actions) }
     val suppliedCallActions = callActions
-    val callActions = if (presentationActive) suppliedCallActions else DoubaoCallActions()
+    val callActions = if (presentationActive) suppliedCallActions else remember { DoubaoCallActions() }
     val drawerSearchOwnsIme = app.daiyu.android.ui.components.LocalConversationDrawerSearchOwnsIme.current
     // Opening the drawer clears chat focus, but the composer keeps following the platform IME to rest.
     val conversationInsets = if (drawerSearchOwnsIme) WindowInsets.navigationBars
@@ -647,21 +647,25 @@ internal fun DaiyuChatScreen(
                 "stopped" to presentation.stopped,
                 "terminal_feedback" to presentation.permitsTerminalFeedback(reply))
     }
-    val composer = state.composer.copy(
-        phase = composerPhase,
-        presentationOnly = presentationOnly,
-        controlOwnerKey = if (presentationOnly) "presentation:${state.conversationKey}:${reply?.actionKey}" else state.composer.controlOwnerKey,
-    )
-    val composerActions = actions.copy(
-        onPrimaryTap = {
-            if (runtimePhase == ComposerPhase.IDLE) presentation.pause(!playback.paused)
-            else actions.onPrimaryTap()
-        },
-        onPrimaryLongPress = {
-            if (runtimePhase == ComposerPhase.IDLE) presentation.stopAtVisible()
-            else actions.onPrimaryLongPress()
-        },
-    )
+    // The editor, its action wrapper and the header do not own the row snapshot.
+    // Preserve every appearance/control input, including a changed completion owner.
+    val controlKey = if (presentationOnly) "presentation:${state.conversationKey}:${reply?.actionKey}"
+        else state.composer.controlOwnerKey
+    val composer = remember(state.composer, composerPhase, presentationOnly, controlKey) {
+        state.composer.copy(phase = composerPhase, presentationOnly = presentationOnly, controlOwnerKey = controlKey)
+    }
+    val composerActions = remember(actions, runtimePhase, playback, presentation) {
+        actions.copy(
+            onPrimaryTap = {
+                if (runtimePhase == ComposerPhase.IDLE) presentation.pause(!playback.paused)
+                else actions.onPrimaryTap()
+            },
+            onPrimaryLongPress = {
+                if (runtimePhase == ComposerPhase.IDLE) presentation.stopAtVisible()
+                else actions.onPrimaryLongPress()
+            },
+        )
+    }
     val userMessageEntrance = suppliedUserMessageEntrance ?:
         rememberUserMessageEntrance(state.userMessageEntrance, presentationActive, awaitPlacement = true)
     SideEffect { userMessageEntrance?.request?.revisionReady = revisionExit == null }
@@ -730,6 +734,27 @@ internal fun DaiyuChatScreen(
     val mediaLayer = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
         presentationActive && composer.enabled)
     val floatingContent = mediaLayer?.takeIf { it.panel.expanded }?.floating
+    val assistantLabel = state.composer.assistantLabel
+    val modelLabel = state.composer.modelLabel
+    val balance = state.balanceState
+    val title = state.title
+    val screenControlMode = state.screenControlMode
+    val questionCardMode = state.questionCardMode
+    val interactiveModeChangeEnabled = state.interactiveModeChangeEnabled
+    val automaticCompressionPending = state.automaticCompressionPending
+    val automaticCompression = state.automaticCompression
+    val progressText = state.progressText
+    // Only an image reference chip subscribes to this lookup. A new immutable
+    // publication must be visible even when the old and new rows compare equal.
+    val quoteRows = rememberUpdatedState(TurnSnapshotKey(state.turns))
+    val quoteArchive = state.indexedHistory
+    val quoteLookup = remember(quoteRows, quoteArchive) {
+        { source: String ->
+            quoteRows.value.turns.firstNotNullOfOrNull { turn ->
+                turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source }
+            } ?: quoteArchive?.quoteImage(source)
+        }
+    }
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()
@@ -754,15 +779,15 @@ internal fun DaiyuChatScreen(
             }, header = { backdrop ->
                 // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
                 Column(Modifier.windowInsetsPadding(stableStatusBars)) {
-                    ChatTopBar(state.title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
+                    ChatTopBar(title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
                         modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
-                        assistantLabel = state.composer.assistantLabel, modelLabel = state.composer.modelLabel,
-                        screenControlMode = state.screenControlMode,
-                        questionCardMode = state.questionCardMode,
-                        interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
-                        automaticCompression = state.automaticCompression, automaticCompressionPending = state.automaticCompressionPending,
+                        assistantLabel = assistantLabel, modelLabel = modelLabel,
+                        screenControlMode = screenControlMode,
+                        questionCardMode = questionCardMode,
+                        interactiveModeChangeEnabled = interactiveModeChangeEnabled,
+                        automaticCompression = automaticCompression, automaticCompressionPending = automaticCompressionPending,
                         readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)
-                    state.progressText?.let { progress ->
+                    progressText?.let { progress ->
                         top.yukonga.miuix.kmp.basic.Text(progress,
                             modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
                                 .onGloballyPositioned { headerGeometry.status = it }
@@ -800,7 +825,7 @@ internal fun DaiyuChatScreen(
                 }
             }
         }, floatingContent = floatingContent, composer = { backdrop ->
-            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = state.balanceState, backdrop = backdrop,
+            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
                     composerBounds = it.boundsInRoot()
                     callCoordinates.composer = it
@@ -813,11 +838,7 @@ internal fun DaiyuChatScreen(
                     if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
                 }, isInputDismissInProgress = { inputDismissInProgress },
                 hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
-                quoteImage = { source ->
-                    state.turns.firstNotNullOfOrNull { turn ->
-                        turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source }
-                    } ?: state.indexedHistory?.quoteImage(source)
-                }, attachmentContent = composerAttachments)
+                quoteImage = quoteLookup, attachmentContent = composerAttachments)
         })
     }
     if (callUi != null && voiceAnchor.width > 0f) {

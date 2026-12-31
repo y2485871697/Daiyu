@@ -433,7 +433,7 @@ private data class MarkdownAdmissionSample(
 
 private class MarkdownAdmissionInputs(
     val read: () -> MarkdownAdmissionSample,
-    val admit: () -> Unit,
+    val admit: (Float) -> Unit,
     val report: (Boolean) -> Unit,
 )
 
@@ -493,7 +493,7 @@ private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionOb
         last = sample
         Snapshot.withoutReadObservation {
             if (previous?.inkHeight != sample.inkHeight || previous?.available != sample.available ||
-                previous?.paused != sample.paused) inputs.admit()
+                previous?.paused != sample.paused) inputs.admit(sample.available)
             if (previous?.published != sample.published) inputs.report(sample.published)
         }
     }
@@ -546,7 +546,7 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val leaf = native.traceSelectionLeaf(text, paintOffset, "restored")
         if (viewport != null && text.length in 1..8192 && text.getLinkAnnotations(0, text.length).isEmpty() &&
             LocalRowPlan.current == null) RetainedParagraph(viewport, text, leaf, style, softWrap,
-                reusePaint = LocalEarlierHistory.current)
+                reusePaint = true)
         else BasicText(text, leaf, style, softWrap = softWrap)
         return
     }
@@ -685,30 +685,35 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             owner.update(markdownLineSpace(frame.nextAdvance,
                 clearance.bodyEndInLeaf(frame.coordinates), inkHeight(drawn).toFloat()))
         }
-        fun placed(coordinates: LayoutCoordinates) = ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.TEXT_POSITION) {
+        // A refresh has just read this height on the same thread. Never
+        // carry a projection across a callback or into the draw pass.
+        fun admitAt(coordinates: LayoutCoordinates, sampled: Float?) = ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.TEXT_POSITION) {
             frame.coordinates = coordinates
-            frame.availableHeight = clearance.availableHeight(coordinates)
+            val available = sampled ?: clearance.availableHeight(coordinates)
+            frame.availableHeight = available
             frame.layout?.let { candidate ->
                 val previous = frame.committed ?: paintOffset?.let { painted[it] }
                 val accepted = when {
                     playback?.paused == true -> frame.drawn
-                    inkHeight(candidate) <= frame.availableHeight + .01f -> candidate
+                    inkHeight(candidate) <= available + .01f -> candidate
                     previous?.canPaintPrefixOf(candidate) == true -> previous
                     else -> null
                 }
-                if (frame.committed?.layoutInput != accepted?.layoutInput || frame.committed?.size != accepted?.size)
+                val committed = frame.committed
+                if (committed !== accepted && (committed?.layoutInput != accepted?.layoutInput || committed?.size != accepted?.size))
                     frame.committed = accepted
             }
             prepareNextLine()
-            publication?.setPending(owner, !published(frame.availableHeight))
+            publication?.setPending(owner, !published(available))
         }
+        fun placed(coordinates: LayoutCoordinates) = admitAt(coordinates, null)
         val admission = rememberUpdatedState(MarkdownAdmissionInputs(
             read = {
                 val available = clearance.availableHeight(frame.coordinates)
                 MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
                     publication == null || published(available))
             },
-            admit = { frame.coordinates?.takeIf { it.isAttached }?.let(::placed) },
+            admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } },
             report = { publication?.setPending(owner, !it) },
         ))
         SideEffect { publication?.setPending(owner, !published()) }
@@ -1409,10 +1414,14 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 // Only pinned, plain, fully admitted history cells have an independent
                 // static end here. Keep this proof local to the table, not the reply.
                 // ClearanceText still acknowledges each real native draw, including the last.
+                // A reparse can allocate the entire equal grid. Stabilize just
+                // the immutable row payload AFTER checking the current admission;
+                // the original segment identity, offsets and live ink still apply.
+                val grid = rememberEqualNavigationInput(NavigationInput(table))
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
-                    WindowedTableRows(table, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
+                    WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
                         visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal) { rowIndex ->
-                        val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
+                        val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                             visibility, openLink, gridStroke, gridColor, headerBackground,
                             firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
@@ -1471,7 +1480,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
     // Never authorize from a remembered layout. Keep the font observer independent.
     if (plan != null && plan.admitted(spent != null)) {
         val prepared = remember(plan, rowIndex, mask) {
-            derivedStateOf { plan.line(rowIndex, mask) }
+            plan.observedLine(rowIndex, mask)
         }.value
         if (prepared != null) {
             plan.Row(rowIndex, prepared, modifier, spent)
@@ -1590,9 +1599,13 @@ private class SpentRow(
         Snapshot.withoutReadObservation {
             if (parked) return@withoutReadObservation
             coordinates = here
-            placedSpace = available()
-            publication?.setPending(this, !published(placedSpace))
+            updateSpace(available())
         }
+    }
+
+    private fun updateSpace(space: Float) {
+        placedSpace = space
+        publication?.setPending(this, !published(space))
     }
 
     @Composable override fun admission(): Modifier {
@@ -1601,7 +1614,10 @@ private class SpentRow(
                 val space = available()
                 MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true, published(space))
             },
-            admit = { coordinates?.takeIf { it.isAttached }?.let(::placed) },
+            admit = { space ->
+                if (!parked && coordinates?.isAttached == true)
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_POSITION) { updateSpace(space) }
+            },
             report = { if (!parked) publication?.setPending(this, !it) },
         )) }
         if (seat != null) DisposableEffect(this, seat) {

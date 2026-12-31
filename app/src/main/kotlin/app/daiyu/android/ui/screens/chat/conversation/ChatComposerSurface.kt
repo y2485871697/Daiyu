@@ -193,9 +193,12 @@ internal fun ChatConversationLayers(
     val editorContent: @Composable () -> Unit = remember(composer, backdrop) {
         { Box(Modifier.fillMaxWidth()) { composer(backdrop) } }
     }
-    val messageContent = remember(messages, backdrop, background) {
+    // Keep the capture and the subcomposition keyed by their actual inputs.
+    // Read new messages inside the messages slot, never in the bar measure pass.
+    val currentMessages = androidx.compose.runtime.rememberUpdatedState(messages)
+    val messageContent = remember(backdrop, background) {
         val source = ChatMessageBackdrop(backdrop, background)
-        MessageLayerContent { topInset, bottomInset -> messages(topInset, bottomInset, source) }
+        MessageLayerContent { topInset, bottomInset -> currentMessages.value(topInset, bottomInset, source) }
     }
     SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
         val width = constraints.maxWidth

@@ -71,6 +71,10 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             info.getMemoryStat("summary.graphics")?.toLongOrNull()?.let { append(" iso_graphics_kib=$it") }
         })
     }
+    // Keep the exact numeric records, not action objects, text or clocks. A
+    // missing logcat pair must be distinguishable from an unexecuted action.
+    // The original live writes and all measurement boundaries stay in place.
+    private var audit: ArrayList<String>? = null
     private fun measure(step: Int, action: () -> Unit) {
         val rt = Runtime.getRuntime()
         val stats = checkNotNull(heap.privateProfile)
@@ -94,7 +98,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val front = if (initial.isEmpty()) 0 else latest.last() - initial.last()
         val body = sessions.lastOrNull()?.emitted?.get() ?: 0
         log(cost)
-        log(buildString {
+        val summary = buildString {
             append("iso_step=$step iso_us=${elapsed / 1000} iso_advancing=$advancing iso_front=$front iso_body_total=$body")
             append(" iso_before=$initialUsed iso_after=$finalUsed")
             for (event in ScrollTextTiming.Motion.values()) {
@@ -103,7 +107,9 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
             for (i in fields.indices) if (before[i] >= 0L && after[i] >= before[i]) {
                 append(" iso_${fields[i].replace('-', '_')}=${after[i] - before[i]}")
             }
-        })
+        }
+        log(summary)
+        audit?.let { it.add(cost); it.add(summary) }
     }
     private fun record(c: Conversation, ledger: PrivateFrameLedger?): () -> Unit {
         val collector = SyntheticFrameCollector(driver, host.window, collectGpu = ledger != null)
@@ -181,6 +187,7 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         val evidence = JSONObject()
         footprint(0) // parked, before send preparation
         val ledger = if (load == IsolationLoad.ONE) PrivateFrameLedger() else null
+        audit = if (ledger != null) ArrayList(22) else null
         heap.ledger = ledger
         val reportFrames: () -> Unit
         heap.start()
@@ -235,6 +242,10 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         footprint(3) // drained; no forced collection or disposal of the visible chat
         Thread.sleep(5_000L)
         footprint(4)
+        audit?.let { lines ->
+            check(lines.size == 22)
+            lines.forEach { line -> log(line.split(' ').joinToString(" ") { "echo_$it" }) }
+        }
         reportFrames()
         log("isolation_recorded=1")
     }

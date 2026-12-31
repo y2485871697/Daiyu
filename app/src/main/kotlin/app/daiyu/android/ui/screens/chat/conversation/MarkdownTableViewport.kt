@@ -492,7 +492,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         if (spent != null) tap.source(ReplayFrameProbe.Source.TABLE, spent)
     }
     SubcomposeLayout { incoming ->
-        val width = widths.sumOf { it.roundToPx() }
+        val width = pixels?.sum() ?: widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
         fun returning(index: Int) {
             val gap = seats?.get(index)?.returning() ?: 0
@@ -733,9 +733,20 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
                     seats?.get(i)?.placed()
                 }
-                for (i in first until count) {
+                var nextRow = first
+                while (nextRow < count) {
+                    val i = nextRow++
                     val h = edges[i + 1] - edges[i]
                     val y = top + edges[i]
+                    // Only the unguarded path already excluded the entire suffix.
+                    // Exact edges are increasing. Preserve the mandatory real endpoint
+                    // even if there are hundreds of clipped rows before it.
+                    if (guard == null && attached && y.isFinite() && y >= height.toFloat() + margin &&
+                        i < count - 1) {
+                        if (!pinEndpoint) break
+                        nextRow = count - 1
+                        continue
+                    }
                     // Preserve the final leaf even outside the clip; its original
                     // native call still owns acknowledgement, never this layout.
                     if (!(pinEndpoint && i == count - 1) && !segmentNearViewport(y, h, height, margin) &&

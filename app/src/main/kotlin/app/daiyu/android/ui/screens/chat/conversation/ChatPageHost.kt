@@ -17,7 +17,6 @@ import app.daiyu.android.diagnostics.ChatPresentationObserver
 import app.daiyu.android.diagnostics.ChatPresentationSnapshot
 import app.daiyu.android.diagnostics.ChatPresentationTrace
 import app.daiyu.android.diagnostics.SidebarSwitchListDrawObserver
-import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
@@ -124,10 +123,10 @@ private class PageFrame {
 // notification in a separate restart scope, not in the chat body or list provider.
 @Composable
 private fun ReportChatPage(
-    lifecycleState: State<Lifecycle.State>, flags: Long, activityVisit: Long,
+    lifecycleState: State<Boolean>, flags: Long, activityVisit: Long,
     presentationTrace: ChatPresentationTrace, requested: Boolean, onPresentationProgress: ChatPresentationObserver?,
 ) {
-    val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
+    val resumed = lifecycleState.value
     SideEffect {
         val snapshot = ChatPresentationSnapshot(flags or (if (resumed) 512L else 0L),
             parent = activityVisit, epoch = presentationTrace.epoch)
@@ -153,7 +152,25 @@ internal fun ChatPageHost(
     content: PageContent,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState = lifecycle.currentStateFlow.collectAsState()
+    // Only the resumed edge affects draw eligibility. A retained owner can
+    // cross CREATED and STARTED in the same apply. Deliver its actual edge
+    // synchronously, without waiting for a second flow collection / redraw.
+    // Never infer resume from navigation or from having a layer available.
+    val lifecycleState = remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleState.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> lifecycleState.value = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        lifecycleState.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     ReplayFrameProbe.sink?.source(ReplayFrameProbe.Source.LIFECYCLE, lifecycleState)
     val density = LocalDensity.current
     val active = LocalPageContentActive.current
@@ -175,7 +192,7 @@ internal fun ChatPageHost(
     // Never advance a rebound body, cold entry or inactive page on a previous layout.
     val direct = completeSidebarWindow && retained != null && retained !== wanted &&
         active && parentAuthorized && routeVisible && allowed && wanted.placed &&
-        wanted.content === content && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) &&
+        wanted.content === content && lifecycleState.value &&
         ChatPageHostProbe.observer?.waitForFrame?.invoke(owner) != true
     val front = if (direct) wanted else retained
     // Only an already committed, completely unplaced chat can keep its first
@@ -190,7 +207,7 @@ internal fun ChatPageHost(
         // Persist only after successful apply. An abandoned composition cannot evict the old visit.
         if (direct) committed = wanted
         if (front === wanted && active && parentAuthorized) {
-            if (routeVisible && frameHost != null && lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED))
+            if (routeVisible && frameHost != null && lifecycleState.value)
                 BackPerformance.safely { BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_FRONT_APPLIED) }
             ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
         }
@@ -203,7 +220,16 @@ internal fun ChatPageHost(
         if (currentWanted === wanted && wanted.ready && wanted.placed &&
             (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
     }
-    val visits = if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
+    // Preserve the exact content identity check above for a sidebar handoff. Only
+    // the live body reads updates; rebuilding a message must not replace the
+    // surrounding page layout, draw modifiers and input gates. The outgoing visit
+    // always uses its own last applied content, not the new owner's state.
+    val live = remember(wanted) {
+        mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy())
+    }.apply { value = bound }
+    val visits = remember(front, wanted) {
+        if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
+    }
     Layout(modifier = modifier.fillMaxSize().clipToBounds(), content = {
         visits.forEach { visit -> key(visit) {
             val drawn = visit === (front ?: wanted)
@@ -211,7 +237,6 @@ internal fun ChatPageHost(
             val authorized = visit === front && requested && active && parentAuthorized
             val exposeSemantics = authorized || front == null && requested && routeVisible && exposeInitialChrome
             val inputOwned = visit === front && requested && parentInputOwned
-            val body = if (requested) bound else visit.content
             val report = remember(visit) { { value: Boolean -> visit.ready = value } }
             val layer = rememberGraphicsLayer()
             val frame = remember { PageFrame() }
@@ -236,7 +261,7 @@ internal fun ChatPageHost(
             val listDraw: SidebarSwitchListDrawObserver? = if (!authorized || !routeVisible || onSidebarSwitchListDraw == null) null
                 else remember<SidebarSwitchListDrawObserver>(lifecycleState, onSidebarSwitchListDraw) {
                     SidebarSwitchListDrawObserver { describe ->
-                        if (lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)) onSidebarSwitchListDraw(describe)
+                        if (lifecycleState.value) onSidebarSwitchListDraw(describe)
                     }
                 }
             CompositionLocalProvider(
@@ -257,7 +282,7 @@ internal fun ChatPageHost(
                     }.drawWithContent {
                         ReplayFrameProbe.timed(ReplayFrameProbe.Area.PAGE_WRAPPER) {
                             @Suppress("UNUSED_VARIABLE") val epoch = ChatPageHostProbe.drawEpoch
-                            val resumed = lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED)
+                            val resumed = lifecycleState.value
                             val drawFlags = presentationFlags or (if (resumed) 512L else 0L)
                             if (drawn) {
                                 val presenting = authorized && routeVisible && resumed && size.width > 0f && size.height > 0f
@@ -305,18 +330,7 @@ internal fun ChatPageHost(
                                     size.width.toInt(), size.height.toInt(), activityVisit, presentationTrace.epoch))
                         }
                     }) {
-                    val cap = ChatPageHostProbe.replayFlingCap
-                    if (cap == null) body(authorized, report) else {
-                        val platform = androidx.compose.ui.platform.LocalViewConfiguration.current
-                        val config = remember(platform, cap) {
-                            object : androidx.compose.ui.platform.ViewConfiguration by platform {
-                                override val maximumFlingVelocity: Float = requireNotNull(cap)
-                            }
-                        }
-                        CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides config) {
-                            body(authorized, report)
-                        }
-                    }
+                    ChatVisitBody(visit, if (requested) live else null, authorized, report)
                 }
             }
         } }
@@ -351,4 +365,23 @@ private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
     val token = try { BackPerformance.recorder.compositionToken() } catch (_: Throwable) { null }
         ?: return block()
     return synchronousTrace(name, token, block)
+}
+
+@Composable
+private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, authorized: Boolean,
+    report: (Boolean) -> Unit,
+) {
+    val body = live?.value ?: visit.content
+    val cap = ChatPageHostProbe.replayFlingCap
+    if (cap == null) body(authorized, report) else {
+        val platform = androidx.compose.ui.platform.LocalViewConfiguration.current
+        val config = remember(platform, cap) {
+            object : androidx.compose.ui.platform.ViewConfiguration by platform {
+                override val maximumFlingVelocity: Float = requireNotNull(cap)
+            }
+        }
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides config) {
+            body(authorized, report)
+        }
+    }
 }

@@ -588,13 +588,14 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                             override fun read(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, recovering: Boolean) {
                                                 requestFailure = null
                                                 executionFailure = null
-                                                if (recovering) {
-                                                    awaitRequestBoundary()
-                                                    check(selectedModel.sameRequest(currentDefinition()) && selectedModel.acceptsNewTask() && !cancelled())
-                                                }
                                                 val first = firstNext
                                                 firstNext = false
-                                                if (!first && !recovering && assembly != null) awaitRequestBoundary()
+                                                // A tool follow-up and a recovery may coincide. Acquire the lease only once.
+                                                if (!first && assembly != null) awaitRequestBoundary()
+                                                else if (recovering) awaitRequestBoundary()
+                                                if (recovering) {
+                                                    check(selectedModel.sameRequest(currentDefinition()) && selectedModel.acceptsNewTask() && !cancelled())
+                                                }
                                                 if (!first && (!selectedModel.sameRequest(checkNotNull(preparedModel)) ||
                                                     !selectedModel.sameRequest(currentDefinition()))) throw ModelPreparationChangedException()
                                                 if (!recovering || retriesCurrentRequest) trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_STARTED)
@@ -654,9 +655,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                             }
                                                             if (continuing) {
                                                                 trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_RESUMED)
-                                                                val original = transport as ResumableModelSession
-                                                                if (retriesCurrentRequest) ChildModelPostObservation.observe(::requestSent) { original.resume(attemptSink) }
-                                                                else original.resume(attemptSink)
+                                                                check(!cancelled() && selectedModel.sameRequest(currentDefinition()))
+                                                                fun resumeOriginal() = (transport as ResumableModelSession).resume(attemptSink)
+                                                                if (retriesCurrentRequest) ChildModelPostObservation.observe(::requestSent) { resumeOriginal() }
+                                                                else resumeOriginal()
                                                             }
                                                             else {
                                                                 failureStage = ChildFailureStage.RESPONSE

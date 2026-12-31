@@ -22,10 +22,9 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
             SettingsSwitchRow("自动签到", auto?.enabled == true, auto != null, "proxy-auto", busy = !ready,
                 summary = auto?.status ?: "反代未开启") { submit("credits_enabled", it.toString()) }
             auto?.channels?.forEach { channel ->
-                val count = channel.count ?: return@forEach
                 SettingsRow(channel.provider.name,
                     summary = if (channel.provider.id == "buddy") "签到 · 猫猫旅行 · 成长任务" else "每日签到",
-                    trailing = { Text("$count 个账号", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
+                    trailing = { Text("${channel.count} 个账号", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
             }
             if (auto == null) SettingsRow("开启反代后可查看签到渠道")
             Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
@@ -34,27 +33,10 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
                 }
             }
         }
-        val unavailable = auto?.channels.orEmpty().filter { it.count == null }
-        if (unavailable.isNotEmpty()) {
-            SettingsSectionTitle("暂不支持自动签到")
-            SettingsCard {
-                unavailable.forEach { channel ->
-                    SettingsRow(channel.provider.name, summary = when (channel.provider.id) {
-                        "qoder", "qodercn" -> "请在官方客户端查看每日积分活动"
-                        "zcode" -> "请在官方客户端查看限时活动"
-                        else -> "请在官方客户端查看活动"
-                    })
-                }
-            }
-        }
         SettingsSectionTitle("托管设置")
         SettingsCard {
-            SettingsRow("托管节奏", onClick = if (ready) ({ editing = true }) else null,
-                summary = when (auto?.mode) {
-                    "daily" -> "每日定点 · ${auto.daily} ${auto.zone}"
-                    "interval" -> "固定间隔轮询 · ${auto.minutes} 分钟"
-                    else -> "—"
-                })
+            SettingsRow("轮询间隔", onClick = if (ready) ({ editing = true }) else null,
+                summary = auto?.let { "${it.minutes} 分钟 · 冷启动时先检查一次" } ?: "—")
             if (auto?.alive == true && !auto.running && auto.next.isNotBlank()) {
                 SettingsRow("下次检查", summary = "${auto.next} ${auto.zone}")
             }
@@ -68,32 +50,21 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
         }
     }
     if (editing && auto != null) {
-        var daily by remember { mutableStateOf(auto.mode == "daily") }
         var interval by remember { mutableStateOf(auto.minutes.toString()) }
-        var time by remember { mutableStateOf(auto.daily) }
-        var error by remember(daily) { mutableStateOf("") }
-        SettingsValueSheet("托管节奏", if (daily) "执行时间" else "轮询间隔", if (daily) time else interval,
-            "credits-value", if (daily) auto.zone else "分钟",
-            keyboardType = if (daily) KeyboardType.Text else KeyboardType.Number,
-            enabled = ready, error = error, onDismiss = { editing = false },
+        var error by remember { mutableStateOf("") }
+        SettingsValueSheet("轮询间隔", "间隔", interval, "credits-value", "分钟",
+            keyboardType = KeyboardType.Number, enabled = ready, error = error, onDismiss = { editing = false },
             onValueChange = { text ->
-                if (daily && text.length <= 5 && text.all { it.isDigit() || it == ':' }) time = text
-                if (!daily && text.length <= 4 && text.all(Char::isDigit)) interval = text
+                if (text.length <= 4 && text.all(Char::isDigit)) interval = text
                 error = ""
             }, onSave = {
-                when {
-                    daily && !Regex("([01][0-9]|2[0-3]):[0-5][0-9]").matches(time) -> error = "请输入 00:00–23:59 的时间"
-                    !daily && (interval.toIntOrNull() ?: 0) !in 5..1440 -> error = "间隔需在 5–1440 分钟之间"
-                    else -> {
-                        editing = false
-                        if (daily) submit("credits_daily", time) else submit("credits_interval", interval)
-                    }
+                val minutes = interval.toIntOrNull()
+                if (minutes == null || minutes !in 5..1440) error = "间隔需在 5–1440 分钟之间"
+                else {
+                    editing = false
+                    submit("credits_interval", minutes.toString())
                 }
-            }) {
-            listOf("固定间隔轮询", "每日定点").forEachIndexed { index, name ->
-                SettingsRow(name, { daily = index == 1 }, trailing = { StorageCheck(daily == (index == 1)) })
-            }
-        }
+            })
     }
 }
 

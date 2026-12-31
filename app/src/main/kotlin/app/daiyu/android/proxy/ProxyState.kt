@@ -36,19 +36,19 @@ internal data class ProxyChannel(val provider: ProxyProvider, val enabled: Boole
     }
 }
 internal data class CreditRun(val title: String, val detail: String)
-internal data class CreditChannel(val provider: ProxyProvider, val count: Int?)
+internal data class CreditChannel(val provider: ProxyProvider, val count: Int)
 internal fun creditChannels(auto: JSONObject, providers: List<ProxyProvider>): List<CreditChannel> {
     val rows = auto.getJSONObject("checkins")
-    return providers.filter { rows.has(it.id) }.map { provider ->
-        CreditChannel(provider, if (rows.isNull(provider.id)) null else rows.getInt(provider.id).coerceAtLeast(0))
+    return providers.filter { !rows.isNull(it.id) }.map { provider ->
+        CreditChannel(provider, rows.getInt(provider.id).coerceAtLeast(0))
     }
 }
 internal data class CreditStatus(
     val enabled: Boolean, val alive: Boolean, val running: Boolean,
-    val mode: String, val minutes: Int, val daily: String, val next: String, val zone: String,
+    val minutes: Int, val next: String, val zone: String,
     val notice: String, val history: List<CreditRun>, val channels: List<CreditChannel>,
 ) {
-    val count = channels.sumOf { it.count ?: 0 }
+    val count = channels.sumOf { it.count }
     val status get() = when {
         running -> "执行中"
         !enabled -> "未开启"
@@ -155,7 +155,7 @@ internal data class ProxyState(
         val auto = json.getJSONObject("automation")
         val history = auto.getJSONArray("history")
         val credit = CreditStatus(auto.getBoolean("enabled"), auto.getBoolean("alive"), auto.getBoolean("running"),
-            auto.getString("mode"), auto.getInt("interval_minutes"), auto.getString("daily_at"),
+            auto.getInt("interval_minutes"),
             auto.getString("next"), auto.getString("zone"), auto.getString("notice"), List(history.length()) {
                 val row = history.getJSONObject(it)
                 CreditRun(row.getString("title"), row.getString("detail"))

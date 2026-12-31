@@ -45,7 +45,7 @@ internal object ProxyRuntime {
                     val store = prefs(app)
                     val enabled = store.getBoolean(ENABLED, false)
                     current.update { it.copy(port = store.getInt("port", 8178), enabled = enabled) }
-                    if (enabled) start(app, restoring = true)
+                    if (enabled) start(app, restoring = true, coldStart = true)
                 } finally { current.update { it.copy(busy = false) } }
             }
         }
@@ -78,7 +78,7 @@ internal object ProxyRuntime {
                         }
                         g == null -> toast(app, "请先开启反代")
                         name in setOf("policy_expiry_first", "policy_window_hours", "policy_minimum", "policy_cooldown",
-                            "credits_enabled", "credits_interval", "credits_daily", "credits_restart", "credits_run",
+                            "credits_enabled", "credits_interval", "credits_restart", "credits_run",
                             "refresh", "add", "cancel", "paste", "clear", "model", "model_power", "channel", "key", "strategy", "floor", "threshold") ->
                             exchange(app, g, name, value)
                     }
@@ -90,7 +90,7 @@ internal object ProxyRuntime {
         }
     }
 
-    private suspend fun start(app: ChatApplication, restoring: Boolean) {
+    private suspend fun start(app: ChatApplication, restoring: Boolean, coldStart: Boolean = false) {
         current.value = ProxyState(port = current.value.port, enabled = restoring, busy = true, status = "检查 Linux 环境…")
         var failure = NEED
         val g = ProxyGuest(app) { stage ->
@@ -117,7 +117,8 @@ internal object ProxyRuntime {
         guest = g
         try {
             g.start(current.value.port, scope)
-            val ready = current.value.snapshot(g.request("snapshot"))
+            // Only Application.onCreate restoration may request the immediate first poll.
+            val ready = current.value.snapshot(g.request("snapshot", if (coldStart) "cold" else ""))
             if (!restoring && !saveEnabled(app, true)) {
                 failure = "保存反代开关失败"
                 error("proxy_preference_write")

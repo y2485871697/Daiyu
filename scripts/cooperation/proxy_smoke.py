@@ -159,6 +159,8 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
     # Simulate an upgrade from the former user-configurable renewal policy.
     book = Path(home) / '.daiyu-proxy/profile/.wbspy/credit-book.json'
     book.parent.mkdir(parents=True)
+    book.with_name('config.json').write_text(json.dumps({'automation': {'mode': 'daily', 'daily_at': '23:59',
+                                                                       'enabled': False, 'interval_minutes': 180}}))
     book.write_text(json.dumps({'trae': {'auto_renew': False, 'ahead_days': 2, 'minimum': 321}}))
     proc = subprocess.Popen([sys.executable, '-I', '-c', bootstrap, '18178', str(server.getsockname()[1]), bootstrap],
                             stdout=subprocess.PIPE, text=True, env={'HOME':home, 'PATH':os.environ['PATH']})
@@ -179,7 +181,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
                 data = json.loads(stream.readline())
                 assert not data.get('error'), action
                 return data
-            state = call('snapshot')
+            state = call('snapshot', 'cold')
             assert not state['channels'] and state['days'] == [0]*7 and state['paused_models'] == []
             assert state['policy_options']['expiry_first'] and state['policy_options']['ahead_days'] == 7
             assert call('policy_window_hours', '72')['policy_options']['window_hours'] == 72
@@ -237,14 +239,14 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             assert gw['enabled'] and gw['vision'] and not gw['aggregate'] and not gw['memory_inject'] and not gw['fallback_groups']
             auto = state['automation']
             assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == 0
-            assert set(auto['checkins']) == {cid for cid in expected if 'checkin' in channels[cid].capabilities}
-            assert auto['checkins'] == {'buddy': 0, 'trae': 0, 'qoder': None, 'qodercn': None, 'zcode': None}
-            assert call('credits_daily','08:45')['automation']['daily_at'] == '08:45'
+            assert auto['checkins'] == {'buddy': 0, 'trae': 0}
+            assert 'mode' not in auto and 'daily_at' not in auto and not auto['alive']
+            assert json.loads(cfg.read_text())['automation']['mode'] == 'interval'
             assert call('credits_enabled','true')['automation']['alive']
             assert call('credits_interval','20')['automation']['interval_minutes'] == 20
             assert call('credits_restart')['automation']['alive']
             assert not call('credits_enabled','false')['automation']['alive']
-            for action, value in [('policy_minimum','-1'),('policy_window_hours','169'),('trae_ahead_days','2'),('trae_auto_renew','false'),('credits_interval','4'),('credits_daily','25:00'),('credits_run','')]:
+            for action, value in [('policy_minimum','-1'),('policy_window_hours','169'),('trae_ahead_days','2'),('trae_auto_renew','false'),('credits_interval','4'),('credits_daily','08:45'),('credits_run','')]:
                 sock.sendall(json.dumps(dict(action=action,value=value)).encode()+b'\n')
                 assert json.loads(stream.readline())['error']
             assert call('strategy','优先级')['strategy'] == '优先级'

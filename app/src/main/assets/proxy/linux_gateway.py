@@ -306,9 +306,9 @@ def serve():
                                          memory_inject=False, fallback_groups=[], debug=False)
     auto = cfg.setdefault('automation', {})
     auto.setdefault('enabled', False)
-    auto.setdefault('mode', 'interval')
+    auto['mode'] = 'interval'
     auto.setdefault('interval_minutes', 180)
-    auto.setdefault('daily_at', '09:00')
+    auto.pop('daily_at', None)
     save_config(cfg)
     credits = Credits()
     class LocalPool(ModelPolicy, TraePolicy, DaiyuPool):
@@ -468,7 +468,7 @@ def serve():
         control.settimeout(120)
         control.sendall((proof+'\n').encode())
         stream = control.makefile('rb')
-        credits.restart()
+        first_request = True
         while worker.is_alive():
             line = stream.readline(65537)
             if not line or len(line) > 65536:
@@ -477,6 +477,9 @@ def serve():
             op, value = msg['action'], msg.get('value', '')
             if op == 'stop':
                 break
+            if first_request:
+                first_request = False
+                credits.restart(cold=op == 'snapshot' and value == 'cold')
             started = time.monotonic()
             diagnostic = None
             if op == 'add' and value == 'trae':

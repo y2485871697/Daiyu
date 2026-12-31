@@ -79,8 +79,8 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             "qodercn" to "Qoder 国内版", "zcode" to "ZCode", "cline" to "Cline").map { (id, name) ->
             ProxyProvider(id, name, "browser", "网页授权", "credits")
         }
-        val auto = org.json.JSONObject("""{"checkins":{"buddy":0,"trae":1,"qoder":null,"qodercn":null,"zcode":null}}""")
-        return CreditStatus(false, false, false, "interval", 180, "09:00", "", "UTC", "", emptyList(),
+        val auto = org.json.JSONObject("""{"checkins":{"buddy":0,"trae":1}}""")
+        return CreditStatus(false, false, false, 180, "", "UTC", "", emptyList(),
             creditChannels(auto, providers))
     }
     fun testCreditsScheduleEditor() {
@@ -107,21 +107,20 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("credits")
         ui.onNodeWithText("立即跑一轮").performClick()
         ui.runOnIdle { assertEquals(listOf("credits_run" to ""), commands); commands.clear() }
-        ui.onNodeWithText("Cline").assertDoesNotExist()
-        ui.onNodeWithText("暂不支持自动签到").scrollToVisible().assertIsDisplayed()
-        for (name in listOf("Qoder 国际版", "Qoder 国内版", "ZCode")) {
-            node("settings-row:$name").scrollToVisible().assertIsDisplayed().assertHasNoClickAction()
+        for (name in listOf("Cline", "Qoder 国际版", "Qoder 国内版", "ZCode", "托管节奏")) {
+            ui.onNodeWithText(name).assertDoesNotExist()
         }
-        capture("credits-channels")
-        reveal("settings-row:托管节奏", "积分自动化").performClick()
+        reveal("settings-row:轮询间隔", "积分自动化").performClick()
+        ui.onNodeWithText("每日定点").assertDoesNotExist()
+        ui.onNodeWithText("固定间隔轮询").assertDoesNotExist()
+        node("credits-value").assert(hasText("180"))
         capture("schedule", true)
         node("credits-value").performTextReplacement("4")
         ui.onNodeWithContentDescription("保存").performClick()
         ui.onNodeWithText("间隔需在 5–1440 分钟之间").assertExists()
-        ui.onNodeWithText("每日定点").performClick()
-        node("credits-value").performTextReplacement("08:45")
+        node("credits-value").performTextReplacement("45")
         ui.onNodeWithContentDescription("保存").performClick()
-        ui.runOnIdle { assertEquals(listOf("credits_daily" to "08:45"), commands) }
+        ui.runOnIdle { assertEquals(listOf("credits_interval" to "45"), commands) }
     }
     fun testNoEnvironmentDoesNotStart() {
         mainThread {

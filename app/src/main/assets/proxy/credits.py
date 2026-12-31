@@ -26,13 +26,13 @@ _CREDIT_TASKS = {'buddy': lambda d: d, 'trae': TraeTask}
 def credit_channels():
     from wbspy.channels import CHANNELS
     return [cid for cid, ch in CHANNELS.items()
-            if 'chat' in ch.capabilities and 'checkin' in ch.capabilities]
+            if cid in _CREDIT_TASKS and 'chat' in ch.capabilities and 'checkin' in ch.capabilities]
 
 
 def credit_accounts(docs):
     channels = credit_channels()
     return [_CREDIT_TASKS[d.channel_id](d) for d in docs
-            if d.channel_id in channels and d.channel_id in _CREDIT_TASKS
+            if d.channel_id in channels
             and d.api_ready and 'checkin' in d.capabilities
             and not d.raw.get('traeReauth')]
 
@@ -93,13 +93,32 @@ class Credits:
 
     def report(self, line):
         import re
-        next_at = re.fullmatch(r'(?:每日定点托管：下一轮 |自动补签：下次检查 |轮询签到：下一轮 )(\d\d-\d\d \d\d:\d\d)', line)
+        next_at = re.fullmatch(r'(?:自动补签：下次检查 |轮询签到：下一轮 )(\d\d-\d\d \d\d:\d\d)', line)
         if next_at:
             self.next_at = next_at[1]
         if line.startswith('轮询异常：'):
             self.notice = '轮询异常，等待复查'
 
-    def restart(self):
+    def poll(self, stop, cold):
+        # The upstream interval loop dispatches immediately, then waits. For a
+        # warm service restart wait first, without postponing pending retries.
+        if not cold:
+            try:
+                now = time.time()
+                due = now + self.api._poll_cfg()['interval_minutes'] * 60
+                _, day = self.api._load_day(self.api._day())
+                if day.get('pending') and day.get('retry_at'):
+                    due = min(due, day['retry_at'])
+                self.next_at = time.strftime('%m-%d %H:%M', time.localtime(due))
+                if stop.wait(max(0, due - now)):
+                    return
+            except Exception:
+                self.notice = '读取轮询时间失败，等待复查'
+                if stop.wait(60):
+                    return
+        self.api.poll_worker(self.report, stop)
+
+    def restart(self, cold=False):
         self.stop.set()
         if self.alive():
             self.worker.join(2)
@@ -108,7 +127,7 @@ class Credits:
         self.next_at = self.notice = ''
         if self.store.load_config()['automation']['enabled']:
             self.stop = threading.Event()
-            self.worker = threading.Thread(target=self.api.poll_worker, args=(self.report, self.stop), daemon=True)
+            self.worker = threading.Thread(target=self.poll, args=(self.stop, cold), daemon=True)
             self.worker.start()
 
     def run(self, docs):
@@ -136,9 +155,6 @@ class Credits:
             auto['enabled'] = value == 'true'
         elif op == 'credits_interval' and 5 <= int(value) <= 1440:
             auto.update(mode='interval', interval_minutes=int(value))
-        elif op == 'credits_daily':
-            at = datetime.datetime.strptime(value, '%H:%M').strftime('%H:%M')
-            auto.update(mode='daily', daily_at=at)
         elif op != 'credits_restart' or not auto['enabled']:
             raise ValueError('setting')
         self.store.save_config(cfg)
@@ -182,9 +198,8 @@ class Credits:
             self.notice = '记录读取失败'
         eligible = credit_accounts(docs)
         counts = collections.Counter(d.channel_id for d in eligible)
-        # null means unavailable, zero means supported but awaiting an account.
-        checkins = {cid: counts[cid] if cid in _CREDIT_TASKS else None for cid in credit_channels()}
+        checkins = {cid: counts[cid] for cid in credit_channels()}
         return dict(enabled=bool(auto['enabled']), alive=self.alive(), running=self.busy(),
                     count=len(eligible), checkins=checkins,
                     next=self.next_at, notice=self.notice,
-                    zone=time.strftime('%Z'), history=history, **self.api._poll_cfg())
+                    zone=time.strftime('%Z'), history=history, interval_minutes=self.api._poll_cfg()['interval_minutes'])

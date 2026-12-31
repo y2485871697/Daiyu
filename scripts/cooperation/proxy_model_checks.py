@@ -177,5 +177,44 @@ def test_trae_only_manual_and_scheduled_with_same_uid_as_buddy(tmp_path, monkeyp
 def test_checkin_catalog_does_not_schedule_desktop_only_flows():
     docs = [SimpleNamespace(channel_id=cid, capabilities={'checkin'}, api_ready=True, raw={})
             for cid in ('qoder', 'qodercn', 'zcode')]
-    assert all(d.channel_id in guest['credit_channels']() for d in docs)
+    assert set(guest['credit_channels']()) == {'buddy', 'trae'}
     assert guest['credit_accounts'](docs) == []
+
+
+def test_only_cold_start_polls_then_resets_timer(monkeypatch, tmp_path):
+    from wbspy import automation as api, store
+    import time
+    from unittest.mock import Mock
+    # Use the locked interval loop; replace only the clock and network-facing work.
+    cfg = {'automation': {'enabled': True, 'mode': 'interval', 'interval_minutes': 180}}
+    monkeypatch.setattr(api, 'load_config', lambda: cfg)
+    monkeypatch.setattr(store, 'load_config', lambda: cfg)
+    monkeypatch.setattr(store, 'load_accounts', lambda: [])
+    monkeypatch.setattr(api, 'HISTORY_PATH', tmp_path / 'history.json')
+    monkeypatch.setattr(api, '_dispatch', Mock(return_value=0))
+    clock = time.mktime((2026, 12, 31, 9, 0, 0, 0, 0, -1))
+    monkeypatch.setattr(time, 'time', lambda: clock)
+    credits = guest['Credits'].__new__(guest['Credits'])
+    credits.api, credits.store = api, store
+    credits.next_at, credits.notice = '12-31 10:30', ''
+    credits.worker = credits.manual = None
+    stop = Mock()
+    stop.is_set.side_effect = [False, False, True]
+    stop.wait.return_value = True
+    credits.poll(stop, cold=True)
+    api._dispatch.assert_called_once_with([], '2026-12-31', credits.report, stop, interval=True)
+    stop.wait.assert_called_once_with(180 * 60)
+    assert credits.next_at == '12-31 12:00'
+    clock += 3600
+    for _ in range(3):
+        assert credits.snapshot([])['next'] == '12-31 12:00'
+    stop.reset_mock()
+    credits.poll(stop, cold=False)
+    stop.wait.assert_called_once_with(180 * 60)
+    assert api._dispatch.call_count == 1
+    assert credits.next_at == '12-31 13:00'
+    monkeypatch.setattr(api, '_load_day', lambda day: (None, {'pending': ['a'], 'retry_at': clock + 300}))
+    stop.reset_mock()
+    credits.poll(stop, cold=False)
+    stop.wait.assert_called_once_with(300)
+    assert credits.next_at == '12-31 10:05'

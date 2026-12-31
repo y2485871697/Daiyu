@@ -177,6 +177,14 @@ internal fun ChatConversationLayers(
     Box(Modifier.fillMaxSize().then(source.capture)) { messages(top, bottom) }
 }, composer = composer)
 
+// Capture the body *inside* remember. A tracked lambda supplied by the caller can
+// otherwise update its block in place and restart a bar on each message publication,
+// even when the SubcomposeLayout host and the lambda identity have not changed.
+@Composable
+internal fun rememberChatBar(vararg inputs: Any?,
+    create: () -> (@Composable (LayerBackdrop?) -> Unit),
+): @Composable (LayerBackdrop?) -> Unit = remember(*inputs) { create() }
+
 /** Measure both bars first, then share the message capture with them. */
 @Composable
 internal fun ChatConversationLayers(
@@ -188,11 +196,15 @@ internal fun ChatConversationLayers(
 ) {
     val backdrop = rememberTopBarBackdrop()
     val background = MiuixTheme.colorScheme.background
-    val headerContent: @Composable () -> Unit = remember(header, backdrop) {
-        { Box(Modifier.fillMaxWidth()) { header?.invoke(backdrop) } }
+    // An actual bar change belongs to that slot, not to the other bar or the list.
+    // Children still request measurement normally, including an editor height change.
+    val currentHeader = rememberUpdatedState(header)
+    val currentEditor = rememberUpdatedState(composer)
+    val headerContent: @Composable () -> Unit = remember(backdrop) {
+        { Box(Modifier.fillMaxWidth()) { currentHeader.value?.invoke(backdrop) } }
     }
-    val editorContent: @Composable () -> Unit = remember(composer, backdrop) {
-        { Box(Modifier.fillMaxWidth()) { composer(backdrop) } }
+    val editorContent: @Composable () -> Unit = remember(backdrop) {
+        { Box(Modifier.fillMaxWidth()) { currentEditor.value(backdrop) } }
     }
     // Keep the capture and the subcomposition keyed by their actual inputs.
     // Read new messages inside the messages slot, never in the bar measure pass.
@@ -203,7 +215,7 @@ internal fun ChatConversationLayers(
     }
     // Keep a restart boundary between the message relay and SubcomposeLayout.
     // Re-entering the latter forces *all* slots to recompose, even at identical
-    // insets. A replacement bar, floating panel or backdrop still reaches it.
+    // insets. Header presence, a floating panel or a new backdrop still reaches it.
     MeasuredChatLayers(modifier, header != null, headerContent, editorContent, messageContent, floatingContent)
 }
 

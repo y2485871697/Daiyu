@@ -21,6 +21,18 @@ class MarkdownCodeBlockContract(unittest.TestCase):
                       "textAlign = TextAlign.Left", 'testTag("markdown-code-block")', 'testTag("markdown-code-text")']:
             self.assertIn(token, self.code)
 
+    def test_moving_code_card_owns_its_recording_but_still_checks_clearance_and_paint(self):
+        card = self.code.split('layoutId(MarkdownCodeCardId)', 1)[1].split('if (expanded) CompositionLocalProvider', 1)[0]
+        recording = card.index('if (LocalStreamingTextClearance.current != null) Modifier.graphicsLayer()')
+        self.assertLess(recording, card.index('.streamingWorkflowSurface('))
+        self.assertLess(recording, card.index('.workflowInkClearance()'))
+        self.assertLess(recording, card.index('.markdownCodeViewportClearance(block, visibleCharacters, diagnosticOwner)'))
+        self.assertNotIn('withoutReadObservation', card)
+        gate = self.reveal.split('fun Modifier.markdownCodeViewportClearance(', 1)[1]
+        self.assertIn('clearance.fits(frame.coordinates', gate)
+        self.assertLess(gate.index('drawContent()'), gate.index('frame.paintedToken = token'))
+        self.assertIn('publication?.setPending(frame, waiting)', gate)
+
     def test_card_keeps_readable_width_and_body_only_caps_its_natural_height(self):
         card = self.code.split("Column(", 1)[1].split('testTag("markdown-code-block")', 1)[0]
         self.assertIn(".fillMaxWidth().padding(horizontal = 4.dp)", card)

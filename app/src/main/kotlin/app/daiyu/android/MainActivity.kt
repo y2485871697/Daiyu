@@ -3334,9 +3334,19 @@ class MainActivity : ComponentActivity() {
                                     onDispose { if (mediaParameters.reference === reference) mediaParameters.reference = null }
                                 }
                             }
-                            chatPageState.SaveableStateProvider(switchDrawOwner ?: "new-chat") {
-                            Box(Modifier.fillMaxSize()) {
-                                Column(Modifier.fillMaxSize()) {
+                            // A return changes authorization and callbacks, not the saved-state
+                            // provider or its layout. Bind the current pane inside this exact visit.
+                            val frame: @Composable (@Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) -> Unit =
+                                remember(chatPageState, switchDrawOwner) {
+                                    { pane ->
+                                        chatPageState.SaveableStateProvider(switchDrawOwner ?: "new-chat") {
+                                            Box(Modifier.fillMaxSize()) {
+                                                Column(Modifier.fillMaxSize(), content = pane)
+                                            }
+                                        }
+                                    }
+                                }
+                            frame(rememberChatVisitColumn(switchDrawOwner, pageGeneration) {
                                     app.daiyu.android.ui.media.ChatMediaPreviewHost(gallery = mediaGallery, previewOwner = mediaLease,
                                         pendingGalleries = pendingMediaGalleries) {
                                     // A token publication changes pageState, not the attachment lane.
@@ -3468,9 +3478,7 @@ class MainActivity : ComponentActivity() {
                                             ShizukuComposerEntry()
                                         }
                                     }
-                                }
-                            }
-                        }
+                            })
                                 }
                                 },
                             )

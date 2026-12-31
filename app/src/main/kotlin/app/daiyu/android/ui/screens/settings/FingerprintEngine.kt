@@ -9,6 +9,7 @@ import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -54,6 +55,16 @@ internal class FingerprintEngine(context: Context, private val update: Boolean =
         checkNotNull(withTimeoutOrNull(15000) { ready.await() })
         val code = withContext(Dispatchers.IO) { app.assets.open("fingerprint/engine.js").bufferedReader().use { it.readText() } }
         eval("$code\n;typeof Finger==='object' && [1]")
+        // Never report ready until the three-answer reranker is usable on this WebView.
+        checkNotNull(withTimeoutOrNull(15000) {
+            while (true) {
+                when (eval("globalThis.fingerprintKernel")) {
+                    "1" -> break
+                    "0" -> delay(40)
+                    else -> error("Kernel initialization failed")
+                }
+            }
+        })
         val available = withContext(Dispatchers.IO) { data.cached() }
         for (id in available) {
             try {

@@ -29,7 +29,7 @@ jobs:
           mkdir upstream
           curl -fsSL --retry 2 "https://codeload.github.com/Ikaleio/dubias/tar.gz/$REV" | tar -xz -C upstream --strip-components=1 "dubias-$REV/shared" "dubias-$REV/data" "dubias-$REV/LICENSE"
           grep -Fx 'MIT License' upstream/LICENSE
-          cp scripts/fingerprint/engine.js scripts/fingerprint/package.cjs upstream/
+          cp scripts/fingerprint/engine.js scripts/fingerprint/package.cjs scripts/fingerprint/webview.cjs upstream/
           echo "REV=$REV" >> "$GITHUB_ENV"
       - name: 离线检测算法与分词器定向验证
         working-directory: upstream
@@ -39,6 +39,7 @@ jobs:
           npm exec --yes --package=esbuild@0.25.12 -- esbuild engine.js --bundle --target=chrome90 --platform=browser --format=cjs --outfile=compiled.cjs
           node -e "globalThis.crypto ||= require('node:crypto').webcrypto;require('./package.cjs')"
           npm exec --yes --package=esbuild@0.25.12 -- esbuild engine.js --bundle --target=chrome90 --platform=browser --global-name=Finger --outfile=out/engine.js
+          node webview.cjs
           echo "$REV" > out/source.txt
           (cd out && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

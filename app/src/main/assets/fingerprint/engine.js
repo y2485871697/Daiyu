@@ -632,11 +632,12 @@ var Finger = (() => {
 
   // shared/rerank.ts
   var instance;
+  globalThis.fingerprintKernel = 0;
+  WebAssembly.instantiate(Uint8Array.from(atob(rerank_wasm_default), (c) => c.charCodeAt(0)))
+    .then(({instance: wasm}) => { instance = wasm.exports; globalThis.fingerprintKernel = 1; },
+      () => { globalThis.fingerprintKernel = -1; });
   function kernel() {
-    if (!instance) {
-      const bytes = Uint8Array.from(atob(rerank_wasm_default), (c) => c.charCodeAt(0));
-      instance = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
-    }
+    if (!instance) throw Error('Kernel not ready');
     return instance;
   }
   function packGroup(answers) {

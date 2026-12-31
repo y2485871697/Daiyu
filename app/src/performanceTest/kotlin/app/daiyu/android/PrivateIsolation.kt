@@ -161,7 +161,13 @@ internal class PrivateIsolation(private val driver: Instrumentation, private val
         check(collector.frameCount > 0 && collector.droppedReports == 0L && collector.overflow == 0L)
         // Reduction and log output must not compete with live work or pollute the heap visit.
         val recorded = motion.intervals
-        return { if (ledger != null) collector.reportLedger(recorded, ledger, log) }
+        return {
+            if (ledger != null) {
+                val output = PrivateFrameOutput(driver)
+                collector.reportLedger(recorded, ledger, output::row)
+                output.finish()
+            }
+        }
     }
     fun run(load: IsolationLoad, chats: List<Conversation>,
         start: (Int, (ControlledPerformanceModel.Session) -> Unit) -> ControlledPerformanceModel.Session) {

@@ -313,7 +313,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
                 code(ReplayFrameProbe.Area.GATE_COMMIT) && id != code(ReplayFrameProbe.Area.ROUTE_MEDIA) &&
                 id != code(ReplayFrameProbe.Area.ROUTE_MODEL)) continue
             emit("pr_id=$id pr_at=${(starts[i] - base) / 1000} pr_us=${durations[i] / 1000}")
-            if (++fullCalls % 100 == 0) Thread.sleep(5L)
+            fullCalls++
         }
     }
 
@@ -361,10 +361,6 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         slice(line, 'u', range.input, range.drawEnd, input, animation, layout)
         if (range.drawEnd > range.input) detail(index, 'u', emit)
         if (line.length < 3450) emit(line.toString()) else { gaps++; emit("pf_i=$index pf_w=$window pf_status=4") }
-        // Export only, after the collector has drained. A frame can produce
-        // four separate log records. Keep bursts small on the single pipe;
-        // no resending, merging or filling missing records.
-        if (rows % 4 == 0) Thread.sleep(12L)
     }
     fun summary(emit: (String) -> Unit) {
         calls(emit)

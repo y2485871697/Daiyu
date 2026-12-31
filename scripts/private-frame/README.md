@@ -33,3 +33,13 @@ impute missing samples. Expose only aggregate numeric output, not the raw trace.
   observations are unknown. Cold untagged values, off-thread callbacks, indirect
   dependencies, layout/draw-only reads and work outside app UI windows are not
   assigned an invented cause. A change preceding work does not prove cost saved.
+
+The reduced ledger uses `am instrument -w -r` status 2, key `dy_frame`, only
+**after** owner drain and the last footprint. Retain each numeric value in wire
+order with an LF, including the terminal `dy_rows` record. Run `ledger.verify`
+on those bytes before consuming any costs. The CRC32 covers all numbered lines
+(including `dy_seq` and LF), not the trailer. Do not recover any ledger records
+from logcat. Use `LC_ALL=C awk -v target="$target" -v stats="runner" -f status.awk` on
+the raw runner stream, checking both exit codes. Reserve `receipt` for the
+emulator fixture, never the handset. Independent visit, collector, window
+and action receipts are still required. A passed transport check alone never admits a sample.

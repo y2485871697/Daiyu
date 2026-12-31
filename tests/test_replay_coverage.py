@@ -3,6 +3,7 @@ from copy import deepcopy
 import importlib.util
 from pathlib import Path
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('coverage_reader', ROOT / 'scripts/diagnostics/replay_coverage.py')
@@ -172,7 +173,14 @@ class ReplayCoverageTest(unittest.TestCase):
             self.assertIn(token, isolation)
         self.assertEqual(sorted(map(isolation.index, ordered)), list(map(isolation.index, ordered)))
         self.assertIn('val ledger = if (load == IsolationLoad.ONE) PrivateFrameLedger() else null', isolation)
-        self.assertIn('return { if (ledger != null) collector.reportLedger(recorded, ledger, log) }', isolation)
+        after = isolation.split('val recorded = motion.intervals', 1)[1].split('fun run(load:', 1)[0]
+        self.assertIn('return { if (ledger != null) { val output = PrivateFrameOutput(driver) '
+                      'collector.reportLedger(recorded, ledger, output::row) output.finish() } }', ' '.join(after.split()))
+        self.assertEqual(1, isolation.count('collector.reportLedger('))
+        wire = (base / 'PrivateFrameOutput.kt').read_text()
+        self.assertIn('Thread.currentThread() !== Looper.getMainLooper().thread', wire)
+        self.assertEqual(1, wire.count('driver.sendStatus('))
+        self.assertNotIn('Log.', wire)
         stats = (base / 'PrivateVisitStats.kt').read_text()
         for token in ('if (actionSamples > 0)', 'iso_cost=', 'iso_spent_rows=', 'iso_spent_cells=',
                       'iso_index_fields=', 'iso_display_fields=', 'iso_index_buffers=', 'iso_display_buffers=',
@@ -291,3 +299,51 @@ class ReplayCoverageTest(unittest.TestCase):
         self.motion[3]['ms'] = 12000
         with self.assertRaisesRegex(ValueError, 'first_draw_deadline'):
             self.check()
+
+
+class PrivateLedgerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('ledger', ROOT / 'scripts/private-frame/ledger.py')
+        cls.ledger = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.ledger)
+
+    def setUp(self):
+        self.rows = ['pc_version=1 pc_installed=1 pc_capacity=0 pc_boot_lost=0 pc_lost=0 pc_errors=0',
+                     'pf_synced=1 pf_malformed=0', 'pf_version=3 pf_lost=0 pf_compose_errors=0',
+                     'pc_i=83', 'pm_i=83 pm_ui=1',
+                     'pf_i=83 pf_status=0 pf_in=0 pf_en=12345 pf_ttl=32000000 pf_s=0',
+                     'pc_i=84', 'pm_i=84 pm_ui=0', 'pm_i=84 pm_ui=1',
+                     'pf_i=84 pf_status=0 pf_in=1 pf_en=14567 pf_ttl=32000001 pf_s=1',
+                     'pr_id=6 pr_at=555 pr_us=123', 'pr_count=1',
+                     'pf_count=2 pf_slow=1 pf_invalid=0 pf_missing=0']
+
+    @staticmethod
+    def wire(rows):
+        body = ''.join(f'{s} dy_seq={i}\n' for i, s in enumerate(rows, 1)).encode('ascii')
+        return body + f'dy_rows={len(rows)} dy_bytes={len(body)} dy_crc={zlib.crc32(body)}\n'.encode('ascii')
+
+    def test_both_slice_shapes_and_inclusive_cutoff(self):
+        self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(self.rows)))
+
+    def test_transport_rejects_loss_duplication_reorder_mutation_and_truncation(self):
+        wire = self.wire(self.rows)
+        lines = wire.splitlines(keepends=True)
+        for bad in (wire[:-1], wire[:-40], wire.replace(b'pr_us=123', b'pr_us=124'),
+                    wire.replace(lines[6], b''), wire.replace(lines[6], lines[6] * 2),
+                    wire.replace(lines[6]+lines[7], lines[7]+lines[6]), wire + lines[-1]):
+            with self.assertRaises(ValueError):
+                self.ledger.verify(bad)
+
+    def test_correct_checksum_cannot_hide_an_incomplete_or_wrong_source(self):
+        for i in range(len(self.rows)):
+            with self.subTest(omit=i), self.assertRaises(ValueError):
+                self.ledger.verify(self.wire(self.rows[:i]+self.rows[i+1:]))
+        for old, new in [('pc_i=84', 'pc_i=83'), ('pc_i=84', 'pc_i=84 pc_overflow=1'),
+                         ('pm_i=84 pm_ui=0', 'pm_i=84 pm_ui=1'), ('pm_i=83', 'pm_i=83 pm_overflow=1'),
+                         ('pf_ttl=32000000', 'pf_ttl=32000001'), ('pr_count=1', 'pr_count=2'),
+                         ('pf_lost=0', 'pf_lost=1'), ('pf_synced=1', 'pf_synced=0'),
+                         ('pf_status=0', 'pf_status=4'), ('pc_i=84', 'pc_i=84 pc_i=84'),
+                         ('pc_i=84', 'pc_i=84 text=private'), ('pf_en=14567', 'pf_en=0')]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                self.ledger.verify(self.wire([r.replace(old, new) for r in self.rows]))

@@ -11,6 +11,10 @@ on:
         description: 隔离性能包的完整源码 SHA
         required: true
         type: string
+      frame_wire:
+        description: 截图后独立检查逐帧数字通道（仅合成序列，不运行压力）
+        type: boolean
+        default: false
       frozen_source:
         description: 仅验原包，测试脚本未变化时在构建提交上复验；不代表当前分支通过
         type: boolean
@@ -111,7 +115,12 @@ jobs:
           sudo apt-get install --no-install-recommends -y libpulse0 tesseract-ocr tesseract-ocr-eng
           python3 -B -m unittest discover -s tests -p test_performance_instrumentation.py -v
           adb start-server
-      - name: 仅验证文字准入界面（不重新运行压力）
+      - name: 定向核对数字通道契约与测试入口
+        if: inputs.frame_wire
+        run: PYTHONPATH=tests python3 -B -m unittest -v test_synthetic_package test_replay_coverage
+      - name: 验证文字准入界面与可选的独立数字通道（不重新运行压力）
+        env:
+          FRAME_WIRE: ${{ inputs.frame_wire }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -128,6 +137,7 @@ jobs:
             timeout 120 adb install performance-delivery/app-synthetic.apk
             timeout 120 adb install -t performance-delivery/tests/platform-test.apk
             bash scripts/diagnostics/markdown_admission_visual.sh
+            if [ "$FRAME_WIRE" = true ]; then bash scripts/private-frame/smoke.sh; fi
       - name: 上传通过核验的合成截图
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

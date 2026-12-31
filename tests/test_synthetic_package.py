@@ -173,6 +173,7 @@ class SyntheticPackageTests(unittest.TestCase):
                           ('PersistentColdStartPerformanceTest.kt',
                            'testVerifyPersistentColdStartDataset'),
                           ('PersistentColdStartPerformanceTest.kt', 'testCollectOneColdStart'),
+                          ('PrivateFrameOutputTest.kt', 'testNumericTransport'),
                           ('ReleaseSyntheticPerformanceTest.kt',
                            'testCollectRawFramesAndSyntheticInputUpperBounds'),
                           ('ReleaseSyntheticPerformanceTest.kt',

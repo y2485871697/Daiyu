@@ -1,0 +1,95 @@
+"""Verify just the ordered dy_frame values from a single raw instrumentation run.
+
+No logcat fallback, gap filling, reordering or duplicate suppression. This gate
+is in addition to (not a replacement for) workload, draw and trace checks.
+"""
+import re
+import zlib
+
+
+_NUMBER = re.compile(rb'[a-z][a-z0-9_]{0,80}=-?[0-9]{1,20}')
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _record(data):
+    fields = data.split(b' ')
+    _require(0 < len(data) <= 3500 and all(_NUMBER.fullmatch(f) for f in fields), 'numeric wire')
+    row = {k.decode('ascii'): int(v) for k, v in (f.split(b'=') for f in fields)}
+    _require(len(row) == len(fields), 'duplicate field')
+    return row
+
+
+def transport(wire):
+    """Accept a complete sequence including the final LF, never a filtered subset."""
+    _require(wire.endswith(b'\n'), 'incomplete wire')
+    lines = wire[:-1].split(b'\n')
+    trailer = _record(lines.pop())
+    _require(list(trailer) == ['dy_rows', 'dy_bytes', 'dy_crc'] and
+             trailer['dy_rows'] == len(lines), 'record count')
+    crc = size = 0
+    records = []
+    for i, line in enumerate(lines, 1):
+        row = _record(line)
+        _require(row.pop('dy_seq', None) == i and not any(k.startswith('dy_') for k in row), 'sequence')
+        crc = zlib.crc32(line + b'\n', crc)
+        size += len(line) + 1
+        records.append(row)
+    _require(size == trailer['dy_bytes'] and crc == trailer['dy_crc'], 'wire integrity')
+    return records
+
+
+def verify(wire):
+    """Check the actual ledger. Return counts only, not a score."""
+    records = transport(wire)
+    cursor = 0
+
+    def take(key):
+        nonlocal cursor
+        _require(cursor < len(records) and next(iter(records[cursor]), None) == key, 'expected ' + key)
+        cursor += 1
+        return records[cursor - 1]
+
+    def at(key):
+        return cursor < len(records) and next(iter(records[cursor]), None) == key
+
+    scope = take('pc_version')
+    _require(scope['pc_version'] == 1 and scope.get('pc_installed') == 1 and
+             all(scope.get(k) == 0 for k in ('pc_capacity', 'pc_boot_lost', 'pc_lost', 'pc_errors')), 'scope coverage')
+    clock = take('pf_synced')
+    _require(clock['pf_synced'] == 1 and clock.get('pf_malformed') == 0, 'clock')
+    header = take('pf_version')
+    _require(header['pf_version'] == 3 and header.get('pf_lost') == 0 and
+             header.get('pf_compose_errors') == 0, 'span coverage')
+    frames = slow = calls = 0
+    last = -1
+    while at('pc_i'):
+        scope = take('pc_i')
+        index = scope['pc_i']
+        _require(index > last and 'pc_overflow' not in scope, 'scope index')
+        last = index
+        detail = take('pm_i')
+        before = detail.get('pm_ui') == 0
+        if before:
+            _require(detail['pm_i'] == index and 'pm_overflow' not in detail, 'pre-input detail')
+            detail = take('pm_i')
+        _require(detail['pm_i'] == index and detail.get('pm_ui') == 1 and 'pm_overflow' not in detail, 'UI detail')
+        frame = take('pf_i')
+        _require(frame['pf_i'] == index and frame.get('pf_status') == 0, 'frame index')
+        start, end, total = (frame.get(k, -1) for k in ('pf_in', 'pf_en', 'pf_ttl'))
+        _require(0 <= start < end <= total and before == (start > 0), 'frame bounds')
+        _require(frame.get('pf_s') == int(total > 32_000_000), 'slow flag')
+        frames += 1
+        slow += frame['pf_s']
+    while at('pr_id'):
+        take('pr_id')
+        calls += 1
+    _require(take('pr_count')['pr_count'] == calls, 'call count')
+    summary = take('pf_count')
+    _require(cursor == len(records) and frames > 0 and summary['pf_count'] == frames and
+             summary.get('pf_slow') == slow and summary.get('pf_invalid') == summary.get('pf_missing') == 0,
+             'frame coverage')
+    return len(records), frames, calls

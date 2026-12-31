@@ -31,6 +31,14 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
         editAndResend(editEarlier = true, editFirst = true)
 
     private fun editAndResend(editEarlier: Boolean, editFirst: Boolean = false) {
+        // The wired controller has its own guide window. Capture the focused chat, not its overlay.
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
         val conversation = fixture.database.create("default")
         fun append(key: String, question: String, lines: Int): Message {
             val user = Message(MessageId("$key-user"), conversation.id, RunId("$key-run"), Message.USER_ROLE,

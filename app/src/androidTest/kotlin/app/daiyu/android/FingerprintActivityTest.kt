@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.test.espresso.Espresso
 import app.daiyu.android.data.model.AppearanceSettings
@@ -61,11 +62,16 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         Espresso.pressBack()
         ui.onNodeWithText("并行采样").performClick().assertIsOn()
         assertEquals("Selected model row aligned", optionStart, labelStart(item.selection.record.displayName), 1f)
-        ui.onNodeWithText("分词器探测").performClick().assertIsOn()
+        // A centre tap on compact displays can hit the nested information button.
+        val probe = ui.onNode(hasText("分词器探测") and isToggleable())
+        probe.performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        probe.assertIsOn()
         ui.waitForIdle()
         instrumentation.uiAutomation.waitForIdle(200, 5000)
         capture("home")
-        ui.onNodeWithText("分词器探测").performClick().assertIsOff()
+        probe.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        probe.assertIsOff()
+        node("page:模型指纹检测").performScrollToIndex(0)
         ui.onNodeWithText("思考深度").performClick()
         awaitUniqueTag("thinking-depth-slider")
         node("thinking-depth-slider").performTouchInput { click(center.copy(x = width * .06f)) }

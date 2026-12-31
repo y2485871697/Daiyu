@@ -3313,7 +3313,7 @@ class MainActivity : ComponentActivity() {
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
                                     mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
-                                ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT)
+                                ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT);
                                 @Composable { presented, onReady ->
                             // Observe owner changes here, not the streaming payload of another visit.
                             val pageCurrent = pageState.conversationKey == frameChatOwner && pageGeneration == editorGeneration

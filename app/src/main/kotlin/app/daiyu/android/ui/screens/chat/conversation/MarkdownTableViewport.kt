@@ -341,18 +341,16 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
         ReplayFrameProbe.sink?.event(if (slots[index] == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
         val seat = seats?.get(index)
         val render: @Composable () -> Unit = {
-            key(index) {
-                ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
-                // The shared grant proves the entire plain table, including the end
-                // of this cell. Keep the fallback for retractions, paused playback,
-                // missing measurements and any non-standard row content.
-                val line = if (factory != null && seat != null && plan != null && plan.admitted(true))
-                    remember(plan, index, mask) { plan.observedLine(index, mask) }.value else null
-                if (line != null && plan != null && seat != null && factory != null) {
-                    factory.Render(plan, index, mask, seat, line)
-                } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
-                    LocalNativeColumns provides mask, LocalRowPlan provides plan) { content.value(index) }
-            }
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
+            // The shared grant proves the entire plain table, including the end
+            // of this cell. Keep the fallback for retractions, paused playback,
+            // missing measurements and any non-standard row content.
+            val line = if (factory != null && seat != null && plan != null && plan.admitted(true))
+                remember(plan, index, mask) { plan.observedLine(index, mask) }.value else null
+            if (line != null && plan != null && seat != null && factory != null) {
+                factory.Render(plan, index, mask, seat, line)
+            } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
+                LocalNativeColumns provides mask, LocalRowPlan provides plan) { content.value(index) }
         }
         masks[index] = mask
         slots[index] = render
@@ -365,7 +363,8 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     private val positions = IntArray(count)
     val active = IntArray(count)
     private var size = 0
-    private val previous: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
+    private var previous: Array<(@Composable () -> Unit)?>? = null
+    private var batch: (@Composable () -> Unit)? = null
     private val full = BooleanArray(count)
 
     // A return or selection can require a wider set than the horizontal clip.
@@ -387,30 +386,38 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     }
     fun position(index: Int) = positions[index]
 
-    // Stable row slots: a change at either edge no longer walks a keyed
-    // composition of all the interior rows. Compose in document order even
-    // on reverse scroll; the current pass alone owns the returned measurables.
-    fun window(scope: androidx.compose.ui.layout.SubcomposeMeasureScope): List<Measurable> {
-        var same = true
+    // Keep one subcompose slot for the row window. The keyed row children inside
+    // it retain their individual composition and selection nodes, while the
+    // current placement still owns the returned measurables.
+    fun window(): (@Composable () -> Unit)? {
+        val prior = previous
+        var same = prior != null
         var n = 0
         full.fill(false)
         for (i in wanted.indices) {
             val next = wanted[i]
-            if (previous[i] !== next) same = false
-            previous[i] = next
+            if (same && prior?.get(i) !== next) same = false
             if (next != null) positions[i] = n++
         }
-        if (n == 0) return emptyList()
-        repeat(size) { full[active[it]] = masks[active[it]] == -1 }
-        ReplayFrameProbe.sink?.event(if (same) ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
-        return ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
-            val nodes = ArrayList<Measurable>(n)
-            for (i in wanted.indices) {
-                val entry = wanted[i] ?: continue
-                nodes.add(scope.subcompose(i, entry).single())
-            }
-            nodes
+        if (n == 0) {
+            previous = null
+            batch = null
+            return null
         }
+        repeat(size) { full[active[it]] = masks[active[it]] == -1 }
+        ReplayFrameProbe.sink?.event(if (same)
+            ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
+        if (same) return checkNotNull(batch)
+        val frozen = wanted.copyOf()
+        val render: @Composable () -> Unit = {
+            for (i in frozen.indices) {
+                val entry = frozen[i] ?: continue
+                key(i) { entry() }
+            }
+        }
+        previous = frozen
+        batch = render
+        return render
     }
 }
 
@@ -537,7 +544,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.RETURN_WARM)
             }
         }
-        fun composeWindow(): List<Measurable> = nativeRows?.window(this) ?: emptyList()
+        fun composeWindow(): List<Measurable> {
+            val render = nativeRows?.window() ?: return emptyList()
+            return ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
+                subcompose(NativeRowContent::class, render)
+            }
+        }
         fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
             val child = if (nativeRows == null) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
                 subcompose(index) { content(index) }.single()

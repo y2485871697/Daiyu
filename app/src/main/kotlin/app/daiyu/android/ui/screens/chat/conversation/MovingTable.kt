@@ -228,10 +228,15 @@ internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: Markdow
     // A fresh parse of an unchanged, already admitted grid is not a new row plan.
     // Compare the full table, never just its key, range, or dimensions.
     val grid = rememberEqualNavigationInput(NavigationInput(table))
-    return remember(viewport, NavigationInput(grid), columns, pixels, offsets, paintOffset, end, visibility, selection,
+    // A new reveal publication may replace the visibility state without
+    // changing any cell of this grid. Track the live owner, not its current
+    // value in composition; retain no old admission decision on a retraction.
+    val latestVisibility = androidx.compose.runtime.rememberUpdatedState(visibility)
+    val visible = remember { derivedStateOf(structuralEqualityPolicy()) { latestVisibility.value.value } }
+    return remember(viewport, NavigationInput(grid), columns, pixels, offsets, paintOffset, end, visible, selection,
         resolver, density, density.density, density.fontScale, direction, config, measurer,
         ink, guard, playback, paint) {
-        MovingTable(viewport, grid, columns, pixels, offsets, paintOffset, end, visibility, selection,
+        MovingTable(viewport, grid, columns, pixels, offsets, paintOffset, end, visible, selection,
             TableEnvironment(density, resolver, direction, config), measurer, ink, guard, playback, paint)
     }
 }

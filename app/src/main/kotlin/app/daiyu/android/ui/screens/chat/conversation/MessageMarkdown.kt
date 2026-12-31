@@ -133,9 +133,16 @@ internal fun rememberReplyBodyProjection(sources: List<MarkdownTypingSource>, st
     val tail = sources.lastOrNull()?.takeIf { streamingTail }
     val prefixText = remember(settled) { settled.map { it.text } }
     val prefixWindows = remember(settled) { settled.map { it.window } }
-    val prefix = rememberMarkdownProjection(prefixText, windows = prefixWindows)
-    val active = rememberMarkdownProjection(listOfNotNull(tail?.text), streaming = tail != null,
-        windows = listOfNotNull(tail?.window))
+    // Do not launch a projection collector for an empty, unused half. A
+    // genuinely empty reply still goes through the normal prefix path. Keep
+    // the two call sites distinct so a tail becoming settled is parsed anew.
+    val prefix = if (settled.isNotEmpty() || tail == null)
+        rememberMarkdownProjection(prefixText, windows = prefixWindows) else null
+    val active = if (tail == null) null else {
+        val text = remember(tail.text) { listOf(tail.text) }
+        val window = remember(tail.window) { listOfNotNull(tail.window) }
+        rememberMarkdownProjection(text, streaming = true, windows = window)
+    }
     val candidate = remember(prefix, active, tail, settled.size) {
         when {
             settled.isEmpty() && tail != null -> active

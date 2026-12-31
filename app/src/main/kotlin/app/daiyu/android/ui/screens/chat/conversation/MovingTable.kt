@@ -218,10 +218,14 @@ internal class MovingTable(
                 frameProbe.region(ReplayFrameProbe.Area.ROW_DRAW, frameStart, System.nanoTime())
         }, content = {
             val epoch = LocalSelectionSignal.current?.recovery?.epoch
-            val anchors = key(epoch) { rememberRowAnchors(widths.size) }
-            for (cell in line.cells) key(cell.column, epoch) {
-                val anchor = remember(anchors) { anchors(cell.column) }
-                MovingCellAnchor(anchor, cell.layout, cell.offset)
+            // Recovery replaces the whole set of controllers together. Within an
+            // epoch only the logical column moves, including RTL and expansion.
+            key(epoch) {
+                val anchors = rememberRowAnchors(widths.size)
+                for (cell in line.cells) key(cell.column) {
+                    val anchor = remember(anchors) { anchors(cell.column) }
+                    MovingCellAnchor(anchor, cell.layout, cell.offset)
+                }
             }
         }) { children, _ ->
             val placed = Array(children.size) { j ->
@@ -245,7 +249,8 @@ internal class MovingTable(
 // selectable as before, but restart its layout only on its own native inputs.
 @Composable
 private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offset: Int) {
-    Layout(content = {}, modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
+    // Use the leaf overload: the row owns all glyphs and this selectable has no children.
+    Layout(modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
         offset, "row").then(anchor.modifier)) { _, bounds ->
         anchor.update(result)
         layout(bounds.maxWidth, bounds.maxHeight) {}

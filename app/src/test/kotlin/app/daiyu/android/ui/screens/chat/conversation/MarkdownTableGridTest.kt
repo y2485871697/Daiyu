@@ -8,6 +8,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun translationMatchesOnlyTheExactNativeRowsAtBothOpenCuts() {
+        val edges = intArrayOf(0, 51, 157, 171, 350, 409, 480)
+        for (height in listOf(1, 83, 800)) for (margin in listOf(0, 96)) {
+            val tops = edges.flatMap { edge ->
+                listOf(-margin - edge, height + margin - edge).flatMap { boundary ->
+                    listOf(boundary - .25f, boundary.toFloat(), boundary + .25f)
+                }
+            }
+            for (top in tops) {
+                val rows = (0 until edges.lastIndex).filter { i ->
+                    segmentNearViewport(top + edges[i], edges[i + 1] - edges[i], height, margin)
+                }
+                val first = rows.firstOrNull() ?: if (top >= height + margin) 0 else edges.lastIndex
+                for (start in edges.indices) for (end in start..edges.lastIndex) {
+                    assertEquals("top=$top height=$height margin=$margin [$start,$end)",
+                        start == first && end == first + rows.size,
+                        sameTableInterval(edges, start, end, top, height, margin))
+                }
+            }
+        }
+    }
+
+    @Test fun equalRowCountCannotHideAJumpReversalOrMissingClip() {
+        val edges = intArrayOf(0, 40, 80, 120, 160, 200)
+        // Same two nodes across subpixel translations. Replacing even one of
+        // them, including on a one-step reversal, requires native placement.
+        assertTrue(sameTableInterval(edges, 1, 3, -50f, 60, 5))
+        assertTrue(sameTableInterval(edges, 1, 3, -50.75f, 60, 5))
+        assertFalse(sameTableInterval(edges, 1, 3, -90f, 60, 5))
+        assertFalse(sameTableInterval(edges, 2, 4, -50f, 60, 5))
+        assertFalse(sameTableInterval(edges, 1, 3, -50f, 66, 5))
+        assertFalse(sameTableInterval(edges, 0, 0, -300f, 60, 5))
+        assertFalse(sameTableInterval(edges, 5, 5, 100f, 60, 5))
+        assertFalse(sameTableInterval(edges, 0, 5, 0f, 0, 5))
+        for (top in listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY))
+            assertFalse(sameTableInterval(edges, 0, 5, top, 60, 5))
+    }
+
     @Test fun ordinaryBuildCannotInstallEitherShortTableTrial() {
         for (bands in listOf(false, true)) {
             val trial = ShortTableTrial(bands, visual = true)

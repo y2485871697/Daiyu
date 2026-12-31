@@ -681,10 +681,19 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         tap.source(ReplayFrameProbe.Source.TABLE, mismatch)
         if (spent != null) tap.source(ReplayFrameProbe.Source.TABLE, spent)
     }
-    // A row entering/leaving a short table invalidates this table's display
-    // list, not all the siblings in a long scrolling answer. The horizontal
-    // scroll clip, border and parent clearance still apply outside this node.
-    val display = if (moving != null) Modifier.graphicsLayer() else Modifier
+    // Never move a live endpoint, a partial table or a parked seat into the
+    // translation-only path. Keep this boundary stable through selection.
+    val placement = if (nativeRows != null && !pinEndpoint) remember { ShortTablePlacement() } else null
+    // The row layer stays under the horizontal clip, border and parent clearance.
+    val layer = if (moving != null) Modifier.graphicsLayer() else Modifier
+    val display = if (placement == null) layer else layer.then(placement.link)
+    TablePlacementHost(placement, viewport, guard, deferred, allowed = {
+        visibility.value >= end && !selection.value && !mismatch.value &&
+            playback?.paused != true && playback?.control?.stopped != true &&
+            (guard == null || deferred != null && playback != null && !playback.control.finished &&
+                (spent?.value == true || cursor?.value == true && sealedBody != null && detachedInk != null &&
+                    publication != null && sealedBody.permits(detachedInk, publication, paintOffset, end)))
+    }) {
     SubcomposeLayout(state = rowLayout, modifier = display) { incoming ->
         val width = pixels?.sum() ?: widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
@@ -760,6 +769,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             val hidden = offsets.indexOfFirst { limit <= it[0] }
             return eager(if (hidden < 0) count else hidden)
         }
+        if (!isLookingAhead) placement?.reset()
         val admitted = visibility.value
         if (admitted < end || isLookingAhead || incoming.hasBoundedHeight || incoming.hasBoundedWidth ||
             width < incoming.minWidth || incoming.minHeight != 0 || mismatch.value || selection.value ||
@@ -803,11 +813,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 ?: (boundaries.edges as? ShortNativeEdges)?.witnesses(edges) else null
             layout(width, edges.last()) {
                 val frameProbe = ReplayFrameProbe.sink
-                val frameStart = if (frameProbe == null) 0L else System.nanoTime()
+                val frameStart = if (frameProbe == null) 0L else
+                    placement?.takeStart()?.takeIf { it != 0L } ?: System.nanoTime()
                 var path = ReplayFrameProbe.Work.TABLE_OTHER
                 try {
                 // A placement-only scroll may see the retraction first. The measure
                 // read above also invalidates the old extent; don't place stale ink.
+                placement?.reset()
                 val current = visibility.value
                 if (current < end) {
                     visits?.reset()
@@ -817,11 +829,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     return@layout
                 }
                 visits?.next()
-                val here = coordinates
-                val list = viewport.list()
-                val attached = here != null && list != null && here.isAttached && list.isAttached &&
+                val origin = placement?.borrow()
+                val here = origin ?: coordinates
+                val list = placement?.host ?: viewport.list()
+                val attached = origin != null || here != null && list != null && here.isAttached && list.isAttached &&
                     list.size.height > 0 && (guard?.tableRoot(list) ?: list.findRootCoordinates()) === here.findRootCoordinates()
-                val top = if (attached) checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
+                val top = if (origin != null) checkNotNull(placement).top else if (attached)
+                    checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
                 val height = if (attached) checkNotNull(list).size.height else 0
                 // Never use the return band to admit a new row. It only retains
                 // existing, unplaced native slots. No measurement, placement,
@@ -902,6 +916,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         composeWindow()
                     }
                     deferred?.pending(false)
+                    if (nativeRows?.hadWindow == false) placement?.placed(edges, count, count, margin, false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
                 }
@@ -932,6 +947,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             if (away) keepOmitted(0, 0)
                             composeWindow()
                         }
+                        if (nativeRows?.hadWindow == false) placement?.placed(edges, 0, 0, margin, guard != null)
                         ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                         return@layout
                     }
@@ -1106,6 +1122,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (!heldBelow && !clipped) deferred?.pending(false)
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
+                // Retained rows must still age once per placement. Don't reuse
+                // a sparse window, or a window without a native size match.
+                if (!changed && nativeRows != null && nativeRows.windowSize == placedRows &&
+                    (placedRows == 0 || nativeRows.firstRow == first && nativeRows.lastRow == first + placedRows - 1))
+                    placement?.placed(edges, first, first + placedRows, margin, heldBelow || clipped)
                 ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
                 } finally {
                     if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
@@ -1113,5 +1134,6 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
             }
         }
+    }
     }
 }

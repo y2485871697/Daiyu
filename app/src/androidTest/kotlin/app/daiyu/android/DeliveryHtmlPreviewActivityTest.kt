@@ -9,6 +9,7 @@ import androidx.activity.ComponentDialog
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
@@ -24,6 +25,52 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Replays the reported file in the production delivery sheet, not in a standalone browser. */
 class DeliveryHtmlPreviewActivityTest : WiredActivityTestCase() {
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun testSoftInkComparesSameStreamInsideDeliverySheet() {
+        val name = "Daiyu-Soft-Ink.html"
+        val markup = instrumentation.context.assets.open("delivery/$name").bufferedReader().use { it.readText() }
+        assertDocumentPaints(name, markup, "h1", "正文追赶对比")
+        val target = node("delivery-html-webview")
+        val root = (target.fetchSemanticsNode().root as ViewRootForTest).view
+        fun inspect(js: String): JSONObject {
+            val result = AtomicReference<String>()
+            mainThread { checkNotNull(findWebView(root)).evaluateJavascript("(function(){ $js })()") { result.set(it ?: "null") } }
+            ui.waitUntil(5_000) { result.get() != null }
+            return JSONObject(checkNotNull(result.get()))
+        }
+        val sample = inspect("""
+            const q = s => document.querySelector(s);
+            q('[data-rate="0.25"]').click(); q('[data-size="15"]').click();
+            const seek=q('#seek');seek.value=1000*158/end;seek.dispatchEvent(new Event('input'));
+            const a=q('#old'),b=q('#soft');
+            return {count:events[0].batch, mask:Array.from(b.querySelectorAll('span')).some(el=>el.style.webkitMaskImage.includes('gradient')),
+                match:a.textContent===b.textContent && a.textContent.length>20, playing, rate,
+                fits:document.documentElement.scrollWidth<=innerWidth+1, feedback:q('#beats').textContent};
+        """.trimIndent())
+        assertTrue(sample.toString(), sample.getBoolean("match") && sample.getBoolean("mask") && sample.getBoolean("fits"))
+        assertEquals(3, sample.getInt("count"))
+        assertEquals("反馈 1 次", sample.getString("feedback"))
+        assertFalse(sample.getBoolean("playing"))
+        assertEquals(.25, sample.getDouble("rate"), .001)
+        val dir = java.io.File(activity.getExternalFilesDir(null), "visual-diagnostics").apply { mkdirs() }
+        val bitmap = captureScreenNode(target).asAndroidBitmap()
+        try { java.io.File(dir, "soft-ink.png").outputStream().use {
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        } } finally { bitmap.recycle() }
+        val result = inspect("""
+            const q=s=>document.querySelector(s);
+            const batches=[1,2,6,15].map(n=>{q('[data-size="'+n+'"]').click();return events[0].speed});
+            q('#burst').click();const total=packets.reduce((v,p)=>v+p[1],0);
+            q('#settings').click();q('#dur').value=65;q('#dur').dispatchEvent(new Event('input'));q('#done').click();
+            const seek=q('#seek');seek.value=1000;seek.dispatchEvent(new Event('input'));
+            return {total, batches:batches.join(','), dur, equal:q('#old').textContent===q('#soft').textContent, end:time===end};
+        """.trimIndent())
+        assertEquals("64,50,80,64", result.getString("batches"))
+        assertEquals(27, result.getInt("total"))
+        assertEquals(65, result.getInt("dur"))
+        assertTrue(result.getBoolean("equal") && result.getBoolean("end"))
+    }
+
     fun testReportedNavPreviewPaintsMoreThanAFlatBackground() {
         assertBundledPreviewPaints("Daiyu-Nav-Line-Preview.html", requirePhoneHeight = true)
     }

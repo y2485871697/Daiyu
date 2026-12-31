@@ -120,7 +120,8 @@ class EditResendBubbleActivityTest : WiredActivityTestCase(object : MotionDurati
             node("chat-send").assertIsEnabled().performTouchInput { click() }
             assertTrue("preparation started", preparing.await(10, TimeUnit.SECONDS))
             awaitControl("pending edit projected") { state().submissionPreview?.text == editedText }
-            checkPosition("preview")
+            ui.mainClock.autoAdvance = false
+            try { checkPosition("preview") } finally { ui.mainClock.autoAdvance = autoAdvance }
             allowCommit.countDown()
             assertTrue("replacement request started", session.entered.await(10, TimeUnit.SECONDS))
             val persisted = fixture.database.messages(conversation.id)

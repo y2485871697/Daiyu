@@ -30,6 +30,54 @@ class ChildModelBatchTest {
         }
     }
 
+    @Test fun childRetryUsesOriginalSessionAndPreparesAcceptedPrefixOnlyWhenEnabled() {
+        for (enabled in listOf(false, true)) {
+            val opens = AtomicInteger(); val resumed = AtomicInteger(); val records = Records()
+            val transport = ModelPort {
+                opens.incrementAndGet()
+                object : RequestRetryModelSession {
+                    var prefix: String? = null
+                    override val canResume = true
+                    override fun prepareContinuation(continuation: RequestContinuation) { prefix = continuation.textPrefix }
+                    override fun disconnectTransport() {}
+                    override fun cancel() {}
+                    override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                        sink(ModelEvent.TextDelta("part", "first "))
+                        throw ModelRequestException(ModelFailure.NETWORK)
+                    }
+                    override fun resume(sink: (ModelEvent) -> Unit) {
+                        check(prefix == "first ")
+                        resumed.incrementAndGet()
+                        sink(ModelEvent.TextFinal("end", "second"))
+                    }
+                }
+            }
+            val policy = app.daiyu.android.domain.runtime.ReconnectPolicy(maxAttempts = if (enabled) 1 else 0)
+            val batch = bind(ChildModelBatch(mapOf("one" to ChildModelDefinition("pool", 1) {
+                ChildRecoveryPort(transport, policy)
+            }), store = records))
+            try {
+                batch.execute(context(), listOf(ChildModelTask("one", "task")))
+                assertEquals(1, opens.get()); assertEquals(if (enabled) 1 else 0, resumed.get())
+                val row = records.rows.values.single()
+                assertEquals(if (enabled) ChildTaskStatus.COMPLETED else ChildTaskStatus.UNKNOWN, row.status)
+                if (enabled) assertEquals("first second", row.text.replace("\n", ""))
+            } finally { batch.close() }
+        }
+    }
+
+    @Test fun oversizedAnswerRetainsFailureInsteadOfNetworkUncertainty() {
+        val records = Records()
+        val batch = bind(ChildModelBatch(mapOf("one" to ChildModelDefinition("pool", 1) {
+            port { _, sink -> sink(ModelEvent.TextFinal("long", "大".repeat(22000))) }
+        }), store = records))
+        try {
+            batch.execute(context(), listOf(ChildModelTask("one", "task")))
+            assertEquals(ChildTaskStatus.FAILED, records.rows.values.single().status)
+            assertEquals(CHILD_OUTPUT_LIMIT, records.rows.values.single().detail)
+        } finally { batch.close() }
+    }
+
     @Test fun ordinaryChildDoesNotCompactBeforeItsFirstCloudReceipt() {
         val compacted = AtomicInteger(); val requests = AtomicInteger()
         val child = port { history, sink ->

@@ -131,21 +131,25 @@ class ToolEnabledChildRun(
                     check(pauseControl.awaitBoundary() && !stopped())
                     val port = model()
                     check(!stopped() && pauseControl.awaitBoundary())
+                    if (!sent) store.opening(record)
                     sent = true
                     failureStage = ChildFailureStage.OPEN
                     val transport = try { port.open(history, definitions) }
                     catch (failure: Exception) { executionFailure = failure; throw failure }
                     synchronized(gate) { openTransports++ }
                     val once = AtomicBoolean(false)
-                    return object : ModelSession {
+                    return object : ChildRecoverySession(port, transport, pauseControl) {
                         override fun updateToolDefinitions(definitions: List<app.daiyu.android.domain.ToolDefinition>) {
                             check(pauseControl.awaitBoundary() && !stopped())
                             transport.updateToolDefinitions(definitions)
                         }
-                        override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                        override fun read(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, recovering: Boolean) {
+                        executionFailure = null
                             check(pauseControl.awaitBoundary() && !stopped())
                             failureStage = ChildFailureStage.RESPONSE
-                            try { transport.next(outputs, sink) }
+                            try {
+                            if (recovering) (transport as ResumableModelSession).resume(sink) else transport.next(outputs, sink)
+                        }
                             catch (failure: Exception) { executionFailure = failure; throw failure }
                         }
                         override fun cancel() {
@@ -179,6 +183,7 @@ class ToolEnabledChildRun(
             synchronized(gate) { runner = childRunner }
             if (stopped()) childRunner.stop() else {
                 store.started(record)
+                store.preparing(record)
                 observed = record.copy(status = ChildTaskStatus.RUNNING)
                 val result = childRunner.run(initial, listOf(user))
                 if (executionFailure == null && result.status == RunStatus.COMPLETED) failureStage = ChildFailureStage.VALIDATE
@@ -193,13 +198,18 @@ class ToolEnabledChildRun(
         finally {
             try {
                 val result = completed
-                store.finished(record, if (result != null) ChildTaskStatus.COMPLETED else if (sent)
-                    ChildTaskStatus.UNKNOWN else ChildTaskStatus.NOT_EXECUTED,
+                val rejection = (executionFailure as? ModelRequestException)?.takeIf { !stopped() && it.confirmedChildFailure() }
+                val terminal = when {
+                    result != null -> ChildTaskStatus.COMPLETED
+                    rejection != null || failureStage == ChildFailureStage.VALIDATE && !stopped() -> ChildTaskStatus.FAILED
+                    sent -> ChildTaskStatus.UNKNOWN
+                    else -> ChildTaskStatus.NOT_EXECUTED
+                }
+                store.finished(record, terminal,
                     text = result?.blocks?.filterIsInstance<MessageBlock.Text>()?.joinToString("\n") { it.text }.orEmpty(),
                     detail = if (result != null) null else diagnostics.detail(if (sent) "child_result_unconfirmed" else "child_not_sent",
                         failureStage, executionFailure))
-                observed = record.copy(status = if (result != null) ChildTaskStatus.COMPLETED else if (sent)
-                    ChildTaskStatus.UNKNOWN else ChildTaskStatus.NOT_EXECUTED,
+                observed = record.copy(status = terminal,
                     text = result?.blocks?.filterIsInstance<MessageBlock.Text>()?.joinToString("\n") { it.text }.orEmpty(),
                     detail = if (result != null) null else diagnostics.detail(if (sent) "child_result_unconfirmed" else "child_not_sent",
                         failureStage, executionFailure))

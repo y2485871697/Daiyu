@@ -47,6 +47,23 @@ class ChildTaskListTest : WiredActivityTestCase() {
         assertEquals(overflow, layout.isLineEllipsized(lines - 1))
     }
 
+    fun testRetainedReconnectAndDetachedQueuePresentation() {
+        val running = task(0, ChildTaskStatus.RUNNING).copy(detail = "正在重连 · 第 1 次 · 1 秒后重试模型请求")
+        val records = listOf(running, task(1, ChildTaskStatus.QUEUED), task(2), task(3, ChildTaskStatus.FAILED))
+        val rows = subAgentStatusRows(records, listOf(RetainedChildTask(running, false, false, false)))
+        assertEquals(listOf("正在重连", "状态未确认", "已完成", "失败"), rows.map { it.status })
+        show(rows, records)
+        ui.onNodeWithText("正在重连", substring = true).assertIsDisplayed()
+        val directory = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics")
+        directory.mkdirs()
+        val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            java.io.File(directory, "child-recovery.png").outputStream().use {
+                check(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { screenshot.recycle() }
+    }
+
     fun testCompletedStatusMatchesExecutionReceiptColorInBothThemes() {
         val record = task(0)
         val rows = subAgentStatusRows(listOf(record), emptyList())

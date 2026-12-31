@@ -226,17 +226,31 @@ internal class RunGenerationTools(
                 var polls = 0
                 val refs = mutableListOf<GenerationOutputReference>()
                 val failures = linkedMapOf<Int, GenerationFailure>()
-                while (isVideo && result is Submission.Pending && polls < frozen.maxPolls &&
+                var handle = (result as? Submission.Pending)?.handle
+                var readErrors = 0
+                while (isVideo && handle != null && polls < frozen.maxPolls &&
                     !context.cancelled() && !cancellation.isCancellationRequested && canStartRequest()) {
-                    // Only GET on the original handle. Unknown ends polling; NEVER a second POST.
+                    // Only retry reads of the accepted task. Never create another submission.
                     if (polls > 0 && !awaitPoll(context)) break
-                    result = videos.poll(plan, result.handle)
+                    val original = handle
+                    result = videos.poll(plan, original)
+                    handle = when (val polled = result) {
+                        is Submission.Pending -> { readErrors = 0; polled.handle }
+                        is Submission.Unknown -> original.takeIf {
+                            polled.handle == original && ++readErrors <= 2 && (polled.reason == GenerationFailure.TRANSPORT ||
+                                polled.reason == GenerationFailure.HTTP && polled.statusCode in setOf(408, 429, 500, 502, 503, 504))
+                        }
+                        else -> null
+                    }
                     polls++
                     remember(index, GenerationRunItemResult(item.identity, result, refs.toList(), failures.toMap()))
                 }
                 if (result is Submission.Completed) result.outputs.forEach { output ->
                     if (output.failure != null) failures[output.index] = output.failure
-                    else when (val committed = io.downloadAndCommit(plan, output)) {
+                    else when (val committed = io.downloadAndCommit(plan, output).let { first ->
+                        if (first is GenerationAssetResult.Failed && first.reason == GenerationFailure.TRANSPORT &&
+                            awaitPoll(context) && canStartRequest()) io.downloadAndCommit(plan, output) else first
+                    }) {
                         is GenerationAssetResult.Failed -> failures[output.index] = committed.reason
                         is GenerationAssetResult.Committed -> try {
                             // A local file receipt is NOT a registered reference. Only this successful
@@ -278,7 +292,12 @@ internal class RunGenerationTools(
                     return ExecutionReceipt.Unknown("generation_pending_or_unconfirmed")
                 return ExecutionReceipt.Confirmed(payload(outcome))
             }
+            if (items.all { (it.submission as? Submission.Unknown)?.reason == GenerationFailure.REMOTE_FAILED })
+                return ExecutionReceipt.Confirmed(payload(outcome), isError = true)
             // Keep partial references in the DB and host outcome snapshot, even on UNKNOWN.
+            if (items.all { it.submission is Submission.Pending }) return ExecutionReceipt.Unknown("generation_pending_original_task")
+            if (items.all { it.submission is Submission.Completed } && items.any { it.failures.isNotEmpty() })
+                return ExecutionReceipt.Confirmed(payload(outcome), isError = true)
             if (items.any { it.submission is Submission.Pending || it.submission is Submission.Unknown || it.failures.isNotEmpty() })
                 return ExecutionReceipt.Unknown("generation_pending_or_unconfirmed")
             if (items.all { it.submission is Submission.NotExecuted })

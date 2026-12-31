@@ -239,7 +239,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
         }) return ExecutionReceipt.NotExecuted("invalid_child_tasks")
         if (queued == null && snapshot.any { it.needsImplementation(models.getValue(it.profileId).role) })
             return ExecutionReceipt.NotExecuted("child_tools_require_implementation")
-        val textOnlyBatch = snapshot.all { models.getValue(it.profileId).role == ChildModelRole.REVIEW }
+        // Independent siblings always retain their own completion and cleanup boundaries.
         val parent: RunExecutionOwner
         val parentSession: SessionCapabilities
         val parentAuthorization: TaskAuthorization
@@ -304,6 +304,8 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                         var completion: Completion? = null
                         var record = records[index]
                         var requestStarted = false
+                        var recoveringRequest = false
+                        var validationFailure: String? = null
                         var requestFailure: ModelRequestException? = null
                         var failureStage = ChildFailureStage.PREPARE
                         var executionFailure: Exception? = null
@@ -425,7 +427,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                     if (definition.select(current) && current.sameSelection(currentDefinition()) &&
                                         checkNotNull(lease).leaveBoundary()) {
                                         poolWaiting(false)
-                                        if (!journalStarted) { store?.started(record); journalStarted = true; synchronized(gate) { activeChild.startedAt = System.nanoTime() - childPause.excludedNanos() } }
+                                        if (!journalStarted) { store?.started(record); store?.preparing(record); journalStarted = true; synchronized(gate) { activeChild.startedAt = System.nanoTime() - childPause.excludedNanos() } }
                                         recordSelection(current)
                                         if (!selectionReady(current)) continue
                                         return current
@@ -467,7 +469,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                 if (!selected.sameSelection(currentDefinition())) continue
                                 if (!selectedLease.leaveBoundary()) { poolWaiting(true); continue }
                                 poolWaiting(false)
-                                if (!journalStarted) { store?.started(record); journalStarted = true; synchronized(gate) { activeChild.startedAt = System.nanoTime() - childPause.excludedNanos() } }
+                                if (!journalStarted) { store?.started(record); store?.preparing(record); journalStarted = true; synchronized(gate) { activeChild.startedAt = System.nanoTime() - childPause.excludedNanos() } }
                                 recordSelection(selected)
                                 if (!selectionReady(selected)) continue
                                 return selected
@@ -537,6 +539,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                             !selectedModel.sameSelection(currentDefinition()) || lease?.leaveBoundary() == false)
                                             throw ModelPreparationChangedException()
                                         val port = selectedModel.create()
+                                        if (!requestStarted) store?.opening(record)
                                         if (!selectedModel.sameSelection(currentDefinition())) throw ModelPreparationChangedException()
                                         recordSelection(selectedModel)
                                         val revoked = context.cancelled()
@@ -558,7 +561,12 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         previousCleanup = cleanup
                                         val cancelStarted = AtomicBoolean(false)
                                         synchronized(gate) { cleanupFinished = false; cleanupPins++ }
-                                        return object : RequestRebindingModelSession {
+                                        return object : ChildRecoverySession(port, transport, childPause) {
+                                            override fun waiting(attempt: Int, delay: Long) {
+                                                recoveringRequest = true
+                                                val mode = if (retriesCurrentRequest) "重试模型请求" else "恢复原响应"
+                                                runCatching { store?.diagnosed(record, "正在重连 · 第 $attempt 次 · ${delay / 1000} 秒后$mode") }
+                                            }
                                             private var firstNext = true
                                             override fun needsRebind(): Boolean = !selectedModel.sameRequest(currentDefinition())
                                             override fun updateToolDefinitions(definitions: List<app.daiyu.android.domain.ToolDefinition>) = transport.updateToolDefinitions(definitions)
@@ -577,13 +585,19 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                     else cleanup.completeExceptionally(IllegalStateException("child_transport_cleanup_unconfirmed"))
                                                 }
                                             }
-                                            override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                                            override fun read(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit, recovering: Boolean) {
+                                                requestFailure = null
+                                                executionFailure = null
+                                                if (recovering) {
+                                                    awaitRequestBoundary()
+                                                    check(selectedModel.sameRequest(currentDefinition()) && selectedModel.acceptsNewTask() && !cancelled())
+                                                }
                                                 val first = firstNext
                                                 firstNext = false
-                                                if (!first && assembly != null) awaitRequestBoundary()
+                                                if (!first && !recovering && assembly != null) awaitRequestBoundary()
                                                 if (!first && (!selectedModel.sameRequest(checkNotNull(preparedModel)) ||
                                                     !selectedModel.sameRequest(currentDefinition()))) throw ModelPreparationChangedException()
-                                                trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_STARTED)
+                                                if (!recovering || retriesCurrentRequest) trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_STARTED)
                                                 var sent = false
                                                 fun requestSent() {
                                                     if (sent) return
@@ -604,11 +618,15 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                             val id: String; val text: String; val final: Boolean
                                                             if (event is ModelEvent.TextDelta) { id=event.itemId; text=event.text; final=false }
                                                             else { event as ModelEvent.TextFinal; id=event.itemId; text=event.text; final=true }
-                                                            require(text.length <= MAX_OUTPUT && id.length <= 200)
+                                                            fun limit(ok: Boolean) {
+                                                                if (!ok) { validationFailure = CHILD_OUTPUT_LIMIT; throw IllegalArgumentException(CHILD_OUTPUT_LIMIT) }
+                                                            }
+                                                            require(id.length <= 200)
+                                                            limit(text.length <= MAX_OUTPUT)
                                                             val size = bytes(text).toLong() + if (final) 0 else (texts[id] ?: 0)
-                                                            require(size <= MAX_OUTPUT && texts.size <= 256)
+                                                            limit(size <= MAX_OUTPUT && (id in texts || texts.size < 256))
                                                             texts[id] = size.toInt()
-                                                            require(texts.values.sumOf { it.toLong() } <= MAX_OUTPUT)
+                                                            limit(texts.values.sumOf { it.toLong() } <= MAX_OUTPUT)
                                                             sink(event)
                                                             progress[id] = if (final) text else progress[id].orEmpty() + text
                                                             val partial = progress.values.joinToString("")
@@ -624,9 +642,9 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                             firstEvent = false
                                                             trace(activeChild, ChildTaskDiagnosticPhase.FIRST_EVENT)
                                                         }
-                                                    } catch (failure: Exception) { rejected = failure; throw failure }
+                                                    } catch (failure: Exception) { rejectedEvent = true; rejected = failure; throw failure }
                                                 }
-                                                var continuing = false
+                                                var continuing = recovering
                                                 while (true) {
                                                     try {
                                                         val delivery = ProviderEventDeliveryGate()
@@ -636,7 +654,9 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                             }
                                                             if (continuing) {
                                                                 trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_RESUMED)
-                                                                (transport as ResumableModelSession).resume(attemptSink)
+                                                                val original = transport as ResumableModelSession
+                                                                if (retriesCurrentRequest) ChildModelPostObservation.observe(::requestSent) { original.resume(attemptSink) }
+                                                                else original.resume(attemptSink)
                                                             }
                                                             else {
                                                                 failureStage = ChildFailureStage.RESPONSE
@@ -661,7 +681,8 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                         val resumable = transport as? ResumableModelSession
                                                         val kind = (failure as? ModelRequestException)?.failure
                                                         if (rejected == null && failure is ModelRequestException) requestFailure = failure
-                                                        if (rejected != null || cancelled() ||
+                                                        if (automatic || transport is RequestRetryModelSession || transport is CheckpointedResumableModelSession ||
+                                                            rejected != null || cancelled() ||
                                                             kind !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT) ||
                                                             resumable?.canResume != true) throw failure
                                                         // Claim intent and boundary together: retracting an intent
@@ -712,6 +733,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                     receiptBatchExecutor = receipts, diagnostics = diagnostics, contextRuntime = childContext, compactBeforeCompletion = false,
                                     onRequestCompletedBoundary = {
                                         trace(activeChild, ChildTaskDiagnosticPhase.REQUEST_COMPLETED)
+                                        if (recoveringRequest) {
+                                            runCatching { store?.diagnosed(record, "模型连接已恢复") }
+                                            recoveringRequest = false
+                                        }
                                         lease?.enterBoundary(); currentDefinition(honorUserPause = false)
                                     },
                                     runtimeStore = object : RuntimeStore {
@@ -737,21 +762,23 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                                 Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("source-result", source.text)), RunStatus.COMPLETED)
                                         ) } ?: emptyList()
                                         val result = runner.run(initial, previous + user)
-                                        trace(activeChild, if (result.status == RunStatus.COMPLETED) ChildTaskDiagnosticPhase.COMPLETED else ChildTaskDiagnosticPhase.FAILED)
+                                        // Only publish completion after validation and durable write.
                                         if (executionFailure == null && result.status == RunStatus.COMPLETED) failureStage = ChildFailureStage.VALIDATE
                                         scope.requireOwner(result)
                                         check(!cancelled())
                                         val failure = requestFailure
-                                        if (result.status == RunStatus.FAILED && definition.role == ChildModelRole.REVIEW &&
-                                            assembly == null && failure != null && !failure.transportInterrupted &&
-                                            failure.failure in CONFIRMED_MODEL_FAILURES && result.error == failure.detailedMessage) {
+                                        if (result.status == RunStatus.FAILED && failure != null && failure.confirmedChildFailure()) {
                                             completion = Completion(index, child, result, "", ChildTaskStatus.FAILED,
                                                 failure.detailedMessage.take(ChildTaskRecord.MAX_DETAIL_CHARS))
                                         } else {
                                             check(result.status == RunStatus.COMPLETED)
                                             val text = result.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
-                                            check(text.isNotBlank() && bytes(text) <= MAX_OUTPUT)
-                                            completion = Completion(index, child, result, text)
+                                            validationFailure = when {
+                                                text.isBlank() -> CHILD_EMPTY
+                                                bytes(text) > MAX_OUTPUT -> CHILD_OUTPUT_LIMIT
+                                                else -> null
+                                            }
+                                            if (validationFailure == null) completion = Completion(index, child, result, text)
                                         }
                                     } else runner.stop()
                                 } finally { synchronized(gate) { runners.remove(runner); runnerDefinitions.remove(runner); activeChildren.remove(record.owner) } }
@@ -765,7 +792,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                 catch (_: Exception) { synchronized(gate) { assemblyDrain = ChildToolDrain.Unknown("child_tool_close_failed") } }
                                 try { resource.observeClose { result ->
                                     val drained = synchronized(gate) {
-                                        if (assemblyDrain != null) false else {
+                                        if (assemblyDrain == ChildToolDrain.Drained || (assemblyDrain != null && result != ChildToolDrain.Drained)) false else {
                                             assemblyDrain = result
                                             if (result == ChildToolDrain.Drained) {
                                                 toolsDrained = true; cleanupPins--; assemblies.remove(resource); true
@@ -773,6 +800,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         }
                                     }
                                     if (drained) releaseItemIfReady()
+                                    else if (result is ChildToolDrain.Unknown) trace(activeChild, ChildTaskDiagnosticPhase.CLEANUP_FAILED)
                                 } } catch (_: Exception) {
                                     synchronized(gate) { if (assemblyDrain == null) assemblyDrain = ChildToolDrain.Unknown("child_tool_drain_unconfirmed") }
                                 }
@@ -782,10 +810,12 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                             try {
                                 val result = completion
                                 if (result != null) store?.finished(record, result.status, result.text, result.detail)
+                                else if (validationFailure != null) store?.finished(record, ChildTaskStatus.FAILED, detail = validationFailure)
                                 else store?.finished(record,
                                     if (requestStarted) ChildTaskStatus.UNKNOWN else ChildTaskStatus.NOT_EXECUTED,
                                     detail = diagnostics.detail(if (!requestStarted) "child_not_sent" else requestFailure?.userMessage ?: "child_result_unconfirmed",
                                         failureStage, executionFailure))
+                                trace(activeChild, if (result?.status == ChildTaskStatus.COMPLETED) ChildTaskDiagnosticPhase.COMPLETED else ChildTaskDiagnosticPhase.FAILED)
                             } catch (_: Exception) {
                                 completion = null
                             } finally {
@@ -816,7 +846,6 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                     trace(child, ChildTaskDiagnosticPhase.EXECUTION_SOFT_WARNING)
                     runCatching { store?.diagnosed(child.record, "文本子任务耗时较长，仍在执行；无需重新派发。") }
                 }
-                if (failures.get() && !textOnlyBatch) return uncertain("child_result_unconfirmed")
                 val (index, result) = completions.poll(25, TimeUnit.MILLISECONDS) ?: continue
                 if (result == null) { remaining--; continue }
                 check(result.index == index)
@@ -828,14 +857,18 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
             if (failures.get()) return uncertain("child_result_unconfirmed")
             if (results.any { it == null }) return uncertain("child_profile_revoked")
             val output = results.map { checkNotNull(it) }
-            if (output.sumOf { bytes(it.text).toLong() } > 256 * 1024) return uncertain("child_batch_output_too_large")
+            val omitText = output.sumOf { bytes(it.text).toLong() } > 256 * 1024
+            if (omitText && store == null) return uncertain("child_batch_output_too_large")
             val allSucceeded = output.all { it.status == ChildTaskStatus.COMPLETED }
-            val payload = output.joinToString(",", "{\"ok\":$allSucceeded,\"task_group_id\":${jsonQuote(group)},\"generation\":$recordGeneration,\"results\":[", "]}") {
+            fun receipt(indexOnly: Boolean) = output.joinToString(",", "{\"ok\":$allSucceeded,\"task_group_id\":${jsonQuote(group)},\"generation\":$recordGeneration,\"results\":[", "]}") {
                 "{\"index\":${it.index},\"profile_id\":${jsonQuote(snapshot[it.index].profileId)}," +
                     "\"child_run_id\":${jsonQuote(it.child.childRunId)},\"assistant_message_id\":${jsonQuote(it.message.id.value)}," +
-                    "\"status\":${jsonQuote(it.status.name)},\"text\":${jsonQuote(it.text)}" +
+                    "\"status\":${jsonQuote(it.status.name)},\"text\":${jsonQuote(if (indexOnly) "" else it.text)}" +
+                    (if (indexOnly) ",\"read_with_get_child_task\":true" else "") +
                     (it.detail?.let { detail -> ",\"detail\":${jsonQuote(detail)},\"request_may_have_executed\":true,\"automatic_retry\":false" } ?: "") + "}"
             }
+            var payload = receipt(omitText)
+            if (!omitText && store != null && bytes(payload) > 1024 * 1024) payload = receipt(true)
             if (bytes(payload) > 1024 * 1024) return uncertain("child_receipt_too_large")
             if (cancelled()) return uncertain("child_batch_cancelled")
             return ExecutionReceipt.Confirmed(payload, isError = !allSucceeded)
@@ -877,9 +910,6 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
 
     companion object {
         private const val MAX_OUTPUT = 64 * 1024
-        private val CONFIRMED_MODEL_FAILURES = setOf(ModelFailure.AUTHENTICATION, ModelFailure.PERMISSION,
-            ModelFailure.ENDPOINT, ModelFailure.REDIRECT, ModelFailure.RATE_LIMIT, ModelFailure.SERVER,
-            ModelFailure.CONFIGURATION, ModelFailure.REQUEST, ModelFailure.CONTEXT_LIMIT)
         private fun bytes(text: String) = text.toByteArray(Charsets.UTF_8).size
     }
 }

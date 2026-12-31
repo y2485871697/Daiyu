@@ -49,12 +49,13 @@ internal class RunChildTaskAccess(
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition("inspect_child_tasks", 1,
-            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。local_stop_confirmed=true 只确认本地子任务已退出，不证明远端已取消。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；主代理继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。",
-            CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(emptyList()))
+            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。local_stop_confirmed=true 只确认本地子任务已退出，不证明远端已取消。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；主代理继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。可用task_offset翻页；effective_status为当前状态，正在重连时不要重派。",
+            CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(ArgumentField("task_offset", ArgumentType.Integer(0, 1000000000), required = false))))
         override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
             if (context.owner.conversationId.value != conversationId || context.cancelled())
                 return@contextual ExecutionReceipt.NotExecuted("child_conversation_mismatch")
-            val active = live().filter { it.record.owner.conversationId == conversationId }.associateBy { it.record.owner }
+            val offset = if (arguments.contains("task_offset")) arguments.integer("task_offset").toInt() else 0
+                val active = live().filter { it.record.owner.conversationId == conversationId }.associateBy { it.record.owner }
             val statuses = recordedStatuses().filterKeys { it.conversationId == conversationId }
                 .mapValues { it.value.name }.toMutableMap()
             active.forEach { (owner, state) ->
@@ -74,8 +75,10 @@ internal class RunChildTaskAccess(
             statuses.entries.forEach { entry ->
                 if (entry.key !in active && entry.value in setOf("QUEUED", "RUNNING")) entry.setValue("UNKNOWN")
             }
-            val rows = (active.values.map { it.record } + records()).filter { it.owner.conversationId == conversationId }
-                .distinctBy { it.owner }.take(20)
+            val recent = records().filter { it.owner.conversationId == conversationId }.associateBy { it.owner }
+                val priority = active.values.filterNot { it.settled }.sortedByDescending { it.record.owner.generation }
+                val ordered = (priority.map { it.record.owner } + recent.keys + statuses.keys).distinct()
+                val rows = ordered.drop(offset).take(20).mapNotNull { id -> active[id]?.record ?: recent[id] ?: source(id) }
             val result = JSONArray()
             rows.forEach { row ->
                 val state = active[row.owner] ?: settledStop(row)
@@ -93,7 +96,8 @@ internal class RunChildTaskAccess(
                     .put("settled", state?.settled ?: JSONObject.NULL))
             }
             ExecutionReceipt.Confirmed(JSONObject().put("tasks", result)
-                .put("total_count", statuses.size)
+                .put("next_task_offset", if (offset + 20 < ordered.size) offset + 20 else JSONObject.NULL)
+                    .put("total_count", statuses.size)
                 .put("status_counts", JSONObject(statuses.values.groupingBy { it }.eachCount()))
                 .put("task_identities_truncated", statuses.size > rows.size)
                 .put("historical_metadata_policy", "Existing tasks keep their own snapshots. original_role is recorded for new tasks; null means unknown. Historical tier is unavailable. Do not infer missing metadata from current profiles.")
@@ -225,6 +229,17 @@ internal class RunChildTaskAccess(
         val unconfirmed = row.status == ChildTaskStatus.UNKNOWN || state?.journalUnconfirmed == true ||
             (state == null && row.status in setOf(ChildTaskStatus.QUEUED, ChildTaskStatus.RUNNING))
         put("execution_unconfirmed", unconfirmed)
+        put("effective_status", when {
+            unconfirmed -> "UNKNOWN"
+            state == null || state.settled || row.status !in setOf(ChildTaskStatus.RUNNING, ChildTaskStatus.QUEUED) -> row.status.name
+            state.stopRequested -> "STOPPING"
+            state.pauseState == ChildTaskPauseState.PAUSED -> "PAUSED"
+            state.pauseState == ChildTaskPauseState.PENDING -> "PAUSING"
+            state.queueState == ChildTaskQueueState.PENDING -> "QUEUED"
+            row.detail?.startsWith("正在重连 ·") == true -> "RECONNECTING"
+            else -> row.status.name
+        })
+        put("cleanup_pending", state != null && !state.settled && row.status !in setOf(ChildTaskStatus.RUNNING, ChildTaskStatus.QUEUED))
         if (state?.stopRequested == true && state.settled && !state.journalUnconfirmed)
             put("local_stop_confirmed", true)
         if (unconfirmed && (state == null || state.settled))

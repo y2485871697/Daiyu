@@ -110,6 +110,9 @@ internal class SQLiteChildTaskStore(private val database: ConversationDatabase) 
         }
     }
 
+    override fun preparing(task: ChildTaskRecord) = diagnosed(task, "child_preparing_unsent_v1")
+    override fun opening(task: ChildTaskRecord) = diagnosed(task, "child_open_intent_v1")
+
     override fun started(task: ChildTaskRecord) = change(task, ChildTaskStatus.RUNNING, "", null)
 
     override fun selected(task: ChildTaskRecord, display: ChildTaskDisplay?) {
@@ -144,7 +147,12 @@ internal class SQLiteChildTaskStore(private val database: ConversationDatabase) 
 
     override fun finished(task: ChildTaskRecord, status: ChildTaskStatus, text: String, detail: String?) {
         require(status in TERMINAL)
-        change(task, status, text, detail)
+        try { change(task, status, text, detail) } catch (failure: Exception) {
+            // The transaction may already have committed. Only read back the exact result.
+            val saved = runCatching { get(task.owner) }.getOrNull()
+            if (saved == null || saved.status != status || saved.text != text || saved.detail != detail ||
+                saved.parentOwnerId != task.parentOwnerId || saved.parentMessageId != task.parentMessageId) throw failure
+        }
     }
 
     private fun change(task: ChildTaskRecord, status: ChildTaskStatus, text: String, detail: String?) {
@@ -168,7 +176,7 @@ internal class SQLiteChildTaskStore(private val database: ConversationDatabase) 
         val columns = arrayOf("conversation_id", "parent_run_id", "task_group_id", "generation",
             "task_id", "assistant_message_id", "status")
         return database.readableDatabase.query(TABLE, columns, "conversation_id=?", arrayOf(conversationId),
-            null, null, null).use { cursor ->
+            null, null, "seq DESC").use { cursor ->
             buildMap {
                 while (cursor.moveToNext()) put(ChildRunOwner(cursor.getString(0), cursor.getString(1),
                     cursor.getString(2), cursor.getLong(3), cursor.getString(4), cursor.getString(5)),
@@ -283,7 +291,7 @@ internal class SQLiteChildTaskStore(private val database: ConversationDatabase) 
         }
 
         fun recoverPending(db: SQLiteDatabase) {
-            db.execSQL("UPDATE child_tasks SET status='NOT_EXECUTED',text='',detail='interrupted_before_send' WHERE status='QUEUED'")
+            db.execSQL("UPDATE child_tasks SET status='NOT_EXECUTED',text='',detail='interrupted_before_send' WHERE status='QUEUED' OR (status='RUNNING' AND detail='child_preparing_unsent_v1')")
             db.execSQL("UPDATE child_tasks SET status='UNKNOWN',text='',detail=COALESCE(NULLIF(detail,''),'interrupted_after_admission') WHERE status='RUNNING'")
         }
     }

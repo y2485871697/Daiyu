@@ -1320,6 +1320,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             }
                             var binding: AutoCloseable? = null
                             try {
+                                if (attempt > 0) (active as? app.daiyu.android.domain.delegation.ChildRecoverySession)?.boundary(reconnectBudget)
                                 binding = reconnectBudget?.attach(interrupt)
                                 reconnectBudget?.check()
                                 val attemptSink: (ModelEvent) -> Unit = { event ->
@@ -1449,17 +1450,21 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                 classified in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT)
                             if (reported != null && !controlInterruption)
                                 reconnectBudget?.updateReason(reported.failure, reported.diagnostic)
-                            val factory = options.reconnect.budgetFactory.takeIf { active is CheckpointedResumableModelSession || active is RequestRetryModelSession }
+                            val childRecovery = active as? app.daiyu.android.domain.delegation.ChildRecoverySession
+                            val policy = childRecovery?.policy ?: options.reconnect
+                            if (childRecovery != null && childRecovery.retriesCurrentRequest &&
+                                records.values.any { it.disposition == ToolDisposition.UNKNOWN }) throw failure
+                            val factory = policy.budgetFactory.takeIf { active is CheckpointedResumableModelSession || active is RequestRetryModelSession }
                             val canResume = try { resumable?.canResume == true } catch (_: Exception) { false }
                             val notRetryable = if (classified == ModelFailure.REQUEST && reported?.diagnostic?.let {
                                     it.httpStatus == 400 && it.rejection == RequestRejection.ENCRYPTED_REASONING_REJECTED
                                 } == true) {
-                                !options.reconnect.repairRejectedEncryptedReasoning ||
+                                !policy.repairRejectedEncryptedReasoning ||
                                     (active as? RequestRetryModelSession)?.retriesCurrentRequest != true
-                            } else if (reported?.isHttpForbidden == true && options.reconnect.retryHttpForbidden) {
+                            } else if (reported?.isHttpForbidden == true && policy.retryHttpForbidden) {
                                 false
-                            } else classified !in options.reconnect.failures
-                            if ((factory == null && attempt >= options.reconnect.maxAttempts) || notRetryable || !canResume) throw failure
+                            } else classified !in policy.failures
+                            if ((factory == null && attempt >= policy.maxAttempts) || notRetryable || !canResume) throw failure
                             val pauseContinuation = controlInterruption && factory != null
                             replayRequest = (active as? RequestRetryModelSession)?.retriesCurrentRequest == true
                             segmentHistory.finishReasoning()
@@ -1478,13 +1483,18 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                                     else ExecutionPhase.RECONNECTING, ++attempt)
                             }
                             checkpoint()
-                            if (!pauseContinuation && options.reconnect.delayMillis > 0) {
+                            val waitMillis = if (childRecovery == null) policy.delayMillis else maxOf(
+                                (policy.delayMillis shl (attempt - 1).coerceIn(0, 4)).coerceAtMost(30_000L),
+                                reported?.diagnostic?.retryAfterMillis?.coerceIn(0L, 3_600_000L) ?: 0L)
+                            childRecovery?.waiting(attempt, waitMillis)
+                            if (!pauseContinuation && waitMillis > 0) {
                                 // A deadline park is outside the control lock and is interruptible
                                 // by stop/resume's unpark; unlike sleep it does not add stop latency.
-                                val deadline = System.nanoTime() + options.reconnect.delayMillis * 1_000_000L
+                                val deadline = System.nanoTime() + waitMillis * 1_000_000L
                                 while (true) {
                                     reconnectBudget?.check()
                                     if (reconnectBudget != null && pauseRequested) awaitPause()
+                                    childRecovery?.boundary(reconnectBudget)
                                     val remaining = deadline - System.nanoTime()
                                     if (remaining <= 0L) break
                                     synchronized(terminalLock) {

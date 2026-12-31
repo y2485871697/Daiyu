@@ -1935,9 +1935,23 @@ class ChatController internal constructor(private val application:Application,
         if (event.phase == app.daiyu.android.domain.delegation.ChildTaskDiagnosticPhase.REQUEST_SENT) notifyChanged()
     }
     private val backgroundRuns=linkedMapOf<RunId,RunChildTasks>()
-    private class ChildRunModelFactory(val systemPrompt: String,
+    private fun childRecoveryPort(provider: ProviderSnapshot, port: ModelPort,
+        settings: app.daiyu.android.model.reconnect.ReconnectSettings): ModelPort {
+        // Child stores are not atomic response-cursor stores. Never enable background POST here.
+        val reconnect = app.daiyu.android.model.reconnect.FrozenReconnectAdapter.freeze(settings, provider.protocol)
+        val policy = reconnect.runnerPolicy().copy(failures = setOf(
+            app.daiyu.android.domain.ModelFailure.NETWORK, app.daiyu.android.domain.ModelFailure.TIMEOUT,
+            app.daiyu.android.domain.ModelFailure.SERVER, app.daiyu.android.domain.ModelFailure.RATE_LIMIT),
+            retryHttpForbidden = false, repairRejectedEncryptedReasoning = false)
+        return app.daiyu.android.domain.delegation.ChildRecoveryPort(port, policy)
+    }
+    private inner class ChildRunModelFactory(val systemPrompt: String,
         private val create: (ProviderSnapshot) -> ModelPort) : (ProviderSnapshot) -> ModelPort {
-        override fun invoke(snapshot: ProviderSnapshot): ModelPort = create(snapshot)
+        private val settings = runCatching { reconnectSettings.snapshot() }.getOrNull()
+        override fun invoke(snapshot: ProviderSnapshot): ModelPort {
+            val port = create(snapshot)
+            return settings?.let { childRecoveryPort(snapshot, port, it) } ?: port
+        }
     }
     private val childRunFactories = linkedMapOf<RunId, ChildRunModelFactory>()
     private var childCommandReaders=0
@@ -5464,8 +5478,9 @@ class ChatController internal constructor(private val application:Application,
                     plan.launch(application, realOwner, grants, task, toolLedger,
                         checkNotNull(runtimeStore).childTasks, browserChildCapacity,
                         model = {
-                            sessionModel?.invoke(childProvider, assistantContext, screenSessionContext(conversationId))
+                            val port = sessionModel?.invoke(childProvider, assistantContext, screenSessionContext(conversationId))
                                 ?: assistantModel?.invoke(childProvider, assistantContext) ?: model(childProvider.asModelSettings())
+                            childRecoveryPort(childProvider, port, frozenReconnect.settings)
                         },
                         onChanged = ::browserChildrenChanged,
                         childUsage = checkNotNull(runtimeStore).childUsage, contextRuntime = childContext,

@@ -784,6 +784,8 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
             }
             notifyChanged(state.binding)
         }
+        override fun preparing(task: ChildTaskRecord) = store.preparing(task)
+        override fun opening(task: ChildTaskRecord) = store.opening(task)
         override fun diagnosed(task: ChildTaskRecord, detail: String) {
             try {
                 store.diagnosed(task, detail)

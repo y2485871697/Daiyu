@@ -61,6 +61,8 @@ interface ChildTaskStore {
         ChildTaskCommandReceipt.Rejected("child_commands_unsupported")
     fun diagnosed(task: ChildTaskRecord, detail: String) {}
     fun started(task: ChildTaskRecord)
+    fun preparing(task: ChildTaskRecord) {}
+    fun opening(task: ChildTaskRecord) {}
     /** Actual request selection for diagnostics. */
     fun selected(task: ChildTaskRecord, display: ChildTaskDisplay?) {}
     /** CAS a live assignment without creating a task or changing its original authority. */

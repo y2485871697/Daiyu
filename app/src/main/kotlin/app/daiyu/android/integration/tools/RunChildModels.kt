@@ -18,7 +18,7 @@ internal class RunChildModels(private val batch: ChildModelBatch, profiles: Set<
 
     fun tool(): RegisteredTool = object : RegisteredTool {
         override val definition = ToolDefinition(TOOL_NAME, 1,
-            "运行一批独立子任务，可能产生模型费用。执行角色可使用父任务已开放的可委派工具，审查角色仅文本审查。tool_names可收窄工具，空数组禁用；review收到非空tool_names或显式启用浏览器时，以child_tools_require_implementation拒绝整批，不启动子任务；browser_access可收窄浏览器，默认full但不超过父权限。子任务不能递归委派，不自动重试。" + SubAgentDescriptor.initialDescription(initialProfiles),
+            "运行一批独立子任务，可能产生模型费用。执行角色可使用父任务已开放的可委派工具，审查角色仅文本审查。tool_names可收窄工具，空数组禁用；review收到非空tool_names或显式启用浏览器时，以child_tools_require_implementation拒绝整批，不启动子任务；browser_access可收窄浏览器，默认full但不超过父权限。子任务不能递归委派，模型连接按设置恢复，重试当前模型请求可能计费，不自动重派任务。" + SubAgentDescriptor.initialDescription(initialProfiles),
             CAPABILITY, ToolEffect.READ_ONLY,
             ToolSchema(listOf(ArgumentField("tasks", ArgumentType.ArrayValue(
                 ArgumentType.ObjectValue(ToolSchema(listOf(

@@ -390,16 +390,17 @@ internal fun ProxyUsage(s: ProxyState, day: Int, select: (Int) -> Unit, detail: 
                 val id = c.provider.id
                 val value = "${record?.channels?.get(id)} 次 · ${usedCredits(record?.credits?.get(id))} 积分"
                 Row(Modifier.fillMaxWidth().testTag("settings-row:${c.name}").spaceTap { detail(id) }
-                    .heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                    .heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     ProxyIcon(ProxyArt.channel, c.provider.tone())
                     Spacer(Modifier.width(8.dp))
                     Text(c.name, Modifier.weight(1.1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 16.sp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(value, Modifier.weight(1f), color = sub, fontSize = 14.sp, textAlign = TextAlign.End, maxLines = 2,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 14.sp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(value, Modifier.weight(1.05f), color = sub, fontSize = 14.sp, textAlign = TextAlign.End,
+                        maxLines = if (value.length <= 16) 1 else 2,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp))
                     ProxyArrow()
                 }
             }

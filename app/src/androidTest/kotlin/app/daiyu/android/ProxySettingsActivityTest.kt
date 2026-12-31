@@ -556,9 +556,16 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val stream = ui.onNodeWithText("流式").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(token.right < credits.left && credits.right < stream.left)
         ui.onNodeWithText("15.75").assertIsDisplayed()
-        ui.onNodeWithText("48 次 · 12.5 积分").assertIsDisplayed()
+        fun checkChannelValue(text: String) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            assertEquals(1, layouts.single().lineCount)
+            assertFalse(layouts.single().hasVisualOverflow)
+        }
+        checkChannelValue("48 次 · 12.5 积分")
+        checkChannelValue("27 次 · 3.25 积分")
         capture("week")
-        ui.onNodeWithText("27 次 · 3.25 积分").assertExists()
         node("proxy-day:4").performClick()
         ui.onNodeWithText("11 次 · — 积分").assertIsDisplayed()
         node("proxy-day:5").performClick()

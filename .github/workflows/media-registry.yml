@@ -132,9 +132,31 @@ jobs:
       - name: 收集隔离 Compose 子树和断言
         if: always() && steps.scene.outcome != 'skipped' && steps.scene.outcome != ''
         run: |
+          set -euo pipefail
           mkdir -p scenes
-          timeout 25 adb pull /sdcard/Android/data/app.daiyu.android.synthetic/files/media-scenes/. scenes/
+          # Read only the existing emulator captures. Never replay an instrumentation case.
+          remote=/sdcard/Android/data/app.daiyu.android.synthetic/files/media-scenes
+          collect() {
+            local dest=$1 image
+            mkdir -p "$dest" || return 1
+            timeout 45 adb pull "$remote/." "$dest/" || return 1
+            for image in text-to-image-chosen image-to-image-chosen text-to-video-chosen image-to-video-chosen \
+                         st-progress-0 st-progress-36 st-h3 st-conflict; do
+              test -s "$dest/scene-registry/$image.png" || return 1
+            done
+            test -s "$dest/scene-registry/progress.txt"
+          }
+          captures=$(mktemp -d)
+          if ! collect "$captures"; then
+            echo 'Incomplete emulator capture transfer; reading the same files once more.'
+            sleep 3
+            captures=$(mktemp -d)
+            collect "$captures" || { cp -R "$captures/." scenes/; exit 1; }
+          fi
+          cp -R "$captures/." scenes/
           cat scenes/scene-registry/progress.txt
+          grep -Fxq 'PROGRESS_OK hidden_zero=true actual=36 generation_posts=0' scenes/scene-registry/progress.txt
+          grep -Fxq 'ST_CONFLICT_OK override=blocked generation_posts=0' scenes/scene-registry/progress.txt
           grep -Fxq 'SCENE_OK modes=4 generation_posts=0' scenes/scene-registry/progress.txt
           test "$(find scenes/scene-registry -name '*-chosen.png' | wc -l)" = 4
           echo "$GITHUB_SHA" > scenes/sha.txt

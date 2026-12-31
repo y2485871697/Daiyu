@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(io.BytesIO(raw)) as a
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(archive.read(item))
     source = (assets / 'linux_gateway.py').read_text()
-    for key, filename in [('TRAE', 'trae_policy.py'), ('AUTH', 'authorization.py')]:
+    for key, filename in [('TRAE', 'trae_policy.py'), ('AUTH', 'authorization.py'), ('CREDITS', 'credits.py')]:
         source = source.replace(f'# @DAIYU_{key}@', (assets / filename).read_text())
     (root / 'linux_gateway.py').write_text(source)
     (root / 'tests/test_trae_policy.py').write_bytes(Path(__file__).with_name('proxy_trae_checks.py').read_bytes())

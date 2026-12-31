@@ -82,8 +82,8 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
                     app.daiyu.android.ui.screens.settings.SettingsScaffoldPage("积分自动化", {}) {
                         item {
                             app.daiyu.android.ui.screens.settings.ProxyCreditsPanel(
-                                app.daiyu.android.proxy.CreditStatus(false, false, false, 0, "interval", 180,
-                                    "09:00", "", "UTC", "", emptyList()), false,
+                                app.daiyu.android.proxy.CreditStatus(false, false, false, 1, "interval", 180,
+                                    "09:00", "", "UTC", "", emptyList(), traeCount = 1), false,
                             ) { op, value -> commands.add(op to value) }
                         }
                     }
@@ -91,7 +91,12 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             }
         }
         node("proxy-auto").assertIsOff()
+        ui.onNodeWithText("TRAE").assertIsDisplayed()
+        ui.onNodeWithText("1 个账号").assertIsDisplayed()
+        ui.onNodeWithText("0 个账号").assertIsDisplayed()
         capture("credits")
+        ui.onNodeWithText("立即跑一轮").performClick()
+        ui.runOnIdle { assertEquals(listOf("credits_run" to ""), commands); commands.clear() }
         node("settings-row:托管节奏").performClick()
         capture("schedule", true)
         node("credits-value").performTextReplacement("4")
@@ -263,8 +268,11 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("trae-detail")
         follow("账号池", "渠道详情")
         ui.onNodeWithText("434 积分 · 约 21 小时后到期").assertIsDisplayed()
+        ui.onNodeWithText("8088", substring = true).assertDoesNotExist()
         capture("trae-accounts")
         node("proxy-account:夏日来信").performClick()
+        ui.onNodeWithText("标识").assertDoesNotExist()
+        ui.onNodeWithText("8088", substring = true).assertDoesNotExist()
         ui.onNodeWithText("累计已用积分").assertExists()
         ui.onNodeWithText("1286.5").assertExists()
         ui.onNodeWithText("7 天内到期").assertDoesNotExist()
@@ -312,6 +320,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val saving = mutableStateOf(false)
         val commands = fixture(busy = { saving.value })
         val key = node("proxy-copy-key").assertIsDisplayed().assertIsEnabled()
+        ui.onNodeWithText("访问密钥").assertDoesNotExist()
         ui.onNodeWithText("••••••••").assertIsDisplayed()
         key.performClick()
         ui.runOnIdle { assertEquals(listOf("key" to ""), commands) }
@@ -361,8 +370,12 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         capture("detail")
         follow("账号池", "渠道详情")
         node("proxy-add").assertIsDisplayed()
+        ui.onNodeWithText("7231", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("可用").assertDoesNotExist()
         capture("accounts")
         node("proxy-account:测试账号").performClick()
+        ui.onNodeWithText("标识").assertDoesNotExist()
+        ui.onNodeWithText("7231", substring = true).assertDoesNotExist()
         ui.onNode(hasText("剩余积分") and hasAnyAncestor(hasTestTag("chat-selection-sheet"))).assertIsDisplayed()
         ui.onNodeWithText("总额度").assertDoesNotExist()
         capture("account", true)

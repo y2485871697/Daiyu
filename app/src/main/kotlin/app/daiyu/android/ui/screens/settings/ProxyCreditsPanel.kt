@@ -22,7 +22,9 @@ internal fun ProxyCreditsPanel(auto: CreditStatus?, busy: Boolean, submit: (Stri
             SettingsSwitchRow("自动签到", auto?.enabled == true, auto != null, "proxy-auto", busy = !ready,
                 summary = auto?.status ?: "反代未开启") { submit("credits_enabled", it.toString()) }
             SettingsRow("WorkBuddy 国内版", summary = "签到 · 猫猫旅行 · 成长任务",
-                trailing = { Text(auto?.let { "${it.count} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
+                trailing = { Text(auto?.let { "${it.count - it.traeCount} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
+            SettingsRow("TRAE", summary = "每日签到",
+                trailing = { Text(auto?.let { "${it.traeCount} 个账号" } ?: "—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary) })
             Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                 ProxyAction(if (auto?.running == true) "执行中" else "立即跑一轮", ready && (auto?.count ?: 0) > 0) {
                     submit("credits_run", "")

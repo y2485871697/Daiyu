@@ -135,6 +135,7 @@ class LocalPool(g['ModelPolicy'], g['TraePolicy'], Pool):
         super().__init__('trae', 'trae', 'trae', 'trae')
         for doc in self.documents.values():
             doc.raw = {}
+        self.load_models({}, self.documents.values())
 
 
 def adapter(receipt):

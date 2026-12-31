@@ -89,7 +89,7 @@ def trae_login(ticket):
         uid = str(uid).strip() if type(uid) in (int, str) else ''
         if not uid or uid.lower() in ('0', 'trae-user', 'null', 'none'):
             raise ValueError('identity')
-        nickname = _text_value(info.get('ScreenName') or info.get('screenName')) or 'TRAE 用户 ' + uid[-4:]
+        nickname = _text_value(info.get('ScreenName') or info.get('screenName')) or 'TRAE 用户'
         return parse_auth(dict(account=dict(uid=uid, nickname=nickname), channel='trae',
                                auth=dict(auth, domain='api.trae.com.cn'), device_id=secrets.token_hex(16)))
     except Exception as exc:

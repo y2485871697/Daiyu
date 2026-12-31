@@ -84,11 +84,12 @@ class TestPool:
     def _is_usable(self, *args, **kwargs): return True
 class Filtered(policy, TestPool):
     pass
-docs = [SimpleNamespace(channel_id=c) for c in ('buddy', 'workbuddy')]
+docs = [SimpleNamespace(channel_id=c, uid='0') for c in ('buddy', 'workbuddy')]
 filtered = Filtered()
-filtered.closed = {'buddy': ['workbuddy:x']}
+filtered.load_models({'daiyu_closed': {'buddy': ['workbuddy:x']}}, docs)
+assert [r['id'] for r in filtered.models()] == ['x']
 assert not filtered._is_usable(docs[0], 'x') and filtered._is_usable(docs[1], 'x') and filtered.models()
-filtered.closed['workbuddy'] = ['workbuddy:x']
+filtered.set_model('model', json.dumps(['workbuddy', 'workbuddy:x', False]), {'workbuddy': ['workbuddy:x']})
 assert not filtered.models() and filtered._is_usable(docs[0], '*')
 # Simulate only the upstream boundary; the bundled ASGI wrapper and routing hooks
 # are real. Cross a worker boundary before sending the response on the parent task.
@@ -118,6 +119,8 @@ async def check_attribution():
         'unrouted': ([], False, 503),
     }
     pool = RoutedPool()
+    pool.load_models({}, docs)
+    pool.models()
     events = []
 
     async def asgi(scope, receive, send):
@@ -131,7 +134,7 @@ async def check_attribution():
         await send({'type': 'http.response.start', 'status': code, 'headers': [(b'content-type', mime)]})
         await send({'type': 'http.response.body', 'body': b''})
 
-    app = module['local_gateway'](asgi, {'buddy', 'workbuddy'}, 'test', lambda *args: events.append(args))
+    app = module['local_gateway'](asgi, {'buddy', 'workbuddy'}, 'test', lambda *args: events.append(args), pool)
 
     async def invoke(case, authorized=True):
         async def send(_):
@@ -233,7 +236,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as server:
             gw = json.loads(cfg.read_text())['gateway']
             assert gw['enabled'] and gw['vision'] and not gw['aggregate'] and not gw['memory_inject'] and not gw['fallback_groups']
             auto = state['automation']
-            assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == 0
+            assert auto['interval_minutes'] == 180 and not auto['enabled'] and not auto['history'] and auto['count'] == auto['trae_count'] == 0
             assert call('credits_daily','08:45')['automation']['daily_at'] == '08:45'
             assert call('credits_enabled','true')['automation']['alive']
             assert call('credits_interval','20')['automation']['interval_minutes'] == 20

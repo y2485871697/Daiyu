@@ -115,45 +115,85 @@ def local_model_id(cid, raw):
     return raw.removeprefix(lane + ':') or raw
 
 
+def model_owner(doc):
+    return hashlib.sha256(json.dumps([doc.channel_id, doc.uid]).encode()).hexdigest()
+
+
 class ModelPolicy:
-    closed = {}
-    paused = frozenset()
-
-    def load_models(self, cfg):
-        self.closed = cfg.get('daiyu_closed', {})
-        self.paused = frozenset(cfg.get('daiyu_paused_models', []))
-
-    def set_model(self, op, value, catalog, load, save):
-        # Keep the master switch separate from exclusions, including across restarts.
-        cfg = load()
-        if op == 'model_power':
-            mid, opened = json.loads(value)
-            if not isinstance(opened, bool) or not any(local_model_id(c, raw) == mid
-                    for c, rows in catalog.items() for raw in rows):
-                raise ValueError('model')
-            paused = self.paused - {mid} if opened else self.paused | {mid}
-            cfg['daiyu_paused_models'] = sorted(paused)
-            save(cfg)
-            self.paused = paused
+    # Persist independently of config: catalogs can finish on request workers
+    # while the control thread is saving unrelated settings.
+    def load_models(self, cfg, previous=(), path=None):
+        self.model_path = path
+        self.model_lock = threading.Lock()
+        if path and path.exists():
+            self._publish(json.loads(path.read_text()))
         else:
-            cid, raw, opened = json.loads(value)
-            if raw not in catalog.get(cid, ()) or not isinstance(opened, bool):
-                raise ValueError('model')
-            disabled = set(self.closed.get(cid, ()))
-            if opened:
-                disabled.discard(raw)
+            self._save(dict(selected={}, closed=cfg.get('daiyu_closed', {}),
+                            paused=cfg.get('daiyu_paused_models', []),
+                            pending=sorted({model_owner(d) for d in previous})))
+
+    def _publish(self, state):
+        self.selected = {c: frozenset(rows) for c, rows in state['selected'].items()}
+        self.paused = frozenset(state['paused'])
+        self.closed = state['closed']
+        self.model_state = state
+
+    def _save(self, state):
+        if self.model_path:
+            from wbspy.automation import _write_json
+            _write_json(self.model_path, state)
+        self._publish(state)
+
+    def _models_by_account_raw(self, *args, **kwargs):
+        rows = super()._models_by_account_raw(*args, **kwargs)
+        # Legacy profiles only recorded exclusions. Import each pre-upgrade
+        # account's first nonempty catalog once, never a later login's rows.
+        if self.model_state['pending']:
+            with self.model_lock:
+                pending = set(self.model_state['pending'])
+                selected = self.model_state['selected'].copy()
+                for doc, items in rows:
+                    if not items or model_owner(doc) not in pending:
+                        continue
+                    cid = doc.channel_id
+                    pending.remove(model_owner(doc))
+                    selected[cid] = sorted(set(selected.get(cid, ())) |
+                        ({r['id'] for r in items} - set(self.closed.get(cid, ()))))
+                if len(pending) != len(self.model_state['pending']):
+                    self._save(dict(self.model_state, selected=selected, pending=sorted(pending)))
+        return rows
+
+    def set_model(self, op, value, catalog):
+        with self.model_lock:
+            if op == 'model_power':
+                mid, opened = json.loads(value)
+                if not isinstance(opened, bool) or not any(local_model_id(c, raw) == mid
+                        for c, rows in catalog.items() for raw in rows):
+                    raise ValueError('model')
+                paused = self.paused - {mid} if opened else self.paused | {mid}
+                self._save(dict(self.model_state, paused=sorted(paused)))
             else:
-                disabled.add(raw)
-            cfg['daiyu_closed'] = {**self.closed, cid: sorted(disabled)}
-            save(cfg)
-            self.closed = cfg['daiyu_closed']
+                cid, raw, opened = json.loads(value)
+                if raw not in catalog.get(cid, ()) or not isinstance(opened, bool):
+                    raise ValueError('model')
+                selected = set(self.selected.get(cid, ()))
+                disabled = set(self.closed.get(cid, ()))
+                if opened:
+                    selected.add(raw)
+                    disabled.discard(raw)
+                else:
+                    selected.discard(raw)
+                    disabled.add(raw)
+                self._save(dict(self.model_state, closed={**self.closed, cid: sorted(disabled)},
+                                selected={**self.model_state['selected'], cid: sorted(selected)}))
 
     def _blocked(self, model, doc=None):
         return model in self.paused or (doc is not None and
-                self._route_id(doc, model) in self.closed.get(doc.channel_id, ()))
+                self._route_id(doc, model) not in self.selected.get(doc.channel_id, ()))
 
     def _check_model(self, model, doc=None):
-        if self._blocked(model, doc):
+        if self._blocked(model, doc) or (doc is None and not self.model_state['pending'] and not any(
+                local_model_id(c, raw) == model for c, rows in self.selected.items() for raw in rows)):
             from wbspy.upstream import UpstreamError
             raise UpstreamError(403, 'model_disabled', '模型或渠道已关闭。')
 
@@ -165,12 +205,22 @@ class ModelPolicy:
     def models(self):
         seen = {}
         for doc, rows in self._models_by_account_raw():
-            if doc.channel_id in self.disabled_channels():
+            cid = doc.channel_id
+            if cid in self.disabled_channels():
                 continue
             for row in rows:
-                if (local_model_id(doc.channel_id, row['id']) not in self.paused and
-                        row['id'] not in self.closed.get(doc.channel_id, ())):
-                    seen.setdefault(row['id'], row)
+                raw = row['id']
+                mid = local_model_id(cid, raw)
+                if mid in seen or mid in self.paused or raw not in self.selected.get(cid, ()):
+                    continue
+                # Keep route ids private; never alter the per-account routing cache.
+                data = dict(row.get('wbspy') or {}, id=mid, name=mid, object='model', owned_by='wbspy')
+                for field in ('region', 'credit_multiplier', 'supports_images', 'supported_efforts', 'context_length'):
+                    if field in row:
+                        data[field] = row[field]
+                if data.get('supports_images') is True:
+                    data['input'] = ['text', 'image']
+                seen[mid] = data
         return list(seen.values())
 
     def _chat_safe(self, doc, body):
@@ -188,7 +238,7 @@ class ModelPolicy:
         return doc, response
 
 
-def local_gateway(gateway, providers, key, record_response):
+def local_gateway(gateway, providers, key, record_response, pool):
     async def limited(scope, receive, send):
         if scope['type'] != 'http':
             return await gateway(scope, receive, send)
@@ -202,6 +252,16 @@ def local_gateway(gateway, providers, key, record_response):
             await send({'type': 'http.response.start', 'status': status, 'headers': []})
             await send({'type': 'http.response.body', 'body': b''})
             return
+        if route[0] == 'GET':
+            # The desktop handler adds unselected pseudo-models and rewrites
+            # names with prices. Reuse only the pool's own catalog cache here.
+            import asyncio
+            from starlette.responses import JSONResponse
+            try:
+                response = JSONResponse(dict(object='list', data=await asyncio.to_thread(pool.models)))
+            except Exception:
+                response = JSONResponse(dict(error={'code': 'catalog_unavailable'}), status_code=503)
+            return await response(scope, receive, send)
         cell = ['']
         token = request_channel.set(cell)
         started = time.monotonic()
@@ -253,14 +313,15 @@ def serve():
     credits = Credits()
     class LocalPool(ModelPolicy, TraePolicy, DaiyuPool):
         pass
-    pool = LocalPool(load_accounts())
+    accounts = load_accounts()
+    pool = LocalPool(accounts)
     pool.credit_book = CreditBook()
     # Old profiles may override renewal. Restore adapter defaults before workers start.
     for key in ('auto_renew', 'ahead_days'):
         pool.credit_book.options[key] = OPTIONS[key][0]
-    pool.load_models(cfg)
     sessions = LoginSessionManager()
     keyfile = HOME / 'gateway.key'
+    pool.load_models(cfg, accounts if keyfile.exists() else (), HOME / 'models.json')
     if not keyfile.exists():
         with keyfile.open('x') as out:
             out.write(secrets.token_hex(32))
@@ -355,11 +416,12 @@ def serve():
                                  renewed=doc.raw.get('traeRenewedAt', 0))
                 credit = rec.get('total') if isinstance(rec, dict) else None
                 identity = '••••' + str(doc.uid)[-4:] if len(str(doc.uid)) > 6 else '—'
-                accounts.append(dict(usage=usage, identity=identity, name=str(doc.nickname or doc.label())[:80], status='可用' if doc.api_ready and not doc.raw.get('traeReauth') else '待授权',
+                accounts.append(dict(usage=usage, identity=identity, name=account_name(doc), status='可用' if doc.api_ready and not doc.raw.get('traeReauth') else '待授权',
                                      credits=str(credit) if isinstance(credit, (float, int)) else '—'))
             if accounts:
-                rows.append(dict(id=cid, closed=pool.closed.get(cid, []), enabled=cid not in pool.disabled_channels(), accounts=accounts[:80],
-                                 models=sorted(cache.get('models', {}).get(cid, set()))[:600]))
+                models = sorted(cache.get('models', {}).get(cid, set()))[:600]
+                rows.append(dict(id=cid, closed=sorted(set(models) - pool.selected.get(cid, frozenset())),
+                                 enabled=cid not in pool.disabled_channels(), accounts=accounts[:80], models=models))
         return dict(paused_models=sorted(pool.paused), policy_options=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
                     days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
@@ -379,7 +441,7 @@ def serve():
                              auth_issue=issue))
         return dict(auth_issue=issue, auth_http=code)
 
-    limited = local_gateway(gateway, providers, key, record_response)
+    limited = local_gateway(gateway, providers, key, record_response, pool)
     stage('bind')
     server = uvicorn.Server(uvicorn.Config(limited, log_level='critical', access_log=False,
                                           proxy_headers=False, ws='none', timeout_graceful_shutdown=3))
@@ -467,12 +529,10 @@ def serve():
                         if status == 'success':
                             pool.request_credit_sample()
                             pool.invalidate_model_cache()
-                            gateway.state.model_cached_at = 0.0
                             refresh()
                     result['authorization'] = status
                 elif op in ('model', 'model_power'):
-                    pool.set_model(op, value, cache.get('models', {}), load_config, save_config)
-                    gateway.state.model_cached_at = 0.0
+                    pool.set_model(op, value, cache.get('models', {}))
                 elif op in ('floor', 'threshold'):
                     if len(value) > 10 or not re.fullmatch(r'[0-9]+(?:\.[0-9]{1,2})?', value):
                         raise ValueError('amount')
@@ -492,7 +552,6 @@ def serve():
                         gw['disabled_channels'] = sorted(disabled)
                     save_config(cfg)
                     pool.invalidate_model_cache()
-                    gateway.state.model_cached_at = 0.0
                     if op == 'channel':
                         refresh()
                 elif op == 'clear':

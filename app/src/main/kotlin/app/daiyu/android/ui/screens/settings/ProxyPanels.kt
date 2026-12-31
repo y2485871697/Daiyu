@@ -52,7 +52,7 @@ internal fun ProxyInfoSheet(info: ProxyInfo, dismiss: () -> Unit, label: String?
                 val tone = if (info.urgent) ProxyTone.Pink.color else ProxyTone.Gold.color
                 Text(text, Modifier.fillMaxWidth().padding(vertical = 8.dp)
                     .background(tone.copy(.10f), RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
-                    color = tone, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    color = tone, textAlign = TextAlign.Center, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             if (info.description.isNotEmpty()) Text(info.description, Modifier.padding(vertical = 12.dp), color = sub, fontSize = 14.sp)
             info.values.forEachIndexed { i, (name, value) ->
@@ -217,7 +217,7 @@ private fun ProxyAccount.info(channel: String, unit: String, balance: String, t:
     val u = usage
     val warning = u.warning(now, unit)
     val rows = buildList {
-        add("渠道" to channel); add("账号" to name); add("标识" to identity)
+        add("渠道" to channel); add("账号" to name)
         add("剩余$unit" to balance); add("累计已用$unit" to u.used)
         if (u.expiry > now) {
             if (u.weekAmount != "—" && u.weekAmount != "0" && u.weekAmount != u.amount)
@@ -260,10 +260,6 @@ internal fun ProxyAccounts(c: ProxyChannel?, trae: PoolSettings?, details: (Prox
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(a.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (a.identity != "—") Text("${a.identity} · ", fontSize = 12.sp, color = sub)
-                            ProxyBadge(a.status, if (a.status == "可用") ProxyTone.Green else ProxyTone.Gold)
-                        }
                         val now = System.currentTimeMillis()
                         a.usage.warning(now, unit)?.let { warning ->
                             Text(warning, Modifier.padding(top = 4.dp), fontSize = 12.sp,

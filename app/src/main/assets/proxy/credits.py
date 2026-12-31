@@ -1,7 +1,69 @@
+def account_name(doc):
+    name = str(doc.nickname or '').strip()
+    if not name or name == str(doc.uid) or (doc.channel_id == 'trae' and name == 'TRAE 用户 ' + str(doc.uid)[-4:]):
+        return '未命名账号'
+    return name[:80]
+
+
+class TraeTask:
+    # The locked scheduler keys reservations, retries and history by uid alone.
+    # Namespace only its bookkeeping; the client receives the unmodified document.
+    channel_id = 'trae'
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.uid = 'trae:' + str(doc.uid)
+
+    def label(self):
+        return 'TRAE · ' + account_name(self.doc)
+
+
+def credit_accounts(docs):
+    return [TraeTask(d) if d.channel_id == 'trae' else d for d in docs
+            if d.channel_id in ('buddy', 'trae') and d.api_ready and 'checkin' in d.capabilities
+            and not d.raw.get('traeReauth')]
+
+
+def install_credit_tasks(api):
+    # Use the same exclusive lock, day reservation and retry limits for both channels.
+    once, sweep = api.run_once, api.checkin_sweep
+
+    def run(doc, log):
+        if not isinstance(doc, TraeTask):
+            return once(doc, log)
+        from wbspy.benefits import TraeCheckin
+        if not doc.doc.api_ready or doc.doc.raw.get('traeReauth'):
+            return {'checkin': '失败：需重新授权'}
+        return TraeCheckin(doc.doc, log=log).run()
+
+    def reconcile(docs, log):
+        buddy = [d for d in docs if d.channel_id == 'buddy']
+        out = sweep(buddy, log) if buddy else {}
+        updates = {}
+        for d in docs:
+            if isinstance(d, TraeTask) and d.uid not in out:
+                try:
+                    result = run(d, log)
+                except Exception:
+                    result = {'checkin': '失败：签到异常'}
+                out[d.uid] = result['checkin']
+                if out[d.uid] not in ('今日已签', '未开放签到活动'):
+                    updates[d.uid] = result
+        # Periodic sweeps bypass _run_locked; retries already have a history entry.
+        if updates and isinstance(getattr(log, '__self__', None), Credits):
+            api._append_history(updates, [], docs, 'scheduled')
+        return out
+
+    api._eligible = credit_accounts
+    api.run_once = run
+    api.checkin_sweep = reconcile
+
+
 class Credits:
     """One scheduler per guest. Never expose upstream logs, exceptions or raw payloads."""
     def __init__(self):
         from wbspy import automation, store
+        install_credit_tasks(automation)
         self.api = automation
         self.store = store
         self.worker = self.manual = None
@@ -89,7 +151,10 @@ class Credits:
                             result.append(name + ('失败' if text.startswith('失败') else '：' + text[:48]))
                     if 'error' in summary:
                         result.append('执行异常')
-                    rows.append(dict(title=f'{at} · {label} · {str(account["label"])[:60]}',
+                    title = str(account['label'])
+                    if not title.startswith('TRAE · '):
+                        title = 'WorkBuddy · ' + title.split('（国内版, ', 1)[0]
+                    rows.append(dict(title=f'{at} · {label} · {title[:60]}',
                                      detail='\n'.join(result) or '暂无任务结果'))
             self.history = rows[:48]
             self.saved = stamp
@@ -102,6 +167,8 @@ class Credits:
         except Exception:
             history = []
             self.notice = '记录读取失败'
+        eligible = credit_accounts(docs)
         return dict(enabled=bool(auto['enabled']), alive=self.alive(), running=self.busy(),
-                    count=len(self.api._eligible(docs)), next=self.next_at, notice=self.notice,
+                    count=len(eligible), trae_count=sum(d.channel_id == 'trae' for d in eligible),
+                    next=self.next_at, notice=self.notice,
                     zone=time.strftime('%Z'), history=history, **self.api._poll_cfg())

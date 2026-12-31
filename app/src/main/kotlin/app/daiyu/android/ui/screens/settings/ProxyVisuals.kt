@@ -90,8 +90,7 @@ internal fun ProxyAddress(address: String, copy: () -> Unit, copyKey: (() -> Uni
             Row(Modifier.fillMaxWidth().testTag("proxy-copy-key").spaceTap(running && !busy, copyKey)
                 .heightIn(min = 52.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 DaiyuIcon(ProxyArt.lock, null, tint = ink, size = 20.dp)
-                Text("访问密钥", Modifier.padding(horizontal = 10.dp), fontSize = 14.sp, color = ink)
-                Text(if (running) "••••••••" else "开启后可复制", Modifier.weight(1f), fontSize = 13.sp, color = ink)
+                Text(if (running) "••••••••" else "开启后可复制", Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 13.sp, color = ink)
                 DaiyuIcon(ProxyArt.copy, "复制访问密钥", tint = if (running) ink else ink.copy(.38f), size = 19.dp)
             }
         }

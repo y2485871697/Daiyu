@@ -1,10 +1,10 @@
 name: 代鱼全量 Python 契约
-run-name: 代鱼全量 Python 契约 ${{ inputs.check_id }}
+run-name: ${{ github.ref == 'refs/heads/redesign/chat-display' && '聊天分支定向契约' || '代鱼全量 Python 契约' }} ${{ inputs.check_id }}
 on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: 检查目标完整提交 SHA（必须与触发的 main 一致）
+        description: 检查目标完整提交 SHA（必须与触发分支一致）
         type: string
         required: true
       check_id:
@@ -14,6 +14,23 @@ on:
 permissions:
   contents: read
 jobs:
+  chat-display:
+    if: github.ref == 'refs/heads/redesign/chat-display' && github.sha == inputs.expected_sha
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 仅验证重设计分支的推送保护和聊天边界
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          PYTHONPATH: tests
+        run: |
+          python3 scripts/cooperation/cloud_checks.py --verify-revision-only
+          python3 -B -m unittest -v test_git_identity_guard test_chat_outside_tap_contract \
+            test_chat_initial_position_contract test_chat_resume_scroll_contract \
+            test_navigation_transition_work_contract test_search_history_sheet_contract
   contracts:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

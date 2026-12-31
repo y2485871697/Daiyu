@@ -780,6 +780,7 @@ internal fun DaiyuChatScreen(
                 traceDrawerIme(drawnDrawerImeTrace)
                 drawContent()
             }, header = { backdrop ->
+                val headerStart = ReplayFrameProbe.beginSample()
                 // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
                 Column(Modifier.windowInsetsPadding(stableStatusBars)) {
                     ChatTopBar(title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
@@ -800,7 +801,9 @@ internal fun DaiyuChatScreen(
                             style = MiuixTheme.textStyles.footnote1)
                     }
                 }
+                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
             }, messages = { topInset, bottomInset, messageBackdrop ->
+            val messageStart = ReplayFrameProbe.beginSample()
             androidx.compose.runtime.key(state.conversationKey) {
                 // The message slot has a single measured root. Never insert a welcome row into
                 // the indexed list or let the animation intercept taps, scrolling or send.
@@ -827,7 +830,9 @@ internal fun DaiyuChatScreen(
                     topInset = topInset, bottomInset = bottomInset)
                 }
             }
+            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.MESSAGE_SLOT, messageStart)
         }, floatingContent = floatingContent, composer = { backdrop ->
+            val editorStart = ReplayFrameProbe.beginSample()
             ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
                 modifier = Modifier.onGloballyPositioned {
                     composerBounds = it.boundsInRoot()
@@ -842,6 +847,7 @@ internal fun DaiyuChatScreen(
                 }, isInputDismissInProgress = { inputDismissInProgress },
                 hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
                 quoteImage = quoteLookup, attachmentContent = composerAttachments)
+            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
         })
     }
     if (callUi != null && voiceAnchor.width > 0f) {

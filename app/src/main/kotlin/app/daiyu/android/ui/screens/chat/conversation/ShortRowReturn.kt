@@ -55,9 +55,13 @@ internal class ShortRowSeat(private val budget: ShortReturnBudget, private val w
 
     fun placed() { placed = owner != null }
 
+    // A group may release unplaced seats early, never extend an individual lease.
+    val expires: Boolean get() = skipped >= 8
+    val held: Boolean get() = skipped > 0
+
     fun keep(): Boolean {
         val row = owner ?: return false
-        if (!placed || skipped >= 8) return false
+        if (!placed || expires) return false
         if (skipped == 0) {
             if (!budget.claim(width, units)) return false
             row.setAside(true)

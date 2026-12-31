@@ -323,6 +323,11 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
     }
 }
 
+// A fixed band keeps the same subcomposition across vertical moves, selection
+// expansion and prefix retraction. Its id must not alias the ordinary row ids.
+private const val ROW_BAND = 4
+private data class NativeBandKey(val number: Int)
+
 // Subcompose compares content identity. Keep one wrapper per requested index of
 // the mounted short table. Only the subcomposition owns its native layout;
 // never store a Measurable, Placeable or coordinates in a return seat.
@@ -367,10 +372,9 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     val active = IntArray(count)
     private var size = 0
     private var previous: Array<(@Composable () -> Unit)?>? = null
-    private var batch: (@Composable () -> Unit)? = null
-    // An entering row shouldn't force a walk of the keys of every other
-    // mounted row. Bands contain no layout nodes. Only a lambda whose entire
-    // set of slots survived by reference may be used in the next window.
+    val keys = Array((count + ROW_BAND - 1) / ROW_BAND) { NativeBandKey(it) }
+    // Only a lambda whose entire set of slots survived by reference may be
+    // reused. Removing a whole band doesn't recompose a neighbour.
     private var bands: Array<(@Composable () -> Unit)?>? = null
     private val full = BooleanArray(count)
 
@@ -417,10 +421,9 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
     }
     fun position(index: Int) = positions[index]
 
-    // Keep one subcompose slot for the row window. The keyed row children inside
-    // it retain their individual composition and selection nodes, while the
-    // current placement still owns the returned measurables.
-    fun window(): (@Composable () -> Unit)? {
+    // Only the immutable content crosses passes. Flatten native children in
+    // ascending row order in the current subcompose pass (including held rows).
+    fun window(): Array<(@Composable () -> Unit)?>? {
         val prior = previous
         // A completely absent grid normally stays absent for many placements.
         // Forget the prior window once, then avoid touching any per-row arrays.
@@ -429,7 +432,6 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
                 full.fill(false)
                 previous = null
                 bands = null
-                batch = null
             }
             return null
         }
@@ -446,13 +448,13 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
         if (same) {
             incomingKinds = -1
-            return checkNotNull(batch)
+            return checkNotNull(bands)
         }
         val frozen = wanted.copyOf()
-        val next = arrayOfNulls<@Composable () -> Unit>((frozen.size + 3) / 4)
+        val next = arrayOfNulls<@Composable () -> Unit>(keys.size)
         for (band in next.indices) {
-            val start = band * 4
-            val stop = minOf(start + 4, frozen.size)
+            val start = band * ROW_BAND
+            val stop = minOf(start + ROW_BAND, frozen.size)
             var occupied = false
             var unchanged = prior != null
             for (i in start until stop) {
@@ -464,28 +466,20 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             next[band] = if (unchanged) checkNotNull(bands)[band]
                 else rowBand(start, frozen.copyOfRange(start, stop))
         }
-        val render: @Composable () -> Unit = {
-            for (band in next.indices) {
-                val group = next[band] ?: continue
-                key(band) { NativeRowBand(group) }
-            }
-        }
         bands = next
         previous = frozen
-        batch = render
-        return render
+        return next
     }
 }
 
 private fun rowBand(start: Int, slots: Array<(@Composable () -> Unit)?>): @Composable () -> Unit = {
+    val bandStart = ReplayFrameProbe.beginSample()
     for (slot in slots.indices) {
         val row = slots[slot] ?: continue
         key(start + slot) { row() }
     }
+    ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BAND, bandStart)
 }
-
-@Composable
-private fun NativeRowBand(render: @Composable () -> Unit) { render() }
 
 // Keep the original float addition order. One live guard check at the deepest
 // eligible bottom proves every preceding bottom; otherwise use per-row checks.
@@ -611,9 +605,15 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             }
         }
         fun composeWindow(): List<Measurable> {
-            val render = nativeRows?.window() ?: return emptyList()
+            val bands = nativeRows?.window() ?: return emptyList()
             return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
-                subcompose(NativeRowContent::class, render)
+                val children = ArrayList<Measurable>(count)
+                for (band in bands.indices) {
+                    val render = bands[band] ?: continue
+                    val group = subcompose(nativeRows.keys[band], render)
+                    for (i in group.indices) children.add(group[i])
+                }
+                children
             }
         }
         fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
@@ -726,8 +726,24 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (top >= height + reach || top + edges.last() <= -reach) return
                     val start = if (clock != null) System.nanoTime() else 0L
                     var held = 0
+                    // Active rows already called returning(). Only previously
+                    // parked siblings may leave together when one lease expires.
+                    // Freeze this decision before incrementing ages in this pass;
+                    // the prefix and suffix can share the same band.
+                    var checkedBands = 0
+                    var expiringBands = 0
                     fun keep(i: Int) {
                         val existing = nativeRows.current(i) ?: return
+                        val band = i / ROW_BAND
+                        val bit = 1 shl band // <= 128 rows, so at most 32 bands
+                        if (checkedBands and bit == 0) {
+                            checkedBands = checkedBands or bit
+                            val startRow = band * ROW_BAND
+                            for (j in startRow until minOf(startRow + ROW_BAND, count)) {
+                                if (seats[j].expires) { expiringBands = expiringBands or bit; break }
+                            }
+                        }
+                        if (expiringBands and bit != 0 && seats[i].held) return
                         if (seats[i].keep()) {
                             nativeRows.retain(i, existing)
                             held++

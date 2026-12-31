@@ -91,6 +91,33 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertNotIn('baselineDraw(', self.viewport)
         self.assertIn('drawContent()\n                ink.baselineDraw(inkOffset, text.length)', self.message)
 
+    def test_row_bands_only_reuse_complete_identity_and_keep_native_order(self):
+        content = self.viewport.split('private class NativeRowContent(', 1)[1].split('private fun rowBand(', 1)[0]
+        window = content.split('fun window():', 1)[1]
+        for token in ('if (next != null) positions[i] = n++', 'if (prior?.get(i) !== frozen[i]) unchanged = false',
+                      'if (!occupied) continue', 'if (unchanged) checkNotNull(bands)[band]',
+                      'else rowBand(start, frozen.copyOfRange(start, stop))'):
+            self.assertIn(token, window)
+        for token in ('Measurable', 'Placeable', 'LayoutCoordinates'):
+            self.assertNotIn(token, content)
+        compose = self.viewport.split('fun composeWindow()', 1)[1].split('fun native(', 1)[0]
+        for token in ('nativeRows?.window() ?: return emptyList()', 'for (band in bands.indices)',
+                      'subcompose(nativeRows.keys[band], render)', 'for (i in group.indices) children.add(group[i])'):
+            self.assertIn(token, compose)
+        self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
+
+    def test_return_band_decision_precedes_age_change_and_never_admits(self):
+        keep = self.viewport.split('fun keepOmitted(', 1)[1].split('clock.kept(', 1)[0]
+        steps = ['if (!ownsPrefix()) return', 'val existing = nativeRows.current(i) ?: return',
+                 'if (checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
+                 'if (expiringBands and bit != 0 && seats[i].held) return', 'if (seats[i].keep())',
+                 'nativeRows.retain(i, existing)']
+        self.assertEqual([keep.index(t) for t in steps], sorted(keep.index(t) for t in steps))
+        for token in ('.admit(', '.measure(', '.placeRelative(', 'subcompose('):
+            self.assertNotIn(token, keep)
+        self.assertIn('private const val ROW_BAND = 4', self.viewport)
+        self.assertIn('count in 4..128', self.viewport)
+
     def test_spent_plain_rows_keep_a_blocker_without_impersonating_a_draw(self):
         ink = (UI / 'MarkdownInk.kt').read_text()
         self.assertIn('end < tickFrontier && end.toDouble() < layoutPosition', ink)

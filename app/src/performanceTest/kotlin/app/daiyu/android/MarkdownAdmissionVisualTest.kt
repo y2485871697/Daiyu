@@ -105,7 +105,14 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
     private fun verifyAndCapture(target: Context, activity: MainActivity) {
         val clearance = StreamingTextClearance()
         val publication = MarkdownPaintPublication()
-        val sample = AnnotatedString("Markdown text\nLine stays visible\nFinal line is painted")
+        val source = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n以上为本次进度。"
+        val blocks = MarkdownParser.parse(source)
+        // Take the paragraph from the parsed fixture, not a duplicate label. The
+        // detached table below must still have no second draw owner.
+        val paragraph = markdownBlocksDisplayText(blocks.drop(1))
+        check(paragraph == "以上为本次进度。")
+        val sample = AnnotatedString("Markdown text\nLine stays visible\nFinal line is painted\n" + paragraph)
+        var bodyBounds: android.graphics.Rect? = null
         var viewport: LayoutCoordinates? = null
         var guarded = true
         fun publish(coordinates: LayoutCoordinates) {
@@ -113,8 +120,6 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 clearance = if (guarded) coordinates.size.height else 0, height = 0,
                 protect = guarded, clampToViewport = true)
         }
-        val source = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n以上为本次进度。"
-        val blocks = MarkdownParser.parse(source)
         val table = blocks.first() as MarkdownBlock.Table
         val cellStarts = markdownTableCellOffsets(table)
         val last = cellStarts.last().last()
@@ -154,12 +159,17 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                                 viewport = it
                                 publish(it)
                             }) {
-                            ClearanceText(sample, 0, Modifier.fillMaxWidth().padding(12.dp),
+                            ClearanceText(sample, 0, Modifier.fillMaxWidth().padding(12.dp).onGloballyPositioned { node ->
+                                val position = node.positionOnScreen()
+                                val x = position.x.roundToInt()
+                                val y = position.y.roundToInt()
+                                bodyBounds = android.graphics.Rect(x, y, x + node.size.width, y + node.size.height)
+                            },
                                 TextStyle(color = Color(0xff25324A), fontSize = 18.sp, lineHeight = 28.sp))
                         }
                     }
                 }
-                // Keep the original three-line guard fixture separate. Mount the
+                // Keep the guarded paragraph separate from the table. Mount the
                 // native table before the immutable ink endpoint, then revoke and
                 // restore its last row without replacing its selection owner.
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
@@ -313,7 +323,7 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
         } finally { ScrollTextTiming.endReplay(timing) }
         check(submitted.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "returned_frame_not_submitted" }
         instrumentation.waitForIdleSync()
-        val bounds = main { checkNotNull(gridBounds) }
+        val (bounds, body) = main { checkNotNull(gridBounds) to checkNotNull(bodyBounds) }
         val original = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             val width = minOf(original.width, 480)
@@ -323,17 +333,31 @@ class MarkdownAdmissionVisualTest : InstrumentationTestCase() {
                 val output = File(checkNotNull(target.getExternalFilesDir("db-replay")), "markdown-admission.png")
                 output.outputStream().use { check(scaled.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { if (scaled !== original) scaled.recycle() }
-            verifyReturnedGrid(original, bounds)
+            verifyReturnedGrid(original, bounds, body)
         } finally { original.recycle() }
     }
 
     // Only this light-theme, two-column fixture: four equal-height single-line
     // rows. Inspect the actual screen, not the layer or the text layout result.
-    private fun verifyReturnedGrid(screen: Bitmap, bounds: android.graphics.Rect) {
+    private fun verifyReturnedGrid(screen: Bitmap, bounds: android.graphics.Rect, body: android.graphics.Rect) {
         check(!bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0 &&
             bounds.right <= screen.width && bounds.bottom <= screen.height) { "returned_grid_bounds" }
         val image = checkNotNull(screen.copy(Bitmap.Config.ARGB_8888, false))
         try {
+            check(!body.isEmpty && body.left >= 0 && body.top >= 0 && body.right <= image.width &&
+                body.bottom <= bounds.top) { "released_body_bounds" }
+            // The emulator uses 4 single lines at a fixed 28sp line height. Check
+            // inside each line (not a border or ink spilled from an adjacent line).
+            for (line in 0..3) {
+                val top = body.top + line * body.height() / 4
+                val bottom = body.top + (line + 1) * body.height() / 4
+                val inset = (bottom - top) / 5
+                var dark = 0
+                for (y in top + inset until bottom - inset) for (x in body.left until body.right) {
+                    if (android.graphics.Color.green(image.getPixel(x, y)) < 150) dark++
+                }
+                check(dark >= 20) { "released_body_line_$line" }
+            }
             val width = bounds.width()
             val height = bounds.height()
             val pixels = IntArray(width * height)

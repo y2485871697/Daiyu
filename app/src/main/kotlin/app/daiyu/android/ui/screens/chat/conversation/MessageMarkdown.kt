@@ -262,11 +262,16 @@ internal fun RevealedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?,
         val clearance = LocalStreamingTextClearance.current
         val presented = if (ink != null && clearance != null && cursor?.value == true) {
             DisposableEffect(ink, clearance) { onDispose { ink.bodyBelowViewport(false) } }
-            modifier.onGloballyPositioned { body ->
-                ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_POSITION) {
-                    ink.bodyBelowViewport(clearance.bodyBelowViewport(body))
+            // The callback belongs to the ink and clearance, not the latest
+            // reveal wrapper. It must read the actual coordinates on every move.
+            val position = remember(ink, clearance) {
+                Modifier.onGloballyPositioned { body ->
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.BODY_POSITION) {
+                        ink.bodyBelowViewport(clearance.bodyBelowViewport(body))
+                    }
                 }
             }
+            modifier.then(position)
         } else modifier
         if (deferBlockReveal) ProjectedMessageMarkdown(text, blocks, presented,
             generationComplete = generationComplete, visibility = reveal.visibility(partId), sourceWindow = sourceWindow,
@@ -338,6 +343,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
     generationComplete: Boolean = true,
     visibility: State<Int>? = null,
 ) {
+    ReplayFrameProbe.point(ReplayFrameProbe.Work.PARSED_BODY)
     val uriHandler = LocalUriHandler.current
     val feedbackView = LocalView.current
     val textClearance = LocalStreamingTextClearance.current

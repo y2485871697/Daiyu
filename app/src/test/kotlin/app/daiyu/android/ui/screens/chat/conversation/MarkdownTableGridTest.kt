@@ -29,6 +29,42 @@ class MarkdownTableGridTest {
         assertTrue(bodyRevealPlan(emptyList(), revised).groups.isEmpty())
     }
 
+    @Test fun parkedSeatsExpireOnlyAfterEightSkipsAndCannotTransferADebt() {
+        val budget = ShortReturnBudget()
+        val calls = mutableListOf<Boolean>()
+        val owner = object : ShortRowSeat.Owner {
+            override fun setAside(hidden: Boolean) { calls.add(hidden) }
+        }
+        val first = ShortRowSeat(budget, 2, 6)
+        val sibling = ShortRowSeat(budget, 2, 5)
+        first.bind(owner)
+        assertFalse(first.keep())
+        first.placed()
+        repeat(8) {
+            assertFalse(first.expires)
+            assertTrue(first.keep())
+            assertTrue(first.held)
+            assertEquals(1, budget.held)
+        }
+        assertTrue(first.expires)
+        assertFalse(first.keep())
+        sibling.bind(owner)
+        sibling.placed()
+        assertTrue(sibling.keep())
+        assertFalse(sibling.expires)
+        assertEquals(2, budget.held)
+        sibling.unbind(owner)
+        sibling.unbind(owner)
+        assertFalse(sibling.held)
+        assertEquals(1, budget.held)
+        assertEquals(8, first.returning())
+        assertFalse(first.expires)
+        assertFalse(first.held)
+        assertFalse(first.keep())
+        assertEquals(0, budget.held)
+        assertEquals(listOf(true, true, false), calls)
+    }
+
     @Test fun layoutWindowEnforcesBothBudgetsAndRecency() {
         val pool = LayoutWindow<String, Int>(2, 9)
         pool.put("a", 1, 3); pool.put("b", 2, 3)

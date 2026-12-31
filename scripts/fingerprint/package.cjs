@@ -24,7 +24,7 @@ for(let i=0;i<23;i++) {
 }
 console.log({models:names.length,partial:partial.decision,triple:all.accepted,tokenizerSteps:rows.length})
 fs.mkdirSync('out',{recursive:true})
-for(const [file,data] of Object.entries({'bank.json':JSON.stringify(bank),'detector.bin':detector,'tokens.json':JSON.stringify(tokenizer)}))fs.writeFileSync('out/'+file+'.gz',zlib.gzipSync(data,{level:9}))
+for(const [file,data] of Object.entries({'bank.json':JSON.stringify(bank),'detector.bin':detector,'tokens.json':JSON.stringify(tokenizer)}))fs.writeFileSync('out/'+file+'.fpdata',zlib.gzipSync(data,{level:9}))
 fs.copyFileSync('LICENSE','out/LICENSE.txt')
 // Match the Android update manifest so unchanged upstream blobs stay offline.
 const blobs=['unified_bank.json','shared_detector.bin','tokenizer_bank.json'].map(name=>{

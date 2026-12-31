@@ -52,6 +52,7 @@ jobs:
           ./gradlew --no-daemon :app:prepareOfflineSpeechRuntime
           ./gradlew --no-daemon --build-cache --console=plain :app:testDebugUnitTest --tests 'app.daiyu.android.ui.screens.settings.SettingsPresentationTest' :app:assembleDebug :app:assembleDebugAndroidTest
           grep -E 'tests="[1-9]' app/build/test-results/testDebugUnitTest/TEST-*.SettingsPresentationTest.xml
+          python3 -c "import glob,pathlib,zipfile; z=zipfile.ZipFile(glob.glob('app/build/outputs/apk/debug/*.apk')[0]); assert all(z.read('assets/fingerprint/'+p.name)==p.read_bytes() for p in pathlib.Path('app/src/main/assets/fingerprint').iterdir())"
       - name: 准备临时模拟器
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

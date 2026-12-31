@@ -37,7 +37,7 @@ internal class FingerprintData(private val app: Context) {
     }
 
     fun open(id: String?, name: String): InputStream = if (id == null) {
-        GZIPInputStream(app.assets.open("fingerprint/$name.gz"))
+        GZIPInputStream(app.assets.open("fingerprint/$name.fpdata"))
     } else File(File(root, id), name).inputStream().buffered()
 
     // Pin every visit. A downloaded snapshot becomes current only after the next visit decodes it successfully.

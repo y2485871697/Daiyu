@@ -190,11 +190,7 @@ internal class MovingTable(
             val anchors = key(epoch) { rememberRowAnchors(widths.size) }
             for (cell in line.cells) key(cell.column, epoch) {
                 val anchor = remember(anchors) { anchors(cell.column) }
-                Layout(content = {}, modifier = Modifier.traceSelectionLeaf(cell.layout.layoutInput.text,
-                    cell.offset, "row").then(anchor.modifier)) { _, bounds ->
-                    anchor.update(cell.layout)
-                    layout(bounds.maxWidth, bounds.maxHeight) {}
-                }
+                MovingCellAnchor(anchor, cell.layout, cell.offset)
             }
         }) { children, _ ->
             val placed = Array(children.size) { j ->
@@ -210,6 +206,18 @@ internal class MovingTable(
                 }
             }
         }
+    }
+}
+
+// A horizontal expansion can replace the line and all its cell wrappers
+// without replacing a single already shaped paragraph. Key and register each
+// selectable as before, but restart its layout only on its own native inputs.
+@Composable
+private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offset: Int) {
+    Layout(content = {}, modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
+        offset, "row").then(anchor.modifier)) { _, bounds ->
+        anchor.update(result)
+        layout(bounds.maxWidth, bounds.maxHeight) {}
     }
 }
 

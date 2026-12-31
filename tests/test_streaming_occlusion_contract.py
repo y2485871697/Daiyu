@@ -66,7 +66,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance()", admission)
         self.assertIn("preserveTextClearance && protectClearance() && followIntent()", admission)
         self.assertNotIn("state.textClearance.update(", drawing)
-        self.assertIn("body.placeRelative(0, -state.scrollOffset.roundToInt())", placement)
+        self.assertIn("val y = -state.scrollOffset.roundToInt()", placement)
+        self.assertIn("if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)", placement)
         self.assertIn("val safeBottom = list.size.height - current.clearance.toFloat()", source)
         self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", source)
         self.assertIn(".onGloballyPositioned { viewport ->", admission)
@@ -150,7 +151,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("frame.drawn =", publication)
         self.assertNotIn("painted[", publication)
         self.assertIn("!frozen || actual.layoutInput.text == frame.drawn?.layoutInput?.text", leaf)
-        placed, drawn = leaf.split("}.drawWithContent {", 1)
+        placed, drawn = leaf.rsplit("}.drawWithContent {", 1)
         self.assertIn("}.onGloballyPositioned { coordinates ->", placed)
         global_callback = placed.split("}.onGloballyPositioned { coordinates ->", 1)[1]
         self.assertIn("Snapshot.withoutReadObservation { placed(coordinates) }", global_callback)
@@ -354,9 +355,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn('lineSpace.values.sum()', clearance)
         viewport = source.split('internal fun StreamingTailContainer(', 1)[1].split('internal fun ChatMessageList(', 1)[0]
         self.assertEqual(2, viewport.count('state.paintHeight, preserveTextClearance && protectClearance() && followIntent()'))
-        for token in ('state.paintHeight = body.height', 'state.contentHeight = body.height + reserve',
+        for token in ('state.paintHeight = body.height', 'val extent = body.height + reserve + handoff', 'state.contentHeight = extent',
                       'state.bounded && preserveTextClearance && follows() && protectClearance() && followIntent()',
-                      'body.placeRelative(0, -state.scrollOffset.roundToInt())'):
+                      'val y = -state.scrollOffset.roundToInt()', 'if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)'):
             self.assertIn(token, viewport)
 
     def test_visible_reply_start_gives_the_original_scroll_to_the_whole_list(self):
@@ -380,11 +381,11 @@ class StreamingOcclusionContract(unittest.TestCase):
     def test_bounded_viewport_preserves_extent_and_aligns_real_content_same_measure(self):
         source = CHAT.read_text()
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
-        for token in ("maxHeight = Constraints.Infinity", "state.paintHeight = body.height", "state.contentHeight = body.height + reserve",
+        for token in ("maxHeight = Constraints.Infinity", "state.paintHeight = body.height", "val extent = body.height + reserve + handoff", "state.contentHeight = extent",
                       "val contentHeight = state.contentHeight",
-                      "minOf(state.contentHeight, currentViewportHeight)", "state.contentHeight - visibleHeight",
+                      "minOf(extent, currentViewportHeight)", "state.contentHeight - visibleHeight",
                       "state.bounded && following && !state.followCatchup", "state.maxOffset.toFloat()",
-                      "body.placeRelative(0, -state.scrollOffset.roundToInt())",
+                      "val y = -state.scrollOffset.roundToInt()", "if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)",
                       "layout(viewport.width, contentHeight)", "Modifier.onPlaced",
                       "list.localPositionOf(coordinates, Offset.Zero).y",
                       "viewport.placeRelative(0, q)", "state.scrollOffset = (old - delta).coerceIn",
@@ -412,7 +413,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         measure = viewport.split("onViewportMeasure?.invoke()", 1)[1].split("layout(body.width, height) {", 1)[0]
         self.assertEqual(1, measure.count("viewportHeight()"))
         self.assertIn("val currentViewportHeight = viewportHeight().coerceAtLeast(1)", measure)
-        self.assertIn("minOf(state.contentHeight, currentViewportHeight)", measure)
+        self.assertIn("minOf(extent, currentViewportHeight)", measure)
         self.assertNotIn("state.itemOrigin", measure)
         self.assertNotIn("val followOffset = (body.height - viewportHeight()", viewport)
         placement = viewport.split("layout(viewport.width, contentHeight)", 1)[1]
@@ -592,7 +593,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
         drawing = viewport.split(".drawWithContent {", 1)[1].split(".scrollable", 1)[0]
         self.assertIn("import androidx.compose.runtime.neverEqualPolicy", source)
-        self.assertIn("var viewportCoordinates by mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())", source)
+        self.assertIn("var viewportCoordinates by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()))", source)
         self.assertIn(".onPlaced { viewport ->\n                state.placedViewport(viewport, listCoordinates())", viewport)
         self.assertIn("val viewport = state.viewportCoordinates?.takeIf { it.isAttached }", drawing)
         geometry = drawing.split("val actualTop = ", 1)[1].split("} else size.height", 1)[0]
@@ -612,9 +613,10 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_full_extent_invalidates_outer_measure_and_exact_ownership_survives_consumption(self):
         source = CHAT.read_text()
-        self.assertIn("var contentHeight by androidx.compose.runtime.mutableIntStateOf(0)", source)
+        self.assertIn("var contentHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, androidx.compose.runtime.mutableIntStateOf(0))", source)
         self.assertIn("state.paintHeight = body.height", source)
-        self.assertIn("state.contentHeight = body.height + reserve", source)
+        self.assertIn("val extent = body.height + reserve + handoff", source)
+        self.assertIn("state.contentHeight = extent", source)
         self.assertIn("val contentHeight = state.contentHeight", source)
         self.assertNotIn("StreamingTailContentHeight", source)
         self.assertIn("layout(viewport.width, contentHeight)", source)
@@ -730,7 +732,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_catchup_draw_and_terminal_transfer_share_observable_geometry(self):
         source = CHAT.read_text()
-        self.assertIn('var viewportOffset by mutableIntStateOf(0)', source)
+        self.assertIn('var viewportOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))', source)
         settle = source.split('if (followDistance <= 0f)', 1)[1].split('val alignment =', 1)[0]
         self.assertIn('clearanceLayout.remeasurement?.forceRemeasure()', settle)
         self.assertIn('settledTail.size == currentNestedTail.contentHeight', settle)

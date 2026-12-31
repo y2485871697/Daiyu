@@ -647,7 +647,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 val here = coordinates
                 val list = viewport.list()
                 val attached = here != null && list != null && here.isAttached && list.isAttached &&
-                    list.findRootCoordinates() === here.findRootCoordinates() && list.size.height > 0
+                    list.size.height > 0 && (guard?.tableRoot(list) ?: list.findRootCoordinates()) === here.findRootCoordinates()
                 val top = if (attached) checkNotNull(list).localPositionOf(checkNotNull(here), Offset.Zero).y else Float.NaN
                 val height = if (attached) checkNotNull(list).size.height else 0
                 // Never use the return band to admit a new row. It only retains
@@ -710,7 +710,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 // protected cut is valid only if even row zero has no room.
                 if (!pinEndpoint && attached && top.isFinite() && top >= height.toFloat() + margin) {
                     val host = checkNotNull(list)
-                    val fenced = guard != null && deferred != null && guard.protectsBelow(host, checkNotNull(here), 0)
+                    val fenced = guard != null && deferred != null && guard.protectsBelow(host, checkNotNull(here), 0, top)
                     val away = !fenced && guard != null && deferred != null &&
                         playback != null && !playback.paused && !playback.control.stopped &&
                         !playback.control.finished && !selection.value && guard.detachedList(host) && ownsPrefix()
@@ -821,7 +821,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (deferred != null && guard != null && attached && y.isFinite() &&
                         y >= height.toFloat() + margin) {
                         val host = checkNotNull(list)
-                        val fenced = guard.protectsBelow(host, checkNotNull(here), edges[i])
+                        val fenced = guard.protectsBelow(host, checkNotNull(here), edges[i], top)
                         val detached = !fenced && spent?.value == true && playback != null &&
                             !playback.paused && !playback.control.stopped && !playback.control.finished &&
                             !selection.value && guard.detachedList(host)

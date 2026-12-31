@@ -15,6 +15,7 @@ internal object ReplayFrameProbe {
         TABLE_KEEP, BODY_POSITION, ROW_ADMISSION,
         RETURN_HANDLER, RETURN_IDLE, RETURN_ADMIT, GATE_COMMIT, LAYER_SUBMIT, PAGE_CHILD,
         PAGE_WRAPPER, PREVIEW_RECORD, ROW_PUBLISH, COMPOSITION, ROUTE_MODEL, ROUTE_MEDIA,
+        COMPOSE_ACTIVITY, COMPOSE_CELL,
     }
     enum class Event { MOUNT, DISPOSE, REGISTER, UNREGISTER, HIT, MISS, RETURN_WARM, HELD, FLUSH,
         ROW_NEW, ROW_SAME, ROW_REPLACED, ROW_PREFIX, BODY_NEW, BODY_SAME, BODY_CHANGED,
@@ -70,6 +71,7 @@ internal object ReplayFrameProbe {
         if (!tap.needsGroup) { tap.composeStart(null); return }
         val group = when {
             info.startsWith(CHAT) -> when {
+                info.contains("MovingCellAnchor") -> Area.COMPOSE_CELL
                 info.contains("Table") -> Area.COMPOSE_TABLE
                 info.contains("RichAnchor") || info.contains("Selection") -> Area.COMPOSE_SELECTION
                 info.contains("Markdown") || info.contains("ClearanceText") -> Area.COMPOSE_TEXT
@@ -80,7 +82,7 @@ internal object ReplayFrameProbe {
                 else -> Area.COMPOSE_OTHER
             }
             info.startsWith("app.daiyu.android.ui.navigation.") -> Area.COMPOSE_ROUTE
-            info.startsWith("app.daiyu.android.MainActivity") -> Area.COMPOSE_PAGE
+            info.startsWith("app.daiyu.android.MainActivity") -> Area.COMPOSE_ACTIVITY
             else -> null
         }
         tap.composeStart(group)

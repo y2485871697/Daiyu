@@ -45,7 +45,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
         boundary = '}.graphicsLayer()'
         self.assertIn(boundary, leaf)
-        draw = leaf.split('}.drawWithContent {', 1)[1].split(boundary, 1)[0]
+        draw = leaf.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1].split(boundary, 1)[0]
         self.assertLess(draw.index('drawMarkdownInk(actual,'), draw.index('frame.drawn = actual'))
         self.assertNotIn('whollyAbove', draw)
         self.assertNotIn('drawText(', leaf)
@@ -65,7 +65,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('override fun onObservedReadsChanged() = schedule()', observer)
         self.assertIn('if (!queued) {', observer)
         self.assertIn('observation.view.postOnAnimation(onFrame)', observer)
-        self.assertIn('if (isAttached) refresh()', observer)
+        self.assertIn('if (isAttached) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ADMISSION) { refresh() }', observer)
         self.assertIn('override fun onDetach() = reset()', observer)
         self.assertIn('observation.view.removeCallbacks(onFrame)', observer)
         self.assertIn('observeReads {', observer)
@@ -83,7 +83,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
     def test_draw_observes_render_inputs_but_not_post_draw_feedback(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]
-        draw = leaf.split('}.drawWithContent {', 1)[1].split('}.graphicsLayer()', 1)[0]
+        draw = leaf.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1].split('}.graphicsLayer()', 1)[0]
         inputs, feedback = draw.split('drawMarkdownInk(actual, ink, inkOffset, inkControl?.stopped == true, drawCursor,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)', 1)
         # Only the read-only geometry probe may escape observation before painting.
         start = inputs.index('if (ink != null && app.daiyu.android.diagnostics.ChatGeometryTrace.active) {')
@@ -140,7 +140,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
             'frame.layout = candidate frame.measureConstraints = textConstraints',
             ' '.join(measure.split()))
         self.assertIn('val drawn = Snapshot.withoutReadObservation { frame.drawn }', measure)
-        draw = leaf.split('}.drawWithContent {', 1)[1]
+        draw = leaf.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1]
         self.assertIn('drawMarkdownInk(actual, ink, inkOffset, inkControl?.stopped == true, drawCursor,\n                    trailingHiddenChars = if (actual.layoutInput.text == text) trailingHiddenChars else 0, origin = origin)\n                androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {\n                    frame.drawn = actual\n                    prepareNextLine()', draw)
         self.assertIn('inkHeight(actual) <= available + .01f', draw)
         self.assertIn('publication?.setPending(owner, !published(available))', draw)
@@ -332,7 +332,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertNotIn('drawn?.getLineBottom(', prepare)
         placed = clearance.split('fun admitAt(', 1)[1].split('val admission =', 1)[0]
         self.assertIn('prepareNextLine()', placed)
-        draw = clearance.split('}.drawWithContent {', 1)[1]
+        draw = clearance.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1]
         self.assertLess(draw.index('frame.drawn = actual'), draw.index('prepareNextLine()'))
         tail = (BASE / 'ChatMessageList.kt').read_text()
         body_end = tail.split('fun bodyEndInLeaf(', 1)[1].split('fun whollyAboveViewport', 1)[0]
@@ -357,7 +357,9 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('actual.size.height > drawingSpace + .01f', row)
         self.assertIn('actual.completePaintBottom(drawingSpace, limit)', row)
         self.assertIn('BasicText(input, leaf.traceSelectionLeaf(', row)
-        self.assertIn('onDispose { publication?.setPending(this@SpentRow, false) }', row)
+        dispose = row.split('DisposableEffect(this) {', 1)[1].split('onDispose {', 1)[1].split('}', 1)[0]
+        self.assertLess(dispose.index('publication?.setPending(this@SpentRow, false)'),
+                        dispose.index('seat?.unbind(this@SpentRow)'))
         self.assertNotIn('MarkdownInkDrawCursor(', row)
         self.assertNotIn('MarkdownTextFrame(', row)
         complete = row.split('ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK)', 1)[1]

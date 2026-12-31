@@ -64,16 +64,24 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertNotIn('TextLayoutResult', bind)
 
     def test_only_complete_native_placement_can_publish_and_selection_stays_eager(self):
-        rows = self.viewport.split('SubcomposeLayout { incoming ->', 1)[1]
+        rows = self.viewport.split('SubcomposeLayout(modifier = display) { incoming ->', 1)[1]
         eager, window = rows.split('val edges = boundaries.edges.value', 1)
         self.assertIn('mismatch.value || selection.value', eager)
-        self.assertIn('List(count) { native(it) }', eager)
-        self.assertIn('subcompose(index) { content(index) }.single().measure(incoming)', eager)
+        self.assertIn('if (admitted < end) prefix(admitted) else if (batch == null) eager(count)', eager)
+        self.assertIn('repeat(length) { returning(it); nativeRows.admit(it, -1) }', eager)
+        self.assertIn('return List(length) { native(it, group) }', eager)
+        self.assertIn('subcompose(index) { content(index) }.single()', eager)
+        self.assertIn('else group[nativeRows.position(index)]', eager)
+        self.assertIn('child.measure(incoming)', eager)
         native = window.split('var mounted = 0', 1)[1]
-        order = ['pinEndpoint && i == count - 1', 'val row = native(i, mask)', 'if (mask == -1) mounted++',
-                 'row.height != h || row.width != width', 'row.placeRelative(0, edges[i])',
+        place, loop = native.split('var nextRow = first', 1)
+        self.assertLess(place.index('val row = native(i, group)'), place.index('row.height != h || row.width != width'))
+        self.assertLess(place.index('row.height != h || row.width != width'), place.index('row.placeRelative(0, edges[i])'))
+        order = ['pinEndpoint && i == count - 1', 'nativeRows.admit(i, mask)', 'else placeNative(i, emptyList())',
+                 'if (mask == -1) mounted++', 'val group = composeWindow()',
+                 'repeat(placedRows) { placeNative(nativeRows.active[it], group) }',
                  'boundaries.short?.placed(edges, mounted, changed)', 'if (changed) mismatch.value = true']
-        positions = [native.index(item) for item in order]
+        positions = [loop.index(item) for item in order]
         self.assertEqual(sorted(positions), positions)
         invalid, publish = self.short.split('if (mismatch || mounted != edges.lastIndex) {', 1)[1].split('if (old != null && old.agrees(edges))', 1)
         self.assertIn('previous = null', invalid)
@@ -108,20 +116,27 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('heldBelow = true', gate)
         self.assertNotIn('pending(false)', gate)
         guard = (UI / 'ChatMessageList.kt').read_text().split('fun detachedList(', 1)[1].split('fun whollyAboveViewport', 1)[0]
-        self.assertIn('positioned && geometry == null && placed.list === list && list.isAttached', guard)
-        self.assertIn('placed.viewport?.isAttached == true', guard)
+        source = (UI / 'ChatMessageList.kt').read_text()
+        self.assertIn('hasFence = protect', source)
+        self.assertIn('geometry = if (protect) placed else null', source)
+        self.assertIn('positioned && !hasFence && placed.list === list && list.isAttached', guard)
+        self.assertIn('placed.viewport.isAttached', guard)
         self.assertIn('placed.listHeight == list.size.height', guard)
 
     def test_clipped_row_still_requires_native_height_and_holds_paint_debt(self):
         window = self.viewport.split('val canClip =', 1)[1].split('boundaries.short?.placed', 1)[0]
         for check in ('!selection.value', 'stableShort && guard == null && playback == null',
-                      'deferred != null && guard != null && spent?.value == true',
+                      'deferred != null && guard != null && playback != null', '&& ownsPrefix()',
                       '!playback.paused && !playback.control.stopped && !playback.control.finished',
                       'guard.detachedList(checkNotNull(list))', 'horizontal.scroll.value',
                       'nativeTableColumns(visible, checkNotNull(witnesses)[i]',
                       'if (mask == -1) mounted++', 'if (!heldBelow && !clipped) deferred?.pending(false)'):
             self.assertIn(check, window)
-        gate = window.split('if (mask != -1 && !clipped)', 1)[1].split('val row = native(i, mask)', 1)[0]
+        grant = self.viewport.split('fun ownsPrefix(): Boolean', 1)[1].split('fun keepOmitted(', 1)[0]
+        for token in ('spent?.value == true ||', 'cursor?.value == true && sealedBody != null',
+                      'sealedBody.permits(detachedInk, publication, paintOffset, end)'):
+            self.assertIn(token, grant)
+        gate = window.split('if (mask != -1 && !clipped)', 1)[1].split('nativeRows.admit(i, mask)', 1)[0]
         self.assertIn('deferred?.pending(true)', gate)
         self.assertIn('if ((mask and (1 shl column)) == 0) Spacer(Modifier.width(widths[column]))', self.message)
         self.assertIn('drawn[column] = null', self.message)

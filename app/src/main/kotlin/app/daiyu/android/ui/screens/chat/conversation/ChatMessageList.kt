@@ -34,6 +34,7 @@ import androidx.compose.foundation.MutatePriority
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -390,14 +391,25 @@ internal class StreamingTextClearance {
     // clip through another placement, a draw, a global callback or an anchor repair.
     private var projecting: LayoutCoordinates? = null
     private var projectedClip = Float.NaN
+    private var projectedRoot: LayoutCoordinates? = null
+
+    // Only the host side is common. Each table still verifies its own root and
+    // projects its actual current position, including placement-only scrolling.
+    fun tableRoot(host: LayoutCoordinates): LayoutCoordinates {
+        if (host !== projecting) return host.findRootCoordinates()
+        return projectedRoot ?: host.findRootCoordinates().also { projectedRoot = it }
+    }
     fun placeBody(host: LayoutCoordinates?, block: () -> Unit) {
         val previous = projecting
         val previousClip = projectedClip
+        val previousRoot = projectedRoot
+        projectedRoot = null
         projecting = host
         projectedClip = Float.NaN
         try { block() } finally {
             projecting = previous
             projectedClip = previousClip
+            projectedRoot = previousRoot
         }
     }
     private fun listClip(list: LayoutCoordinates): Float {
@@ -471,7 +483,9 @@ internal class StreamingTextClearance {
         positioned = true
     }
 
-    fun availableHeight(coordinates: LayoutCoordinates?): Float {
+    fun availableHeight(coordinates: LayoutCoordinates?): Float = availableHeight(coordinates, Float.NaN)
+
+    private fun availableHeight(coordinates: LayoutCoordinates?, projectedTop: Float): Float {
         if (!positioned) return 0f
         val current = geometry ?: return Float.POSITIVE_INFINITY
         val list = current.list?.takeIf { it.isAttached } ?: return 0f
@@ -480,6 +494,8 @@ internal class StreamingTextClearance {
         val safeBottom = list.size.height - current.clearance.toFloat()
         val bottom = if (current.clampToViewport)
             minOf(safeBottom, list.localPositionOf(viewport, Offset.Zero).y + viewport.size.height) else safeBottom
+        // Only protectsBelow can lend a top, from the same live list and table.
+        if (projectedTop.isFinite()) return (bottom - projectedTop).coerceAtLeast(0f)
         return (bottom - list.localPositionOf(leaf, Offset.Zero).y).coerceAtLeast(0f)
     }
 
@@ -504,11 +520,13 @@ internal class StreamingTextClearance {
     // A deferred native row must have zero available height. Never infer
     // protection from the mere presence of the clearance object: it also
     // survives a detached scroll, when there is no lower admission fence.
-    fun protectsBelow(list: LayoutCoordinates, table: LayoutCoordinates, rowTop: Int): Boolean {
+    fun protectsBelow(list: LayoutCoordinates, table: LayoutCoordinates, rowTop: Int,
+        projectedTop: Float = Float.NaN,
+    ): Boolean {
         val current = geometry ?: return false
         if (!positioned || current.list !== list || !list.isAttached || !table.isAttached ||
             current.viewport?.isAttached != true || list.size.height <= 0) return false
-        return availableHeight(table) <= rowTop.toFloat()
+        return availableHeight(table, projectedTop) <= rowTop.toFloat()
     }
 
     // Detachment removes the editor fence, not the physical list clip. This

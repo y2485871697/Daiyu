@@ -189,13 +189,13 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
 
     def test_full_extent_is_a_parent_measure_dependency_even_when_the_viewport_is_fixed(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
-        self.assertIn('var contentHeight by androidx.compose.runtime.mutableIntStateOf(0)', source)
-        self.assertIn('state.contentHeight = body.height', source)
+        self.assertIn('var contentHeight by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, androidx.compose.runtime.mutableIntStateOf(0))', source)
+        self.assertIn('val extent = body.height + reserve + handoff\n            state.contentHeight = extent', source)
         self.assertIn('val contentHeight = state.contentHeight', source)
         self.assertIn('layout(viewport.width, contentHeight)', source)
         self.assertNotIn('StreamingTailContentHeight', source)
         self.assertNotIn('HorizontalAlignmentLine', source)
-        inner = source.index('state.contentHeight = body.height')
+        inner = source.index('state.contentHeight = extent')
         outer_measure = source.index('val viewport = measurables.single().measure', inner)
         self.assertLess(outer_measure, source.index('val contentHeight = state.contentHeight', outer_measure))
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageListMeasurePhaseTest.kt').read_text()
@@ -289,7 +289,9 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('if (protect) drawClearance() else 0', source)
         self.assertIn('val actualTop = list.localPositionOf(viewport, Offset.Zero).y', source)
         self.assertIn('!state.followCatchup', source)
-        self.assertIn('(state.bounded || protect) && list != null', source)
+        drawing = source.split('.drawWithContent {', 1)[1].split('.scrollable', 1)[0]
+        self.assertIn('val bounded = state.bounded', drawing)
+        self.assertIn('(bounded || protect) && list != null && viewport != null', drawing)
         correction = source.split('fun correctFollowClearance() {', 1)[1].split('val requestedIndex', 1)[0]
         early_guard = correction.split('val remeasurement =', 1)[0]
         self.assertNotIn('followCatchup', early_guard)

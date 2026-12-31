@@ -124,7 +124,10 @@ class MarkdownTypingContract(unittest.TestCase):
         publication = self.typing.split("internal class MarkdownPaintPublication(", 1)[1].split("\ninternal val LocalMarkdownPaintPublication", 1)[0]
         self.assertIn("private val readyState = MutableStateFlow(true)", publication)
         self.assertIn("val readySignal = readyState.asStateFlow()", publication)
-        self.assertIn("val ready: Boolean get() = pending.isEmpty() && installing.isEmpty()", publication)
+        self.assertIn("val isReady = pending.isEmpty() && installing.isEmpty()", publication)
+        self.assertIn("private val publicationReady = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { "
+                      "pending.isEmpty() && installing.isEmpty() }", ' '.join(publication.split()))
+        self.assertIn("val ready: Boolean get() = publicationReady.value", publication)
         self.assertIn("private val wakeups = Channel<Unit>(Channel.CONFLATED)", publication)
         self.assertIn("fun wake() { wakeups.trySend(Unit) }", publication)
         self.assertIn("suspend fun awaitWakeup() { wakeups.receive() }", publication)
@@ -148,7 +151,8 @@ class MarkdownTypingContract(unittest.TestCase):
         self.assertIn(reserve, callback)
         self.assertLess(callback.index("motion.advance("), callback.index(reserve))
         self.assertLess(callback.index(reserve), callback.index("value = MarkdownTypingFrame(current, shown)"))
-        self.assertIn("fun settledAtVisibleFrontier(): Boolean = !active || activeInk.isEmpty() && ready", publication)
+        self.assertIn("private val inkIdle = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { activeInk.isEmpty() }", publication)
+        self.assertIn("fun settledAtVisibleFrontier(): Boolean = !active || inkIdle.value && ready", publication)
         self.assertIn("fun settled(target: MarkdownTypingTarget?): Boolean = settledAtVisibleFrontier() &&", publication)
         self.assertIn("target != null && target.parts.all { it.length == 0 || published[it.source.id] == it.source }", publication)
         markdown = (BASE / "MessageMarkdown.kt").read_text()

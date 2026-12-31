@@ -457,7 +457,8 @@ class StreamingOcclusionContract(unittest.TestCase):
             self.assertIn(token, case)
         source = CHAT.read_text()
         drawing = source.split(".drawWithContent {", 1)[1].split(".scrollable", 1)[0]
-        self.assertIn("state.bounded && state.followCatchup && followIntent()", drawing)
+        self.assertIn("val bounded = state.bounded", drawing)
+        self.assertIn("val followingCatchup = bounded && state.followCatchup && followIntent()", drawing)
         self.assertIn("followIntent: () -> Boolean = follows", source)
         self.assertIn("followIntent = { turn.listKey == assistantOwnerKey && followBottom }", source)
         self.assertIn("protect && !followingCatchup", drawing)
@@ -520,7 +521,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
         self.assertIn("val followingCatchup = state.bounded && state.followCatchup && followIntent()", viewport)
         self.assertIn("val clipBottom = if (protect && !followingCatchup) minOf(size.height, bottom) else bottom", viewport)
-        self.assertIn("val clipTop = if (state.bounded && list != null && viewport != null)", viewport)
+        self.assertIn("val bounded = state.bounded", viewport)
+        self.assertIn("val clipTop = if (bounded && list != null && viewport != null)", viewport)
         self.assertIn("val listTop = list.boundsInWindow().top - viewport.positionInWindow().y", viewport)
         self.assertIn("listTop.coerceIn(-state.viewportOffset.toFloat(), 0f)", viewport)
         self.assertIn("clipRect(top = clipTop, bottom = clipBottom)", viewport)
@@ -595,7 +597,11 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("import androidx.compose.runtime.neverEqualPolicy", source)
         self.assertIn("var viewportCoordinates by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()))", source)
         self.assertIn(".onPlaced { viewport ->\n                state.placedViewport(viewport, listCoordinates())", viewport)
-        self.assertIn("val viewport = state.viewportCoordinates?.takeIf { it.isAttached }", drawing)
+        self.assertIn("val bounded = state.bounded", drawing)
+        self.assertIn("val needsCoordinates = bounded || protect || tracing", drawing)
+        self.assertIn("val list = if (needsCoordinates) listCoordinates()?.takeIf { it.isAttached } else null", drawing)
+        self.assertIn("val viewport = if (needsCoordinates) state.viewportCoordinates?.takeIf { it.isAttached } else null", drawing)
+        self.assertIn("val bottom = if ((bounded || protect) && list != null && viewport != null)", drawing)
         geometry = drawing.split("val actualTop = ", 1)[1].split("} else size.height", 1)[0]
         self.assertEqual(
             "list.localPositionOf(viewport, Offset.Zero).y "

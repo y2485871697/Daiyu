@@ -819,10 +819,13 @@ internal fun DaiyuChatScreen(
                 ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
             }
         }
+        // Only the attachment lane needs a replacement panel callback. Draft
+        // ownership, permissions and the current editor are read inside it.
+        val attachmentSlot = rememberChatSlot(composerAttachments)
         val editorSlot: @Composable (LayerBackdrop?) -> Unit = remember(
             composer, composerActions, floatingPanel, mediaLayer, assistant, balance, callCoordinates,
             callUi, motionState, callEntryMotion, callInProgress, presentationActive, callActions,
-            submittedEdit, imageLoader, quoteLookup, composerAttachments,
+            submittedEdit, imageLoader, quoteLookup, attachmentSlot,
         ) {
             { backdrop ->
                 val editorStart = ReplayFrameProbe.beginSample()
@@ -839,7 +842,7 @@ internal fun DaiyuChatScreen(
                         if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
                     }, isInputDismissInProgress = { inputDismissInProgress },
                     hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
-                    quoteImage = quoteLookup, attachmentContent = composerAttachments)
+                    quoteImage = quoteLookup, attachmentContent = attachmentSlot)
                 ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
             }
         }

@@ -60,7 +60,10 @@ class ChatOutsideTapContractTest(unittest.TestCase):
             self.assertNotIn('displayedTurns', slot)
             self.assertNotIn('pagePublication', slot)
             self.assertIn('dismissInputOnTap' if slot == header else 'presentationActive', inputs)
-        for name in ('callCoordinates', 'callUi', 'callActions', 'composerAttachments', 'quoteLookup', 'composerActions'):
+        self.assertIn('val attachmentSlot = rememberChatSlot(composerAttachments)', header)
+        self.assertNotIn('composerAttachments', composer)
+        self.assertIn('attachmentContent = attachmentSlot', composer)
+        for name in ('callCoordinates', 'callUi', 'callActions', 'attachmentSlot', 'quoteLookup', 'composerActions'):
             self.assertIn(name, composer.split(') {', 1)[0])
         self.assertIn('onInputFocusChanged = { focused ->', composer)
         self.assertIn('draftFocused = focused', composer)

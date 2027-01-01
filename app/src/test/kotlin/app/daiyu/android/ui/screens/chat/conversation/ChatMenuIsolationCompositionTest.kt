@@ -99,6 +99,51 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun chatSlotsRetainTheirIdentityAndUpdateOnlyTheirOwnReader() = runBlocking {
+        val host = Host(this)
+        val executions = IntArray(3)
+        val seen = IntArray(3)
+        fun content(index: Int, version: Int): @Composable () -> Unit = {
+            SideEffect { executions[index]++; seen[index] = version }
+        }
+        val header = mutableStateOf(content(0, 1))
+        val editor = mutableStateOf(content(1, 1))
+        val attachments = mutableStateOf(content(2, 1))
+        val slots = arrayOfNulls<Any>(3)
+        var messages = 0
+        val publication = mutableStateOf(0)
+        try {
+            host.composition.setContent {
+                val revision = publication.value
+                val h = rememberChatSlot(header.value)
+                val e = rememberChatSlot(editor.value)
+                val a = rememberChatSlot(attachments.value)
+                SideEffect {
+                    slots[0] = h; slots[1] = e; slots[2] = a
+                    messages = revision
+                }
+                h(); e(); a()
+            }
+            host.settle()
+            val initial = slots.copyOf()
+            assertArrayEquals(intArrayOf(1, 1, 1), executions)
+            publication.value = 1
+            host.settle()
+            assertEquals(1, messages)
+            assertArrayEquals(intArrayOf(1, 1, 1), executions)
+            attachments.value = content(2, 4)
+            host.settle()
+            assertArrayEquals(intArrayOf(1, 1, 4), seen)
+            assertArrayEquals(intArrayOf(1, 1, 2), executions)
+            editor.value = content(1, 3)
+            header.value = content(0, 2)
+            host.settle()
+            assertArrayEquals(intArrayOf(2, 3, 4), seen)
+            assertArrayEquals(intArrayOf(2, 2, 2), executions)
+            for (index in slots.indices) assertSame(initial[index], slots[index])
+        } finally { host.close() }
+    }
+
     @Composable
     private fun SectionCommit(replies: SectionReplies, binding: Any, record: (String, Any) -> Unit) {
         SideEffect { record(replies.section.finalText, binding) }

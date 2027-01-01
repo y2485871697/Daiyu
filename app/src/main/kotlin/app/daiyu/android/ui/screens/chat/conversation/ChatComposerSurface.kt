@@ -177,6 +177,15 @@ internal fun ChatConversationLayers(
     Box(Modifier.fillMaxSize().then(source.capture)) { messages(top, bottom) }
 }, composer = composer)
 
+// The measure policy owns the slot, not its callback. Read the current callback
+// in the slot's composition so changing one child cannot force the other slots.
+// Each visit has its own call sites; an outgoing page keeps its own readers.
+@Composable
+internal fun rememberChatSlot(content: @Composable () -> Unit): @Composable () -> Unit {
+    val current = rememberUpdatedState(content)
+    return remember { { current.value() } }
+}
+
 /** Measure both bars first, then share the message capture with them. */
 @Composable
 internal fun ChatConversationLayers(
@@ -188,11 +197,11 @@ internal fun ChatConversationLayers(
 ) {
     val backdrop = rememberTopBarBackdrop()
     val background = MiuixTheme.colorScheme.background
-    val headerContent: @Composable () -> Unit = remember(header, backdrop) {
-        { Box(Modifier.fillMaxWidth()) { header?.invoke(backdrop) } }
+    val headerContent = rememberChatSlot {
+        Box(Modifier.fillMaxWidth()) { header?.invoke(backdrop) }
     }
-    val editorContent: @Composable () -> Unit = remember(composer, backdrop) {
-        { Box(Modifier.fillMaxWidth()) { composer(backdrop) } }
+    val editorContent = rememberChatSlot {
+        Box(Modifier.fillMaxWidth()) { composer(backdrop) }
     }
     // Keep the capture and the subcomposition keyed by their actual inputs.
     // Read new messages inside the messages slot, never in the bar measure pass.
@@ -201,9 +210,8 @@ internal fun ChatConversationLayers(
         val source = ChatMessageBackdrop(backdrop, background)
         MessageLayerContent { topInset, bottomInset -> currentMessages.value(topInset, bottomInset, source) }
     }
-    // Keep a restart boundary between the message relay and SubcomposeLayout.
-    // Re-entering the latter forces *all* slots to recompose, even at identical
-    // insets. A replacement bar, floating panel or backdrop still reaches it.
+    // Structural changes still reach the host. A child size change remeasures
+    // the insets in the same pass; there is no previous-frame height feedback.
     MeasuredChatLayers(modifier, header != null, headerContent, editorContent, messageContent, floatingContent)
 }
 

@@ -126,7 +126,16 @@ class SettingsSwitchBusyContractTest(unittest.TestCase):
         self.assertIn('assertEquals(previousCalls + 2, calls.get())', text)
         self.assertIn('original.addSuppressed(caught)', text)
         self.assertIn('assertNull(editor.prepareLoad())', text)
-        self.assertIn('assertEquals(previousCalls + 1, calls.get())', text)
+        uncertain = text.split('fun testCompressionUnconfirmedSaveRequiresFreshLoadWithoutAutomaticRetry()', 1)[1]
+        self.assertIn('StoreGate(fail = true, openingsToSkip = 1)', uncertain)
+        before, after = uncertain.split('reopen()', 1)
+        self.assertIn('assertIsNotEnabled().performTouchInput', before)
+        self.assertIn('assertEquals(afterFailure, calls.get())', before)
+        self.assertIn('assertEquals(committed, store.snapshot().automatic)', before)
+        self.assertIn('assertNull(editor.prepareLoad())', after)
+        self.assertIn('assertEquals(afterFailure + 1, calls.get())', after.split('loaded.performClick()', 1)[0])
+        self.assertIn('assertEquals(afterFailure + 3, calls.get())', after)
+        self.assertIn('assertEquals(!committed, store.snapshot().automatic)', after)
         self.assertIn('finally { saving.release.countDown() }', text)
         self.assertNotRegex(text, r'Thread\.sleep|delay\(')
 

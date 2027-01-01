@@ -338,6 +338,21 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         assertEquals(0, f.probe.opens.get())
     }
 
+    // The runner alone receives one trailing workspace reference block. Check every other
+    // field (including the original time, run, caption and ordered images) against SQLite.
+    private fun assertImageProjection(stored: Message, request: Message) {
+        assertFalse(stored.blocks.any { it is MessageBlock.Text && it.itemId == "local-image-files" })
+        val files = request.blocks.last() as MessageBlock.Text
+        assertEquals("local-image-files", files.itemId)
+        val images = stored.blocks.filterIsInstance<MessageBlock.Image>()
+        assertTrue(images.isNotEmpty())
+        images.forEachIndexed { index, image ->
+            val ref = image.reference
+            assertTrue(files.text.contains("图${index + 1}（${ref.width}×${ref.height}）：文件引用（未读取）："))
+        }
+        assertEquals(stored.copy(blocks = stored.blocks + files), request)
+    }
+
     fun testProductionImagePairSharesFrozenTimeWithRunnerAndStreamingCompletion() {
         val f = fixture(); val conversation = f.db.create("default")
         val owner = ImageAttachmentOwner(conversation.id.value, "production-time-editor")
@@ -352,7 +367,7 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         val assistant = rows.single { it.id == receipt.assistantId }
         assertTrue(checkNotNull(user.createdAt) in before..after)
         assertEquals(user.createdAt, assistant.createdAt)
-        assertEquals(user, f.probe.histories.single().single { it.id == user.id })
+        assertImageProjection(user, f.probe.histories.single().single { it.id == user.id })
         assertTrue(assistant.historySegments.isNotEmpty())
         assertTrue(assistant.historySegments.all { it.createdAt == assistant.createdAt })
         val replay = submit(f, conversation, owner, 1,
@@ -369,7 +384,8 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
             ImageSendPart.Image(image(f, owner)))
         val sent = submit(f, conversation, owner, 1, parts) as ImageSendResult.Accepted
         await(f) { f.controller.active == null }
-        val original = f.probe.histories.single().single { it.id == sent.userId }
+        val original = f.db.messages(conversation.id).single { it.second.id == sent.userId }.second
+        assertImageProjection(original, f.probe.histories.single().single { it.id == sent.userId })
         val keep = original.blocks.filterIsInstance<MessageBlock.Image>().takeLast(1).map { it.reference }
         val read = CountDownLatch(1); val actions = AtomicReference<MessageActionSnapshot?>()
         main { assertTrue(f.controller.loadMessageActionSnapshot(conversation.id) { actions.set(it); read.countDown() }) }
@@ -385,11 +401,11 @@ class ControllerImageSendingTest : InstrumentationTestCase() {
         assertEquals(RegenerationSendOutcome.ACCEPTED, saved.outcome)
         await(f) { f.controller.active == null }
         assertEquals(2, f.probe.opens.get())
-        val edited = f.probe.histories.last().single { it.id == sent.userId }
+        val edited = f.db.messages(conversation.id).single { it.second.id == sent.userId }.second
+        assertImageProjection(edited, f.probe.histories.last().single { it.id == sent.userId })
         assertFalse(original.runId == edited.runId)
         assertEquals("edited caption", edited.blocks.filterIsInstance<MessageBlock.Text>().single().text)
         assertEquals(keep, edited.blocks.filterIsInstance<MessageBlock.Image>().map { it.reference })
-        assertEquals(edited, f.db.messages(conversation.id).map { it.second }.single { it.id == sent.userId })
     }
 
     fun testImageAttemptFreezesWithActualAuxiliaryRouteWithoutClaimingMainSupportsImages() {

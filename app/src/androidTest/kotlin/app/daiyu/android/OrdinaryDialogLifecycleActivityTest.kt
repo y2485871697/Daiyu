@@ -17,8 +17,8 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
     override val scaleFactor = 1f
 }) {
     override val requiresWindowDraw get() = name == "testOpeningChatModelsDuringLongHistoryFlingKeepsBackgroundScroll"
-    private val confirmedGptSpeedField = MainActivity::class.java.getDeclaredField("confirmedGptSpeed").apply { isAccessible = true }
-    private fun confirmedGptSpeed(): ChatGptSpeedSelection? = confirmedGptSpeedField.get(activity) as ChatGptSpeedSelection?
+    private fun confirmedGptSpeed(): ChatGptSpeedSelection? =
+        invokeHost(activity, "getConfirmedGptSpeed") as ChatGptSpeedSelection?
     private fun chatModelPicker(): app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState? =
         invokeHost(activity, "getChatModelPicker") as app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState?
     private fun lease(): DialogActionLease? = invokeHost(activity, "getOrdinaryDialogLease") as DialogActionLease?
@@ -246,7 +246,7 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
             { false }))
         mainThread { invokeHost(activity, "refreshConfirmedModelLabel") }
         ui.waitUntil(5_000) { ui.runOnIdle {
-            val confirmed = confirmedGptSpeed() as? ChatGptSpeedSelection
+            val confirmed = confirmedGptSpeed()
             confirmed?.editing?.settings?.contextWindowOverride == capacity &&
                 (invokeHost(activity, "getContextModelRevision") as Long) > revision
         } }

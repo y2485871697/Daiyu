@@ -159,7 +159,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
     }
 
     private fun compressionScreen(initialGate: StoreGate? = null, test: (
-        CompressionSettingsEditor, ProductionCompressionSettingsStore, AtomicReference<StoreGate?>, AtomicInteger,
+        CompressionSettingsEditor, ProductionCompressionSettingsStore, AtomicReference<StoreGate?>, AtomicInteger, () -> Unit,
     ) -> Unit) {
         val prefix = "switch-busy-${UUID.randomUUID()}-"
         val context = testContext(instrumentation.targetContext, prefix)
@@ -167,7 +167,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
         val store = ProductionCompressionSettingsStore(preferences)
         val gate = AtomicReference(initialGate)
         val calls = AtomicInteger()
-        val editor = CompressionSettingsEditor(compressionStore = {
+        fun newEditor() = CompressionSettingsEditor(compressionStore = {
             calls.incrementAndGet()
             val pending = gate.get()
             if (pending != null && pending.shouldBlock() && gate.compareAndSet(pending, null)) pending.awaitRelease()
@@ -177,8 +177,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
             error("provider credentials must not be opened")
         }
         val source = SettingsModelSource(context, providers)
-        var failure: Throwable? = null
-        try {
+        fun show(editor: CompressionSettingsEditor) {
             mainThread {
                 activity.setContent {
                     AgentAppTheme(AppearanceSettings(), false) {
@@ -186,7 +185,12 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
                     }
                 }
             }
-            test(editor, store, gate, calls)
+        }
+        var failure: Throwable? = null
+        try {
+            val editor = newEditor()
+            show(editor)
+            test(editor, store, gate, calls) { show(newEditor()) }
         } catch (caught: Throwable) {
             failure = caught
         } finally {
@@ -215,7 +219,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
 
     fun testCompressionInitialLoadStillDisablesInteraction() {
         val loading = StoreGate()
-        compressionScreen(loading) { _, _, _, _ ->
+        compressionScreen(loading) { _, _, _, _, _ ->
             try {
                 assertTrue(loading.entered.await(5, TimeUnit.SECONDS))
                 node("settings-switch:自动压缩").assertIsNotEnabled()
@@ -227,7 +231,7 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
     }
 
     fun testCompressionSaveKeepsPixelsAndBusyLockUntilReadbackConfirmsValue() {
-        compressionScreen { editor, store, gate, calls ->
+        compressionScreen { editor, store, gate, calls, _ ->
             awaitEnabled()
             val before = captureScreenNode(node("settings-switch:使用独立摘要配置"))
             val saving = StoreGate(openingsToSkip = 1)
@@ -252,26 +256,40 @@ class SettingsSwitchBusyAppearanceTest : WiredActivityTestCase() {
         }
     }
 
-    fun testCompressionFailedSaveUnlocksOldValueWithoutAutomaticRetry() {
-        compressionScreen { _, store, gate, calls ->
+    fun testCompressionUnconfirmedSaveRequiresFreshLoadWithoutAutomaticRetry() {
+        // Either the store never opened, or it committed and the read-back failed. The
+        // current page cannot distinguish them and must not authorize another write.
+        for (committed in listOf(false, true)) compressionScreen { editor, store, gate, calls, reopen ->
             awaitEnabled()
-            val saving = StoreGate(fail = true)
+            val saving = if (committed) StoreGate(fail = true, openingsToSkip = 1) else StoreGate(fail = true)
             val previousCalls = calls.get()
             gate.set(saving)
             try {
-                node("settings-switch:自动压缩").performClick()
+                node("settings-switch:自动压缩").assertIsOff().performClick()
                 assertTrue(saving.entered.await(5, TimeUnit.SECONDS))
                 node("settings-switch:自动压缩").assertIsNotEnabled().assertIsOff()
             } finally { saving.release.countDown() }
+            val warning = "无法确认设置是否已保存，请核对后重新保存。"
+            ui.waitUntil(5000) { ui.onAllNodesWithText(warning).fetchSemanticsNodes().size == 1 }
+            node("settings-switch:自动压缩").assertIsNotEnabled().performTouchInput { click() }
+            node("settings-switch:使用独立摘要配置").assertIsNotEnabled()
+            ui.onNodeWithText(warning).assertExists()
+            val afterFailure = previousCalls + if (committed) 2 else 1
+            assertEquals(afterFailure, calls.get())
+            assertEquals(committed, store.snapshot().automatic)
+
+            reopen()
             awaitEnabled()
-            node("settings-switch:自动压缩").assertIsOff()
-            ui.onNodeWithText("无法确认设置是否已保存，请核对后重新保存。").assertExists()
-            assertEquals(previousCalls + 1, calls.get())
-            assertFalse(store.snapshot().automatic)
-            node("settings-switch:自动压缩").performClick()
+            assertNull(editor.prepareLoad()) // The failed visit is permanently revoked.
+            ui.onNodeWithText(warning).assertDoesNotExist()
+            assertEquals(afterFailure + 1, calls.get()) // Only a fresh read, not a retry.
+            val loaded = node("settings-switch:自动压缩")
+            if (committed) loaded.assertIsOn() else loaded.assertIsOff()
+            loaded.performClick()
             awaitEnabled()
-            node("settings-switch:自动压缩").assertIsOn()
-            assertTrue(store.snapshot().automatic)
+            if (committed) loaded.assertIsOff() else loaded.assertIsOn()
+            assertEquals(afterFailure + 3, calls.get()) // One explicit save and its read-back.
+            assertEquals(!committed, store.snapshot().automatic)
             assertEquals(0, fixture.opens.get())
         }
     }

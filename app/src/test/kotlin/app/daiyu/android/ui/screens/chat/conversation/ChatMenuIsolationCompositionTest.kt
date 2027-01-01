@@ -1410,6 +1410,99 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun frozenPublicationBelongsToOneSnapshotAndEditor() = runBlocking {
+        val host = Host(this)
+        val row = ChatTurnUi.Assistant("reply", finalText = "one")
+        val first = ChatScreenState("title", conversationKey = "A", turns = listOf(row))
+        val state = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        val editor = mutableStateOf(1L)
+        lateinit var cell: State<ChatScreenState>
+        try {
+            host.composition.setContent {
+                val current = rememberChatPagePublication(ChatPageSnapshotKey(state.value), editor.value, true)
+                SideEffect { cell = current }
+            }
+            host.settle()
+            val original = cell
+            state.value = first.copy(); host.settle()
+            assertSame(original, cell)
+            assertSame(first, original.value)
+            val equal = first.copy(turns = listOf(row.copy()))
+            state.value = equal; host.settle()
+            assertNotSame(original, cell)
+            assertSame(equal, cell.value)
+            val previous = cell
+            val replacement = equal.copy()
+            editor.value++; state.value = replacement; host.settle()
+            assertNotSame(previous, cell)
+            assertSame(replacement, cell.value)
+            state.value = replacement.copy(turns = listOf(row.copy(finalText = "two"))); host.settle()
+            assertSame(state.value, cell.value)
+            assertSame(equal, previous.value)
+            assertSame(first, original.value)
+        } finally { host.close() }
+    }
+
+    @Test fun landedFullMapsRefreshScreenWithoutRebindingOrRedirectingOldReaders() = runBlocking {
+        val host = Host(this)
+        val question = ChatTurnUi.User("q", "question")
+        val row = ChatTurnUi.Assistant("a", finalText = "one")
+        val request = ChatScrollRequest(3L, allowPendingProjection = true)
+        fun model(text: String) = ChatScreenState("title", conversationKey = "A", scrollRequest = request,
+            turns = listOf(question, row.copy(finalText = text)))
+        val state = mutableStateOf(model("one"), androidx.compose.runtime.referentialEqualityPolicy())
+        val editor = mutableStateOf(1L)
+        val live = mutableStateOf(true)
+        val seen = mutableListOf<ChatScreenState>()
+        val report: (ChatScreenState) -> Unit = { seen.add(it) }
+        lateinit var display: ChatDisplay
+        lateinit var shell: Any
+        try {
+            host.composition.setContent {
+                val next = rememberChatDisplay(ChatPageSnapshotKey(state.value), editor.value, live.value)
+                val binding = remember(next.publication) { Any() }
+                SideEffect { display = next; shell = binding }
+                PublicationReader(next.publication, report)
+            }
+            host.settle()
+            val provisional = display
+            state.value = model("two"); host.settle()
+            assertNotSame(provisional.publication, display.publication)
+            val frozen = display
+            checkNotNull(frozen.window.request.landing).confirm(3L, 3L)
+            state.value = state.value.copy(); host.settle()
+            assertSame(frozen, display)
+            state.value = model("three"); host.settle()
+            val presented = display
+            val binding = shell
+            assertNotSame(frozen.publication, presented.publication)
+            val equal = model("three")
+            state.value = equal; host.settle()
+            assertSame(binding, shell)
+            assertNotSame(presented.window, display.window)
+            assertSame(equal.turns, seen.last().turns)
+            val edited = model("four").copy(title = "changed", contentRevision = 4L)
+            state.value = edited; host.settle()
+            assertSame(binding, shell)
+            assertSame(edited, seen.last())
+            assertEquals("two", (frozen.publication.value.turns.last() as ChatTurnUi.Assistant).finalText)
+            state.value = edited.copy(turns = listOf(question, row.copy(ownerMessageId = "new")))
+            host.settle(); assertNotSame(binding, shell)
+            val beforeCover = display.publication
+            live.value = false; state.value = model("covered"); host.settle()
+            assertNotSame(beforeCover, display.publication)
+            live.value = true; state.value = model("return"); host.settle()
+            assertFalse(checkNotNull(display.window.request.landing).drawn)
+            assertSame(edited, presented.publication.value)
+            val resumed = display
+            editor.value++; state.value = model("new editor"); host.settle()
+            assertNotSame(resumed.window.request, display.window.request)
+            assertEquals("return", (resumed.publication.value.turns.last() as ChatTurnUi.Assistant).finalText)
+            state.value = state.value.copy(scrollRequest = request.copy(serial = 4L)); host.settle()
+            assertFalse(checkNotNull(display.window.request.landing).drawn)
+        } finally { host.close() }
+    }
+
     @Test fun pageSnapshotChecksRowsByReferenceAndStillTracksOtherScreenState() {
         val turn = ChatTurnUi.Assistant("same", finalText = "before")
         val state = ChatScreenState("title", turns = listOf(turn))

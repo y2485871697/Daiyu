@@ -55,10 +55,39 @@ internal fun rememberChatDisplay(snapshot: ChatPageSnapshotKey, generation: Long
     val request = remember(state.conversationKey, generation, state.scrollRequest, state.historyReady, live, landing) {
         ChatPageRequest(landing)
     }
-    // A stream can reuse a cell after its sidebar landing. A pending window never can.
-    return remember(request, cell) {
-        ChatDisplay(cell, ChatPageWindow(request, state.completeSidebarWindow()))
+    // Window identity is still the exact publication. No borrowed placement, even
+    // for an equal list. Only the already presented renderer may keep its binding.
+    val reader = rememberPresentedReader(request, cell, state, generation)
+    return remember(request, cell, reader) {
+        ChatDisplay(reader, ChatPageWindow(request, state.completeSidebarWindow()))
     }
+}
+
+// A full remap produces a *new* frozen publication even for a continuation of
+// the same reply. Route that exact publication to the current screen reader,
+// not through a new host/content closure. Never alter an old frozen cell.
+private class PresentedReader(initial: State<ChatScreenState>) : State<ChatScreenState> {
+    val source = mutableStateOf(initial, referentialEqualityPolicy())
+    override val value get() = source.value.value
+}
+
+@Composable
+private fun rememberPresentedReader(request: ChatPageRequest, cell: State<ChatScreenState>,
+    state: ChatScreenState, generation: Long,
+): State<ChatScreenState> {
+    // An unconfirmed, covered or provisional reader stays frozen. Inspect the
+    // one-shot draw only on a new cell, never trigger a bind just for approval.
+    val landing = request.landing ?: return cell
+    if (state.turns is StreamingTurns || state.submissionPreview != null ||
+        state.acceptedMediaPreviews.isNotEmpty() || state.indexedHistory?.preview == true) return cell
+    val tail = state.turns.lastOrNull() as? ChatTurnUi.Assistant ?: return cell
+    if (!remember(request, cell) { landing.matches(state, generation) }) return cell
+    // Request changes on visit, editor, route, seek or readiness change. Tail
+    // ownership is only a lifetime fence; never use it to compare payloads.
+    val reader = remember(request, tail.listKey, tail.ownerMessageId) { PresentedReader(cell) }
+    ReplayFrameProbe.sink?.source(ReplayFrameProbe.Source.PAGE_PUBLICATION, reader.source)
+    reader.source.value = cell
+    return reader
 }
 
 // A bookmark or exact hit never uses the direct sidebar path. A partial window must
@@ -129,7 +158,8 @@ internal fun rememberChatPageLanding(state: ChatScreenState, generation: Long, l
 internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generation: Long,
     live: Boolean, landing: ChatPageLanding? = null,
 ): State<ChatScreenState> {
-    val current = remember(snapshot) { snapshot.state }
+    // Canonical only within this visit. A new turns reference always selects its own state.
+    val current = remember(generation, landing, snapshot) { snapshot.state }
     val stream = current.turns as? StreamingTurns
     val sidebar = current.scrollRequest?.allowPendingProjection == true
     val pending = sidebar && landing?.matches(current, generation) != true
@@ -144,7 +174,9 @@ internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generati
     })
     // Disjoint slots: returning after a cover, an editor change or a different
     // publisher cannot write through a cell held by the outgoing visit.
-    val cell = remember(current.conversationKey, generation, landing, stamp ?: snapshot) {
+    // The frozen key already compared the entire snapshot above. Compare only the
+    // selected object here, never ChatScreenState.equals on two different lists.
+    val cell = remember(current.conversationKey, generation, landing, stamp ?: NavigationInput(current)) {
         ReplayFrameProbe.point(ReplayFrameProbe.Work.PAGE_CELL_CREATED)
         ReplayFrameProbe.point(if (stamp == null) ReplayFrameProbe.Work.CELL_SNAPSHOT
             else ReplayFrameProbe.Work.CELL_STREAM)
@@ -153,6 +185,6 @@ internal fun rememberChatPagePublication(snapshot: ChatPageSnapshotKey, generati
     // Same mutable snapshot as the readers; no post-apply delivery or equality
     // comparison of tool payloads. Even an equal fresh list reaches the screen.
     ReplayFrameProbe.sink?.source(ReplayFrameProbe.Source.PAGE_PUBLICATION, cell)
-    cell.value = current
+    if (stamp != null) cell.value = current
     return cell
 }

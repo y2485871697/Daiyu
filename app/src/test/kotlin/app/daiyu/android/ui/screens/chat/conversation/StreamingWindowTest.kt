@@ -59,6 +59,32 @@ class StreamingWindowTest {
         assertNull(StreamingTurnPartition.from(publish(read), read))
     }
 
+    @Test fun unchangedPhysicalOwnerDoesNotMakeAFullRemapTheSamePublication() {
+        val rows = listOf(1L to earlier, 2L to question, 3L to live)
+        val active = update("two")
+        val window = requireNotNull(StreamingMessageRows.replace(rows, active))
+        assertSame(window, StreamingMessageRows.replace(window, active))
+        val messages = rows.map { it.second }
+        val prefix = requireNotNull(TimelinePrefix.from(messages, live))
+        val previous = ChatTurnMapper.Publication(ChatTimelineRows(messages, prefix))
+        val publication = ChatTurnMapper.Publication(ChatTimelineRows(window.messages, prefix))
+        val old = requireNotNull(StreamingTurnPartition.from(previous, live))
+        val next = requireNotNull(StreamingTurnPartition.from(publication, active))
+        val cut = requireNotNull(next.prefixFrom(old, ChatTurnMapper.map(previous)))
+        val first = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(publication, prefix = cut), active)
+        assertTrue(first is StreamingTurns)
+        val state = ChatScreenState("title", conversationKey = conversation.value, turns = first)
+        val key = ChatPageSnapshotKey(state)
+        // A control-only pass preserves the list. A full map of even the exact same input doesn't.
+        assertSame(first, ChatTurnMapper.withStreamingOwner(first, active, previousTurns = first))
+        val again = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(publication), active, previousTurns = first)
+        assertFalse(again is StreamingTurns)
+        assertEquals(first, again)
+        assertNotSame(first.first(), again.first())
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(turns = again)))
+        assertNotEquals(key, ChatPageSnapshotKey(state.copy(contentRevision = 1L)))
+    }
+
     @Test fun equalKeyReplacementRebindsCurrentCellsAndChangedRoleGetsFreshMembership() {
         val prior = ChatTurnUi.Assistant("old", finalText = "history")
         val active = ChatTurnUi.Assistant("reply", finalText = "one", status = RunStatus.RUNNING)

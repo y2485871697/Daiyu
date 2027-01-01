@@ -64,7 +64,7 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         assertEquals("Selected model row aligned", optionStart, labelStart(item.selection.record.displayName), 1f)
         // A centre tap on compact displays can hit the nested information button.
         val probe = ui.onNode(hasText("分词器探测") and isToggleable())
-        probe.performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+        probe.scrollToVisible().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         probe.assertIsOn()
         ui.waitForIdle()
         instrumentation.uiAutomation.waitForIdle(200, 5000)

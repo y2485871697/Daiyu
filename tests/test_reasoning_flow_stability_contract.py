@@ -128,7 +128,10 @@ class ReasoningFlowStabilityContractTest(unittest.TestCase):
                             'workflowBoundaries(visibleTimeline)'):
             self.assertIn(requirement, main)
         self.assertNotIn('compressionActivitiesByAnchor(visibleCompressions, visibleTimeline)', main)
-        self.assertIn('compressionNoticesForTurns(turns, allCompressions, timeline)', self.read('ChatMessageList.kt'))
+        messages = self.read('ChatMessageList.kt')
+        self.assertIn('rememberChatFeedTimeline(turnSnapshot, timeline, compressionActivity, compressionActivities)', messages)
+        self.assertIn('val compressionAfter = content.compressionAfter', messages)
+        self.assertIn('compressionNoticesForTurns(turns, allCompressions, timeline)', self.read('ChatFeed.kt'))
         models = self.read('ChatScreenModels.kt')
         self.assertIn('listKey in it.sourceListKeys', models)
         self.assertIn('segmentIndex in it.sourceSegmentIndices', models)

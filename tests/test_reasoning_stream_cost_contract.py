@@ -29,7 +29,12 @@ class ReasoningStreamCostContract(unittest.TestCase):
         self.assertIn('val rowStructure = rowBasis.structure', messages)
         self.assertIn('remember(TurnSnapshotKey(state.turns), state.submissionPreview, state.acceptedMediaPreviews)', screen)
         self.assertIn('rememberUpdatedState(conversationKey to TurnSnapshotKey(displayedTurns))', screen)
-        self.assertIn('val turnSnapshot = TurnSnapshotKey(turns)', messages)
+        feed = (chat / 'ChatFeed.kt').read_text()
+        self.assertIn('val turns = feed.turns', messages)
+        self.assertIn('val turnSnapshot = feed.snapshot', messages)
+        self.assertIn('val snapshot = TurnSnapshotKey(turns)', feed)
+        self.assertIn('remember(TurnSnapshotKey(incomingTurns), TurnSnapshotKey(turns), joined)', feed)
+        self.assertNotRegex(feed, r'remember(?:UpdatedState)?\(turns[,)]')
         self.assertNotRegex(messages, r'remember(?:UpdatedState)?\(turns[,)]')
 
     def test_completed_snapshot_not_streaming_text_drives_off_thread_receipt_read(self):

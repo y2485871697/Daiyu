@@ -38,15 +38,18 @@ class NavigationTransitionWorkContract(unittest.TestCase):
         page = (CHAT / 'ChatPageHost.kt').read_text()
         binding = page.split('val bound = if (', 1)[1].split('SideEffect', 1)[0]
         for term in ('coveredEditor != null', 'owner != null', '!routeVisible', '!active',
-                     '!parentInputOwned', 'front === wanted', 'wanted.ready && wanted.placed',
+                     '!parentInputOwned', 'front === wanted', 'receipt.ready && receipt.placed',
                      'remember(wanted, coveredEditor) { content }', '} else content'):
             self.assertIn(term, binding)
-        self.assertIn('val live = remember(wanted) { mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy()) '
-                      '}.apply { value = bound }', ' '.join(page.split()))
-        self.assertIn('ChatVisitBody(visit, if (requested) live else null, authorized, report)', page)
-        self.assertIn('val body = live?.value ?: visit.content', page)
-        self.assertIn('if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active)', page)
-        self.assertIn('currentWanted === wanted && wanted.ready && wanted.placed', page)
+        gate = (CHAT / 'ChatPageHandoff.kt').read_text()
+        self.assertIn('wanted.publish(bound, retained)', page)
+        self.assertIn('ChatVisitBody(visit, requested, authorized, evidence.report)', page)
+        self.assertIn('val body = visit.body', page)
+        self.assertIn('content.value = next', gate)
+        self.assertIn('remember(epoch, window) { ChatLayoutReceipt(epoch) }', gate)
+        self.assertIn('LaunchedEffect(receipt)', gate)
+        self.assertNotIn('committed =', gate.split('LaunchedEffect(receipt)', 1)[1].split('SideEffect', 1)[0])
+        self.assertEqual(1, gate.count('committed = wanted'))
         main = (APP.parent / 'MainActivity.kt').read_text()
         self.assertIn('coveredEditor = if (chatBodyVisible) null else pageGeneration', main)
         self.assertIn('frameChatOwner by derivedStateOf(structuralEqualityPolicy())', main)
@@ -245,9 +248,10 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_reply_gates_invalidate_readers_and_question_baselines_skip_workflow_partitioning(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         reply = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        for name in ('LocalReplyPlayback', 'LocalReplyCursorDetached', 'LocalStreamingTextClearance',
-                     'LocalChatBottomFollowIntent'):
-            self.assertIn(f'val {name} = compositionLocalOf', listing + reply)
+        clearance = (CHAT / 'StreamingTextClearance.kt').read_text()
+        for name, owner in (('LocalReplyPlayback', reply), ('LocalReplyCursorDetached', reply),
+                            ('LocalStreamingTextClearance', clearance), ('LocalChatBottomFollowIntent', listing)):
+            self.assertIn(f'val {name} = compositionLocalOf', owner)
         # The tail viewport is prepared before question seeding on a restored page.
         # End at the applied-row commit, not at the next unrelated message renderer.
         start = listing.index('val initialQuestionContent =')

@@ -6,6 +6,14 @@ ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / 'app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation'
 
 
+def _terminal_handoff(source):
+    binding = source.split('val tailHandoff = remember(', 1)[1].split('\n    }', 1)[0]
+    binding = binding.split('object : ChatTailHandoff<StreamingTailViewport>(listMotion, handoffPointer) {', 1)[1]
+    handoff = (CHAT / 'ChatTailHandoff.kt').read_text()
+    terminal = handoff.split('suspend fun settleTerminal(', 1)[1].split('\n    }', 1)[0]
+    return binding, handoff, terminal
+
+
 class WorkflowDisclosureCoverageTests(unittest.TestCase):
     def test_nested_disclosures_anchor_the_enclosing_workflow_until_the_requester_finishes(self):
         motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
@@ -41,7 +49,10 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('detachedOpening = detached', source)
         self.assertIn('if (!detachedOpening && expanded && anchorAtTop', source)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
-        self.assertIn('detachFollow = { followBottom = false; wasDragged = false }', chat)
+        self.assertIn('detachFollow = scrollIntent::detach', chat)
+        detach = (CHAT / 'ChatScrollIntent.kt').read_text().split('fun detach() {', 1)[1].split('}', 1)[0]
+        self.assertIn('saved.value = false', detach)
+        self.assertIn('drag.value = false', detach)
         self.assertNotIn('protectEnclosingSurface', (CHAT / 'ReportedReasoningCard.kt').read_text())
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
         self.assertIn('testFollowingUpperHeaderExpandsDownBehindComposerWithoutMovingItsTop', device)
@@ -64,8 +75,9 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         source = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('if (!state.bounded || !protect) state.followCatchup = false', source)
         self.assertIn('if (!protect) state.followCatchup = false', source)
-        self.assertIn('if (currentNestedTail.followCatchup) {', source)
-        self.assertIn('currentTailKey != assistantOwnerKey ||', source)
+        driver = (CHAT / 'ChatFollowDriver.kt').read_text()
+        self.assertIn('if (viewport.followCatchup) {', driver)
+        self.assertIn('tailKey != ownerKey ||', driver)
 
     def test_total_workflow_reversals_are_capped_by_placed_closing_geometry(self):
         motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
@@ -127,21 +139,56 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
 
     def test_terminal_handoff_waits_for_geometric_offsets_not_catchup_flag(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
-        migration = source.split('// Unwrap only after terminal', 1)[1].split('var placedRegeneration', 1)[0]
-        self.assertIn('abs(nestedTail.scrollOffset - nestedTail.viewportOffset) <= 1f', migration)
-        wait = 'if (!awaitSettled()) return@LaunchedEffect'
+        binding, handoff, migration = _terminal_handoff(source)
+        self.assertIn('tailHandoff.settleTerminal(key, nestedTail, handoffEpoch)', source)
+        # nextFrame is overridable: the production binding must use the real Compose frame clock.
+        self.assertIn('import androidx.compose.runtime.withFrameNanos', handoff)
+        self.assertIn('protected open suspend fun nextFrame() { withFrameNanos { } }', handoff)
+        self.assertNotIn('nextFrame(', binding)
+        wait = 'if (!awaitSettled()) return'
         self.assertEqual(2, migration.count(wait))
-        self.assertLess(migration.index(wait), migration.index('stopScroll('))
-        self.assertGreater(migration.rindex(wait), migration.rindex('stopScroll('))
-        self.assertNotIn('|| nestedTail.followCatchup', migration)
+        before, between, after = migration.split(wait)
+        poll = before.split('suspend fun awaitSettled(): Boolean {', 1)[1]
+        self.assertIn('while (current() && viewport.bounded) {', poll)
+        self.assertIn('if (ready(terminalRow() ?: return false) && (!following || !anchored && '
+                      'abs(viewport.scrollOffset - viewport.viewportOffset) <= 1f)) return true nextFrame()',
+                      ' '.join(poll.split()))
+        self.assertNotIn('followCatchup', migration)
+        self.assertNotIn('stopScroll(', migration)  # Neither scroll may stop outside the guarded pair.
+        self.assertEqual(1, migration.count('stopBoth('))
+        self.assertLess(between.index('if (!stopBoth(viewport)'), between.index('nextFrame()'))
+        self.assertEqual(2, migration.count('nextFrame()'))
+        stop = handoff.split('private suspend inline fun stopBoth(', 1)[1].split('\n    }', 1)[0]
+        self.assertLess(stop.index('stopInner(viewport, MutatePriority.PreventUserInput)'),
+                        stop.index('track.stopScroll(MutatePriority.PreventUserInput)'))
+        self.assertIn('val move = viewport.beginTransfer() ?: return', after)
+        self.assertNotIn('withFrameNanos', migration)
+        self.assertNotIn('nextFrame(', after)
 
     def test_disclosure_scroll_moves_the_window_not_only_its_clipped_contents(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
-        anchor = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('fun canFollowBottom()', 1)[0]
-        self.assertIn('listState.dispatchRawDelta(delta)', anchor)
-        self.assertLess(anchor.index('forceRemeasure()'), anchor.index('val delta = remaining()'))
-        self.assertNotIn('viewport.scrollOffset =', anchor)
-        self.assertIn('disclosureViewport.active == null', source)
+        callback = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('\n            },', 1)[0]
+        self.assertIn('val eligible = clearanceLayout.active && !clearanceLayout.correcting && nestedStates[itemKey]?.migrating != true', callback)
+        self.assertIn('if (eligible) { val viewport = nestedStates[itemKey] '
+                      'consumed = correctDisclosureAnchor(listMotion, clearanceLayout, viewport, itemKey, remaining, '
+                      'trace, correctionId, correctionStarted) { '
+                      'clearanceLayout.active && nestedStates[itemKey] === viewport && viewport?.migrating != true',
+                      ' '.join(callback.split()))
+        motion = (CHAT / 'ChatAnchorMotion.kt').read_text()
+        anchor = motion.split('internal inline fun correctDisclosureAnchor(', 1)[1].split('\n}', 1)[0]
+        measure = anchor.index('clearanceLayout.remeasurement?.forceRemeasure()')
+        sample = anchor.index('val delta = remaining()')
+        dispatch = anchor.index('if (abs(delta) > .5f && stillOwned()) consumed = listMotion.dispatchRawDelta(delta)')
+        self.assertLess(anchor.index('clearanceLayout.correcting = true'), measure)
+        self.assertLess(measure, sample)
+        self.assertLess(sample, dispatch)
+        self.assertLess(dispatch, anchor.index('} finally {'))
+        self.assertIn('} finally { clearanceLayout.correcting = false }', ' '.join(anchor.split()))
+        pre_draw = source.split('disclosureViewport.correctBeforeDraw()', 1)[1].split('sealedEdge.beforeDraw(', 1)[0]
+        for scope in (callback, anchor, pre_draw):
+            self.assertNotIn('viewport.scrollOffset =', scope)
+            self.assertNotIn('viewport?.scrollOffset =', scope)
+        self.assertIn('!clearanceLayout.correcting && disclosureViewport.active == null &&', pre_draw)
 
     def test_moving_anchor_drains_pending_geometry_even_when_the_old_edge_is_aligned(self):
         motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
@@ -292,30 +339,39 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         drawing = source.split('.drawWithContent {', 1)[1].split('.scrollable', 1)[0]
         self.assertIn('val bounded = state.bounded', drawing)
         self.assertIn('(bounded || protect) && list != null && viewport != null', drawing)
-        correction = source.split('fun correctFollowClearance() {', 1)[1].split('val requestedIndex', 1)[0]
+        correction = (CHAT / 'ChatFollowCorrection.kt').read_text().split('fun correctFollowClearance() {', 1)[1]
         early_guard = correction.split('val remeasurement =', 1)[0]
         self.assertNotIn('followCatchup', early_guard)
-        for token in ('if (nestedTail.migrating ||', '!canFollowBottom()',
-                      'val shortBoundedTail = nestedTail.bounded && currentTailKey == assistantOwnerKey &&',
+        for token in ('if (nestedTail.migrating ||', '!authority.canFollowBottom()',
+                      'val shortBoundedTail = nestedTail.bounded && tailKey == assistantKey &&',
                       'nestedTail.contentHeight > 0 && nestedTail.contentHeight <= layout.viewportSize.height -',
-                      'val boundedTerminalReveal = nestedTail.bounded && currentTailKey == assistantOwnerKey &&',
+                      'val boundedTerminalReveal = nestedTail.bounded && tailKey == assistantKey &&',
                       'if (!protectMeasuredTail && (activeTail?.status == RunStatus.RUNNING || nestedTail.bounded)) return',
                       'val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection',
                       'if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return',
-                      'if (!protectMeasuredTail && resumeFollowPending',
+                      'if (!protectMeasuredTail && pending',
                       'activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming',
-                      'projectionReady(activeTail)',
-                      '!revealSettled(activeTail)'):
+                      'projected(activeTail)',
+                      '!settled(activeTail)'):
             self.assertIn(token, correction)
-        follow = source.split('fun canFollowBottom(): Boolean =', 1)[1].split('SideEffect {', 1)[0]
-        self.assertIn('followBottom && !currentDragging', follow)
-        self.assertIn('!currentNestedTail.migrating && disclosureViewport.active == null', follow)
-        self.assertIn('if (ready && (!followBottom || disclosureViewport.active == null &&', source)
-        self.assertEqual(2, source.count('if (!awaitSettled()) return@LaunchedEffect'))
+        follow = (CHAT / 'ChatFollowAuthority.kt').read_text().split('fun canFollowBottom(): Boolean =', 1)[1].split('fun owns(', 1)[0]
+        self.assertIn('following && !dragging', follow)
+        self.assertIn('!migrating && !anchored', follow)
+        authority = source.split('object : FollowAuthority {', 1)[1].split('\n        }', 1)[0]
+        self.assertIn('override val migrating get() = currentNestedTail.migrating', authority)
+        binding, handoff, migration = _terminal_handoff(source)
+        for owner in (authority, binding):
+            self.assertIn('override val anchored get() = disclosureViewport.active != null', owner)
+            self.assertIn('override val following get() = followBottom', owner)
+        poll = migration.split('suspend fun awaitSettled(): Boolean {', 1)[1].split('\n        }', 1)[0]
+        self.assertIn('if (ready(terminalRow() ?: return false) && (!following || !anchored &&', poll)
+        self.assertEqual(2, migration.count('if (!awaitSettled()) return'))
         self.assertIn('val protect = protectClearance()', source)
         self.assertIn('if (!protect) state.followCatchup = false', source)
-        self.assertNotIn('16.dp.roundToPx()', source)
-        self.assertNotIn('24.dp.roundToPx()', source)
+        for scope in (source, handoff, (CHAT / 'ChatAnchorMotion.kt').read_text(),
+                      (CHAT / 'ChatHistoryPlacement.kt').read_text(), (CHAT / 'ChatSendPlacement.kt').read_text()):
+            self.assertNotIn('16.dp.roundToPx()', scope)
+            self.assertNotIn('24.dp.roundToPx()', scope)
 
     def test_device_regression_covers_each_supplemental_path_and_real_nested_clipping(self):
         source = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()

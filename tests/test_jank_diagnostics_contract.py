@@ -59,15 +59,15 @@ class JankDiagnosticsContract(unittest.TestCase):
 
     def test_document_growth_keeps_the_clip_without_snapping_the_body(self):
         src = (APP / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        restore = src.split('fun correctFollowClearance()', 1)[1].split('fun ', 1)[0]
-        self.assertIn('currentPacedDocumentOwner != null && currentPacedDocumentOwner == currentTailKey', restore)
+        restore = (APP / 'ui/screens/chat/conversation/ChatFollowCorrection.kt').read_text().split('fun correctFollowClearance()', 1)[1].split('fun ', 1)[0]
+        self.assertIn('pacedKey != null && pacedKey == tailKey', restore)
         self.assertIn('if (!viewportCorrection && !sameFrameReasoning && !workflowTextGrowth &&', restore)
         self.assertIn('(pacedLiveBody || nestedTail.textClearance.pacedFollowing)) return', restore)
         self.assertNotIn('liveDocumentOverflow', restore)
         self.assertIn('paceDocumentFollow = turn.listKey == pacedDocumentOwner', src)
         self.assertIn('!paceDocumentFollow && follows() && !state.followCatchup', src)
         self.assertIn('val pinnedOffset = if (paceDocumentFollow) placed else maximum', src)
-        self.assertIn('currentPacedDocumentOwner != currentTailKey &&', src.split('val documentOverflow =', 1)[1].split('var delta', 1)[0])
+        self.assertIn('pacedOwner != tailKey &&', (APP / 'ui/screens/chat/conversation/ChatFollowDriver.kt').read_text().split('val documentOverflow =', 1)[1].split('var delta', 1)[0])
 
     def test_chat_geometry_trace_is_capture_bounded(self):
         root = __import__('pathlib').Path(__file__).resolve().parents[1]

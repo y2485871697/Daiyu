@@ -125,12 +125,21 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('frame.measureConstraints?.let { constraints ->', native)
         self.assertIn('constraints = constraints.copy(minHeight = 0)', native)
         self.assertNotIn('frame.layout', native)
-        self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', native)
+        fit = (BASE / 'MarkdownVisibility.kt').read_text().split('internal class MarkdownCandidateFit', 1)[1]
+        self.assertIn('derivedStateOf(structuralEqualityPolicy(), measureHeight)', fit)
+        self.assertIn('attached && required.value?.let { it <= available + .01f } == true', fit)
+        height, admission = native.split('derivedStateOf {', 1)
+        self.assertIn('val candidate = MarkdownCandidateFit {', height)
+        self.assertIn('inkHeight(prepared)', height)
+        self.assertNotIn('availableHeight', height)
+        self.assertNotIn('frame.coordinates', height)
+        self.assertNotIn('measurer.measure', admission)
+        self.assertIn('if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback', admission)
         fallback = native.index('val fallback = frame.committed?.layoutInput?.text')
         early = native.index('if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText')
         self.assertLess(fallback, early)
         self.assertLess(early, native.index('clearance.availableHeight(coordinates)'))
-        self.assertLess(native.index('inkHeight(prepared) <= available + .01f'), native.index('else fallback'))
+        self.assertLess(native.index('candidate.fits(available, coordinates != null)'), native.index('else fallback'))
         self.assertIn('frame.drawn?.layoutInput?.text ?: AnnotatedString("")', native)
         measure = leaf.split('nativeInput = displayedText\n        nativeModifier = modifier.layout { measurable, constraints ->', 1)[1].split('}.onPlaced { coordinates ->', 1)[0]
         self.assertIn(
@@ -319,12 +328,13 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('clearance.bodyEndInLeaf(frame.coordinates), inkHeight(drawn).toFloat()', prepare)
         self.assertNotIn('candidate.layoutInput.text != drawn.layoutInput.text', prepare)
         display = clearance.split('val displayedText by remember(', 1)[1].split('val candidateText =', 1)[0]
-        self.assertIn('if (available == Float.POSITIVE_INFINITY) latestCandidateText', display)
-        self.assertIn(
-            'if (available == Float.POSITIVE_INFINITY) latestCandidateText '
-            'else { val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->',
-            ' '.join(display.split()))
-        self.assertIn('if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText', display)
+        fit = (BASE / 'MarkdownVisibility.kt').read_text().split('internal class MarkdownCandidateFit', 1)[1]
+        self.assertIn('available == Float.POSITIVE_INFINITY || attached && required.value?.let { it <= available + .01f } == true',
+                      ' '.join(fit.split()))
+        self.assertIn('val candidate = MarkdownCandidateFit { frame.measureConstraints?.let { constraints ->',
+                      ' '.join(display.split()))
+        self.assertLess(display.index('clearance.availableHeight(coordinates)'), display.index('candidate.fits('))
+        self.assertIn('if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback', display)
         measure = clearance.split('nativeInput = displayedText\n        nativeModifier = modifier.layout', 1)[1].split('frame.measureConstraints =', 1)[0]
         self.assertIn('Snapshot.withoutReadObservation { frame.layout }', measure)
         self.assertIn('previous.multiParagraph !== candidate.multiParagraph', measure)
@@ -334,7 +344,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('prepareNextLine()', placed)
         draw = clearance.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1]
         self.assertLess(draw.index('frame.drawn = actual'), draw.index('prepareNextLine()'))
-        tail = (BASE / 'ChatMessageList.kt').read_text()
+        tail = (BASE / 'StreamingTextClearance.kt').read_text()
         body_end = tail.split('fun bodyEndInLeaf(', 1)[1].split('fun whollyAboveViewport', 1)[0]
         self.assertIn('val current = viewportGeometry ?: return null', body_end)
         self.assertIn('- current.offset + current.height -', body_end)
@@ -401,11 +411,14 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
                       'measurer.measure(latestCandidateText, style, softWrap = softWrap,',
                       'frame.measureConstraints?.let { constraints ->',
                       'constraints = constraints.copy(minHeight = 0)',
-                      'inkHeight(prepared) <= available + .01f',
+                      'inkHeight(prepared)',
+                      'if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback',
                       'val fallback = frame.committed?.layoutInput?.text',
                       'if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText',
                       'else fallback'):
             self.assertIn(token, native_input)
+        fit = (BASE / 'MarkdownVisibility.kt').read_text().split('internal class MarkdownCandidateFit', 1)[1]
+        self.assertIn('attached && required.value?.let { it <= available + .01f } == true', fit)
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',
                           'publication?.setPending', 'painted[paintOffset] ='):
             self.assertNotIn(forbidden, native_input)

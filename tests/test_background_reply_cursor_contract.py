@@ -149,8 +149,18 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         anchor = chat.split('val replacementAnchor =', 1)[1].split('val replacementClearancePx', 1)[0]
         for token in ['replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)',
                       'retained.any { it.listKey == row.key }', 'retained.lastOrNull()',
-                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor + currentHistoryPrefix, -offset)']:
+                      'listState.isScrollInProgress', 'replacementSpace.anchorKey, currentTurns, currentHistoryPrefix',
+                      'restoreReadingAnchor(listMotion, scrollIntent, composedOrigin, currentScrollSerial, scrollResumed && pageActive,']:
             self.assertIn(token, anchor)
+        self.assertLess(anchor.index('withFrameNanos'), anchor.index('restoreReadingAnchor('))
+        self.assertLess(chat.index('val composedOrigin = remember('), chat.index('LaunchedEffect(anchoredReplacement?.key,'))
+        restore = (CHAT / 'ChatAnchorMotion.kt').read_text().split('fun restoreReadingAnchor(', 1)[1].split('fun correctReadingAnchor(', 1)[0]
+        for token in ('!active || scrolling || !origin.matches(intent, serial)', 'if (retained != key) return',
+                      'rows.indexOfFirst { it.listKey == key }', 'visibleItemsInfo.none { it.key == key }',
+                      'track.scrollToItem(anchor + prefix, -offset)'):
+            self.assertIn(token, restore)
+        origin = (CHAT / 'ChatScrollIntent.kt').read_text().split('class ScrollOrigin(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('epoch == intent.epoch.value && gesture == intent.gesture.value && serial == request', origin)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
         for token in ['testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport',
                       'performScrollToIndex(1)', 'phase("native-draw")',

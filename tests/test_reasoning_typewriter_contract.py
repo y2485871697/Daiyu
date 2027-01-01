@@ -107,15 +107,21 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('reasoningClaims.add(owner to itemId) && !baseline', scope)
         self.assertIn('ReasoningHandoff(if (baseline) initial else emptyList())', scope)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
-        resume = chat.split('val resumeReady =', 1)[1].split('Triple(canFollowBottom()', 1)[0]
-        self.assertNotIn('revealSettled(', resume)
-        self.assertIn('resumePlacementReady(tail)', resume)
-        placement = chat.split('fun resumePlacementReady(', 1)[1].split('fun revealSettled(', 1)[0]
+        driver = (CHAT / 'ChatFollowDriver.kt').read_text()
+        self.assertIn('override fun ready(tail: ChatTurnUi.Assistant) = readiness.resumePlacementReady(tail)', chat)
+        resume = driver.split('val resumeReady =', 1)[1].split('Triple(canFollow()', 1)[0]
+        self.assertNotIn('settled(', resume)
+        self.assertIn('ready(tail)', resume)
+        placement = (CHAT / 'ChatReturnReadiness.kt').read_text().split('fun resumePlacementReady(', 1)[1].split('fun ownsReceivedLayout(', 1)[0]
         self.assertNotIn('revealSettled(', placement)
         self.assertIn('val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&', placement)
-        self.assertIn('!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && tail.workProcess?.running != false', placement)
+        self.assertIn('!tail.workflowPrefixSealed && tail.listKey == workflowOwner && tail.workProcess?.running != false', placement)
         self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', placement)
-        self.assertIn('resumeFollowPending && !currentNestedTail.textClearance.pacedFollowing', chat)
+        self.assertIn('val alignment = align(visit, tail)', driver)
+        self.assertIn('readiness.align(visit, tail, ownsSidebar(), viewport.textClearance)', chat)
+        policy = (CHAT / 'ChatReturnReadiness.kt').read_text()
+        self.assertIn('shouldAlignFollow(sidebar, pending, paced = { pacing.pacedFollowing }', policy)
+        self.assertIn('sidebar || pending && !paced() || received()', policy)
 
     def test_body_adapter_and_reasoning_share_one_clock(self):
         typing = (CHAT / 'MarkdownTyping.kt').read_text()

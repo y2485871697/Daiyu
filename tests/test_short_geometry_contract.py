@@ -13,6 +13,7 @@ class ShortGeometryContract(unittest.TestCase):
     def setUpClass(cls):
         cls.message = (UI / 'MessageMarkdown.kt').read_text()
         cls.viewport = (UI / 'MarkdownTableViewport.kt').read_text()
+        cls.window = (UI / 'ShortRowWindow.kt').read_text()
         cls.geometry = (UI / 'PinnedTableGeometry.kt').read_text()
         cls.short = cls.geometry.split('internal class ShortTableGeometry {', 1)[1]
 
@@ -69,21 +70,22 @@ class ShortGeometryContract(unittest.TestCase):
         eager, window = rows.split('val edges = boundaries.edges.value', 1)
         self.assertIn('mismatch.value || selection.value', eager)
         self.assertIn('if (admitted < end) prefix(admitted) else if (batch == null) eager(count)', eager)
-        self.assertIn('repeat(length) { returning(it); nativeRows.admit(it, -1) }', eager)
+        self.assertIn('repeat(length) { nativeRows.admit(it, -1) { gap -> returning(gap) } }', eager)
         self.assertIn('return List(length) { native(it, group) }', eager)
         self.assertIn('subcompose(index) { content(index) }.single()', eager)
         self.assertIn('else group[nativeRows.position(index)]', eager)
         self.assertIn('child.measure(incoming)', eager)
-        native = window.split('var mounted = 0', 1)[1]
+        native = window.split('nativeRows?.begin()', 1)[1]
         place, loop = native.split('var nextRow = first', 1)
         self.assertLess(place.index('val row = native(i, group)'), place.index('row.height != h || row.width != width'))
         self.assertLess(place.index('row.height != h || row.width != width'), place.index('row.placeRelative(0, edges[i])'))
         order = ['pinEndpoint && i == count - 1', 'nativeRows.admit(i, mask)', 'else placeNative(i, emptyList())',
-                 'if (mask == -1) mounted++', 'val group = composeWindow()',
-                 'repeat(placedRows) { placeNative(nativeRows.active[it], group) }',
+                 'if (mask == -1) ungroupedFull++', 'val group = composeWindow()',
+                 'nativeRows.placeAdmitted { placeNative(it, group) }', 'val mounted = nativeRows?.fullCount ?: ungroupedFull',
                  'boundaries.short?.placed(edges, mounted, changed)', 'if (changed) mismatch.value = true']
         positions = [loop.index(item) for item in order]
         self.assertEqual(sorted(positions), positions)
+        self.assertIn('if (mask == -1) fullCount++', self.window)
         invalid, publish = self.short.split('if (mismatch || mounted != edges.lastIndex) {', 1)[1].split('if (old != null && old.agrees(edges))', 1)
         self.assertIn('previous = null', invalid)
         self.assertIn('return', invalid)
@@ -92,17 +94,17 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('drawContent()\n                ink.baselineDraw(inkOffset, text.length)', self.message)
 
     def test_row_bands_only_reuse_complete_identity_and_keep_native_order(self):
-        content = self.viewport.split('private class NativeRowContent(', 1)[1].split('private fun rowBand(', 1)[0]
+        content = self.window
         window = content.split('fun window():', 1)[1]
         for token in ('if (next != null) positions[i] = n++', 'if (prior?.get(i) !== frozen[i]) unchanged = false',
                       'if (!occupied) continue', 'if (unchanged) checkNotNull(bands)[band]',
-                      'else rowBand(start, frozen.copyOfRange(start, stop))'):
+                      'else content.band(start, frozen.copyOfRange(start, stop))'):
             self.assertIn(token, window)
         for token in ('Measurable', 'Placeable', 'LayoutCoordinates'):
             self.assertNotIn(token, content)
         compose = self.viewport.split('fun composeWindow()', 1)[1].split('fun native(', 1)[0]
         for token in ('nativeRows?.window() ?: return emptyList()', 'for (band in firstBand..nativeRows.lastRow / ROW_BAND)',
-                      'subcompose(nativeRows.keys[band], render)', 'for (i in group.indices) children.add(group[i])'):
+                      'subcompose(nativeRows.bandKey(band), render)', 'for (i in group.indices) children.add(group[i])'):
             self.assertIn(token, compose)
         self.assertNotIn('subcompose(NativeRowContent::class', self.viewport)
 
@@ -119,8 +121,8 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('val trial = if (eligible > 0) ShortTableTrial.current else null', self.viewport)
         self.assertIn('val shells = if (BuildConfig.PERF_TABLE_AB) trialRowShells(trial, eligible) else 0', self.viewport)
         self.assertIn('if (shells == 0) SubcomposeLayoutState()', self.viewport)
-        self.assertIn('NativeRowContent(count, fallback, seats, moving, factory, plain, shells > 0)', self.viewport)
-        self.assertIn('trial != null && nativeRows.hasAdmissions) trial.window(rowKeys != null)', ' '.join(self.viewport.split()))
+        self.assertIn('ShortRowWindow(count, seats, factory != null, shells > 0, NativeRowContent(fallback, moving, factory, plain))', ' '.join(self.viewport.split()))
+        self.assertIn('trial != null && nativeRows.hasAdmissions) trial.window(separateRows)', ' '.join(self.viewport.split()))
         self.assertEqual(self.viewport.count('trial.'), 1)
         trial = (UI / 'ShortTableTrial.kt').read_text()
         self.assertIn('BuildConfig.PERF_TABLE_AB && BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic"', trial)
@@ -139,11 +141,11 @@ class ShortGeometryContract(unittest.TestCase):
     def test_live_row_shells_never_admit_hidden_children_or_retain_selection(self):
         self.assertIn('shortRowShells(count, columns.size, guard != null && !pinEndpoint, end)', self.viewport)
         self.assertIn('SubcomposeLayoutState(SubcomposeSlotReusePolicy(shells))', self.viewport)
-        individual = self.viewport.split('if (rowKeys != null) {', 1)[1].split('val nextBands =', 1)[0]
+        individual = self.window.split('if (rowKeys != null) {', 1)[1].split('val nextBands =', 1)[0]
         self.assertIn('if (frozen[i] != null) positions[i] = n++', individual)
-        compose = self.viewport.split('val rowKeys = nativeRows.rowKeys', 1)[1].split('val firstBand =', 1)[0]
+        compose = self.viewport.split('val separateRows = nativeRows.separateRows', 1)[1].split('val firstBand =', 1)[0]
         self.assertIn('val render = bands[i] ?: continue', compose)
-        self.assertIn('subcompose(rowKeys[i], render).single()', compose)
+        self.assertIn('subcompose(nativeRows.rowKey(i), render).single()', compose)
         for token in ('.measure(', '.placeRelative(', '.admit(', 'setPending(', 'precompose('):
             self.assertNotIn(token, compose)
         anchor = (UI / 'RichSelectionAnchor.kt').read_text()
@@ -154,7 +156,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('directStatic: Boolean = false', self.viewport)
         self.assertIn('val plain = directStatic && stableShort && guard == null && playback == null', self.viewport)
         self.assertIn('remember(count, seats, moving, factory, plain, shells)', self.viewport)
-        body = self.viewport.split('private fun row(index: Int, mask: Int)', 1)[1].split('masks[index] = mask', 1)[0]
+        body = self.viewport.split('override fun row(index: Int, mask: Int, seat: ShortRowSeat?)', 1)[1].split('return render', 1)[0]
         checks = ['directStatic || factory != null && seat != null', 'plan.admitted(!directStatic)',
                   'plan.observedLine(index, mask)', 'line != null && plan != null && directStatic',
                   'plan.Row(index, line, Modifier, null)', 'factory.Render(plan, index, mask, seat, line)',
@@ -194,26 +196,31 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertEqual(1, table.count('WindowedTableRows('))
 
     def test_sparse_window_matches_identity_and_quantity_and_keeps_held_rows_out_of_measure(self):
-        content = self.viewport.split('private class NativeRowContent(', 1)[1].split('private fun rowBand(', 1)[0]
+        content = self.window
         self.assertIn('current(index) !== render', content)
         self.assertIn('val same = sameSlots && picked == windowSize', content)
-        self.assertIn('pick(index, existing, false)', content)
+        self.assertIn('pick(i, existing, false)', content)
         self.assertIn('full[index] && current(index) != null', content)
         self.assertIn('for (band in firstRow / ROW_BAND..lastRow / ROW_BAND)', content)
         self.assertIn('if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize)', self.viewport)
-        self.assertIn('repeat(placedRows) { placeNative(nativeRows.active[it], group) }', self.viewport)
+        self.assertIn('nativeRows.placeAdmitted { placeNative(it, group) }', self.viewport)
+        placement = content.split('inline fun placeAdmitted(', 1)[1].split('fun contiguousFrom(', 1)[0]
+        self.assertIn('repeat(admittedCount)', placement)
+        self.assertLess(placement.index('place(index)'), placement.index('seats?.get(index)?.placed()'))
         self.assertEqual(2, self.viewport.count('if (nativeRows?.hadWindow == true)'))
 
     def test_return_band_decision_precedes_age_change_and_never_admits(self):
-        keep = self.viewport.split('fun keepOmitted(', 1)[1].split('clock.kept(', 1)[0]
-        steps = ['if (!ownsPrefix()) return', 'val existing = nativeRows.current(i) ?: return',
-                 'if (nativeRows.rowKeys == null && checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
+        grant = self.viewport.split('fun keepOmitted(', 1)[1].split('// Test the last edge', 1)[0]
+        self.assertIn('!selection.value && guard.detachedList(checkNotNull(list)) && ownsPrefix()', grant)
+        keep = self.window.split('fun keepOmitted(', 1)[1].split('fun position(', 1)[0]
+        steps = ['if (!allowed()) return', 'val existing = current(i) ?: return',
+                 'if (rowKeys == null && checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
                  'if (expiringBands and bit != 0 && seats[i].held) return', 'if (seats[i].keep())',
-                 'nativeRows.retain(i, existing)']
+                 'pick(i, existing, false)']
         self.assertEqual([keep.index(t) for t in steps], sorted(keep.index(t) for t in steps))
-        for token in ('.admit(', '.measure(', '.placeRelative(', 'subcompose('):
+        for token in ('admit(', 'select(', 'admittedCount++', 'fullCount++', '.measure(', '.placeRelative(', 'subcompose('):
             self.assertNotIn(token, keep)
-        self.assertIn('private const val ROW_BAND = 4', self.viewport)
+        self.assertIn('internal const val ROW_BAND = 4', self.window)
         self.assertIn('count in 4..128', self.viewport)
 
     def test_spent_plain_rows_keep_a_blocker_without_impersonating_a_draw(self):
@@ -241,13 +248,30 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('deferred.pending(true)', gate)
         self.assertIn('heldBelow = true', gate)
         self.assertNotIn('pending(false)', gate)
-        guard = (UI / 'ChatMessageList.kt').read_text().split('fun detachedList(', 1)[1].split('fun whollyAboveViewport', 1)[0]
-        source = (UI / 'ChatMessageList.kt').read_text()
+        source = (UI / 'StreamingTextClearance.kt').read_text()
+        guard = source.split('override fun detachedList(', 1)[1].split('override fun whollyAboveViewport', 1)[0]
         self.assertIn('hasFence = protect', source)
         self.assertIn('geometry = if (protect) placed else null', source)
         self.assertIn('positioned && !hasFence && placed.list === list && list.isAttached', guard)
         self.assertIn('placed.viewport.isAttached', guard)
         self.assertIn('placed.listHeight == list.size.height', guard)
+
+    def test_table_bounds_are_queries_not_a_second_viewport_or_playback_writer(self):
+        port = (UI / 'TableViewportBounds.kt').read_text().split('internal interface TableViewportBounds {', 1)[1]
+        methods = {line.strip().split('(', 1)[0] for line in port.splitlines() if line.strip().startswith('fun ')}
+        self.assertEqual({'fun tableRoot', 'fun detachedList', 'fun protectsBelow', 'fun whollyAboveViewport',
+                          'fun availableHeight'}, methods)
+        self.assertNotIn('var ', port)
+        self.assertNotIn('StreamingTailViewport', port)
+        self.assertIn('internal class StreamingTextClearance : TableViewportBounds',
+                      (UI / 'StreamingTextClearance.kt').read_text())
+        for name in ('MarkdownTableViewport.kt', 'ShortTablePlacement.kt', 'MovingTable.kt', 'MessageMarkdown.kt'):
+            source = (UI / name).read_text()
+            self.assertIn('guard: TableViewportBounds', source)
+            self.assertNotIn('guard: StreamingTextClearance', source)
+            self.assertNotIn('val guard = LocalStreamingTextClearance.current', source)
+            self.assertNotIn('guard.update(', source)
+            self.assertNotIn('guard.setTypingPending(', source)
 
     def test_clipped_row_still_requires_native_height_and_holds_paint_debt(self):
         window = self.viewport.split('val canClip =', 1)[1].split('boundaries.short?.placed', 1)[0]
@@ -256,8 +280,9 @@ class ShortGeometryContract(unittest.TestCase):
                       '!playback.paused && !playback.control.stopped && !playback.control.finished',
                       'guard.detachedList(checkNotNull(list))', 'horizontal.scroll.value',
                       'nativeTableColumns(visible, checkNotNull(witnesses)[i]',
-                      'if (mask == -1) mounted++', 'if (!heldBelow && !clipped) deferred?.pending(false)'):
+                      'if (mask == -1) ungroupedFull++', 'if (!heldBelow && !clipped) deferred?.pending(false)'):
             self.assertIn(check, window)
+        self.assertIn('if (mask == -1) fullCount++', self.window)
         grant = self.viewport.split('fun ownsPrefix(): Boolean', 1)[1].split('fun keepOmitted(', 1)[0]
         for token in ('spent?.value == true ||', '(cursor?.value == true).also { cursorPresent = it } && sealedBody != null',
                       'sealedBody.permits(detachedInk, publication, paintOffset, end)'):

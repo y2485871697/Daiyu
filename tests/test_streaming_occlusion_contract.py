@@ -4,7 +4,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / "app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt"
+CLEARANCE = CHAT.with_name("StreamingTextClearance.kt")
 DEVICE = ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatStreamingOcclusionTest.kt"
+
+
+def _terminal_handoff(source):
+    # The list supplies live getters. Only settleTerminal (not transferEdges) owns completion.
+    binding = source.split('val tailHandoff = remember(', 1)[1].split('\n    }', 1)[0]
+    binding = binding.split('object : ChatTailHandoff<StreamingTailViewport>(listMotion, handoffPointer) {', 1)[1]
+    handoff = CHAT.with_name('ChatTailHandoff.kt').read_text()
+    terminal = handoff.split('suspend fun settleTerminal(', 1)[1].split('\n    }', 1)[0]
+    return binding, handoff, terminal
 
 
 class StreamingOcclusionContract(unittest.TestCase):
@@ -58,21 +68,23 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "turn.status == RunStatus.RUNNING || !revision.equivalent(releasedClearanceTurn, turn)",
                       "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)",
                       "if (terminalRevealSettled) releasedClearanceTurn = turn",
-                      "releasedClearanceTurn = turn",
-                      "val typingPending: Boolean get() = typingOwners.isNotEmpty()",
-                      "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
+                      "releasedClearanceTurn = turn"):
             self.assertIn(token, source)
+        clearance = CLEARANCE.read_text()
+        for token in ("val typingPending: Boolean get() = typingOwners.isNotEmpty()",
+                      "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
+            self.assertIn(token, clearance)
         admission = viewport.split(".onPlaced { viewport ->", 1)[1].split(".drawWithContent {", 1)[0]
         self.assertIn("state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance()", admission)
         self.assertIn("preserveTextClearance && protectClearance() && followIntent()", admission)
         self.assertNotIn("state.textClearance.update(", drawing)
         self.assertIn("val y = -state.scrollOffset.roundToInt()", placement)
         self.assertIn("if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)", placement)
-        self.assertIn("val safeBottom = list.size.height - current.clearance.toFloat()", source)
-        self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", source)
+        self.assertIn("val safeBottom = list.size.height - current.clearance.toFloat()", clearance)
+        self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", clearance)
         self.assertIn(".onGloballyPositioned { viewport ->", admission)
-        self.assertIn("val listHeight: Int, val viewportTop: Float, val viewportHeight: Int", source)
-        self.assertIn("if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y", source)
+        self.assertIn("val listHeight: Int, val viewportTop: Float, val viewportHeight: Int", clearance)
+        self.assertIn("if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y", clearance)
         typing = (CHAT.parent / "MarkdownTyping.kt").read_text()
         self.assertIn('shown = when { !markdownTypingCanAdvance(currentCanAdvance, currentPlayback) -> { motion.pause(current) motion.visible(current) } textClearance?.held == true -> { motion.hold(current, frameNanos) motion.visible(current) } currentAwaitPaintAdmission && !publication.ready -> motion.visible(current) else -> motion.advance(current, frameNanos, end, streamSnapshot) {', " ".join(typing.split()))
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
@@ -122,11 +134,14 @@ class StreamingOcclusionContract(unittest.TestCase):
                       'measurer.measure(latestCandidateText, style, softWrap = softWrap,',
                       'frame.measureConstraints?.let { constraints ->',
                       'constraints = constraints.copy(minHeight = 0)',
-                      'inkHeight(prepared) <= available + .01f',
+                      'inkHeight(prepared)',
+                      'if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback',
                       'val fallback = frame.committed?.layoutInput?.text',
                       'if (fallback == null || fallback === latestCandidateText) return@derivedStateOf latestCandidateText',
                       'else fallback'):
             self.assertIn(token, native_input)
+        fit = (CHAT.parent / 'MarkdownVisibility.kt').read_text().split('internal class MarkdownCandidateFit', 1)[1]
+        self.assertIn('attached && required.value?.let { it <= available + .01f } == true', fit)
         self.assertNotIn('frame.layout', native_input)
         for forbidden in ('frame.committed =', 'frame.drawn =', 'frame.rendered =',
                           'publication?.setPending', 'painted[paintOffset] ='):
@@ -179,8 +194,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } }", leaf)
 
     def test_wholly_offscreen_receipt_does_not_relax_visible_paint_or_other_owners(self):
-        source = CHAT.read_text()
-        geometry = source.split("fun whollyAboveViewport(", 1)[1].split("fun fits(", 1)[0]
+        source = CLEARANCE.read_text()
+        geometry = source.split("override fun whollyAboveViewport(", 1)[1].split("fun fits(", 1)[0]
         for token in ("!positioned || height <= 0", "viewportGeometry ?: return false",
                       "current.list?.takeIf { it.isAttached }", "current.viewport?.isAttached != true",
                       "coordinates?.takeIf { it.isAttached }", "list.boundsInWindow().top - list.positionInWindow().y",
@@ -253,9 +268,12 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('(workflow.leading + workflow.body + workflow.pending)', assistant)
         self.assertIn('.map { MarkdownTypingSource(it.itemId, it.text) }', assistant)
         self.assertIn('mutableStateOf(actionSlotSources)', assistant)
-        self.assertIn('val followIntentState = rememberSaveable { mutableStateOf(true) }', source)
-        self.assertIn('var followBottom by followIntentState', source)
-        self.assertIn('LocalChatBottomFollowIntent provides followIntentState', source)
+        intent = CHAT.with_name('ChatScrollIntent.kt').read_text()
+        self.assertIn('val saved = rememberSaveable { mutableStateOf(true) }', intent)
+        self.assertIn('remember(saved) { ChatScrollIntent(saved) }', intent)
+        self.assertIn('val following: State<Boolean> get() = saved', intent)
+        self.assertIn('val followBottom by scrollIntent.following', source)
+        self.assertIn('LocalChatBottomFollowIntent provides scrollIntent.following', source)
         self.assertNotIn('LocalChatBottomFollowIntent provides followBottom', source)
         self.assertIn('else -> actionResponseVisible && generationComplete && revealSettled', assistant)
         self.assertIn('val appended = assistantActionSlotAppended(previousActionSlotSources, actionSlotSources)', assistant)
@@ -278,7 +296,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_idle_viewport_cleanup_does_not_subscribe_to_each_scroll_layout(self):
         source = CHAT.read_text()
-        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
+        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('\n    }', 1)[0]
         cache = cleanup.index('val cleanupCandidates = derivedStateOf')
         scan = cleanup.index('nestedStates.filter', cache)
         flow = cleanup.index('snapshotFlow {', scan)
@@ -297,15 +315,19 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn('candidates.mapNotNull', cleanup[layout:])
         collect = cleanup.split('.collect { offscreen ->', 1)[1]
         self.assertIn('(key != assistantOwnerKey || !followBottom) && viewport.bounded && !viewport.migrating', collect)
-        for token in ('viewport.bounded = false', 'viewport.scrollOffset = 0f',
-                      'viewport.viewportOffset = 0', 'viewport.boundaryDelta = 0f'):
-            self.assertIn(token, collect)
+        self.assertIn('viewport.resetPosition()', collect)
+        reset = CHAT.with_name('ChatTailTransfer.kt').read_text().split('fun resetPosition() {', 1)[1].split('}', 1)[0]
+        for token in ('bounded = false', 'scrollOffset = 0f',
+                      'viewportOffset = 0', 'boundaryDelta = 0f'):
+            self.assertIn(token, reset)
 
     def test_waiting_phase_keeps_running_status_and_draws_real_body_coordinates(self):
         device = DEVICE.read_text()
         self.assertIn('status = if (running) RunStatus.RUNNING else RunStatus.COMPLETED,', device)
         self.assertIn('isStreaming = running && !waiting', device)
-        self.assertNotIn('RunStatus.WAITING_USER', CHAT.read_text())
+        for path in (CHAT, CHAT.with_name('ChatTailHandoff.kt'), CHAT.with_name('ChatAnchorMotion.kt'),
+                     CHAT.with_name('ChatHistoryPlacement.kt'), CHAT.with_name('ChatSendPlacement.kt')):
+            self.assertNotIn('RunStatus.WAITING_USER', path.read_text(), path.name)
         for token in ('testWaitingUserRetainsLiveViewportAndEveryDrawnReadingAnchor',
                       'testWaitingUserStartsBoundedAndExplicitBottomKeepsItsViewport',
                       'body.positionInRoot().y', 'anchor.positionInRoot().y',
@@ -329,9 +351,11 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_occlusion_clearance_uses_the_same_bounded_frame_motion(self):
         source = CHAT.read_text()
-        follow = source.split("// Keep a single motion", 1)[1].split("// Read confirmation", 1)[0]
-        self.assertIn("val visibleBottom = layout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx", follow)
-        self.assertIn("val frameVisibleBottom = frameLayout.viewportEndOffset - currentOcclusionPx - currentFollowClearancePx", follow)
+        follow = CHAT.with_name('ChatFollowDriver.kt').read_text()
+        self.assertIn('override val clearancePx get() = currentFollowClearancePx', source)
+        self.assertIn('override val occlusionPx get() = currentOcclusionPx', source)
+        self.assertIn("val visibleBottom = layout.viewportEndOffset - occlusionPx - clearancePx", follow)
+        self.assertIn("val frameVisibleBottom = frameLayout.viewportEndOffset - occlusionPx - clearancePx", follow)
         self.assertIn("val currentFollowClearancePx by rememberUpdatedState(with(density) { tailClearance.roundToPx() })", source)
         self.assertIn("bottom = composerBottomInset + tailClearance", source)
         self.assertIn("val obscuredTail = (last.offset + last.size - visibleBottom).coerceAtLeast(0)", follow)
@@ -339,15 +363,15 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("(frameLast.offset + frameLast.size - frameVisibleBottom).coerceAtLeast(0)", follow)
         self.assertIn("val followDistance = maxOf(overflow.toFloat(), obscuredTail.toFloat())", follow)
         self.assertIn("val frameFollowDistance = maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())", follow)
-        self.assertIn("delta = motion.step(frameFollowDistance, frameTimeNanos, currentDensity, continuous = currentNestedTail.textClearance.typingPending)", " ".join(follow.split()))
+        self.assertIn("delta = motion.step(frameFollowDistance, frameTimeNanos, densityScale, continuous = viewport.textClearance.typingPending)", " ".join(follow.split()))
         self.assertNotIn("delta = maxOf(", follow)
-        self.assertIn("while (canFollowBottom())", follow)
+        self.assertIn("while (canFollow())", follow)
         self.assertIn("withFrameNanos { frameTimeNanos ->", follow)
-        self.assertIn("listState.scrollBy(delta)", follow)
+        self.assertIn("track.scrollBy(delta)", follow)
 
     def test_next_line_space_uses_real_paint_height_and_only_short_following_extent(self):
         source = CHAT.read_text()
-        clearance = source.split('internal class StreamingTextClearance {', 1)[1].split('internal class StreamingTailViewport(', 1)[0]
+        clearance = CLEARANCE.read_text().split('internal class StreamingTextClearance : TableViewportBounds, FollowPacing {', 1)[1]
         for token in ('if (!following) return 0', 'lineSpace.values.maxOrNull()',
                       'contentHeight <= viewportHeight - it',
                       'it.height > availableHeight(it.viewport) + it.offset + .01f'):
@@ -367,11 +391,16 @@ class StreamingOcclusionContract(unittest.TestCase):
         for gate in ('old.roundToInt() == state.viewportOffset', '!followIntent()', '!state.migrating',
                      'state.boundaryDelta == 0f', 'rowStartVisible()', 'return@rememberScrollableState 0f'):
             self.assertIn(gate, check)
-        for op in ('stopScroll(', 'dispatchRawDelta(', 'state.bounded =', 'scrollToItem('):
+        for op in ('stopScroll(', 'dispatchRawDelta(', 'state.bounded =', 'scrollToItem(', 'relayTopEdge('):
             self.assertNotIn(op, check)
         owner = source.split('rowStartVisible = {', 1)[1].split('relayTopEdge =', 1)[0]
         self.assertIn('it.key == turn.listKey', owner)
         self.assertIn('it.offset >= visibleTop(layout)', owner)
+        self.assertIn('relayTopEdge = { relayTailTopEdge(turn.listKey, viewportState, it) }', source)
+        self.assertIn('tailHandoff.relayTopEdge(key, viewport, remainder)', source)
+        handoff = CHAT.with_name('ChatTailHandoff.kt').read_text()
+        relay = handoff.split('fun relayTopEdge(', 1)[1].split('\n    }', 1)[0]
+        self.assertLess(relay.index('key != assistantKey || viewportFor(key) !== viewport'), relay.index('viewport.startRelay()'))
         device = (DEVICE.parent / 'ChatRevisitedAvatarScrollTest.kt').read_text()
         self.assertIn('testSwipeOnPartlyVisibleReplyKeepsEarlierMessageAndFirstLineTogether', device)
         self.assertIn('host.captureToImage().toPixelMap()', device)
@@ -394,17 +423,34 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertNotIn("BottomFollowMotion()", viewport)
         self.assertNotIn("listState.layoutInfo", viewport)
         self.assertIn("bodyDocumentOwner != null -> 28.dp", source)
-        migration = source.split("// Unwrap only after terminal", 1)[1].split("var placedRegeneration", 1)[0]
-        for token in ("projectionReady(row) && revealSettled(row)", "while (ownsMigration())",
-                      "if (ready && (!followBottom || disclosureViewport.active == null &&",
-                      "stopScroll(MutatePriority.PreventUserInput)",
-                      "nestedTail.scrollOffset.roundToInt() - nestedTail.viewportOffset",
-                      "listState.scrollToItem(index, offset + delta)"):
-            self.assertIn(token, migration)
-        exact = source.split("if (liveTarget >= 0) {", 1)[1].split("} else if (followBottom", 1)[0]
-        self.assertIn("nestedTail.viewportOffset = 0", exact)
-        self.assertIn("nestedTail.scrollOffset = 0f", exact)
-        self.assertIn("listState.animateScrollToItem(liveTarget)", exact)
+        binding, handoff, migration = _terminal_handoff(source)
+        for token in ('override fun assistantFor(key: String) = currentAssistants[key]',
+                      'override fun receiptFor(viewport: StreamingTailViewport) = viewport.receipt',
+                      'override val following get() = followBottom',
+                      'override val anchored get() = disclosureViewport.active != null'):
+            self.assertIn(token, binding)
+        self.assertIn('fun terminalRow() = assistantFor(key)?.takeIf { it.listKey == key && it.status != RunStatus.RUNNING }', migration)
+        ready, wait = migration.split('fun ready(row: ChatTurnUi.Assistant)', 1)[1].split('suspend fun awaitSettled()', 1)
+        self.assertIn('val receipt = receiptFor(viewport) return receipt.readyFor(row) && receipt.revealedFor(row)',
+                      ' '.join(ready.split()))
+        wait = wait.split('\n        }', 1)[0]
+        self.assertIn('while (current() && viewport.bounded) {', wait)
+        self.assertIn('if (ready(terminalRow() ?: return false) && (!following || !anchored &&', wait)
+        stop = handoff.split('private suspend inline fun stopBoth(', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('track.stopScroll(MutatePriority.PreventUserInput)', stop)
+        delta = migration.index('val delta = tailTransferDelta(viewport.scrollOffset.roundToInt(), viewport.viewportOffset)')
+        self.assertLess(migration.index('if (!stopBoth(viewport)'), delta)
+        unwrap = migration.index('if (!move.unwrap()) return')
+        landing = migration.index('track.scrollToItem(index, offset + delta)')
+        self.assertIn('val index = track.firstVisibleItemIndex', migration[delta:unwrap])
+        self.assertIn('val offset = track.firstVisibleItemScrollOffset', migration[delta:unwrap])
+        self.assertEqual('if (!move.unwrap()) return', migration[unwrap:landing].strip())
+        exact = CHAT.with_name('ChatRequestPlacement.kt').read_text().split("if (liveTarget >= 0) {", 1)[1].split("} else if (followBottom", 1)[0]
+        self.assertIn('nestedTail.resetPosition()', exact)
+        reset = CHAT.with_name('ChatTailTransfer.kt').read_text().split('fun resetPosition() {', 1)[1].split('}', 1)[0]
+        self.assertIn('viewportOffset = 0', reset)
+        self.assertIn('scrollOffset = 0f', reset)
+        self.assertIn("track.animateScrollToItem(liveTarget)", exact)
 
     def test_short_growth_does_not_use_partial_height_as_an_internal_follow_target(self):
         source = CHAT.read_text()
@@ -505,16 +551,21 @@ class StreamingOcclusionContract(unittest.TestCase):
         init = chat.split("appliedRows.prepareViewports(windowRows)", 1)[1].split("if (initialQuestionContent)", 1)[0]
         self.assertIn("viewportRestore != null && scrollRequest?.serial != consumedScrollSerial", init)
         self.assertIn("StreamingTailViewport(turn.status == RunStatus.RUNNING && followBottom && !restoringAnchor)", init)
-        restore = chat.split("if (passive != null)", 1)[1].split("request = passive.copy", 1)[0]
-        landing = restore.index("listState.scrollToItem(requestedIndex, restoreOffset)")
-        release = restore.index("val restoredTail = currentNestedTail")
+        placement = CHAT.with_name('ChatRequestPlacement.kt').read_text()
+        restore = placement.split("if (passive != null)", 1)[1].split("request = passive.copy", 1)[0]
+        landing = restore.index("track.scrollToItem(requestedIndex, restoreOffset)")
+        release = restore.index("val restoredTail = viewport")
         self.assertLess(restore.index("if (requestedIndex >= 0)"), release)
-        self.assertLess(restore.index("followBottom = false"), release)
+        self.assertLess(restore.index("scrollIntent.restoreAnchor()"), release)
+        self.assertIn('fun restoreAnchor() { saved.value = false }', CHAT.with_name('ChatScrollIntent.kt').read_text())
+        self.assertIn('restoredTail.resetPosition()', restore[release:landing])
+        release_body = CHAT.with_name('ChatTailTransfer.kt').read_text().split('fun resetPosition() {', 1)[1].split('}', 1)[0]
         for reset in ("bounded = false", "boundaryDelta = 0f", "viewportOffset = 0", "scrollOffset = 0f"):
-            self.assertIn("restoredTail." + reset, restore[release:landing])
+            self.assertIn(reset, release_body)
         self.assertNotIn("withFrameNanos", restore[release:landing])
-        self.assertLess(landing, restore.index("consumedScrollSerial = passive.serial"))
-        self.assertIn("request = passive.copy(listKey = null, ownerMessageId = null, viewportOffsetPx = null, followBottom = true)", chat)
+        self.assertNotIn("nextFrame", restore[release:landing])
+        self.assertLess(landing, restore.index("position.placed(passive)"))
+        self.assertIn("request = passive.copy(listKey = null, ownerMessageId = null, viewportOffsetPx = null, followBottom = true)", placement)
 
     def test_protected_drawing_caps_current_frame_without_clipping_manual_backdrop(self):
         source = CHAT.read_text()
@@ -546,22 +597,22 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_short_growth_aligns_outer_geometry_before_drawing_without_inner_crop(self):
         source = CHAT.read_text()
-        correction = source.split("fun correctFollowClearance() {", 1)[1].split("val requestedIndex", 1)[0]
-        for token in ("val shortBoundedTail = nestedTail.bounded && currentTailKey == assistantOwnerKey",
-                      "nestedTail.contentHeight <= layout.viewportSize.height", "11.dp.roundToPx() + currentFollowClearancePx",
+        correction = CHAT.with_name('ChatFollowCorrection.kt').read_text().split('fun correctFollowClearance() {', 1)[1]
+        for token in ("val shortBoundedTail = nestedTail.bounded && tailKey == assistantKey",
+                      "nestedTail.contentHeight <= layout.viewportSize.height", "11.dp.roundToPx() + clearancePx",
                       "val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection",
                       "if (!protectMeasuredTail && (activeTail?.status == RunStatus.RUNNING || nestedTail.bounded)) return",
-                      "val tailClearance = currentFollowClearancePx",
-                      "dispatchRawDelta", "remeasurement.forceRemeasure()", "!canFollowBottom()",
-                      "protectMeasuredTail && last.size != nestedTail.contentHeight", "layout = listState.layoutInfo"):
+                      "val tailClearance = clearancePx",
+                      "dispatchRawDelta", "remeasurement.forceRemeasure()", "!authority.canFollowBottom()",
+                      "protectMeasuredTail && last.size != nestedTail.contentHeight", "layout = track.layoutInfo"):
             self.assertIn(token, correction)
         self.assertNotIn("nestedTail.migrating || nestedTail.followCatchup", correction)
         self.assertIn("if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return", correction)
-        self.assertIn("if (!protectMeasuredTail && resumeFollowPending", correction)
-        self.assertIn("projectionReady(activeTail)", correction)
-        self.assertIn("!revealSettled(activeTail)", correction)
+        self.assertIn("if (!protectMeasuredTail && pending", correction)
+        self.assertIn("projected(activeTail)", correction)
+        self.assertIn("!settled(activeTail)", correction)
         self.assertIn("activeTail.status != RunStatus.RUNNING", correction)
-        self.assertLess(correction.index("if (protectMeasuredTail && last.size"), correction.index("if (!listState.canScrollForward) {"))
+        self.assertLess(correction.index("if (protectMeasuredTail && last.size"), correction.index("if (!track.canScrollForward) {"))
         device = DEVICE.read_text()
         case = device.split("fun testShortReplyGrowingPastViewportKeepsTailPinnedDuringOuterCatchup()", 1)[1].split("fun testManualReadingDrawsThrough", 1)[0]
         for token in ("for (shortHeight in listOf(160, 200))", "height = shortHeight.dp",
@@ -626,29 +677,103 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("val contentHeight = state.contentHeight", source)
         self.assertNotIn("StreamingTailContentHeight", source)
         self.assertIn("layout(viewport.width, contentHeight)", source)
-        migration = source.split("// Unwrap only after terminal", 1)[1].split("var placedRegeneration", 1)[0]
-        self.assertIn("!currentRetainingRows &&\n            !exactNavigationOwnsScroll", migration)
-        self.assertIn("currentTailKey == key", migration)
-        self.assertIn("nestedStates[key] === nestedTail && nestedTail.bounded", migration)
-        self.assertEqual(2, migration.count("if (!ownsMigration()) return@LaunchedEffect"))
-        self.assertEqual(2, migration.count("if (!awaitSettled()) return@LaunchedEffect"))
         self.assertIn("val requestTouchEpoch by rememberUpdatedState(remember(scrollRequest?.serial) { touchEpoch })", source)
-        self.assertIn("touchEpoch == requestTouchEpoch", source)
-        self.assertIn("currentScrollSerial == consumedScrollSerial", migration)
+        self.assertIn('val exactNavigationOwnsScroll by rememberUpdatedState( '
+                      '(scrollRequest?.messageId != null || scrollRequest?.listKey != null) && touchEpoch == requestTouchEpoch)',
+                      ' '.join(source.split()))
+        binding, handoff, migration = _terminal_handoff(source)
+        getters = {line.strip() for line in binding.splitlines()}
+        for name, value in (('active', 'pageActive'), ('resumed', 'scrollResumed'), ('retaining', 'currentRetainingRows'),
+                            ('gesture', 'touchEpoch'), ('visit', 'resumeFollowEpoch'), ('serial', 'currentScrollSerial'),
+                            ('consumed', 'consumedScrollSerial'), ('exactNavigation', 'exactNavigationOwnsScroll'),
+                            ('physicalKey', 'currentTailKey'), ('assistantKey', 'assistantOwnerKey')):
+            self.assertIn(f'override val {name} get() = {value}', getters)
+        self.assertIn('private fun available() = active && resumed && !retaining && serial == consumed', handoff)
+        self.assertIn('private fun owns(epoch: TailHandoffEpoch) = available() && gesture == epoch.gesture && '
+                      'visit == epoch.visit && serial == epoch.serial', ' '.join(handoff.split()))
+        self.assertIn('fun current() = owns(epoch) && !exactNavigation && tail === viewport && physicalKey == key && '
+                      'assistantKey == key && viewportFor(key) === viewport', ' '.join(migration.split()))
+        self.assertIn('while (current() && viewport.bounded)', migration)
+        self.assertEqual(2, migration.count('if (!awaitSettled()) return'))
+        # Each suspension must revalidate the same bounded owner, not merely the request serial.
+        self.assertIn('if (!stopBoth(viewport) { current() && viewport.bounded && terminalRow() != null }) return', migration)
+        self.assertIn('override suspend fun stopInner(viewport: StreamingTailViewport, priority: MutatePriority) { '
+                      'viewport.scroller?.stopScroll(priority)', ' '.join(binding.split()))
+        stop = handoff.split('private suspend inline fun stopBoth(', 1)[1].split('\n    }', 1)[0]
+        self.assertEqual(2, stop.count('stillOwns()'))
+        self.assertIn('stopInner(viewport, MutatePriority.PreventUserInput) if (!stillOwns()) return false '
+                      'track.stopScroll(MutatePriority.PreventUserInput) return stillOwns()', ' '.join(stop.split()))
+
+    def test_exact_navigation_blocks_history_expansion_and_supplement_resume(self):
+        source = CHAT.read_text()
+        self.assertIn('val recentWindowPlacement = remember(listState, scrollRequest.serial) { RecentWindowPlacement(turns.size) }', source)
+        self.assertIn('recentWindowPlacement.expand(listMotion, turns, tailIndex, currentTailKey, '
+                      'touchEpoch, requestTouchEpoch, exactNavigationOwnsScroll, ::canFollowBottom,', ' '.join(source.split()))
+        history = CHAT.with_name('ChatHistoryPlacement.kt').read_text().split('class RecentWindowPlacement(', 1)[1]
+        expand = history.split('inline fun expand(', 1)[1].split('\n    }', 1)[0]
+        guard = expand.index('if (expanded && touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll &&')
+        self.assertLess(guard, expand.index('listMotion.requestScrollToItem(tailIndex,'))
+        occupied = source.split('sendWindow.resumeSupplement(request, scrollIntent,', 1)[1].split('near = {', 1)[0]
+        self.assertIn('occupied = { anchor ->', occupied)
+        self.assertIn('exactNavigationOwnsScroll || navigation.anchor != null || navigation.active ||', occupied)
+        self.assertIn('currentScrollSerial != consumedScrollSerial', occupied)
+        send = CHAT.with_name('ChatSendPlacement.kt').read_text()
+        resume = send.split('fun SendWindow.resumeSupplement(', 1)[1].split('\n}', 1)[0]
+        guard = resume.index('!available() || occupied(anchor) ||')
+        self.assertLess(resume.index('return false', guard), resume.index('intent.acceptSend()'))
 
     def test_assistant_identity_retains_viewports_when_physical_tail_changes(self):
         source = CHAT.read_text()
         for token in ("val rowViewports = remember(rowStructure)", "appliedRows.prepareViewports(windowRows)",
                       "mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy())",
-                      "put(turn.listKey, viewports[turn.listKey] ?: create(turn))", "rowViewports[tailOwner]",
-                      "LaunchedEffect(nestedTail, currentTailKey, rowStructure, terminalOwner",
-                      "currentNestedTail === nestedTail", "nestedStates[key] === nestedTail",
-                      "if (!ownsMigration()) return@LaunchedEffect",
-                      "if (unwrapped && !committed) nestedTail.bounded = true",
+                      "appliedRows.commit(rowBasis, rowViewports, workflowAdmissions)", "rowViewports[tailOwner]",
+                      "val currentNestedTail by rememberUpdatedState(nestedTail)",
+                      "val handoffEpoch = TailHandoffEpoch(touchEpoch, resumeFollowEpoch, scrollRequest?.serial)",
+                      "val terminalOwner = tailOwner?.takeIf { tailAssistant?.status != RunStatus.RUNNING }",
                       "val viewportState = nestedStates[turn.listKey]",
-                      "turn.listKey == assistantOwnerKey && followBottom",
-                      "if (key != requestSlot?.key)", "nestedStates[key]?.let", "nestedStates[key] !== nestedTail"):
+                      "turn.listKey == assistantOwnerKey && followBottom"):
             self.assertIn(token, source)
+        effects = ' '.join(source[source.index('val handoffEpoch ='):].split())
+        self.assertIn('LaunchedEffect(boundaryRequests, rowStructure, handoffEpoch, pageActive, scrollResumed, retainingRows) { '
+                      'tailHandoff.transferEdges(boundaryRequests, handoffEpoch)', effects)
+        self.assertIn('LaunchedEffect(nestedTail, currentTailKey, rowStructure, terminalOwner, handoffEpoch, '
+                      'consumedScrollSerial, pageActive, scrollResumed, retainingRows) { '
+                      'val key = terminalOwner ?: return@LaunchedEffect tailHandoff.settleTerminal(key, nestedTail, handoffEpoch)', effects)
+        binding, handoff, migration = _terminal_handoff(source)
+        self.assertIn('override val tail get() = currentNestedTail', binding)
+        inputs = source.split('val inputs = object : PlacementInputs {', 1)[1].split('\n        }', 1)[0]
+        for owner in (binding, inputs):
+            self.assertIn('override fun viewportFor(key: String) = nestedStates[key]', owner)
+        self.assertIn('tail === viewport && physicalKey == key && assistantKey == key && viewportFor(key) === viewport',
+                      ' '.join(migration.split()))
+        self.assertIn('if (!stopBoth(viewport) { current() && viewport.bounded && terminalRow() != null }) return', migration)
+        self.assertIn('val move = viewport.beginTransfer() ?: return', migration)
+        self.assertIn('if (!move.owns || !current() || !ready(terminalRow() ?: return)) return', migration)
+        transfer = CHAT.with_name('ChatTailTransfer.kt').read_text()
+        self.assertIn('if (unwrapped && !committed) bounded = true', transfer)
+        self.assertIn('if (!owns) return', transfer)
+        edges = handoff.split('suspend fun transferEdges(', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('fun current() = owns(epoch) && !following && viewportFor(key) === viewport', edges)
+        self.assertIn('if (!stopBoth(viewport) { move.owns && viewport.bounded && current() }) return', edges)
+        self.assertEqual(2, handoff.count('move.close()'))
+        for path, commit in ((migration, 'if (move.placed(payBoundary = false))'), (edges, 'move.placed(payBoundary = true)')):
+            unwrap = path.index('if (!move.unwrap()) return')
+            landing = path.index('track.scrollToItem(index, offset + delta)')
+            self.assertLess(unwrap, landing)
+            self.assertLess(landing, path.index(commit))
+            self.assertIn('if (!move.owns || !current()', path[landing:path.index(commit)])
+            self.assertLess(path.index(commit), path.index('} finally {'))
+            self.assertIn('} finally { move.close() }', ' '.join(path.split()))
+        self.assertIn('innerOffset - viewportOffset - remainder', transfer)
+        placement = CHAT.with_name('ChatRequestPlacement.kt').read_text()
+        exact = placement.split('if (liveTarget >= 0) {', 1)[1].split('} else if (followBottom', 1)[0]
+        for token in ('if (key != requestSlot?.key)', 'viewportFor(key)?.let', 'viewportFor(key) !== nestedTail'):
+            self.assertIn(token, exact)
+        bindings = CHAT.with_name("ChatRowBindings.kt").read_text()
+        prepare, commit = bindings.split("fun prepareViewports(", 1)[1].split("fun commit(", 1)
+        self.assertIn("put(turn.listKey, viewports[turn.listKey] ?: create(turn))", prepare)
+        self.assertNotIn("viewports =", prepare)
+        self.assertIn("viewports = members", commit)
         self.assertNotIn("val nestedTail = remember(currentTailKey)", source)
         device = DEVICE.read_text()
         for token in ("testCompressionAndNewAssistantRetainOldManualAnchor",
@@ -692,9 +817,9 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_post_layout_clearance_uses_the_same_follow_ownership_and_exact_tail(self):
         source = CHAT.read_text()
-        correction = source.split("fun correctFollowClearance() {", 1)[1].split("val requestedIndex", 1)[0]
-        for token in ("activeTail?.status == RunStatus.RUNNING", "!canFollowBottom()", "clearanceLayout.correcting", "clearanceLayout.active",
-                      "it.index == currentTailIndex && it.key == currentTailKey",
+        correction = CHAT.with_name('ChatFollowCorrection.kt').read_text().split('fun correctFollowClearance() {', 1)[1]
+        for token in ("activeTail?.status == RunStatus.RUNNING", "!authority.canFollowBottom()", "clearanceLayout.correcting", "clearanceLayout.active",
+                      "it.index == tailIndex && it.key == tailKey",
                       "last.offset + last.size - visibleBottom", "dispatchRawDelta", "forceRemeasure()",
                       "finally", "clearanceLayout.correcting = false"):
             self.assertIn(token, correction)
@@ -718,11 +843,12 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_nonfollowing_running_owner_unwraps_after_leaving_the_viewport(self):
         source = CHAT.read_text()
-        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('val boundaryRequests', 1)[0]
+        cleanup = source.split('LaunchedEffect(listState, rowStructure, assistantOwnerKey)', 1)[1].split('\n    }', 1)[0]
         self.assertIn('key == assistantOwnerKey && followBottom', cleanup)
         self.assertIn('(key != assistantOwnerKey || !followBottom)', cleanup)
         self.assertIn('bottom <= visibleTop(layout) || top >= layout.viewportEndOffset', cleanup)
-        self.assertIn('viewport.scrollOffset = 0f', cleanup)
+        self.assertIn('viewport.resetPosition()', cleanup)
+        self.assertIn('scrollOffset = 0f', CHAT.with_name('ChatTailTransfer.kt').read_text().split('fun resetPosition() {', 1)[1].split('}', 1)[0])
         owner = DEVICE.read_text().split('fun testRunningOwnerViewportHasRealContentWhenReaderScrollsBackIntoIt()', 1)[1].split('fun testContinuousEveryFrameGrowth', 1)[0]
         for token in ('height = 2400.dp', 'manualNonzeroPosition()', 'messageId = "u0"', 'sawRealStart && observedUnwrapped', 'assertTrue(running)', 'assertFalse(appendAssistant)'):
             self.assertIn(token, owner)
@@ -738,11 +864,12 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_catchup_draw_and_terminal_transfer_share_observable_geometry(self):
         source = CHAT.read_text()
-        self.assertIn('var viewportOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))', source)
-        settle = source.split('if (followDistance <= 0f)', 1)[1].split('val alignment =', 1)[0]
+        self.assertIn('var viewportOffset by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableIntStateOf(0))', CHAT.with_name('ChatTailTransfer.kt').read_text())
+        settle = CHAT.with_name('ChatFollowDriver.kt').read_text().split('if (followDistance <= 0f)', 1)[1].split('val alignment =', 1)[0]
         self.assertIn('clearanceLayout.remeasurement?.forceRemeasure()', settle)
-        self.assertIn('settledTail.size == currentNestedTail.contentHeight', settle)
-        self.assertIn('currentNestedTail.followCatchup = false', settle)
+        self.assertIn('settledTail.size == viewport.contentHeight', settle)
+        self.assertIn('viewport.caughtUp()', settle)
+        self.assertIn('override fun caughtUp() { followCatchup = false }', source)
 
     def test_terminal_reveal_keeps_strict_pixels_and_only_accounts_for_native_entry(self):
         source = DEVICE.read_text()

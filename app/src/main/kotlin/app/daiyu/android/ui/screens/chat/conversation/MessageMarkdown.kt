@@ -556,11 +556,11 @@ private fun TextLayoutResult?.measureInputChange(input: AnnotatedString): Scroll
 internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: Modifier, style: TextStyle,
     softWrap: Boolean = true, nextLineText: AnnotatedString? = null, trailingHiddenChars: Int = 0) {
     val clearance = LocalStreamingTextClearance.current
-    val ink = LocalMarkdownInk.current.takeIf { paintOffset != null || LocalInkOffset.current >= 0 }
+    val lane = LocalMarkdownInk.current.takeIf { paintOffset != null || LocalInkOffset.current >= 0 }
     val inkControl = LocalReplyPlayback.current?.control
     val inkOffset = paintOffset ?: LocalInkOffset.current
     // Only unprotected, non-animated text has no outstanding draw receipt.
-    if (clearance == null && ink == null) {
+    if (clearance == null && lane == null) {
         val viewport = LocalMarkdownTableViewport.current
         val leaf = modifier.traceSelectionLeaf(text, paintOffset, "static")
         if (viewport != null && text.length in 1..8192 && nextLineText == null && trailingHiddenChars == 0 &&
@@ -570,8 +570,9 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         return
     }
     val origin = LocalScrollTextOrigin.current
-    if (clearance == null && ink != null && ink === LocalRestoredBodyInk.current &&
-        inkOffset >= 0 && inkOffset <= ink.baselineEnd - text.length && nextLineText == null && trailingHiddenChars == 0) {
+    if (clearance == null && lane != null && lane === LocalRestoredBodyInk.current &&
+        inkOffset >= 0 && inkOffset <= lane.baselineEnd - text.length && nextLineText == null && trailingHiddenChars == 0) {
+        val ink = lane.drawing
         // The full native layout is the visible layout. Keep selection, links, timing and
         // real draw receipts, without a second layout callback or grapheme cursor per cell.
         val measured = remember(text, style, softWrap) { booleanArrayOf(false) }
@@ -596,9 +597,12 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         return
     }
     val thought = if (replayWorkflowSampling) LocalReplayThought.current else null
-    val drawCursor = remember(ink, inkOffset, thought) {
-        ink?.let { MarkdownInkDrawCursor(it, inkOffset, thought?.let(::ReplayThoughtLeaf)) }
+    val drawCursor = remember(lane, inkOffset, thought) {
+        lane?.let { MarkdownInkDrawCursor(it, inkOffset, thought?.let(::ReplayThoughtLeaf)) }
     }
+    // Admission and measurement have only a read view. The native draw cursor
+    // above owns the write path for this exact lane and offset.
+    val ink: MarkdownLeafInk? = lane
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
     fun inkHeight(layout: TextLayoutResult): Int = when {
@@ -632,12 +636,16 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val painted = LocalMarkdownPaintedText.current ?: remember(clearance) { mutableMapOf<Int, TextLayoutResult>() }
         val frame = remember(clearance, paintOffset) {
             MarkdownTextFrame(nativeResult).apply {
-                committed = paintOffset?.let { painted[it] }?.takeIf { previous ->
+                // Seed both histories from the same receipt. Reading committed here would
+                // subscribe composition directly to the first placement's write, bypassing
+                // the native-input decision below even when BasicText already has that text.
+                val restored = paintOffset?.let { painted[it] }?.takeIf { previous ->
                     val input = previous.layoutInput
                     input.style == style && input.softWrap == softWrap && text.length >= input.text.length &&
                         text.subSequence(0, input.text.length) == input.text
                 }
-                drawn = committed
+                committed = restored
+                drawn = restored
             }
         }
         val playback = LocalReplyPlayback.current
@@ -648,6 +656,16 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         val latestCandidateText by rememberUpdatedState(text)
         val displayedText by remember(frame, playback, measurements, style, softWrap, ink, inkOffset, inkControl, paintOffset,
             density.density, density.fontScale, direction) {
+            val candidate = MarkdownCandidateFit {
+                frame.measureConstraints?.let { constraints ->
+                    val measurer = measurements.candidate()
+                    val prepared = ScrollTextTiming.timed(Part.PREPARE) {
+                        measurer.measure(latestCandidateText, style, softWrap = softWrap,
+                            constraints = constraints.copy(minHeight = 0))
+                    }
+                    inkHeight(prepared)
+                }
+            }
             derivedStateOf {
                 if (playback?.paused == true) frame.drawn?.layoutInput?.text ?: AnnotatedString("")
                 else {
@@ -691,17 +709,8 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     }
                     val coordinates = frame.coordinates?.takeIf { it.isAttached }
                     val available = clearance.availableHeight(coordinates)
-                    if (available == Float.POSITIVE_INFINITY) latestCandidateText
-                    else {
-                        val prepared = if (coordinates != null) frame.measureConstraints?.let { constraints ->
-                            val measurer = measurements.candidate()
-                            ScrollTextTiming.timed(Part.PREPARE) { measurer.measure(latestCandidateText, style, softWrap = softWrap,
-                                constraints = constraints.copy(minHeight = 0)) }
-                        } else null
-                        // Prepare the native input before placement; only the real layout and draw publish it.
-                        if (prepared != null && inkHeight(prepared) <= available + .01f) latestCandidateText
-                        else fallback
-                    }
+                    // Only choose the native input. Placement and draw still recheck live geometry.
+                    if (candidate.fits(available, coordinates != null)) latestCandidateText else fallback
                 }
             }
         }
@@ -741,6 +750,9 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                 val previous = committed ?: paintOffset?.let { painted[it] }
                 val accepted = when {
                     playback?.paused == true -> frame.drawn
+                    // Its own prefix on either side of the fence. Space, future line
+                    // reservation and publication still need this placement.
+                    committed === candidate -> return@let
                     inkHeight(candidate) <= available + .01f -> candidate
                     previous?.canPaintPrefixOf(candidate) == true -> previous
                     else -> null
@@ -752,15 +764,22 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
             publication?.setPending(owner, !published(available))
         }
         fun placed(coordinates: LayoutCoordinates) = admitAt(coordinates, null)
-        val admission = rememberUpdatedState(MarkdownAdmissionInputs(
-            read = {
-                val available = clearance.availableHeight(frame.coordinates)
-                MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
-                    publication == null || published(available))
-            },
-            admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } },
-            report = { publication?.setPending(owner, !it) },
-        ))
+        // The observer reads live layout, text and playback state itself. Don't invalidate
+        // it just because composition allocated a fresh set of identical callbacks. The
+        // frame already identifies the clearance, paint offset and line reservation.
+        val admission = rememberUpdatedState(
+            remember(frame, playback, publication, ink, inkOffset, NavigationInput(painted)) {
+                MarkdownAdmissionInputs(
+                    read = {
+                        val available = clearance.availableHeight(frame.coordinates)
+                        MarkdownAdmissionSample(frame.layout?.let(::inkHeight), available, playback?.paused == true,
+                            publication == null || published(available))
+                    },
+                    admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } },
+                    report = { publication?.setPending(owner, !it) },
+                )
+            }
+        )
         SideEffect { publication?.setPending(owner, !published()) }
         DisposableEffect(clearance, publication, owner) { onDispose {
             owner.update(0)
@@ -949,7 +968,7 @@ private fun MarkdownInlineText(
         remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
     if (!shown) { Box(modifier); return }
     val body = rememberInlineBody(content, openLink)
-    val ink = LocalMarkdownInk.current
+    val ink: MarkdownWrapInput? = LocalMarkdownInk.current
     val needsWordLayout = remember(ink, paintOffset, body) {
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
@@ -994,7 +1013,7 @@ internal class MarkdownInlineWrapProbe(
 }
 
 @Composable
-private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
+private fun PlannedMarkdownInline(ink: MarkdownWrapInput, width: Int, body: AnnotatedString, visibility: State<Int>?,
     visibleCharacters: Int, paintOffset: Int, style: TextStyle, tableCell: Boolean) {
     val probes = if (tableCell) LocalTableWrapProbes.current else null
     val resolver = LocalFontFamilyResolver.current
@@ -1025,7 +1044,7 @@ private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedS
         }
     }
     val wrapEnds = plan.lineBreaks
-    SideEffect { ink.linePacing.measured(paintOffset, body.length, wrapEnds) }
+    SideEffect { ink.measuredLines(paintOffset, body.length, wrapEnds) }
     // Changing the admitted prefix must invalidate only the native text leaf,
     // not the scope that owns its width and wrap plan.
     MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
@@ -1143,15 +1162,15 @@ private fun MarkdownBlockBody(block: MarkdownBlock, openLink: (String) -> Unit, 
         is MarkdownBlock.Table -> MarkdownTable(block, openLink, visibility, paintOffset = paintOffset,
             bodyWidth = inlineWidth)
         MarkdownBlock.Rule -> {
-            val ink = LocalMarkdownInk.current
+            val ink = LocalMarkdownInk.current?.drawing
             val control = LocalReplyPlayback.current?.control
             // A rule occupies one reveal slot but has no text node to acknowledge it.
             // Wait for the real rule draw at its end before allowing the following leaf to start.
-            val ready = remember(ink, paintOffset) { derivedStateOf { ink?.position == paintOffset + 1.0 } }
+            val ready = remember(ink, paintOffset) { derivedStateOf { ink?.ruleReady(paintOffset) == true } }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp)
                 .drawWithContent {
                     drawContent()
-                    if (ready.value && control?.stopped != true) ink?.acknowledgeDraw(paintOffset, 1)
+                    if (ready.value && control?.stopped != true) ink?.ruleDraw(paintOffset)
                 }
                 .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)))
         }
@@ -1339,7 +1358,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val viewport = LocalMarkdownTableViewport.current
         val forceRows = LocalSelectionSignal.current?.allTableRows
         val currentInk = LocalMarkdownInk.current
-        val guard = LocalStreamingTextClearance.current
+        val guard: TableViewportBounds? = LocalStreamingTextClearance.current
         val playback = LocalReplyPlayback.current
         // Only whole, plain cells with a known wrapping width. Never move a reveal
         // boundary, grouped columns or a continuation into the placement window.
@@ -1612,7 +1631,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
 // It still owes one native draw per cell. All cells in this path are top-aligned
 // with the same 7.dp padding; the tallest one must NOT block its shorter siblings.
 private class SpentRow(
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds,
     private val publication: MarkdownPaintPublication?, private val playback: ReplyPlayback?,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
     private val seat: ShortRowSeat?,
@@ -1770,7 +1789,7 @@ private class SpentRow(
 // Inputs shared by every fully admitted plain row of one exact table. No native
 // row, selection controller, layout or draw receipt is stored in this factory.
 internal class SpentRowFactory(
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds,
     private val publication: MarkdownPaintPublication, private val playback: ReplyPlayback,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, private val columns: Int,
 ) {
@@ -1787,7 +1806,7 @@ internal class SpentRowFactory(
 @Composable
 private fun rememberSpentRow(ink: MarkdownInk, row: List<List<MarkdownInline>>, columns: List<MarkdownTableColumn>,
     offsets: List<Int>, paintOffset: Int, header: Boolean): SpentRow? {
-    val guard = LocalStreamingTextClearance.current ?: return null
+    val guard: TableViewportBounds = LocalStreamingTextClearance.current ?: return null
     val painted = LocalMarkdownPaintedText.current ?: return null
     val playback = LocalReplyPlayback.current
     if (playback?.paused == true || playback?.control?.stopped == true) return null

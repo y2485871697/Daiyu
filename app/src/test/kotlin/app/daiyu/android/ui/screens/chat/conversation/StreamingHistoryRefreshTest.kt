@@ -6,6 +6,776 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingHistoryRefreshTest {
+    @Test fun blockedArchiveCommitsAreNotReplayedAfterPlacementOrRetentionEnds() {
+        val placement = ArchivePrefixPlacement(1)
+        val motion = HistoryMeasure()
+        val turns = listOf(ChatTurnUi.User("live", ""))
+        fun publish(count: Int, pending: Boolean = false, retaining: Boolean = false, consumed: Long? = 9L) {
+            placement.attach(motion, count, null, turns, pending, retaining, 9L, consumed, 64,
+                { false }, { 1 }, { historyLayout(1, "live") }, { 17 }) { first, target ->
+                motion.events += "attach:$first:$target"
+            }
+        }
+        publish(2, pending = true)
+        publish(2)
+        publish(3, retaining = true)
+        publish(3)
+        publish(4, consumed = 8L)
+        publish(4)
+        publish(1)
+        assertTrue(motion.events.isEmpty())
+        publish(4)
+        assertEquals(listOf("attach:1:4", "measure:4:17"), motion.events)
+    }
+
+    @Test fun archiveFlingDefersOnlyAnExactLiveKeyWithinTheLocalLookupStep() {
+        val turns = listOf(ChatTurnUi.User("same", "", listKey = "other"), ChatTurnUi.User("same", "", listKey = "live"))
+        fun move(count: Int, moving: Boolean, key: String = "live", measured: Int = 3): List<String> {
+            val motion = HistoryMeasure()
+            ArchivePrefixPlacement(2).attach(motion, count, null, turns, false, false, null, null, 64,
+                { moving }, { 3 }, { historyLayout(measured, key) }, { 23 }) { first, target ->
+                motion.events += "attach:$first:$target"
+            }
+            return motion.events
+        }
+        assertTrue(move(66, true).isEmpty())
+        assertEquals(listOf("attach:3:68", "measure:68:23"), move(67, true))
+        assertEquals(listOf("attach:3:67", "measure:67:23"), move(66, false))
+        assertTrue(move(67, false, key = "same").isEmpty())
+        assertTrue(move(67, false, measured = 2).isEmpty())
+        assertTrue(move(3, false, key = "other").isEmpty())
+    }
+
+    @Test fun measuredArchiveSuffixWinsOverADuplicateLiveKey() {
+        val rows = (1..3).map { n -> ChatHistoryIndex.Row(n.toLong(), "r$n", "run$n", Message.USER_ROLE,
+            1L, emptyList(), "k$n") }
+        val history = IndexedChatHistory.prepare(ChatHistoryIndex(ConversationId("prefix"), rows), 3, {}, load = {
+            IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), it.seq)
+        }, detail = { _, _ -> null })
+        val key = requireNotNull(history.slotKey(2))
+        val motion = HistoryMeasure()
+        ArchivePrefixPlacement(1).attach(motion, 3, history, listOf(ChatTurnUi.User(key, "")),
+            false, false, null, null, 64, { false }, { 0 }, { historyLayout(0, key) }, { 9 }) { _, _ -> }
+        assertEquals(listOf("measure:2:9"), motion.events)
+    }
+
+    @Test fun recentWindowNeedsTheSamePhysicalTailExactlyFlushIncludingPadding() {
+        val turns = listOf(ChatTurnUi.User("older", ""), ChatTurnUi.User("tail", ""))
+        fun expand(key: String = "tail", total: Int = 3, end: Int = 100, current: String = "tail"): List<String> {
+            val motion = HistoryMeasure()
+            RecentWindowPlacement(1).expand(motion, turns, 7, current, 5L, 5L, false, { true }, { false },
+                { historyLayout(2, key, total, end) }) { motion.events += "expand" }
+            return motion.events
+        }
+        assertTrue(expand(end = 99).isEmpty())
+        assertTrue(expand(end = 101).isEmpty())
+        assertTrue(expand(total = 4).isEmpty())
+        assertTrue(expand(key = "previous").isEmpty())
+        assertTrue(expand(key = "notice", current = "notice").isEmpty())
+        assertEquals(listOf("expand", "measure:7:${Int.MAX_VALUE / 4}"), expand())
+    }
+
+    @Test fun recentWindowNeverReclaimsABlockedExpansionOnTheNextCommit() {
+        val placement = RecentWindowPlacement(1)
+        val motion = HistoryMeasure()
+        fun publish(count: Int, gesture: Long = 7L, exact: Boolean = false, follow: Boolean = true, moving: Boolean = false) {
+            val turns = List(count - 1) { ChatTurnUi.User("older$it", "") } + ChatTurnUi.User("tail", "")
+            placement.expand(motion, turns, count - 1, "tail", gesture, 7L, exact, { follow }, { moving },
+                { error("blocked expansion must not inspect layout") }) { error("unexpected trace") }
+        }
+        publish(2, gesture = 8L)
+        publish(2)
+        publish(3, exact = true)
+        publish(3)
+        publish(4, follow = false)
+        publish(4)
+        publish(5, moving = true)
+        publish(5)
+        publish(1)
+        assertTrue(motion.events.isEmpty())
+    }
+
+    private class HistoryMeasure : MeasureTrack {
+        val events = mutableListOf<String>()
+        override fun requestScrollToItem(index: Int, offset: Int) { events += "measure:$index:$offset" }
+    }
+
+    private fun historyLayout(row: Int, rowKey: String, total: Int = row + 1, end: Int = 100) =
+        object : androidx.compose.foundation.lazy.LazyListLayoutInfo {
+            override val totalItemsCount = total
+            override val viewportStartOffset = 0
+            override val viewportEndOffset = end
+            override val afterContentPadding = 10
+            override val visibleItemsInfo = listOf(object : androidx.compose.foundation.lazy.LazyListItemInfo {
+                override val index = row
+                override val key = rowKey
+                override val offset = 20
+                override val size = 70
+            })
+        }
+
+    @Test fun topRelayPaysOnlyTheHiddenOriginWithoutStoppingEitherFling() {
+        val f = TailHandoffFixture()
+        f.view.viewportOffset = 37
+        f.isScrollInProgress = true
+        assertFalse(f.driver.relayTopEdge("r", f.view, 5.25f))
+        f.isScrollInProgress = false
+        assertFalse(f.driver.relayTopEdge("r", ChatTailTransfer(true), 5.25f))
+        assertTrue(f.driver.relayTopEdge("r", f.view, 5.25f))
+        assertEquals(listOf("edge_relay_before", "raw:-37.0", "measure", "relay:5.25:-37:100"), f.events)
+        assertTrue(f.view.relayToList)
+        assertFalse(f.view.bounded)
+        assertEquals(0f, f.view.boundaryDelta, 0f)
+    }
+
+    @Test fun stoppedEdgeSamplesBothLiveAnchorsAndDebtThenArmsOnlyTheOriginalFinger() = kotlinx.coroutines.runBlocking {
+        val f = TailHandoffFixture()
+        f.view.offerBoundary(-2f)
+        f.pointer.begin(f.touch, 10L)
+        f.onResume = { step ->
+            assertTrue(f.view.migrating)
+            if (step == "outer") {
+                f.view.scrollOffset = 70.6f
+                f.view.viewportOffset = 21
+                f.view.offerBoundary(-3.9f)
+                f.firstVisibleItemIndex = 9
+                f.firstVisibleItemScrollOffset = 3
+            }
+            if (step == "scroll") {
+                assertFalse(f.view.bounded)
+                assertEquals(-5.9f, f.view.boundaryDelta, .001f)
+                f.pointer.observe(7f, 11L, true)
+            }
+        }
+        f.driver.transferEdges(listOf("r" to -2f), f.launchEpoch)
+        assertEquals(listOf("edge_stop", "inner", "outer", "scroll", "edge:5:-6:56:50:9:3"), f.events)
+        assertEquals(9 to 59, f.landing)
+        assertFalse(f.view.migrating)
+        assertFalse(f.view.bounded)
+        assertEquals(0f, f.view.boundaryDelta, 0f)
+        f.pointer.observe(2f, 12L, true)
+        assertEquals(7f, f.pointer.takeReplay(f.touch, 9f), 0f)
+    }
+
+    @Test fun edgeRejectsStaleLaunchStopsAndPlacementWithoutPayingOrArming() = kotlinx.coroutines.runBlocking {
+        for (race in listOf("launch", "inner", "outer", "scroll", "cancel", "replace")) {
+            val f = TailHandoffFixture()
+            val original = f.view
+            original.offerBoundary(4f)
+            f.pointer.begin(f.touch, 0L)
+            if (race == "launch") f.touch++
+            f.onResume = { step ->
+                when {
+                    race == "inner" && step == race -> f.touch++
+                    race == "outer" && step == race -> f.view = ChatTailTransfer(true)
+                    race == "scroll" && step == race -> f.visitNow++
+                    race == "cancel" && step == "scroll" -> throw java.util.concurrent.CancellationException()
+                    race == "replace" && step == "scroll" -> original.resetPosition()
+                }
+            }
+            try {
+                f.driver.transferEdges(listOf("r" to 4f), f.launchEpoch)
+                assertNotEquals("cancel", race)
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                assertEquals("cancel", race)
+            }
+            assertEquals(race, when (race) { "launch" -> 0; "inner" -> 2; "outer" -> 3; else -> 4 }, f.events.size)
+            assertFalse(original.migrating)
+            assertEquals(race != "replace", original.bounded)
+            assertEquals(if (race == "replace") 0f else 4f, original.boundaryDelta, 0f)
+            assertEquals(0f, f.pointer.takeReplay(f.launchEpoch.gesture, 4f), 0f)
+        }
+    }
+
+    @Test fun terminalWaitsForReplacementReceiptsDisclosureAndOriginWithoutAnExtraFrame() = kotlinx.coroutines.runBlocking {
+        val f = TailHandoffFixture()
+        f.follows = true
+        f.view.offerBoundary(12f)
+        var frame = 0
+        f.onResume = { step ->
+            if (step == "inner") {
+                f.row = f.row.copy(finalText = "same key, new publication")
+            }
+            if (step == "frame") when (++frame) {
+                1 -> f.receipt.ready = f.row // the old reveal cannot release this row
+                2 -> {
+                    f.receipt.revealed = f.row
+                    f.disclosure = true
+                }
+                3 -> {
+                    f.disclosure = false
+                    f.view.viewportOffset = 30
+                }
+                4 -> {
+                    f.view.scrollOffset = 30.8f
+                    f.firstVisibleItemIndex = 8
+                    f.firstVisibleItemScrollOffset = 11
+                }
+                else -> fail("unexpected wait")
+            }
+            assertEquals(step == "scroll", f.view.migrating)
+            assertEquals(step != "scroll", f.view.bounded)
+        }
+        f.driver.settleTerminal("r", f.view, f.launchEpoch)
+        assertEquals(listOf("settled_stop", "inner", "outer", "frame", "frame", "frame", "frame",
+            "scroll", "settled_placed"), f.events)
+        assertEquals(8 to 12, f.landing)
+        assertEquals(12f, f.view.boundaryDelta, 0f)
+        assertFalse(f.view.bounded)
+        assertFalse(f.view.migrating)
+    }
+
+    @Test fun terminalRechecksAuthorityAndSameKeyReceiptEvenAfterScrollReturns() = kotlinx.coroutines.runBlocking {
+        for (race in listOf("exact", "inner", "outer", "frame", "scroll")) {
+            val f = TailHandoffFixture()
+            f.exact = race == "exact"
+            f.onResume = { step ->
+                if (step == race) when (step) {
+                    "inner" -> f.row = f.row.copy(status = RunStatus.RUNNING)
+                    "outer" -> f.request++ // already consumed, but not the request that launched this work
+                    "frame" -> f.visitNow++
+                    "scroll" -> f.row = f.row.copy(finalText = "not yet revealed")
+                }
+            }
+            f.driver.settleTerminal("r", f.view, f.launchEpoch)
+            val steps = listOf("settled_stop", "inner", "outer", "frame", "scroll")
+            assertEquals(race, steps.take(steps.indexOf(race) + 1), f.events)
+            assertTrue(f.view.bounded)
+            assertFalse(f.view.migrating)
+        }
+    }
+
+    private class TailHandoffFixture : TailHandoffTrack {
+        var view = ChatTailTransfer(true)
+        val pointer = ChatHandoffPointer()
+        var row = ChatTurnUi.Assistant("r")
+        val receipt = ReplyRowReceipt().apply { ready = row; revealed = row }
+        var touch = 5L
+        var visitNow = 8L
+        var request = 3L
+        val launchEpoch = TailHandoffEpoch(touch, visitNow, request)
+        var follows = false
+        var disclosure = false
+        var exact = false
+        val events = mutableListOf<String>()
+        var onResume: (String) -> Unit = {}
+        var landing: Pair<Int, Int>? = null
+        override var firstVisibleItemIndex = 0
+        override var firstVisibleItemScrollOffset = 0
+        override var isScrollInProgress = false
+        private suspend fun pause(step: String) {
+            events += step
+            if (events.size > 12) fail("handoff did not finish: $events")
+            kotlinx.coroutines.yield()
+            onResume(step)
+        }
+        override fun dispatchRawDelta(delta: Float): Float {
+            events += "raw:$delta"
+            return delta
+        }
+        override suspend fun stopScroll(priority: androidx.compose.foundation.MutatePriority) {
+            assertEquals(androidx.compose.foundation.MutatePriority.PreventUserInput, priority)
+            pause("outer")
+        }
+        override suspend fun scrollToItem(index: Int, offset: Int) {
+            landing = index to offset
+            pause("scroll")
+        }
+        val driver = object : ChatTailHandoff<ChatTailTransfer>(this@TailHandoffFixture, pointer) {
+            override val active = true
+            override val resumed = true
+            override val presented = true
+            override val retaining = false
+            override val following get() = follows
+            override val gesture get() = touch
+            override val visit get() = visitNow
+            override val serial get() = request
+            override val consumed get() = request
+            override val exactNavigation get() = exact
+            override val anchored get() = disclosure
+            override val physicalKey = "r"
+            override val assistantKey = "r"
+            override val tail get() = view
+            override fun viewportFor(key: String) = view.takeIf { key == "r" }
+            override fun assistantFor(key: String) = row.takeIf { it.listKey == key }
+            override fun receiptFor(viewport: ChatTailTransfer) = receipt
+            override val remeasurement = object : androidx.compose.ui.layout.Remeasurement {
+                override fun forceRemeasure() { events += "measure" }
+            }
+            override fun rowOffset(key: String) = 100
+            override suspend fun stopInner(viewport: ChatTailTransfer, priority: androidx.compose.foundation.MutatePriority) {
+                assertEquals(androidx.compose.foundation.MutatePriority.PreventUserInput, priority)
+                pause("inner")
+            }
+            override suspend fun nextFrame() = pause("frame")
+            override val tracing = true
+            override fun traceTransfer(stage: String, viewport: ChatTailTransfer, key: String) { events += stage }
+            override fun traceRelay(viewport: ChatTailTransfer, key: String, remainder: Float, anchorCorrection: Int, rowBefore: Int) {
+                events += "relay:$remainder:$anchorCorrection:$rowBefore"
+            }
+            override fun traceEdge(viewport: ChatTailTransfer, key: String, epoch: Long, remainder: Int,
+                delta: Int, originBefore: Int?, index: Int, offset: Int) {
+                events += "edge:$epoch:$remainder:$delta:$originBefore:$index:$offset"
+            }
+        }
+    }
+
+    private class SubmissionWindow : SendWindow {
+        override var interactive = true
+        override var retaining = false
+        override var exiting = false
+        override var dragging = false
+        override var serial: Long? = 4L
+        override var tailIndex = 8
+        override var tailKey = "failed"
+    }
+
+    @Test fun previewAndAcceptedCutEachRequestTheirOwnMeasureWithoutClaimingALanding() {
+        val window = SubmissionWindow()
+        val intent = ChatScrollIntent()
+        intent.detach()
+        val cut = ChatRevisionPlacement(intent.origin(window.serial))
+        val motion = HistoryMeasure()
+        fun issue(accepted: Boolean) = cut.request(motion, intent, window, true, accepted,
+            report = { motion.events += "gate:$it" }) { motion.events += "clear" }
+        window.exiting = true
+        assertFalse(issue(false))
+        assertNull(cut.requested.value)
+        assertFalse(intent.following.value)
+        window.exiting = false
+        assertTrue(issue(false))
+        assertEquals(false, cut.requested.value)
+        assertFalse(issue(false))
+        window.tailIndex++
+        assertTrue(issue(true))
+        assertFalse(issue(true))
+        assertEquals(true, cut.requested.value)
+        assertTrue(intent.following.value)
+        assertEquals(listOf("gate:false", "gate:true", "clear", "measure:8:${Int.MAX_VALUE / 4}",
+            "gate:false", "gate:true", "clear", "measure:9:${Int.MAX_VALUE / 4}", "gate:false"), motion.events)
+        val user = ChatTurnUi.User("user", "", listKey = "removed")
+        assertFalse(editAtTail(user, "preview", "user", "removed"))
+        assertTrue(editAtTail(user.copy(listKey = "new"), "preview", "user", "removed"))
+        assertTrue(editAtTail(user.copy(listKey = "preview"), "preview", null, "removed"))
+    }
+
+    @Test fun interruptedRevisionAndFailureNoticeNeverScheduleTheNextReadersMeasure() {
+        for (race in listOf("press", "navigation", "return", "drag", "retain", "exit", "hidden", "empty")) {
+            val window = SubmissionWindow()
+            val intent = ChatScrollIntent()
+            val cut = ChatRevisionPlacement(intent.origin(window.serial))
+            val motion = HistoryMeasure()
+            when (race) {
+                "press" -> { intent.press(); intent.resumeFollow() }
+                "navigation" -> window.serial = null
+                "return" -> { intent.paused(); intent.resumed(true) }
+                "drag" -> window.dragging = true
+                "retain" -> window.retaining = true
+                "exit" -> window.exiting = true
+                "hidden" -> window.interactive = false
+                "empty" -> window.tailIndex = -1
+            }
+            assertFalse(race, cut.request(motion, intent, window, true, true) { fail(race) })
+            window.followFailure(motion, intent, cut.origin, "failed") { fail(race) }
+            assertNull(cut.requested.value)
+            assertTrue(motion.events.isEmpty())
+        }
+        val window = SubmissionWindow()
+        val intent = ChatScrollIntent()
+        val motion = HistoryMeasure()
+        val origin = intent.origin(window.serial)
+        window.followFailure(motion, intent, origin, "old") { fail() }
+        window.followFailure(motion, intent, origin, "failed") { motion.events += "failure" }
+        intent.detach()
+        window.followFailure(motion, intent, origin, "failed") { fail() }
+        assertEquals(listOf("failure", "measure:8:${Int.MAX_VALUE / 4}"), motion.events)
+    }
+
+    @Test fun supplementUsesTheOldMeasuredEndAndConsumesEvenABlockedOpportunity() {
+        assertTrue(supplementNearEnd(20, 160, 20, 100))
+        assertFalse(supplementNearEnd(20, 161, 20, 100))
+        assertFalse(supplementNearEnd(100, 1, 20, 100))
+        assertFalse(supplementNearEnd(10, 10, 20, 100))
+        assertFalse(supplementNearEnd(90, Int.MAX_VALUE, 20, 100))
+        for (race in listOf("occupied", "far", "missing", "claimed", "eligible")) {
+            val intent = ChatScrollIntent()
+            intent.detach()
+            val window = SubmissionWindow()
+            val request = UserMessageEntrance("new").apply { supplementAnchor = "old" }
+            if (race == "claimed") request.claim()
+            val resumed = window.resumeSupplement(request, intent, { race == "occupied" },
+                { it == "old" && race != "far" }, { it == "new" && race != "missing" })
+            assertEquals(race, race == "eligible", resumed)
+            assertEquals(resumed, intent.following.value)
+            assertNull(request.supplementAnchor)
+            intent.detach()
+            assertFalse(window.resumeSupplement(request, intent, { false }, { true }, { true }))
+        }
+    }
+
+    @Test fun editReserveReleasesOnlyForTheStillMeasuredOccurrenceBeforeRequestingItsIndex() {
+        val window = SubmissionWindow()
+        val intent = ChatScrollIntent()
+        val origin = intent.origin(window.serial)
+        val motion = HistoryMeasure()
+        fun release(current: Boolean, owns: Boolean) = window.releaseEdit(motion, intent, origin, 3,
+            { current }, { motion.events += "release"; owns }, { motion.events += "cancel" })
+        assertFalse(release(false, true))
+        assertFalse(release(true, false))
+        assertTrue(release(true, true))
+        intent.press()
+        assertFalse(release(true, true))
+        assertEquals(listOf("release", "release", "cancel", "measure:3:0"), motion.events)
+    }
+
+    private inner class TestTrack : AnchorTrack, NavigationTrack, FollowTrack {
+        val events = mutableListOf<String>()
+        override var layoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo = historyLayout(1, "row")
+        override val firstVisibleItemIndex = 1
+        override val firstVisibleItemScrollOffset = 12
+        override val canScrollBackward = true
+        override val canScrollForward = true
+        override fun dispatchRawDelta(delta: Float): Float {
+            events += "raw:$delta"
+            return delta
+        }
+        override fun requestScrollToItem(index: Int, offset: Int) { events += "measure:$index:$offset" }
+        override suspend fun animateScrollToItem(index: Int) { events += "animate:$index"; kotlinx.coroutines.yield() }
+        override suspend fun scrollToItem(index: Int, offset: Int) { events += "seek:$index:$offset" }
+        override suspend fun scrollBy(delta: Float) = error("unexpected follow")
+    }
+
+    @Test fun readingAnchorRestoresOnlyMissingRetainedRowsAndKeepsTheSignedPixelOffset() = kotlinx.coroutines.runBlocking {
+        val track = TestTrack()
+        val intent = ChatScrollIntent()
+        val origin = intent.origin(4L)
+        val rows = listOf(ChatTurnUi.User("a", ""), ChatTurnUi.User("keep", ""))
+        suspend fun restore(retained: String = "keep", scrolling: Boolean = false) =
+            restoreReadingAnchor(track, intent, origin, 4L, true, scrolling, "keep" to -17, retained, rows, 6)
+        restore("removed")
+        restore(scrolling = true)
+        track.layoutInfo = historyLayout(7, "keep")
+        restore()
+        track.layoutInfo = historyLayout(2, "other")
+        restore()
+        intent.press()
+        restore()
+        correctReadingAnchor(track, 14, 15)
+        correctReadingAnchor(track, null, 15)
+        correctReadingAnchor(track, 9, 15)
+        assertEquals(listOf("seek:7:17", "raw:-6.0"), track.events)
+    }
+
+    @Test fun disclosureMeasuresBeforeSamplingAndAlwaysReleasesItsSynchronousFence() {
+        val track = TestTrack()
+        val layout = FollowClearanceLayout()
+        layout.remeasurement = object : androidx.compose.ui.layout.Remeasurement {
+            override fun forceRemeasure() { assertTrue(layout.correcting); track.events += "measure" }
+        }
+        fun correct(owned: Boolean, sample: () -> Float) =
+            correctDisclosureAnchor(track, layout, null, "row", sample, false, 0L, 0L) { owned }
+        assertEquals(8f, correct(true) { track.events += "sample"; 8f }, 0f)
+        assertFalse(layout.correcting)
+        assertEquals(0f, correct(false) { 8f }, 0f)
+        try {
+            correct(true) { error("lost bounds") }
+            fail("missing failure")
+        } catch (e: IllegalStateException) { assertEquals("lost bounds", e.message) }
+        assertFalse(layout.correcting)
+        assertEquals(listOf("measure", "sample", "raw:8.0", "measure", "measure", "measure"), track.events)
+    }
+
+    @Test fun navigationSeparatesExactMessagesFromThePhysicalEndIncludingNotices() = kotlinx.coroutines.runBlocking {
+        val scope = this
+        val steps = ChatNavigationSteps()
+        val intent = ChatScrollIntent()
+        val track = TestTrack()
+        val position = ChatPosition(androidx.compose.runtime.mutableStateOf<Long?>(null), null, false)
+        val targets = MessageNavigationTargets(3, 1, true, true)
+        fun move(action: MessageNavigationAction, enabled: Boolean = true) {
+            steps.move(action, targets, 5, track, scope, position, intent, { 6L }, { enabled },
+                { if (it in 0..3) ScrollSlot(it, "k$it", "owner", it > 0, true, 0) else null },
+                { track.events += "cancel" }, { track.events += "bottom" }, { track.events += "reset:$it" }, {})
+        }
+        move(MessageNavigationAction.NEXT, false)
+        assertNull(position.consumed.value)
+        move(MessageNavigationAction.NEXT)
+        assertEquals(2, steps.anchor?.index)
+        assertFalse(intent.following.value)
+        kotlinx.coroutines.withTimeout(5_000) { while (steps.running) kotlinx.coroutines.yield() }
+        move(MessageNavigationAction.TOP)
+        assertEquals(0, steps.anchor?.index)
+        move(MessageNavigationAction.BOTTOM)
+        assertEquals(3, steps.anchor?.index)
+        assertEquals(6L, position.consumed.value)
+        assertTrue(intent.following.value)
+        assertTrue(intent.returnPending.value)
+        assertEquals(listOf("cancel", "reset:k2", "animate:2", "cancel", "measure:0:0", "cancel", "bottom",
+            "measure:5:${Int.MAX_VALUE / 4}"), track.events)
+    }
+
+    @Test fun queuedNavigationCannotStartInANewerVisitWithTheSameSlotAndSerial() = kotlinx.coroutines.runBlocking {
+        val steps = ChatNavigationSteps()
+        val intent = ChatScrollIntent()
+        val track = TestTrack()
+        val position = ChatPosition(androidx.compose.runtime.mutableStateOf<Long?>(null), null, false)
+        steps.move(MessageNavigationAction.PREVIOUS, MessageNavigationTargets(2, 2, true, true), 2,
+            track, this, position, intent, { 6L }, { true }, { ScrollSlot(it, "key", "owner", false, false, 0) },
+            {}, { fail() }, { fail() }, {})
+        assertEquals(1, steps.anchor?.index)
+        intent.paused()
+        intent.resumed(true)
+        kotlinx.coroutines.withTimeout(5_000) { while (steps.running) kotlinx.coroutines.yield() }
+        assertNull(steps.anchor)
+        assertTrue(track.events.isEmpty())
+    }
+
+    @Test fun onlyAnExactUnconsumedArchiveOccurrenceCanAcknowledgePlacement() {
+        val serial = androidx.compose.runtime.mutableStateOf<Long?>(null)
+        val request = ChatScrollRequest(41, listKey = "reply:3", followBottom = false)
+        val position = ChatPosition(serial, request, following = true)
+        val target = ScrollSlot(4, "reply:3", "reply", live = false, assistant = false, offset = 9)
+        assertFalse(position.archivePlaced(40, 41, target, target))
+        assertFalse(position.archivePlaced(41, 41, null, null))
+        assertFalse(position.archivePlaced(41, 41, target, target.copy(offset = 12)))
+        assertFalse(position.archivePlaced(41, 41, target, target.copy(owner = "other")))
+        assertFalse(position.archivePlaced(41, 41, target.copy(live = true), target.copy(live = true)))
+        assertNull(position.consumed.value)
+        assertTrue(position.archivePlaced(41, 41, target, target.copy()))
+        assertFalse(position.archivePlaced(41, 41, target, target))
+        assertEquals(41L, serial.value)
+    }
+
+    @Test fun interruptedAndEmptyRequestsAreNotMeasuredLandings() {
+        val serial = androidx.compose.runtime.mutableStateOf<Long?>(null)
+        val position = ChatPosition(serial, null, true)
+        position.begin(true)
+        assertTrue(position.initial.value)
+        position.interrupt(2)
+        assertTrue(position.initial.value)
+        position.aligned(true)
+        assertFalse(position.initial.value)
+        val passive = ChatScrollRequest(3, viewportOffsetPx = 12)
+        val next = ChatPosition(serial, passive, false)
+        assertTrue(next.initial.value)
+        next.placed(passive)
+        assertFalse(next.initial.value)
+        assertFalse(ChatPosition(serial, passive, true).initial.value)
+    }
+
+    @Test fun placementBindsTheRequestedOccurrenceOrPhysicalEndButNeverJustTheIndex() {
+        val slot = ScrollSlot(3, "key", "owner", live = true, assistant = true, offset = 17)
+        val exact = PlacementTarget(2, 7, 3, slot, 11, null, null, 4)
+        val token = Any()
+        assertTrue(exact.matches(7, 2, 1, slot, 12, "other", token, 4))
+        for (other in listOf(slot.copy(offset = 18), slot.copy(index = 5), slot.copy(assistant = false),
+                slot.copy(live = false), slot.copy(key = "next"), slot.copy(owner = "new"), null)) {
+            assertFalse(exact.matches(7, 2, 1, other, 11, null, token, 4))
+        }
+        val end = PlacementTarget(2, 7, -1, null, 11, "tail", token, 4)
+        assertFalse(end.matches(7, 2, null, null, 11, "tail", token, 5))
+        assertTrue(end.matches(7, 2, null, null, 11, "tail", token, 4))
+        assertFalse(end.matches(8, 2, null, null, 11, "tail", token, 4))
+        assertFalse(end.matches(7, 3, null, null, 11, "tail", token, 4))
+        assertFalse(end.matches(7, 2, 2, null, 11, "tail", token, 4))
+        assertFalse(end.matches(7, 2, null, null, 12, "tail", token, 4))
+        assertFalse(end.matches(7, 2, null, null, 11, "notice", token, 4))
+        assertFalse(end.matches(7, 2, null, null, 11, "tail", Any(), 4))
+    }
+
+    @Test fun relayPassesFlingRemainderButStoppedTransferPaysItExactlyOnce() {
+        val state = ChatTailTransfer(true)
+        state.viewportOffset = 37
+        state.startRelay()
+        assertTrue(state.relayToList)
+        assertFalse(state.bounded)
+        assertEquals(0, state.viewportOffset)
+        assertEquals(0f, state.boundaryDelta, 0f)
+        state.endRelay()
+        assertFalse(state.relayToList)
+        state.pinRunning()
+        state.offerBoundary(-12f)
+        state.offerBoundary(-3f)
+        val move = checkNotNull(state.beginTransfer())
+        assertNull(state.beginTransfer())
+        assertEquals(58, tailTransferDelta(80, 37, state.boundaryDelta.toInt()))
+        assertEquals(28, tailTransferDelta(80, 37, 15))
+        assertEquals(43, tailTransferDelta(80, 37))
+        assertFalse(move.placed(true))
+        assertTrue(move.unwrap())
+        assertEquals(-15f, state.boundaryDelta, 0f)
+        assertTrue(move.placed(true))
+        assertFalse(move.placed(true))
+        move.close()
+        assertFalse(state.migrating)
+        assertFalse(state.bounded)
+        assertEquals(0f, state.boundaryDelta, 0f)
+    }
+
+    @Test fun cancelledUnwrapRollsBackOnlyItsOwnViewportTransaction() {
+        val state = ChatTailTransfer(true)
+        state.offerBoundary(5f)
+        val cancelled = checkNotNull(state.beginTransfer())
+        assertTrue(cancelled.unwrap())
+        cancelled.close()
+        assertTrue(state.bounded)
+        assertEquals(5f, state.boundaryDelta, 0f)
+        val old = checkNotNull(state.beginTransfer())
+        assertTrue(old.unwrap())
+        state.resetPosition()
+        old.close()
+        assertFalse(state.bounded)
+        state.pinRunning()
+        val current = checkNotNull(state.beginTransfer())
+        assertTrue(current.unwrap())
+        assertFalse(old.placed(true))
+        old.close()
+        assertTrue(current.owns)
+        assertFalse(state.bounded)
+        assertTrue(current.placed(false))
+        current.close()
+        assertFalse(state.migrating)
+    }
+
+    @Test fun alignmentAcknowledgesBothThePhysicalPaddingAndTheMeasuredComposerCut() {
+        assertTrue(returnEndPlaced(-100, 500, 500, 100, 92, 8))
+        assertFalse(returnEndPlaced(-99, 500, 500, 100, 70, 8))
+        assertFalse(returnEndPlaced(-99, 500, 500, 80, 92, 8))
+        assertFalse(returnEndPlaced(Int.MAX_VALUE, 50, 500, 20, 8, 8))
+    }
+
+    @Test fun oldNavigationFinallyCannotClearTheNextAnimatedStep() = kotlinx.coroutines.runBlocking {
+        val steps = ChatNavigationSteps()
+        val first = ScrollSlot(1, "one", "a", true, false, 0)
+        val second = first.copy(index = 2, key = "two")
+        val firstEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val secondEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val finishSecond = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val settled = mutableListOf<Int>()
+        val track = MessageStepTrack { index ->
+            if (index == 1) {
+                firstEntered.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            } else {
+                secondEntered.complete(Unit)
+                finishSecond.await()
+            }
+        }
+        fun go(destination: ScrollSlot) {
+            steps.select(destination)
+            steps.animate(this, track, destination, { true }, { destination }) { settled += destination.index }
+        }
+        kotlinx.coroutines.withTimeout(5_000) {
+            go(first)
+            firstEntered.await()
+            go(second)
+            secondEntered.await()
+            assertTrue(steps.active)
+            assertEquals(second, steps.anchor)
+            assertTrue(settled.isEmpty())
+            finishSecond.complete(Unit)
+            while (steps.running) kotlinx.coroutines.yield()
+        }
+        assertEquals(listOf(2), settled)
+        steps.revalidate { second.copy() }
+        assertEquals(second, steps.anchor)
+        steps.revalidate { second.copy(owner = "different") }
+        assertNull(steps.anchor)
+    }
+
+    @Test fun authorityStopsReadingAtTheFirstClosedGateAndRejectsAnEquivalentVisit() {
+        var tailReads = 0
+        val gate = object : FollowAuthority {
+            override val exiting = false
+            override val retaining = false
+            override val replacing = false
+            override val initial = false
+            override var active = false
+            override val resumed = true
+            override val following = true
+            override val dragging = false
+            override val hasTail get(): Boolean { tailReads++; return true }
+            override var requestPending = false
+            override val migrating = false
+            override var anchored = false
+        }
+        val visit = FollowVisit(4, 6, FollowHandoff())
+        assertFalse(gate.canFollowBottom())
+        gate.active = true
+        assertFalse(gate.owns(visit, FollowVisit(4, 6, FollowHandoff()), 4, 6))
+        assertFalse(gate.owns(visit, visit, 4, 7))
+        assertEquals(0, tailReads)
+        assertTrue(gate.owns(visit, visit, 4, 6))
+        gate.requestPending = true
+        assertFalse(gate.canFollowBottom())
+        gate.requestPending = false
+        gate.anchored = true
+        assertFalse(gate.canFollowBottom())
+    }
+
+    @Test fun viewportLossCanOnlyBePaidByItsActualVisitAndOwner() {
+        val first = FollowVisit(3, 1, FollowHandoff())
+        val next = FollowVisit(4, 1, FollowHandoff())
+        val layout = FollowClearanceLayout()
+        val viewport = Triple(androidx.compose.ui.unit.IntSize(320, 500), 20, 80)
+        layout.observe(first, viewport, "reply", 400, true)
+        layout.observe(first, viewport, "reply", 360, true)
+        assertEquals(40f, layout.pendingPx, 0f)
+        layout.observe(next, viewport, "reply", 320, true)
+        assertEquals(0f, layout.pendingPx, 0f)
+        layout.observe(next, viewport, "reply", 270, true)
+        layout.consume(first, "reply", 40f)
+        layout.consume(next, "other", 30f)
+        assertEquals(50f, layout.pendingPx, 0f)
+        assertEquals(24f, layout.correction(24f), 0f)
+        layout.consume(next, "reply", 4f)
+        assertEquals(20f, layout.pendingPx, 0f)
+        layout.clearViewport()
+        assertNull(layout.followViewport)
+        assertEquals(0f, layout.pendingPx, 0f)
+    }
+
+    @Test fun onlyTheReceivedAndPlacedRunningTailCanOverridePacedReturn() {
+        val row = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true)
+        val handoff = FollowHandoff()
+        val visit = FollowVisit(4, 8, handoff)
+        val receipt = object : FollowLayout { override var placementPending = true }
+        handoff.install(4, receipt)
+        val readiness = object : ChatReturnReadiness() {
+            public override var waiting = true
+            override val workflowOwner = row.listKey
+            public override var physicalTail = row.listKey
+            override val pending = true
+            public override var playbackActive = true
+            var layout: FollowLayout? = receipt
+            override fun placed(turn: ChatTurnUi.Assistant) = true
+            override fun projectionReady(turn: ChatTurnUi.Assistant) = false
+            override fun reopened(turn: ChatTurnUi.Assistant) = layout
+        }
+        val pacing = object : FollowPacing {
+            override val typingPending = true
+            override val pacedFollowing = true
+            override fun finishPacedFollow() = error("readiness cannot alter typing")
+        }
+        fun align() = readiness.align(visit, row, false, pacing)
+        assertFalse(align())
+        receipt.placementPending = false
+        assertFalse(readiness.resumePlacementReady(row))
+        readiness.waiting = false
+        assertTrue(readiness.resumePlacementReady(row))
+        assertTrue(align())
+        readiness.physicalTail = "notice"
+        assertFalse(align())
+        readiness.physicalTail = row.listKey
+        readiness.playbackActive = false
+        assertFalse(align())
+        readiness.playbackActive = true
+        readiness.layout = object : FollowLayout { override val placementPending = false }
+        assertFalse(align())
+        assertTrue(shouldAlignFollow(true, false, { error("unneeded") }) { error("unneeded") })
+        assertTrue(shouldAlignFollow(false, true, { false }) { error("unneeded") })
+    }
+
     @Test fun appliedTailMatchesFullMappingAndUnpublishedDeltasCannotDisplaceTheBasis() {
         val intro = MessageContentUi.Text("start", "intro")
         val one = ReportedReasoning("one", "first")
@@ -50,12 +820,316 @@ class StreamingHistoryRefreshTest {
         assertEquals(updated.workflowContent(), appendWorkflow(plain, plain.workflowContent(), updated))
     }
 
+    @Test fun abandonedRowPreparationCannotReplaceTheAppliedViewportOrCommitNewOwners() {
+        val first = ChatTurnUi.Assistant("first")
+        val candidate = ChatTurnUi.Assistant("candidate")
+        val applied = AppliedChatRows()
+        val committed = ChatWindowRows(listOf(first))
+        val scopes = WorkflowVisualAdmissions(setOf(first.listKey))
+        val original = applied.prepareViewports(committed) { StreamingTailViewport(false) }
+        assertNull(applied.basis)
+        applied.commit(committed.basis, original, scopes)
+        val dropped = ChatWindowRows(listOf(candidate), applied.basis)
+        val provisional = applied.prepareViewports(dropped) { StreamingTailViewport(false) }
+        assertSame(committed.basis, applied.basis)
+        assertSame(scopes, applied.admissions)
+        val both = ChatWindowRows(listOf(candidate, first.copy(finalText = "now")), applied.basis)
+        val next = applied.prepareViewports(both) { StreamingTailViewport(false) }
+        assertNotSame(provisional.getValue(candidate.listKey), next.getValue(candidate.listKey))
+        assertSame(original.getValue(first.listKey), next.getValue(first.listKey))
+        val live = checkNotNull(scrollSlot(0, null, 0, listOf(first), offset = 3))
+        assertNotEquals(live, scrollSlot(0, null, 0, listOf(first.copy(ownerMessageId = "other")), offset = 3))
+        assertNotEquals(live, scrollSlot(0, null, 0, listOf(first), offset = 4))
+        assertNull(scrollSlot(0, null, 1, listOf(first)))
+    }
+
+    @Test fun listAndLifecycleResumeOnceInEitherOrderWithoutTakingTheReadersAnchor() {
+        for (pageFirst in listOf(true, false)) {
+            val intent = ChatScrollIntent()
+            intent.resumed(true)
+            intent.pageChanged(true, true)
+            assertEquals(0L, intent.epoch.value)
+            intent.press()
+            intent.dragSample(true, true, true) { error("still dragging") }
+            assertTrue(intent.dragPending.value)
+            if (pageFirst) intent.pageChanged(false, true)
+            intent.paused()
+            intent.pageChanged(false, false)
+            assertFalse(intent.dragPending.value)
+            assertTrue(intent.returnPending.value)
+            if (pageFirst) intent.pageChanged(true, false) else intent.resumed(false)
+            assertEquals(0L, intent.epoch.value)
+            if (pageFirst) intent.resumed(true) else intent.pageChanged(true, true)
+            intent.pageChanged(true, true)
+            assertEquals(1L, intent.epoch.value)
+            assertEquals(1L, intent.gesture.value)
+            assertFalse(intent.following.value)
+            intent.paused()
+            intent.resumed(true)
+            assertEquals(2L, intent.epoch.value)
+            assertTrue(intent.returnPending.value)
+            assertFalse(intent.following.value)
+        }
+    }
+
+    private class LandingGate : FollowAuthority {
+        override val exiting = false
+        override val retaining = false
+        override val replacing = false
+        override val initial = false
+        override val active = true
+        override val resumed = true
+        override val following = true
+        override val dragging = false
+        override val hasTail = true
+        override val requestPending = false
+        override var migrating = false
+        override val anchored = false
+    }
+
+    @Test fun returnLayoutBindsTheCommitEpochNotTheEpochThatComposedTheRetainedChild() {
+        val intent = ChatScrollIntent()
+        val source = FollowHandoff()
+        val before = FollowVisit(0, 0, source)
+        intent.bindVisit(before)
+        intent.paused()
+        intent.resumed(true)
+        val layout = object : FollowLayout { override val placementPending = false }
+        intent.armReturn(source, layout, true, false, false)
+        assertNull(before.receivedLayout)
+        assertFalse(intent.finishReturn(before, LandingGate(), FollowLanding.PHYSICAL_END) { fail() })
+        val after = FollowVisit(1, 0, source)
+        intent.bindVisit(after)
+        assertSame(layout, after.receivedLayout)
+        assertTrue(intent.finishReturn(after, LandingGate(), FollowLanding.PHYSICAL_END) {
+            assertEquals("physical_end", it.diagnostic)
+        })
+        assertNull(after.receivedLayout)
+    }
+
+    @Test fun staleHandoffDragAndUnmeasuredEntranceCannotArmAReader() {
+        val intent = ChatScrollIntent()
+        val original = FollowHandoff()
+        val replacement = FollowHandoff()
+        val receipt = object : FollowLayout { override val placementPending = false }
+        intent.bindVisit(FollowVisit(0, 0, replacement))
+        intent.armReturn(original, receipt, true, false, false)
+        intent.armReturn(replacement, receipt, false, false, false)
+        intent.armReturn(replacement, receipt, true, true, false)
+        intent.armReturn(replacement, receipt, true, false, true)
+        intent.detach()
+        intent.armReturn(replacement, receipt, true, false, false)
+        assertFalse(intent.following.value)
+        intent.press()
+        intent.resumeFollow()
+        intent.armReturn(replacement, receipt, true, false, false)
+        assertNull(original.receivedFor(0))
+        assertNull(replacement.receivedFor(0))
+        assertFalse(intent.returnPending.value)
+        val current = FollowVisit(0, 1, replacement)
+        intent.bindVisit(current)
+        intent.armReturn(replacement, receipt, true, false, false)
+        assertSame(receipt, current.receivedLayout)
+        assertTrue(intent.finishReturn(current, LandingGate(), FollowLanding.ALIGNED) {
+            assertEquals("aligned", it.diagnostic)
+        })
+    }
+
+    @Test fun idleReleaseCannotResumeAcrossANewGestureRequestTailOrPageActivation() {
+        for (race in listOf("down", "request", "tail", "page", "hidden", "drag", "fling", "same")) {
+            val intent = ChatScrollIntent()
+            intent.press()
+            val origin = intent.origin(7L)
+            if (race == "down") intent.press()
+            if (race == "page") { intent.paused(); intent.resumed(true) }
+            assertEquals(race, race == "same", intent.resumeIdleTap(origin, if (race == "request") 8L else 7L,
+                "row", if (race == "tail") "notice" else "row", race != "hidden", race == "drag", race == "fling"))
+            assertEquals(race == "same", intent.following.value)
+        }
+    }
+
+    @Test fun staleGestureOrReturnCannotFinishTheNewFollowersAlignment() {
+        val intent = ChatScrollIntent()
+        val handoff = FollowHandoff()
+        val layout = object : FollowLayout { override val placementPending = false }
+        intent.paused()
+        intent.resumed(true)
+        intent.navigate(toBottom = true)
+        val current = FollowVisit(1, 1, handoff)
+        intent.bindVisit(current)
+        intent.armReturn(handoff, layout, align = true, dragging = false, initial = false)
+        val gate = LandingGate()
+        val seen = mutableListOf<FollowLanding>()
+        fun land(owner: FollowVisit) = intent.finishReturn(owner, gate, FollowLanding.ALIGNMENT_SCROLL) {
+            assertSame(layout, owner.receivedLayout)
+            seen += it
+        }
+        assertFalse(land(FollowVisit(0, 1, handoff)))
+        assertFalse(land(FollowVisit(1, 0, handoff)))
+        assertFalse(land(FollowVisit(1, 1, handoff)))
+        gate.migrating = true
+        assertFalse(land(current))
+        gate.migrating = false
+        assertTrue(seen.isEmpty())
+        assertTrue(intent.returnPending.value)
+        assertSame(layout, current.receivedLayout)
+        assertTrue(land(current))
+        assertFalse(land(current))
+        assertEquals(listOf(FollowLanding.ALIGNMENT_SCROLL), seen)
+        assertFalse(intent.returnPending.value)
+        assertNull(current.receivedLayout)
+        assertTrue(intent.following.value)
+        intent.navigate(toBottom = false)
+        assertFalse(intent.following.value)
+        assertFalse(intent.returnPending.value)
+        assertEquals(2L, intent.gesture.value)
+    }
+
+    @Test fun dragSettlesOnlyOnceAndGeometryAloneNeverTakesFollowOwnership() {
+        val intent = ChatScrollIntent()
+        var samples = 0
+        fun sample(dragged: Boolean, scrolling: Boolean, end: Boolean, resumed: Boolean = true) =
+            intent.dragSample(resumed, dragged, scrolling) { samples++; end }
+        intent.press()
+        assertFalse(sample(false, false, true))
+        assertFalse(sample(true, true, true))
+        assertFalse(sample(false, true, true))
+        assertEquals(0, samples)
+        assertTrue(sample(false, false, false))
+        assertFalse(sample(false, false, true))
+        assertFalse(intent.following.value)
+        assertEquals(1, samples)
+        assertFalse(sample(true, true, false))
+        assertTrue(sample(false, false, true))
+        assertTrue(intent.following.value)
+        assertFalse(sample(true, true, false))
+        assertFalse(sample(false, false, true, resumed = false))
+        assertFalse(sample(false, false, true))
+        assertFalse(intent.following.value)
+        assertEquals(2, samples)
+    }
+
+    @Test fun explicitTargetsAndPassiveAnchorsNeverInheritAnEarlierBottomChoice() {
+        val intent = ChatScrollIntent()
+        intent.beginPlacement(ChatScrollRequest(1, messageId = "message"))
+        assertFalse(intent.following.value)
+        intent.acceptSend()
+        assertTrue(intent.following.value)
+        intent.beginPlacement(ChatScrollRequest(2, listKey = "part"))
+        assertFalse(intent.following.value)
+        intent.beginPlacement(ChatScrollRequest(3))
+        assertTrue(intent.following.value)
+        intent.restoreAnchor()
+        intent.beginPlacement(null)
+        assertFalse(intent.following.value)
+        intent.resumeFollow()
+        assertTrue(intent.following.value)
+        intent.detach()
+        assertFalse(intent.following.value)
+        assertEquals(0L, intent.gesture.value)
+        assertEquals(0L, intent.epoch.value)
+    }
+
+    @Test fun followVisitRejectsPriorGesturesAndCannotReleaseAnotherEpochsLayout() {
+        val gate = FollowResumeGate()
+        assertFalse(gate.open(true))
+        assertFalse(gate.open(false))
+        assertFalse(gate.open(false))
+        assertTrue(gate.open(true))
+        assertFalse(gate.open(true))
+        val handoff = FollowHandoff()
+        val first = FollowVisit(1, 10, handoff)
+        val next = FollowVisit(2, 10, handoff)
+        val layout = object : FollowLayout { override val placementPending = true }
+        assertTrue(first.matches(1, 10))
+        assertFalse(first.matches(1, 11))
+        assertFalse(first.matches(2, 10))
+        handoff.install(2, layout)
+        assertNull(first.receivedLayout)
+        first.finish()
+        assertSame(layout, next.receivedLayout)
+        assertNull(FollowVisit(2, 11, FollowHandoff()).receivedLayout)
+        next.finish()
+        assertNull(next.receivedLayout)
+    }
+
+    @Test fun workflowRestoreInstallsOnlyOnceAndOnlyTheRowCanConfirmPlacement() {
+        val reply = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("t", "run", "ok"))))
+        val control = ReplyPresentationControl(reply.listKey, initiallyLive = true)
+        val restore = WorkflowRestore()
+        assertFalse(restore.applied)
+        val receipt = checkNotNull(restore.install(control, reply, emptyList()))
+        val layout = receipt.layout
+        assertTrue(restore.applied)
+        assertTrue(layout.placementPending)
+        assertNull(restore.install(control, reply, emptyList()))
+        val writer = checkNotNull(control.workflowScope.reopenedLayout(reply.listKey))
+        assertSame(layout, writer)
+        val reader: FollowLayouts = control.workflowScope
+        val next = checkNotNull(WorkflowRestore().install(control, reply, emptyList()))
+        assertNotSame(layout, next.layout)
+        assertSame(layout, receipt.layout)
+        assertSame(next.layout, reader.reopenedLayout(reply.listKey))
+        writer.confirmPlacement()
+        assertFalse(layout.placementPending)
+        assertTrue(next.layout.placementPending)
+        checkNotNull(control.workflowScope.reopenedLayout(reply.listKey)).confirmPlacement()
+        assertFalse(next.layout.placementPending)
+        assertFalse(control.hasTerminalDrawReceipt(reply))
+    }
+
+    @Test fun returnPlanningDoesNotConsumeAnUncommittedCoverOrReplaceTheAppliedBaseline() {
+        val tool = MessageContentUi.Tool(WorkStepUi("t", "run", "ok"))
+        val initial = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true, content = listOf(tool))
+        val newer = initial.copy(content = initial.content + MessageContentUi.Text("body", "next"))
+        val visit = ReplyRouteVisit(initial)
+        val control = ReplyPresentationControl("r", initiallyLive = true)
+        fun plan(ready: Boolean = true, bound: Boolean = true, ticket: ReplyReturn? = null) =
+            visit.plan(ready, bound, ComposerPhase.RUNNING, newer, control, ticket)
+        visit.applied(initial)
+        assertNull(plan())
+        visit.cover()
+        assertNull(plan(ready = false))
+        assertNull(checkNotNull(plan(bound = false)).restore)
+        assertSame(newer, checkNotNull(plan()).restore)
+        assertSame(initial, visit.snapshot)
+        val matched = checkNotNull(plan(ticket = ReplyReturn(7, initial)))
+        assertTrue(matched.route)
+        assertTrue(matched.alignAfterRestore)
+        assertSame(initial, matched.restore)
+        val committed = checkNotNull(plan())
+        assertFalse(committed.alignAfterRestore)
+        visit.commit(committed)
+        assertSame(newer, visit.snapshot)
+        assertNull(plan())
+        visit.applied(newer)
+        visit.cover()
+        assertNull(checkNotNull(plan()).restore)
+        assertSame(initial, checkNotNull(plan(ticket = ReplyReturn(8, initial))).restore)
+        control.finish()
+        assertNull(checkNotNull(plan(ticket = ReplyReturn(9, initial))).restore)
+    }
+
+    @Test fun aFailureOnlyRestoresAfterAnAuthorizedActivityStop() {
+        val failed = ChatTurnUi.Assistant("r", status = RunStatus.FAILED, isStreaming = false,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("t", "run", "failed"))))
+        val visit = ReplyRouteVisit(null)
+        val control = ReplyPresentationControl("r", initiallyLive = true)
+        visit.cover()
+        assertNull(visit.plan(true, true, ComposerPhase.IDLE, failed, control, null)?.restore)
+        val ticket = ReplyReturn(4, failed)
+        assertNull(visit.plan(false, true, ComposerPhase.IDLE, failed, control, ticket))
+        assertSame(failed, visit.plan(true, true, ComposerPhase.IDLE, failed, control, ticket)?.restore)
+        assertNull(visit.plan(true, true, ComposerPhase.IDLE, failed.copy(stopRequested = true), control, ticket)?.restore)
+    }
+
     @Test fun onlyTheSameCoveredPublicationMayResumeWithoutRestoringReceivedText() {
         val reply = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true)
         val visit = ReplyRouteVisit(null)
         visit.applied(reply)
         assertFalse(visit.resumeInPlace(reply, false))
-        visit.covered = true
+        visit.cover()
         assertTrue(visit.resumeInPlace(reply, false))
         assertFalse(visit.resumeInPlace(reply, true))
         assertFalse(visit.resumeInPlace(reply.copy(), false))

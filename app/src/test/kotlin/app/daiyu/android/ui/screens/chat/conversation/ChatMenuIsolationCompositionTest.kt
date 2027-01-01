@@ -3,6 +3,9 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.Message
+import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.ui.media.ChatMediaPreviewHost
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
 import app.daiyu.android.ui.navigation.LocalPageContentActive
@@ -30,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 
 /** 在主机 Compose 运行时检查菜单重组隔离。 */
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +101,320 @@ class ChatMenuIsolationCompositionTest {
             recomposer.close()
             runner.cancelAndJoin()
         }
+    }
+
+    @Test fun absentCallDoesNotRebindEditorButLiveCallUsesOnlyItsOwnActions() = runBlocking {
+        val host = Host(this)
+        val revision = mutableStateOf(0)
+        val active = mutableStateOf(true)
+        val ui = mutableStateOf<DoubaoCallUi?>(null)
+        val invoked = mutableListOf<Int>()
+        var bindings = 0
+        var shown = -1
+        lateinit var applied: DoubaoCallActions
+        try {
+            host.composition.setContent {
+                val version = revision.value
+                // Force different function identities on the JVM as well as on Android.
+                val supplied = DoubaoCallActions(onMinimize = { invoked.add(version) })
+                val actions = chatCallActions(active.value, ui.value, supplied)
+                val editor: @Composable () -> Unit = remember(actions) {
+                    { SideEffect { bindings++; applied = actions } }
+                }
+                SideEffect { shown = version }
+                rememberChatSlot(editor)()
+            }
+            host.settle()
+            val idle = applied
+            revision.value = 1
+            host.settle()
+            assertEquals(1, shown)
+            assertEquals(1, bindings)
+            assertSame(idle, applied)
+            applied.onMinimize()
+            assertTrue(invoked.isEmpty())
+            ui.value = DoubaoCallUi(sessionKey = 1L, conversationKey = "first", startedAtMillis = 0L)
+            host.settle()
+            val first = applied
+            first.onMinimize()
+            active.value = false
+            revision.value = 2
+            host.settle()
+            assertSame(idle, applied)
+            applied.onMinimize()
+            active.value = true
+            ui.value = DoubaoCallUi(sessionKey = 2L, conversationKey = "second", startedAtMillis = 1L)
+            host.settle()
+            applied.onMinimize()
+            first.onMinimize()
+            assertEquals(listOf(1, 2, 1), invoked)
+            assertEquals(4, bindings)
+        } finally { host.close() }
+    }
+
+    @Test fun chatSlotsRetainTheirIdentityAndUpdateOnlyTheirOwnReader() = runBlocking {
+        val host = Host(this)
+        val executions = IntArray(3)
+        val seen = IntArray(3)
+        fun content(index: Int, version: Int): @Composable () -> Unit = {
+            SideEffect { executions[index]++; seen[index] = version }
+        }
+        val header = mutableStateOf(content(0, 1))
+        val editor = mutableStateOf(content(1, 1))
+        val attachments = mutableStateOf(content(2, 1))
+        val slots = arrayOfNulls<Any>(3)
+        var messages = 0
+        val publication = mutableStateOf(0)
+        try {
+            host.composition.setContent {
+                val revision = publication.value
+                val h = rememberChatSlot(header.value)
+                val e = rememberChatSlot(editor.value)
+                val a = rememberChatSlot(attachments.value)
+                SideEffect {
+                    slots[0] = h; slots[1] = e; slots[2] = a
+                    messages = revision
+                }
+                h(); e(); a()
+            }
+            host.settle()
+            val initial = slots.copyOf()
+            assertArrayEquals(intArrayOf(1, 1, 1), executions)
+            publication.value = 1
+            host.settle()
+            assertEquals(1, messages)
+            assertArrayEquals(intArrayOf(1, 1, 1), executions)
+            attachments.value = content(2, 4)
+            host.settle()
+            assertArrayEquals(intArrayOf(1, 1, 4), seen)
+            assertArrayEquals(intArrayOf(1, 1, 2), executions)
+            editor.value = content(1, 3)
+            header.value = content(0, 2)
+            host.settle()
+            assertArrayEquals(intArrayOf(2, 3, 4), seen)
+            assertArrayEquals(intArrayOf(2, 2, 2), executions)
+            for (index in slots.indices) assertSame(initial[index], slots[index])
+        } finally { host.close() }
+    }
+
+    @Test fun barBindingsSeparateMessageFlagsHeaderDraftAndAttachmentPublications() = runBlocking {
+        val host = Host(this)
+        val page = mutableStateOf(ChatScreenState("first", conversationKey = "chat"))
+        val revision = mutableStateOf(0)
+        val editing = mutableStateOf<String?>(null)
+        val attachment = mutableStateOf(1)
+        val commits = IntArray(3)
+        val slots = arrayOfNulls<Any>(3)
+        val calls = mutableListOf<String>()
+        val playback = ReplyPlayback(ReplyPresentationControl("reply", true), false)
+        val idle = chatCallActions(true, null, DoubaoCallActions())
+        lateinit var header: ChatHeaderBinding
+        lateinit var editor: ChatEditorBinding
+        lateinit var pageActions: ChatScreenActions
+        var shownAttachment = 0
+        fun panel(version: Int): @Composable () -> Unit = {
+            SideEffect { commits[2]++; shownAttachment = version }
+        }
+        val showHeader: @Composable (ChatHeaderBinding, LayerBackdrop?) -> Unit = { value, _ ->
+            SideEffect { commits[0]++; header = value }
+        }
+        val showEditor: @Composable (ChatEditorBinding, LayerBackdrop?) -> Unit = { value, _ ->
+            SideEffect { commits[1]++; editor = value }
+            value.attachmentSlot()
+        }
+        try {
+            host.composition.setContent {
+                val model = page.value
+                val version = revision.value
+                val raw = ChatScreenActions(
+                    messageActionsEnabled = version == 0, replyAdmissionRevision = version.toLong(),
+                    workflowClosingKeys = setOf("reply:$version"), editingMessageKey = editing.value,
+                    onOpenSidebar = { calls.add("sidebar:$version") }, onSend = { calls.add("send:$it:$version") },
+                    onMenuAction = { calls.add("menu:$version") }, onCopy = { calls.add("copy:$version") },
+                )
+                val actions = rememberRetainedPageActions(true, model.conversationKey, 1L, raw)
+                val top = chatHeaderBinding(model, actions.headerWrites(), null, menuAvailable = true)
+                val panelVersion = attachment.value
+                val attachmentSlot = rememberChatSlot(remember(panelVersion) { panel(panelVersion) })
+                val bottom = ChatEditorBinding(
+                    composer = model.composer, editingMessageKey = actions.editingMessageKey,
+                    writes = rememberChatEditorControls(actions.editorWrites(), model.composer.phase, playback),
+                    balance = model.balanceState, assistant = null, floatingPanel = null, mediaLayer = null,
+                    callUi = null, callMotion = null, callEntryMotion = null, callInProgress = false,
+                    presentationActive = true, onMinimize = idle.onMinimize, submittedEdit = false, imageLoader = null,
+                    quoteLookup = rememberChatQuoteLookup(model.turns, model.indexedHistory), attachmentSlot = attachmentSlot,
+                )
+                val h = rememberChatBarSlot(top, showHeader)
+                val e = rememberChatBarSlot(bottom, showEditor)
+                SideEffect { slots[0] = h; slots[1] = e; slots[2] = attachmentSlot; pageActions = actions }
+                h(null); e(null)
+            }
+            host.settle()
+            val initial = slots.copyOf()
+            val originalPage = pageActions
+            val h = header.writes.asActions()
+            val e = editor.writes.asActions(editor.editingMessageKey)
+            revision.value++
+            page.value = page.value.copy(turns = listOf(ChatTurnUi.Assistant("reply", finalText = "new")))
+            host.settle()
+            assertNotSame(originalPage, pageActions)
+            assertFalse(pageActions.messageActionsEnabled)
+            assertArrayEquals(intArrayOf(1, 1, 1), commits)
+            h.onOpenSidebar(); e.onSend("draft"); h.onMenuAction(ChatMenuAction.COLLABORATION)
+            e.onMenuAction(ChatMenuAction.COLLABORATION); h.onSend("blocked"); e.onOpenSidebar()
+            h.onCopy("blocked"); e.onCopy("blocked"); pageActions.onCopy("reply")
+            assertEquals(listOf("sidebar:1", "send:draft:1", "menu:1", "menu:1", "copy:1"), calls)
+            attachment.value++
+            host.settle()
+            assertEquals(2, shownAttachment)
+            assertArrayEquals(intArrayOf(1, 1, 2), commits)
+            page.value = page.value.copy(title = "second", progressText = "working", automaticCompressionPending = true)
+            host.settle()
+            assertEquals("second", header.title)
+            assertEquals("working", header.progressText)
+            assertTrue(header.automaticCompressionPending)
+            assertArrayEquals(intArrayOf(2, 1, 2), commits)
+            page.value = page.value.copy(composer = ComposerUi(text = "draft"))
+            host.settle()
+            assertEquals("draft", editor.composer.text)
+            assertArrayEquals(intArrayOf(2, 2, 2), commits)
+            editing.value = "edit"
+            host.settle()
+            assertEquals("edit", editor.editingMessageKey)
+            assertArrayEquals(intArrayOf(2, 3, 2), commits)
+            for (index in slots.indices) assertSame(initial[index], slots[index])
+        } finally { host.close() }
+    }
+
+    @Test fun barWritesKeepVisitAndPressedPlaybackButFollowLiveCallbacksAndDraftCapability() = runBlocking {
+        val host = Host(this)
+        val generation = mutableStateOf(1L)
+        val version = mutableStateOf(0)
+        val active = mutableStateOf(true)
+        val first = ReplyPresentationControl("first", true)
+        val second = ReplyPresentationControl("second", true)
+        val control = mutableStateOf(first)
+        val phase = mutableStateOf(ComposerPhase.IDLE)
+        val calls = mutableListOf<String>()
+        lateinit var header: ChatScreenActions
+        lateinit var editor: ChatScreenActions
+        try {
+            host.composition.setContent {
+                val visit = "${generation.value}:${version.value}"
+                val raw = ChatScreenActions(
+                    onMore = { calls.add("more:$visit") }, onPrimaryTap = { calls.add("tap:$visit") },
+                    onPrimaryLongPress = { calls.add("stop:$visit") }, onControlRelease = { calls.add("up:$visit") },
+                    onEditQueuedSupplement = { calls.add("edit:$it:$visit"); true },
+                    onProjectedDraftEdit = if (version.value == 0) null else { _, text, _, _ ->
+                        calls.add("draft:$text:$visit"); true
+                    },
+                )
+                val actions = rememberRetainedPageActions(active.value, "chat", generation.value, raw)
+                val writes = rememberChatEditorControls(actions.editorWrites(), phase.value, ReplyPlayback(control.value, false))
+                SideEffect {
+                    header = actions.headerWrites().asActions()
+                    editor = writes.asActions(actions.editingMessageKey)
+                }
+            }
+            host.settle()
+            val pressed = editor
+            val oldHeader = header
+            assertNull(pressed.onProjectedDraftEdit)
+            control.value = second; phase.value = ComposerPhase.RUNNING; version.value++
+            host.settle()
+            pressed.onPrimaryTap()
+            assertTrue(first.pauseRequested)
+            assertFalse(second.pauseRequested)
+            pressed.onPrimaryLongPress()
+            assertTrue(first.stopped)
+            assertFalse(second.stopped)
+            assertTrue(editor.onProjectedDraftEdit!!.invoke("", "x", 1, 1))
+            val live = editor
+            generation.value++; version.value++
+            host.settle()
+            oldHeader.onMore(); pressed.onControlRelease(); live.onPrimaryTap(); live.onPrimaryLongPress()
+            assertTrue(live.onEditQueuedSupplement("q"))
+            header.onMore(); editor.onPrimaryTap()
+            active.value = false
+            host.settle()
+            header.onMore(); editor.onPrimaryTap(); editor.onControlRelease()
+            assertNull(editor.onProjectedDraftEdit)
+            assertEquals(listOf("draft:x:1:1", "more:1:1", "up:1:1", "tap:1:1", "stop:1:1", "edit:q:1:1",
+                "more:2:2", "tap:2:2"), calls)
+        } finally { host.close() }
+    }
+
+    // Like ComposerReferenceChips, read the lookup in a restartable child, not
+    // while constructing its parent. The editor has no dependency on the result.
+    @Composable
+    private fun QuoteChipReader(locator: String, read: (String) -> MessageImageUi?, record: (MessageImageUi?) -> Unit) {
+        val value = read(locator)
+        SideEffect { record(value) }
+    }
+
+    @Test fun quoteChipAloneReadsEvenAnEqualReplacementPublication() = runBlocking {
+        val host = Host(this)
+        val owner = app.daiyu.android.domain.MessageImageOwner("conversation", "reply")
+        val image = MessageImageUi(owner, app.daiyu.android.domain.MessageImageReference(owner,
+            "00000000-0000-0000-0000-000000000001", "image/png", 1, "a".repeat(64), 1, 1))
+        fun row(value: MessageImageUi) = ChatTurnUi.User("reply", "", content = listOf(MessageContentUi.Image(value)))
+        val locator = row(image).messageQuoteLocator()
+        val rows = mutableStateOf<List<ChatTurnUi>>(listOf(row(image)), androidx.compose.runtime.referentialEqualityPolicy())
+        val archive = mutableStateOf<IndexedChatHistory?>(null)
+        val seen = mutableListOf<MessageImageUi?>()
+        val readers = mutableListOf<Any>()
+        val slots = mutableListOf<Any>()
+        var editorCommits = 0
+        // Keep the renderer fixed while varying only the data. Capturing a mutable
+        // counter in a fresh renderer also tests a change of editor content.
+        val record: (MessageImageUi?) -> Unit = { seen.add(it) }
+        val showEditor: @Composable ((String) -> MessageImageUi?, LayerBackdrop?) -> Unit = { read, _ ->
+            SideEffect { editorCommits++ }
+            QuoteChipReader(locator, read, record)
+        }
+        try {
+            host.composition.setContent {
+                val lookup = rememberChatQuoteLookup(rows.value, archive.value)
+                val editor = rememberChatBarSlot(lookup, showEditor)
+                SideEffect { readers.add(lookup); slots.add(editor) }
+                editor(null)
+            }
+            host.settle()
+            val replacement = image.copy()
+            rows.value = listOf(row(replacement))
+            host.settle()
+            assertSame(image, seen.first())
+            assertSame(replacement, seen.last())
+            rows.value = emptyList()
+            host.settle()
+            assertNull(seen.last())
+            assertEquals(3, seen.size)
+            assertEquals(1, editorCommits)
+            // The same locator can move to the archive, back to the live window,
+            // and out of both. No archive subscription when the live row wins.
+            val archived = image.copy()
+            val index = ChatHistoryIndex(ConversationId("conversation"), listOf(
+                ChatHistoryIndex.Row(1L, "reply", "run", Message.USER_ROLE, 1L, emptyList(), "reply")))
+            archive.value = IndexedChatHistory.prepare(index, 1, {}, load = {
+                IndexedChatHistory.Content(listOf(row(archived)), emptyList(), emptyMap(), emptyList(), 1L)
+            }, detail = { _, _ -> null })
+            host.settle()
+            assertSame(archived, seen.last())
+            rows.value = listOf(row(image))
+            host.settle()
+            assertSame(image, seen.last())
+            archive.value = null
+            host.settle()
+            assertEquals(5, seen.size)
+            rows.value = emptyList()
+            host.settle()
+            assertNull(seen.last())
+            assertEquals(6, seen.size)
+            assertEquals(7, readers.size)
+            readers.forEach { assertSame(readers.first(), it) }
+            slots.forEach { assertSame(slots.first(), it) }
+            assertEquals(1, editorCommits)
+        } finally { host.close() }
     }
 
     @Composable
@@ -422,6 +740,43 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun sectionAppendKeepsOnlyEqualCardInputsAndNeverTheOldAnswer() = runBlocking {
+        val host = Host(this)
+        val step = WorkStepUi("call", "tool", "first")
+        val card = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "live", running = true)
+        val first = AssistantWorkflowContent(card, listOf(MessageContentUi.Tool(step)), emptyList(),
+            plainNarration = setOf("n"), pending = listOf(MessageContentUi.Text("p", "first")))
+        val source = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        lateinit var rendered: AssistantWorkflowContent
+        try {
+            host.composition.setContent {
+                val section = source.value.withRetainedSteps()
+                SideEffect { rendered = section }
+            }
+            host.settle()
+            val appended = first.copy(work = card.copy(segments = listOf(card.segments.single().copy())),
+                steps = listOf(MessageContentUi.Tool(step.copy())), plainNarration = mutableSetOf("n"),
+                body = listOf(MessageContentUi.Text("p", "first + second")), pending = emptyList())
+            source.value = appended
+            host.settle()
+            assertSame(card, rendered.work)
+            assertSame(first.plainNarration, rendered.plainNarration)
+            assertSame(first.steps, rendered.steps)
+            assertSame(appended.body, rendered.body)
+            assertTrue(rendered.pending.isEmpty())
+            val stopped = appended.copy(work = card.copy(running = false, summary = "done"), plainNarration = emptySet())
+            source.value = stopped
+            host.settle()
+            assertSame(stopped.work, rendered.work)
+            assertSame(stopped.plainNarration, rendered.plainNarration)
+            val changed = stopped.copy(work = card.copy(segments = listOf(WorkSegmentUi(steps = listOf(
+                step.copy(renderKey = "new occurrence"))))))
+            source.value = changed
+            host.settle()
+            assertSame(changed.work, rendered.work)
+        } finally { host.close() }
+    }
+
     @Test fun navigationChecksEqualStepsOnceButAlwaysUsesTheNewBodyAndChangedTools() = runBlocking {
         val host = Host(this)
         var comparisons = 0
@@ -567,6 +922,214 @@ class ChatMenuIsolationCompositionTest {
     private fun PublicationReader(page: State<ChatScreenState>, report: (ChatScreenState) -> Unit) {
         val value = page.value
         SideEffect { report(value) }
+    }
+
+    @Test fun liveNoticeUsesCurrentAliasesAndTailWithoutRevisitingUnchangedHistory() = runBlocking {
+        val host = Host(this)
+        val owner = WorkStepOwnerUi("A", "run", "answer")
+        val anchor = app.daiyu.android.timeline.TimelineAnchor("A", "old", "joined", 0)
+        val pinned = app.daiyu.android.timeline.CompressionActivity("p", "A", 3, null, anchor = anchor)
+        val loose = pinned.copy(id = "l", anchor = null)
+        val notices = mutableStateOf(listOf(pinned, loose))
+        var scans = 0
+        val aliases = object : AbstractList<String>() {
+            override val size = 1
+            override fun get(index: Int): String { require(index == 0); scans++; return anchor.listKey }
+        }
+        val earlier = ChatTurnUi.Assistant("earlier", sourceListKeys = aliases)
+        val tail = ChatTurnUi.Assistant("answer", finalText = "a", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val first = StreamingTurns.join(listOf(earlier), 1, listOf(tail), owner)
+        val rows = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        lateinit var shown: ChatFeedTimeline
+        var commits = 0
+        try {
+            host.composition.setContent {
+                val content = rememberChatFeedTimeline(TurnSnapshotKey(rows.value), emptyList(), null, notices.value)
+                SideEffect { shown = content; commits++ }
+            }
+            host.settle()
+            assertEquals(mapOf("earlier" to listOf(pinned), "answer" to listOf(loose)), shown.compressionAfter)
+            val initial = shown
+            val initialScans = scans
+            assertTrue(initialScans > 0)
+            val previousCommits = commits
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(finalText = "ab")), owner)
+            host.settle()
+            assertTrue(commits > previousCommits)
+            assertEquals(initialScans, scans)
+            assertSame(initial, shown)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail, ChatTurnUi.User("draft", "d", pending = true)), owner)
+            host.settle()
+            assertEquals(initialScans, scans)
+            assertSame(initial, shown)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(workflowPrefixSealed = true)), owner)
+            host.settle()
+            assertEquals(listOf(loose), shown.compressionAfter[null])
+            // A joined alias in the run supersedes the prefix, even at identical row count.
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(sourceListKeys = listOf(anchor.listKey))), owner)
+            host.settle()
+            assertEquals(mapOf("answer" to listOf(pinned, loose)), shown.compressionAfter)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED)), owner)
+            host.settle()
+            assertEquals(mapOf("earlier" to listOf(pinned), null to listOf(loose)), shown.compressionAfter)
+            rows.value = StreamingTurns.join(listOf(earlier.copy(listKey = "replacement")), 1,
+                listOf(tail.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED)), owner)
+            host.settle()
+            assertEquals(listOf(pinned), shown.compressionAfter["replacement"])
+            notices.value = listOf(pinned.copy(running = false), loose)
+            host.settle()
+            assertEquals(mapOf(null to listOf(loose)), shown.compressionAfter)
+        } finally { host.close() }
+    }
+
+    @Test fun feedRetainsOnlyUnconfirmedRowsAndReleasesOnConfirmedEmpty() = runBlocking {
+        val host = Host(this)
+        val first = listOf(ChatTurnUi.User("q", "same"))
+        val rows = mutableStateOf<List<ChatTurnUi>>(first, androidx.compose.runtime.referentialEqualityPolicy())
+        val waiting = mutableStateOf(false)
+        lateinit var shown: ChatFeed
+        try {
+            host.composition.setContent {
+                val feed = rememberChatFeed(TurnSnapshotKey(rows.value), null, 0, waiting.value)
+                SideEffect { shown = feed }
+            }
+            host.settle()
+            assertSame(first, shown.turns)
+            val fresh = listOf(ChatTurnUi.User("q", "same"))
+            rows.value = fresh; host.settle()
+            assertSame(fresh, shown.turns)
+            waiting.value = true; rows.value = emptyList(); host.settle()
+            assertTrue(shown.retaining)
+            assertTrue(shown.incoming.isEmpty())
+            assertSame(fresh, shown.snapshot.turns)
+            waiting.value = false; host.settle()
+            assertFalse(shown.retaining)
+            assertTrue(shown.turns.isEmpty())
+            waiting.value = true; host.settle()
+            assertFalse(shown.retaining)
+            assertTrue(shown.turns.isEmpty())
+        } finally { host.close() }
+    }
+
+    @Test fun newWindowRequiresBothFreshSignalsAndChromeCannotSwitchPages() = runBlocking {
+        val host = Host(this)
+        val request = ChatScrollRequest(1L, allowPendingProjection = true)
+        fun model(id: String) = ChatScreenState("Chat", conversationKey = id, scrollRequest = request,
+            turns = listOf(ChatTurnUi.User("q", "same text")))
+        val state = mutableStateOf(model("A"), androidx.compose.runtime.referentialEqualityPolicy())
+        val speech = mutableStateOf("quiet")
+        val resumed = mutableStateOf(true)
+        lateinit var last: ChatHandoff
+        val cuts = mutableListOf<String>()
+        try {
+            host.composition.setContent {
+                val value = state.value
+                val display = rememberChatDisplay(ChatPageSnapshotKey(value), 1L, true)
+                val step = rememberChatHandoff(value.conversationKey, display.window,
+                    display.window.completeSidebarWindow, true, resumed)
+                val audio = speech.value
+                val reader = display.publication
+                // Exercise the production read boundary. Reading back the renderer in its
+                // writer would subscribe the parent to every newly allocated SAM.
+                val content = remember(reader, audio) {
+                    ChatPageContent { _, _ -> SideEffect { cuts.add("${reader.value.conversationKey}:$audio") } }
+                }
+                step.wanted.publish(content, step.retained)
+                val front = step.front
+                if (front != null) {
+                    val requested = front === step.wanted
+                    ChatVisitBody(front, requested, true,
+                        (if (requested) step.receipt else checkNotNull(front.applied)).report)
+                }
+                SideEffect { last = step }
+            }
+            host.settle()
+            val original = last.wanted
+            val first = last.receipt
+            first.report(true); first.placedAt(0, 400); host.settle()
+            assertNull(last.front)
+            first.placedAt(300, 400); host.settle()
+            assertSame(original, last.front)
+            assertEquals("A:quiet", cuts.last())
+            state.value = model("B"); host.settle()
+            val next = last.wanted
+            val stale = last.receipt
+            stale.placedAt(300, 400); host.settle()
+            assertSame(original, last.front)
+            state.value = model("B"); host.settle() // Equal, different immutable rows.
+            val fresh = last.receipt
+            assertSame(next, last.wanted)
+            assertNotSame(stale, fresh)
+            stale.report(true); stale.placedAt(300, 400); host.settle()
+            assertFalse(fresh.ready); assertFalse(fresh.placed)
+            fresh.report(true); host.settle()
+            assertSame(original, last.front)
+            assertEquals("A:quiet", cuts.last())
+            assertTrue(cuts.all { it == "A:quiet" })
+            speech.value = "playing"; host.settle()
+            assertTrue(cuts.all { it == "A:quiet" })
+            assertSame(fresh, last.receipt)
+            assertSame(original, last.front)
+            fresh.placedAt(300, 400); host.settle()
+            assertSame(next, last.front)
+            assertEquals("B:playing", cuts.last())
+            speech.value = "stopped"; host.settle()
+            assertEquals("B:stopped", cuts.last())
+            assertSame(fresh, last.receipt)
+            stale.report(false); first.report(false); host.settle()
+            assertTrue(last.receipt.complete)
+        } finally { host.close() }
+    }
+
+    @Test fun retainedVisitKeepsItsReaderNotOldPlacementAfterCoverEditSeekOrCancellation() = runBlocking {
+        val host = Host(this)
+        val owner = mutableStateOf("A")
+        val live = mutableStateOf(true)
+        val generation = mutableStateOf(1L)
+        val seek = mutableStateOf(ChatScrollRequest(8L, allowPendingProjection = true))
+        val resumed = mutableStateOf(true)
+        lateinit var step: ChatHandoff
+        var immediate = false
+        try {
+            host.composition.setContent {
+                val state = ChatScreenState("title", conversationKey = owner.value, scrollRequest = seek.value)
+                val frame = rememberChatDisplay(ChatPageSnapshotKey(state), generation.value, live.value)
+                val current = rememberChatHandoff(owner.value, frame.window,
+                    frame.window.completeSidebarWindow, live.value, resumed)
+                SideEffect { step = current; immediate = frame.window.completeSidebarWindow }
+            }
+            host.settle()
+            val original = step.wanted
+            assertTrue(immediate)
+            step.receipt.report(true); step.receipt.placedAt(1, 1); host.settle()
+            assertSame(original, step.front)
+            suspend fun invalidate(change: () -> Unit) {
+                val previous = step.receipt
+                change(); host.settle()
+                assertNotSame(previous, step.receipt)
+                previous.report(true); previous.placedAt(1, 1); host.settle()
+                assertFalse(step.receipt.complete)
+                assertSame(original, step.front)
+            }
+            invalidate { live.value = false }
+            invalidate { live.value = true }
+            assertSame(original, step.wanted)
+            invalidate { generation.value++ }
+            invalidate { seek.value = seek.value.copy(serial = 9L) }
+            invalidate { seek.value = seek.value.copy(viewportOffsetPx = 12) }
+            assertFalse(immediate)
+            invalidate { owner.value = "B" }
+            val abandoned = step.wanted
+            invalidate { resumed.value = false }
+            invalidate { resumed.value = true }
+            invalidate { owner.value = "A" }
+            assertSame(original, step.wanted)
+            invalidate { owner.value = "B" }
+            assertNotSame(abandoned, step.wanted)
+            val final = step.wanted
+            step.receipt.report(true); step.receipt.placedAt(10, 10); host.settle()
+            assertSame(final, step.front)
+        } finally { host.close() }
     }
 
     @Test fun streamingPageKeepsItsShellButNeverRedirectsACoveredOrOutgoingReader() = runBlocking {

@@ -1,0 +1,159 @@
+// Use the same unplacement notification as RichSelectionAnchor for lazy retirement.
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+
+package app.daiyu.android.ui.screens.chat.conversation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.UnplacedAwareModifierNode
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
+import app.daiyu.android.diagnostics.ReplayFrameProbe
+
+// Exact, half-open interval of native rows, not a scroll delta. With increasing edges,
+// testing the two rows on either side of each cut suffices, including empty windows.
+// Keep the same Float addition order as segmentNearViewport at the upper cut.
+internal fun sameTableInterval(edges: IntArray, first: Int, end: Int, top: Float, height: Int, margin: Int): Boolean {
+    if (!top.isFinite() || height <= 0 || first < 0 || first > end || end > edges.lastIndex) return false
+    fun bottom(i: Int) = top + edges[i] + (edges[i + 1] - edges[i])
+    val upper = -margin.toFloat()
+    val lower = height.toFloat() + margin
+    return (first == 0 || bottom(first - 1) <= upper) &&
+        (first == edges.lastIndex || bottom(first) > upper) &&
+        (end == 0 || top + edges[end - 1] < lower) &&
+        (end == edges.lastIndex || top + edges[end] >= lower)
+}
+
+// Only the outer Layout follows ancestor translation. Its child is always placed in
+// the same call; invalidate its placement BEFORE placing it when a cut changes.
+// Child remeasure/relayout requests (fonts, columns, selection etc.) remain Compose's.
+internal class ShortTablePlacement {
+    private var node: Link? = null
+    private var borrowed = false
+    private var edges: IntArray? = null
+    private var first = 0
+    private var end = 0
+    private var margin = 0
+    private var pending = false
+
+    // Borrow the equal-sized parent's origin only during its synchronous descent.
+    // An independent layout pass must project its own coordinates as usual.
+    private var origin: LayoutCoordinates? = null
+    var host: LayoutCoordinates? = null
+        private set
+    var top = Float.NaN
+        private set
+
+    // One TABLE_PASS per placement. If the child runs it consumes the start of
+    // the projection and reports its own actual path, not a second region.
+    private var started = 0L
+    fun takeStart(): Long = started.also { started = 0L }
+
+    fun reset() { edges = null; borrowed = false }
+
+    fun borrow(): LayoutCoordinates? {
+        borrowed = origin != null
+        return origin
+    }
+
+    fun placed(edges: IntArray, first: Int, end: Int, margin: Int, pending: Boolean) {
+        if (origin == null) return
+        this.edges = edges
+        this.first = first
+        this.end = end
+        this.margin = margin
+        this.pending = pending
+    }
+
+    private class Link(private var owner: ShortTablePlacement) : Modifier.Node(),
+        LayoutModifierNode, UnplacedAwareModifierNode {
+        fun bind(next: ShortTablePlacement) {
+            if (owner === next) return
+            owner.node = null
+            owner = next
+            if (isAttached) owner.node = this
+            owner.reset()
+        }
+        override fun onAttach() { owner.node = this; owner.reset() }
+        override fun onDetach() { owner.node = null; owner.reset() }
+        override fun onUnplaced() { owner.edges = null }
+        override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+            val child = measurable.measure(constraints)
+            return layout(child.width, child.height) { child.place(0, 0) }
+        }
+    }
+    private data class Element(val owner: ShortTablePlacement) : ModifierNodeElement<Link>() {
+        override fun create() = Link(owner)
+        override fun update(node: Link) = node.bind(owner)
+        override fun InspectorInfo.inspectableProperties() { name = "tablePlacement" }
+    }
+    val link: Modifier = Element(this)
+
+    fun enter(here: LayoutCoordinates?, list: LayoutCoordinates?, guard: TableViewportBounds?,
+        deferred: DeferredTableRows?, allowed: () -> Boolean,
+    ) {
+        started = ReplayFrameProbe.beginSample()
+        val current = edges
+        if (here != null && list != null && here.isAttached && list.isAttached && list.size.height > 0 &&
+            (guard == null || guard.detachedList(list)) && allowed() &&
+            (guard?.tableRoot(list) ?: list.findRootCoordinates()) === here.findRootCoordinates()) {
+            top = list.localPositionOf(here, Offset.Zero).y
+            if (top.isFinite()) {
+                origin = here
+                host = list
+            }
+            if (current != null && sameTableInterval(current, first, end, top, list.size.height, margin) &&
+                (guard == null || first == 0 || guard.whollyAboveViewport(here, current[first], list, top))) {
+                // Reassert the blocker in this snapshot, even on a translation-only pass.
+                deferred?.pending(pending)
+                return
+            }
+        }
+        // The eager and independent paths have their own Compose dependencies.
+        // Only a child that borrowed our projection needs us to invalidate it.
+        if (borrowed) node?.invalidatePlacement()
+    }
+
+    fun leave() {
+        origin = null
+        host = null
+        top = Float.NaN
+        val from = takeStart()
+        if (from != 0L && borrowed) {
+            val path = when {
+                first == edges?.lastIndex -> ReplayFrameProbe.Work.TABLE_ABOVE
+                end == 0 -> ReplayFrameProbe.Work.TABLE_BELOW
+                else -> ReplayFrameProbe.Work.TABLE_ROWS
+            }
+            ReplayFrameProbe.sink?.region(ReplayFrameProbe.Area.TABLE_PASS, from, System.nanoTime(), path)
+        }
+    }
+}
+
+@Composable
+internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: MarkdownTableViewport,
+    guard: TableViewportBounds?, deferred: DeferredTableRows?, allowed: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (placement == null) { content(); return }
+    Layout(content = content) { children, constraints ->
+        val child = children.single().measure(constraints)
+        val ahead = isLookingAhead
+        layout(child.width, child.height) {
+            if (ahead) child.place(0, 0) else try {
+                placement.enter(coordinates, viewport.list(), guard, deferred, allowed)
+                child.place(0, 0)
+            } finally { placement.leave() }
+        }
+    }
+}

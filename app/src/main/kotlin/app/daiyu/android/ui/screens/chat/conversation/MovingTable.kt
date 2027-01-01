@@ -7,6 +7,10 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.structuralEqualityPolicy
@@ -63,13 +67,21 @@ internal fun MarkdownInk.staticStrip(offset: Int, length: Int, playback: ReplyPl
         playback?.control?.stopped != true && playback?.paused != true &&
         staticBaseline(baselineEnd, playback) && !hasRemaining && pastTable(offset, length)
 
-// The row's existing publication owner remains the only authority for a live draw.
-internal interface RowAdmission {
-    @Composable fun admission(): Modifier
+// Layout can register the actual native result, never acknowledge a draw.
+internal interface TableRowBinding {
     fun bind(column: Int, result: TextLayoutResult)
+}
+
+internal interface TableRowPainter {
     fun paint(scope: androidx.compose.ui.graphics.drawscope.DrawScope, column: Int, input: AnnotatedString,
         offset: Int, origin: ScrollTextTiming.Origin?, originX: Float = 0f, originY: Float = 0f,
         drawContent: () -> Unit)
+}
+
+// One existing owner supplies both capabilities. Narrow them at the phase
+// boundary without allocating wrappers or adding another modifier or observer.
+internal interface RowAdmission : TableRowBinding, TableRowPainter {
+    @Composable fun admission(): Modifier
 }
 
 internal class MovingTable(
@@ -78,7 +90,7 @@ internal class MovingTable(
     private val offsets: List<List<Int>>, private val paintOffset: Int, private val limit: Int,
     private val visibility: State<Int>, private val selection: State<Boolean>,
     private val env: TableEnvironment, private val measurer: TextMeasurer,
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance?,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds?,
     private val playback: ReplyPlayback?, private val paint: TablePaint,
 ) {
     private val rtl = env.direction == LayoutDirection.Rtl
@@ -192,50 +204,70 @@ internal class MovingTable(
     fun Row(i: Int, line: MovingLine, modifier: Modifier, spent: RowAdmission?) {
         val layer = if (spent == null) Modifier.graphicsLayer() else spent.admission()
         val origin = LocalScrollTextOrigin.current
+        val painter: TableRowPainter? = spent
+        val binding: TableRowBinding? = spent
+        val rowWidth = width
         Layout(modifier = modifier.then(layer).drawWithContent {
-            val frameProbe = ReplayFrameProbe.sink
-            val frameStart = if (frameProbe == null) 0L else System.nanoTime()
-            if (i == 0) drawRect(paint.header, size = size)
-            for (rect in line.grid) drawRect(paint.grid, Offset(rect.left.toFloat(), rect.top.toFloat()),
-                Size((rect.right - rect.left).toFloat(), (rect.bottom - rect.top).toFloat()))
-            ScrollTextTiming.replay?.measureTap?.tableGridDrawn(line.offset)
-            drawContent() // native selection backgrounds, under the glyphs
-            ScrollTextTiming.replay?.noteMotion(if (guard == null) ScrollTextTiming.Motion.STATIC
-                else ScrollTextTiming.Motion.LIVE, 1)
-            for (cell in line.cells) {
-                val result = cell.layout
-                val length = result.layoutInput.text.length
-                if (spent != null) {
-                    spent.paint(this, cell.column, result.layoutInput.text, cell.offset, origin, cell.origin.x, cell.origin.y) {
-                        drawText(result, topLeft = cell.origin)
-                    }
-                } else ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
-                    drawText(result, topLeft = cell.origin)
-                    ink.baselineDraw(cell.offset, length)
-                }
-            }
-            if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
-                frameProbe.region(ReplayFrameProbe.Area.ROW_DRAW, frameStart, System.nanoTime())
+            paintLine(i, line, painter, origin)
         }, content = {
             val epoch = LocalSelectionSignal.current?.recovery?.epoch
-            val anchors = key(epoch) { rememberRowAnchors(widths.size) }
-            for (cell in line.cells) key(cell.column, epoch) {
-                val anchor = remember(anchors) { anchors(cell.column) }
-                MovingCellAnchor(anchor, cell.layout, cell.offset)
-            }
-        }) { children, _ ->
-            val placed = Array(children.size) { j ->
-                val cell = line.cells[j]
-                val result = cell.layout
-                spent?.bind(cell.column, result)
-                children[j].measure(Constraints.fixed(result.size.width, result.size.height))
-            }
-            layout(width, line.height) {
-                for (j in placed.indices) {
-                    val point = line.cells[j].origin
-                    placed[j].place(point.x.toInt(), point.y.toInt())
+            // Recovery replaces the whole set of controllers together. Within an
+            // epoch only the logical column moves, including RTL and expansion.
+            key(epoch) {
+                val anchors = rememberRowAnchors(widths.size)
+                for (cell in line.cells) key(cell.column) {
+                    val anchor = remember(anchors) { anchors(cell.column) }
+                    MovingCellAnchor(anchor, cell.layout, cell.offset)
                 }
             }
+        }) { children, _ ->
+            measureLine(rowWidth, line, children, binding)
+        }
+    }
+
+    private fun ContentDrawScope.paintLine(i: Int, line: MovingLine, spent: TableRowPainter?,
+        origin: ScrollTextTiming.Origin?,
+    ) {
+        val frameProbe = ReplayFrameProbe.sink
+        val frameStart = if (frameProbe == null) 0L else System.nanoTime()
+        if (i == 0) drawRect(paint.header, size = size)
+        for (rect in line.grid) drawRect(paint.grid, Offset(rect.left.toFloat(), rect.top.toFloat()),
+            Size((rect.right - rect.left).toFloat(), (rect.bottom - rect.top).toFloat()))
+        ScrollTextTiming.replay?.measureTap?.tableGridDrawn(line.offset)
+        drawContent() // native selection backgrounds, under the glyphs
+        ScrollTextTiming.replay?.noteMotion(if (guard == null) ScrollTextTiming.Motion.STATIC
+            else ScrollTextTiming.Motion.LIVE, 1)
+        for (cell in line.cells) {
+            val result = cell.layout
+            val length = result.layoutInput.text.length
+            if (spent != null) {
+                spent.paint(this, cell.column, result.layoutInput.text, cell.offset, origin, cell.origin.x, cell.origin.y) {
+                    drawText(result, topLeft = cell.origin)
+                }
+            } else ScrollDrawTiming.timed(ScrollDrawTiming.Kind.COMPLETE_INK) {
+                drawText(result, topLeft = cell.origin)
+                ink.baselineDraw(cell.offset, length)
+            }
+        }
+        if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)
+            frameProbe.region(ReplayFrameProbe.Area.ROW_DRAW, frameStart, System.nanoTime())
+    }
+}
+
+// No access to MovingTable, ink, playback, or the live row's paint capability.
+private fun MeasureScope.measureLine(width: Int, line: MovingLine, children: List<Measurable>,
+    binding: TableRowBinding?,
+): MeasureResult {
+    val placed = Array(children.size) { j ->
+        val cell = line.cells[j]
+        val result = cell.layout
+        binding?.bind(cell.column, result)
+        children[j].measure(Constraints.fixed(result.size.width, result.size.height))
+    }
+    return layout(width, line.height) {
+        for (j in placed.indices) {
+            val point = line.cells[j].origin
+            placed[j].place(point.x.toInt(), point.y.toInt())
         }
     }
 }
@@ -245,7 +277,8 @@ internal class MovingTable(
 // selectable as before, but restart its layout only on its own native inputs.
 @Composable
 private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offset: Int) {
-    Layout(content = {}, modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
+    // Use the leaf overload: the row owns all glyphs and this selectable has no children.
+    Layout(modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
         offset, "row").then(anchor.modifier)) { _, bounds ->
         anchor.update(result)
         layout(bounds.maxWidth, bounds.maxHeight) {}
@@ -255,7 +288,7 @@ private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offse
 @Composable
 internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: MarkdownBlock.Table,
     columns: List<MarkdownTableColumn>, pixels: IntArray, offsets: List<List<Int>>, paintOffset: Int, end: Int,
-    visibility: State<Int>, selection: State<Boolean>, guard: StreamingTextClearance?, playback: ReplyPlayback?,
+    visibility: State<Int>, selection: State<Boolean>, guard: TableViewportBounds?, playback: ReplyPlayback?,
     paint: TablePaint,
 ): MovingTable? {
     val ink = LocalMarkdownInk.current ?: return null

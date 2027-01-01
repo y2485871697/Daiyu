@@ -22,7 +22,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -31,9 +30,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -91,11 +88,6 @@ internal object ChatPageHostProbe {
 
 internal val LocalSidebarSwitchListDraw = compositionLocalOf<SidebarSwitchListDrawObserver?> { null }
 
-private typealias PageContent = @Composable (Boolean, (Boolean) -> Unit) -> Unit
-private class ChatPageVisit(val owner: Any?, var content: PageContent) {
-    var ready by ReplayFrameProbe.tag(ReplayFrameProbe.Source.PAGE, mutableStateOf(false))
-    var placed by ReplayFrameProbe.tag(ReplayFrameProbe.Source.PAGE, mutableStateOf(false))
-}
 // A layer can bridge a retained visit's lifecycle handoff, never authorize it.
 // The first live draw after resume always re-records the native content, even
 // for identical bounds. An initial (uncommitted) page must remain live too.
@@ -148,10 +140,10 @@ internal fun ChatPageHost(
     onPresentedDraw: (() -> Unit)? = null,
     onPresentationProgress: ChatPresentationObserver? = null,
     onSidebarSwitchListDraw: SidebarSwitchListDrawObserver? = null,
-    completeSidebarWindow: Boolean = false,
+    window: ChatPageWindow? = null,
+    completeSidebarWindow: Boolean = window?.completeSidebarWindow ?: false,
     coveredEditor: Long? = null,
-    landing: ChatPageLanding? = null,
-    content: PageContent,
+    content: ChatPageContent,
 ) {
     val hostStart = ReplayFrameProbe.beginSample()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -182,59 +174,22 @@ internal fun ChatPageHost(
     val timing = frameHost?.navigationWork
     val parentAuthorized = LocalChatPresentationActive.current
     val rootToken = remember { Any() }
-    var committed by remember { mutableStateOf<ChatPageVisit?>(null) }
-    val candidate = remember(owner) { ChatPageVisit(owner, content) }
-    val retained = committed
-    val wanted = retained?.takeIf { it.owner == owner } ?: candidate
-    val currentWanted by rememberUpdatedState(wanted)
-    // History and layout own the handoff; optional pixels never hold a page.
-    val allowed = wanted.ready &&
-        (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)
-    // The ready signal already invalidated this composition. Use that pass only for
-    // an unchanged sidebar visit with a complete window or confirmed index.
-    // Never advance a rebound body, cold entry or inactive page on a previous layout.
-    val direct = completeSidebarWindow && retained != null && retained !== wanted &&
-        active && parentAuthorized && routeVisible && allowed && wanted.placed &&
-        wanted.content === content && lifecycleState.value &&
-        ChatPageHostProbe.observer?.waitForFrame?.invoke(owner) != true
-    val front = if (direct) wanted else retained
-    // Only an already committed, completely unplaced chat can keep its first
-    // inactive binding. Never keep a visible, switching, or input-owning page.
-    // Use the live lambda in the very composition which uncovers the root.
+    val (front, wanted, receipt, direct, retained) = rememberChatHandoff(
+        owner, window, completeSidebarWindow, active && parentAuthorized && routeVisible, lifecycleState,
+    )
+    // Only the requested visit publishes. Losing the foreground leaves the outgoing
+    // reader on its own final snapshot. A cover cannot redirect it into another editor.
     val bound = if (coveredEditor != null && owner != null && !routeVisible && !active &&
-        !parentInputOwned && front === wanted && wanted.ready && wanted.placed) {
+        !parentInputOwned && front === wanted && receipt.ready && receipt.placed) {
         remember(wanted, coveredEditor) { content }
     } else content
+    wanted.publish(bound, retained)
     SideEffect {
-        wanted.content = bound
-        // Persist only after successful apply. An abandoned composition cannot evict the old visit.
-        if (direct) committed = wanted
         if (front === wanted && active && parentAuthorized) {
             if (routeVisible && frameHost != null && lifecycleState.value)
                 BackPerformance.safely { BackPerformance.recorder.chatHandoff(frameHost, BackEvent.CHAT_FRONT_APPLIED) }
             ChatPageHostProbe.observer?.onHandoff?.invoke(owner, direct)
         }
-    }
-    // A retained front is already committed. Cover/resume changes its gates,
-    // not its identity; only a first mount or an actual switch needs a handoff.
-    if (!direct && retained !== wanted) LaunchedEffect(wanted, allowed, wanted.placed, active) {
-        if (!active || !allowed || !wanted.placed || wanted === committed) return@LaunchedEffect
-        withFrameNanos { }
-        if (currentWanted === wanted && wanted.ready && wanted.placed &&
-            (ChatPageHostProbe.observer?.allowReady?.invoke(owner) ?: true)) committed = wanted
-    }
-    // Preserve the exact content identity check above for a sidebar handoff. Only
-    // the live body reads updates; rebuilding a message must not replace the
-    // surrounding page layout, draw modifiers and input gates. The outgoing visit
-    // always uses its own last applied content, not the new owner's state.
-    val live = remember(wanted) {
-        mutableStateOf(bound, androidx.compose.runtime.referentialEqualityPolicy())
-    }.apply { value = bound }
-    ReplayFrameProbe.sink?.let { probe ->
-        probe.source(ReplayFrameProbe.Source.VISIT_CONTENT, live)
-        // Compare with the last applied binding, not a read of the mutable live cell.
-        if (retained === wanted) ReplayFrameProbe.point(ReplayFrameProbe.Work.VISIT_RETAINED)
-        ReplayFrameProbe.point(ReplayFrameProbe.binding(retained === wanted, wanted.content === bound))
     }
     val visits = remember(front, wanted) {
         if (front != null && front !== wanted) listOf(front, wanted) else listOf(wanted)
@@ -246,7 +201,7 @@ internal fun ChatPageHost(
             val authorized = visit === front && requested && active && parentAuthorized
             val exposeSemantics = authorized || front == null && requested && routeVisible && exposeInitialChrome
             val inputOwned = visit === front && requested && parentInputOwned
-            val report = remember(visit) { { value: Boolean -> visit.ready = value } }
+            val evidence = if (requested) receipt else checkNotNull(visit.applied)
             val layer = rememberGraphicsLayer()
             val frame = remember { PageFrame() }
             val presentationTrace = remember(visit) { ChatPresentationTrace(System.identityHashCode(visit)) }
@@ -260,8 +215,8 @@ internal fun ChatPageHost(
             // PAGE bits: drawn/requested/active/parent/input/ready/placed/committed/route/resumed.
             val presentationFlags = (if (drawn) 1L else 0L) or (if (requested) 2L else 0L) or
                 (if (active) 4L else 0L) or (if (parentAuthorized) 8L else 0L) or
-                (if (inputOwned) 16L else 0L) or (if (visit.ready) 32L else 0L) or
-                (if (visit.placed) 64L else 0L) or
+                (if (inputOwned) 16L else 0L) or (if (evidence.ready) 32L else 0L) or
+                (if (evidence.placed) 64L else 0L) or
                 (if (visit === front) 128L else 0L) or (if (routeVisible) 256L else 0L)
             ReportChatPage(lifecycleState, presentationFlags, activityVisit, presentationTrace, requested, onPresentationProgress)
             DisposableEffect(visit) { onDispose { ChatPageHostProbe.observer?.onDisposed?.invoke(visit) } }
@@ -275,13 +230,12 @@ internal fun ChatPageHost(
                 }
             CompositionLocalProvider(
                 LocalChatPresentationActive provides authorized,
-                LocalChatPageLanding provides (if (authorized && routeVisible && visit.ready && visit.placed) landing else null),
+                LocalChatPageLanding provides (if (authorized && routeVisible && evidence.ready && evidence.placed) window?.request?.landing else null),
                 LocalPageInputOwned provides inputOwned,
                 LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
                 LocalSidebarSwitchListDraw provides listDraw,
             ) {
                 Box(Modifier.fillMaxSize().onPlaced {
-                    visit.placed = true
                     ChatPageHostProbe.observer?.onPlaced?.invoke(visit.owner, it.size)
                 }.focusProperties { canFocus = inputOwned }.onPreviewKeyEvent { !authorized }
                     .then(if (exposeSemantics) Modifier else Modifier.clearAndSetSemantics {})
@@ -340,7 +294,7 @@ internal fun ChatPageHost(
                                     size.width.toInt(), size.height.toInt(), activityVisit, presentationTrace.epoch))
                         }
                     }) {
-                    ChatVisitBody(visit, if (requested) live else null, authorized, report)
+                    ChatVisitBody(visit, requested, authorized, evidence.report)
                 }
             }
         } }
@@ -354,7 +308,10 @@ internal fun ChatPageHost(
                 measurables.single().measure(Constraints.fixed(width, height))
             }
             measureWork?.finish()
-            layout(width, height) { page.placeRelative(0, 0) }
+            layout(width, height) {
+                page.placeRelative(0, 0)
+                receipt.placedAt(width, height)
+            }
         } else {
             // During handoff visits are [front, wanted]. Measure in composition
             // order and place the front last, without retaining either visit here.
@@ -364,6 +321,7 @@ internal fun ChatPageHost(
             measureWork?.finish()
             layout(width, height) {
                 for (it in pages.lastIndex downTo 0) pages[it].placeRelative(0, 0)
+                receipt.placedAt(width, height)
             }
         }
     }
@@ -379,12 +337,12 @@ private inline fun <T> traceReturnPage(name: String, block: () -> T): T {
 }
 
 @Composable
-private fun ChatVisitBody(visit: ChatPageVisit, live: State<PageContent>?, authorized: Boolean,
+internal fun ChatVisitBody(visit: ChatPageVisit, requested: Boolean, authorized: Boolean,
     report: (Boolean) -> Unit,
 ) {
     val visitStart = ReplayFrameProbe.beginSample()
-    val body = live?.value ?: visit.content
-    ReplayFrameProbe.point(if (live == null) ReplayFrameProbe.Work.VISIT_FROZEN else ReplayFrameProbe.Work.VISIT_LIVE)
+    val body = visit.body
+    ReplayFrameProbe.point(if (requested) ReplayFrameProbe.Work.VISIT_LIVE else ReplayFrameProbe.Work.VISIT_FROZEN)
     val cap = ChatPageHostProbe.replayFlingCap
     if (cap == null) body(authorized, report) else {
         val platform = androidx.compose.ui.platform.LocalViewConfiguration.current

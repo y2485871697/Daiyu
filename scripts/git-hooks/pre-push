@@ -23,8 +23,26 @@ expected=$(printf '%s\n' \
 while read -r local_ref local_oid remote_ref remote_oid extra || [ -n "${local_ref-}" ]; do
     [ -n "$local_ref" ] && [ -z "$extra" ] || fail 'Malformed pre-push input.'
     valid_oid "$local_oid" && valid_oid "$remote_oid" || fail 'Invalid object ID.'
-    [ "$remote_ref" = refs/heads/main ] || fail 'Only updates to main are allowed.'
-    is_zero "$local_oid" && fail 'Deleting main is not allowed.'
+    is_zero "$local_oid" && fail 'Branch deletion is not allowed.'
+    case "$remote_ref" in
+        refs/heads/main) ;;
+        refs/heads/redesign/chat-display)
+            # One explicit same-name branch in its own checkout, never a wildcard.
+            [ "$local_ref" = "$remote_ref" ] && [ "$(git symbolic-ref -q HEAD)" = "$local_ref" ] &&
+                [ "$(git rev-parse --verify HEAD)" = "$local_oid" ] || fail 'Push the checked-out chat display branch by name.'
+            [ "${1-}" = origin ] || fail 'The chat display branch is restricted to origin.'
+            case "${2-}" in
+                https://github.com/y2485871697/Daiyu.git|git@github.com:y2485871697/Daiyu.git) ;;
+                *) fail 'The chat display branch is restricted to y2485871697/Daiyu.' ;;
+            esac
+            # Creation extends the fetched, audited main; subsequent updates must
+            # extend the actual remote tip. Both use the same identity checks below.
+            if is_zero "$remote_oid"; then
+                remote_oid=$(git rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null) ||
+                    fail 'Fetch origin/main before creating the chat display branch.'
+            fi ;;
+        *) fail 'Unexpected destination ref.' ;;
+    esac
     [ "$(git cat-file -t "$local_oid" 2>/dev/null)" = commit ] || fail 'Local commit is unavailable.'
     [ "$(git rev-parse --is-shallow-repository)" = false ] || fail 'Fetch complete history before pushing.'
     [ -z "${GIT_GRAFT_FILE-}" ] || fail 'GIT_GRAFT_FILE overrides are unsupported.'

@@ -1,4 +1,4 @@
-"""Exercise the hook in disposable main-only repositories, with no network pushes."""
+"""Exercise the hook in disposable repositories, with no network pushes."""
 import os
 from pathlib import Path
 import shutil
@@ -116,6 +116,32 @@ class GitIdentityGuardTest(unittest.TestCase):
                     self.row(good, ref="refs/heads/other"), self.row(good, ref="refs/tags/v1")):
             with self.subTest(row=row):
                 self.check_hook(row, False)
+
+    def test_chat_display_uses_exact_origin_checkout_and_audited_fast_forward(self):
+        ref = "refs/heads/redesign/chat-display"
+        target = "https://github.com/y2485871697/Daiyu.git"
+        tip = self.commit()
+        def row(local=tip, remote=ZERO):
+            return f"{ref} {local} {ref} {remote}\n"
+        self.run_git("update-ref", ref, tip)
+        self.check_hook(row(), False, target=target)  # still on main
+        self.run_git("symbolic-ref", "HEAD", ref)
+        self.check_hook(row(), False, target=target)  # no fetched main
+        self.run_git("update-ref", "refs/remotes/origin/main", self.base)
+        self.check_hook(row(), True, target=target)
+        self.check_hook(row(), False, target=target + ".other")
+        self.check_hook(self.row(tip, remote=ZERO, ref=ref), False, target=target)
+        self.check_hook(row(ZERO), False, target=target)
+        self.check_hook(row(remote=self.commit()), False, target=target)
+        self.check_hook(row().replace(ref, ref + "-other"), False, target=target)
+        good = self.commit(parents=[tip])
+        self.run_git("update-ref", ref, good)
+        self.check_hook(row(good, tip), True, target=target)
+        bad = self.commit(parents=[tip], identity=(NAME, EMAIL, "Legacy Fixture", "agent@localhost"))
+        merged = self.commit(parents=[good, bad])
+        self.run_git("update-ref", ref, merged)
+        for parent in (ZERO, tip):
+            self.check_hook(row(merged, parent), False, target=target)
 
     def authorize_initial_push(self):
         self.run_git("config", "--local", "daiyu.allowInitialMainPush", "true")

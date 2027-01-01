@@ -63,12 +63,67 @@ private fun ReconnectedAssistantTurnContent(
     preparing: Boolean,
     onTerminalDrawn: (Boolean) -> Unit,
 ) {
-    val turn = snapshot.reply
+    val source = snapshot.reply
+    val playback = LocalReplyPlayback.current
+    val live = source.status == RunStatus.RUNNING && !source.stopRequested && !source.workflowPrefixSealed &&
+        playback?.paused != true && playback?.control?.stopped != true && playback?.control?.finished != true &&
+        LocalMarkdownParser.current === defaultMarkdownParser
+    val mount = if (live) remember(source.listKey, source.ownerMessageId, source.actionKey, revealResetEpoch,
+        playback?.control) { ReconnectMount() } else null
+    val prior = mount?.committed
+    val split = publication.value
+    val newCut = prior != null && split.parts.isNotEmpty() &&
+        split.placedIds.any { it !in prior.parts.value.placedIds }
+    val prepared = if (newCut) prepareReconnectPrefix(publication) else null
+    val waiting = newCut && prepared == null
+    val rendered = if (waiting) checkNotNull(prior).snapshot else snapshot
+    val parts = if (waiting) checkNotNull(prior).parts else publication
+    val turn = rendered.reply
+    val hints = when {
+        parts.value.parts.isEmpty() -> emptyList()
+        prepared != null -> prepared
+        else -> prior?.hints.orEmpty()
+    }
+    if (mount != null && !waiting) SideEffect { mount.committed = MountedReply(snapshot, publication, hints) }
     val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
         dedicatedTool, toolContent)
     bindings.bindImages(imageLoader)
-    BoundAssistantTurn(snapshot, publication, bindings, speaking, preparing, revealResetEpoch,
-        onRevealSettled, onContentDisplayed, onContentReady, onResumeSectionsLaidOut, onTerminalDrawn)
+    // Keep the applied subtree in its original slot. Its old callbacks must not grant
+    // any of the new partition's five receipts, even if the previous turn was settled.
+    val bodies = if (hints.isEmpty()) LocalSealedBodies.current else hints
+    CompositionLocalProvider(LocalSealedBodies provides bodies) {
+        BoundAssistantTurn(rendered, parts, bindings, speaking, preparing, revealResetEpoch,
+            { onRevealSettled(!waiting && it) }, { onContentDisplayed(!waiting && it) },
+            { onContentReady(!waiting && it) }, { onResumeSectionsLaidOut(!waiting && it) },
+            { onTerminalDrawn(!waiting && it) })
+    }
+}
+
+private class ReconnectMount { var committed: MountedReply? = null }
+private class MountedReply(val snapshot: ReplySnapshotKey, val parts: NavigationInput<ReconnectParts>,
+    val hints: List<MarkdownProjection>)
+
+// Switching from an expanded workflow to a reconnect divider before its accepted
+// Markdown is parsed lets LazyColumn clamp to a header-only row. Keep the previous
+// publication until the exact non-streaming windows can be measured together.
+// Never prepare the live suffix or turn a projection into a paint receipt.
+@Composable
+private fun prepareReconnectPrefix(publication: NavigationInput<ReconnectParts>): List<MarkdownProjection>? {
+    val requests = remember(publication) {
+        publication.value.parts.dropLast(1).flatMap { part ->
+            part.workflow.presentationSections().mapNotNull { section ->
+                val inputs = section.admitAnswerTail(true).bodyTypingSources()
+                if (inputs.isEmpty()) null else MarkdownProjectionRequest(inputs.map { it.text },
+                    inputs.map { it.window }.takeIf { it.any { window -> window != null } }.orEmpty())
+            }
+        }.distinct()
+    }
+    val ready = ArrayList<MarkdownProjection>(requests.size)
+    for (request in requests) {
+        val parsed = rememberMarkdownProjection(request.sources, windows = request.windows)
+        if (parsed != null && parsed.sources == request.sources && parsed.windows == request.windows) ready.add(parsed)
+    }
+    return ready.takeIf { it.size == requests.size }
 }
 
 // Indexed and ordinary rows share the render and gate paths. The former have

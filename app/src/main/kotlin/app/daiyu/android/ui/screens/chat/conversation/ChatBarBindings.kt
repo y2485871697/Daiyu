@@ -199,11 +199,14 @@ internal data class ChatEditorBinding(
 @Composable
 internal fun rememberChatQuoteLookup(turns: List<ChatTurnUi>, archive: IndexedChatHistory?): (String) -> MessageImageUi? {
     val rows = rememberUpdatedState(TurnSnapshotKey(turns))
-    return remember(rows, archive) {
+    // Keep the lookup stable for this visit. Only a miss in the live rows reads
+    // the current archive; publishing an index is not a change of editor controls.
+    val history = rememberUpdatedState(archive)
+    return remember {
         { source: String ->
             rows.value.turns.firstNotNullOfOrNull { turn ->
                 turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source }
-            } ?: archive?.quoteImage(source)
+            } ?: history.value?.quoteImage(source)
         }
     }
 }

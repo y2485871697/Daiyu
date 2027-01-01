@@ -3,6 +3,9 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import app.daiyu.android.domain.ConversationId
+import app.daiyu.android.domain.Message
+import app.daiyu.android.storage.ChatHistoryIndex
 import app.daiyu.android.ui.media.ChatMediaPreviewHost
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
 import app.daiyu.android.ui.navigation.LocalPageContentActive
@@ -341,6 +344,14 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    // Like ComposerReferenceChips, read the lookup in a restartable child, not
+    // while constructing its parent. The editor has no dependency on the result.
+    @Composable
+    private fun QuoteChipReader(locator: String, read: (String) -> MessageImageUi?, record: (MessageImageUi?) -> Unit) {
+        val value = read(locator)
+        SideEffect { record(value) }
+    }
+
     @Test fun quoteChipAloneReadsEvenAnEqualReplacementPublication() = runBlocking {
         val host = Host(this)
         val owner = app.daiyu.android.domain.MessageImageOwner("conversation", "reply")
@@ -349,19 +360,23 @@ class ChatMenuIsolationCompositionTest {
         fun row(value: MessageImageUi) = ChatTurnUi.User("reply", "", content = listOf(MessageContentUi.Image(value)))
         val locator = row(image).messageQuoteLocator()
         val rows = mutableStateOf<List<ChatTurnUi>>(listOf(row(image)), androidx.compose.runtime.referentialEqualityPolicy())
+        val archive = mutableStateOf<IndexedChatHistory?>(null)
         val seen = mutableListOf<MessageImageUi?>()
+        val readers = mutableListOf<Any>()
+        val slots = mutableListOf<Any>()
         var editorCommits = 0
-        val chip: @Composable ((String) -> MessageImageUi?) -> Unit = { read ->
-            val value = read(locator)
-            SideEffect { seen.add(value) }
+        // Keep the renderer fixed while varying only the data. Capturing a mutable
+        // counter in a fresh renderer also tests a change of editor content.
+        val record: (MessageImageUi?) -> Unit = { seen.add(it) }
+        val showEditor: @Composable ((String) -> MessageImageUi?, LayerBackdrop?) -> Unit = { read, _ ->
+            SideEffect { editorCommits++ }
+            QuoteChipReader(locator, read, record)
         }
         try {
             host.composition.setContent {
-                val lookup = rememberChatQuoteLookup(rows.value, null)
-                val editor = rememberChatBarSlot(lookup) { read, _ ->
-                    SideEffect { editorCommits++ }
-                    chip(read)
-                }
+                val lookup = rememberChatQuoteLookup(rows.value, archive.value)
+                val editor = rememberChatBarSlot(lookup, showEditor)
+                SideEffect { readers.add(lookup); slots.add(editor) }
                 editor(null)
             }
             host.settle()
@@ -374,6 +389,30 @@ class ChatMenuIsolationCompositionTest {
             host.settle()
             assertNull(seen.last())
             assertEquals(3, seen.size)
+            assertEquals(1, editorCommits)
+            // The same locator can move to the archive, back to the live window,
+            // and out of both. No archive subscription when the live row wins.
+            val archived = image.copy()
+            val index = ChatHistoryIndex(ConversationId("conversation"), listOf(
+                ChatHistoryIndex.Row(1L, "reply", "run", Message.USER_ROLE, 1L, emptyList(), "reply")))
+            archive.value = IndexedChatHistory.prepare(index, 1, {}, load = {
+                IndexedChatHistory.Content(listOf(row(archived)), emptyList(), emptyMap(), emptyList(), 1L)
+            }, detail = { _, _ -> null })
+            host.settle()
+            assertSame(archived, seen.last())
+            rows.value = listOf(row(image))
+            host.settle()
+            assertSame(image, seen.last())
+            archive.value = null
+            host.settle()
+            assertEquals(5, seen.size)
+            rows.value = emptyList()
+            host.settle()
+            assertNull(seen.last())
+            assertEquals(6, seen.size)
+            assertEquals(7, readers.size)
+            readers.forEach { assertSame(readers.first(), it) }
+            slots.forEach { assertSame(slots.first(), it) }
             assertEquals(1, editorCommits)
         } finally { host.close() }
     }

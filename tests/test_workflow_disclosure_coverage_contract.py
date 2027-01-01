@@ -41,7 +41,10 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         self.assertIn('detachedOpening = detached', source)
         self.assertIn('if (!detachedOpening && expanded && anchorAtTop', source)
         chat = (CHAT / 'ChatMessageList.kt').read_text()
-        self.assertIn('detachFollow = { followBottom = false; wasDragged = false }', chat)
+        self.assertIn('detachFollow = scrollIntent::detach', chat)
+        detach = (CHAT / 'ChatScrollIntent.kt').read_text().split('fun detach() {', 1)[1].split('}', 1)[0]
+        self.assertIn('saved.value = false', detach)
+        self.assertIn('drag.value = false', detach)
         self.assertNotIn('protectEnclosingSurface', (CHAT / 'ReportedReasoningCard.kt').read_text())
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()
         self.assertIn('testFollowingUpperHeaderExpandsDownBehindComposerWithoutMovingItsTop', device)

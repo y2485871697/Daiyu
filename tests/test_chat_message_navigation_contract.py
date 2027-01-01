@@ -72,7 +72,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
     def test_only_message_steps_animate_and_a_new_action_or_user_scroll_can_interrupt(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         nav = listing.split('fun navigateMessages(', 1)[1].split('val viewportHeightPx', 1)[0]
-        self.assertLess(nav.index('cancelNavigationStep()'), nav.index('followBottom = toBottom'))
+        self.assertLess(nav.index('cancelNavigationStep()'), nav.index('scrollIntent.navigate(toBottom)'))
         self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
         self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listState.requestScrollToItem\(index\)\s+\} else')
         self.assertLess(nav.index('navigationAnchor ='), nav.index('listState.animateScrollToItem(index)'))
@@ -80,7 +80,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('navigationStepJob === coroutineContext[Job]', nav)
         pre_scroll = listing.split('override fun onPreScroll(available: Offset, source: NestedScrollSource)', 1)[1]
         self.assertIn('cancelNavigationStep()\n                    navigationAnchor = null', pre_scroll)
-        self.assertIn('touchEpoch++\n                cancelNavigationStep()\n                navigationAnchor = null', listing)
+        self.assertIn('scrollIntent.press()\n                cancelNavigationStep()\n                navigationAnchor = null', listing)
         self.assertIn('keepingVisible = { currentDragging || wasDragged || navigationStepJob != null }', listing)
 
     def test_follow_uses_live_last_message_before_saved_or_visible_anchor(self):
@@ -120,7 +120,12 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('NEXT -> targets.anchor + 1', nav)
         self.assertIn('BOTTOM -> currentTailIndex', nav)
         self.assertIn('disclosureViewport.cancelAnchor()', nav)
-        self.assertIn('followBottom = toBottom', nav)
+        self.assertIn('scrollIntent.navigate(toBottom)', nav)
+        intent = (CHAT / 'ChatScrollIntent.kt').read_text()
+        navigate = intent.split('fun navigate(toBottom: Boolean) {', 1)[1].split('}', 1)[0]
+        self.assertIn('touch.value++', navigate)
+        self.assertIn('saved.value = toBottom', navigate)
+        self.assertIn('pending.value = toBottom', navigate)
         self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
 
 

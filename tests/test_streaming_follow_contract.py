@@ -101,7 +101,12 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("motion.reset()", disabled)
         self.assertIn("clearanceLayout.viewportLoss.reset()", disabled)
         self.assertIn("scrollResumed && followBottom && !currentDragging", self.guard)
-        self.assertIn("followBottom = false; wasDragged = false", self.source)
+        self.assertIn("scrollIntent.press()", self.source)
+        intent = CHAT.with_name('ChatScrollIntent.kt').read_text()
+        self.assertIn('detach()', intent.split('fun press() {', 1)[1].split('}', 1)[0])
+        detach = intent.split('fun detach() {', 1)[1].split('}', 1)[0]
+        self.assertIn('saved.value = false', detach)
+        self.assertIn('drag.value = false', detach)
         self.assertIn("consumedScrollSerial = currentScrollSerial", self.source)
         self.assertIn("listState.animateScrollToItem(liveTarget)", self.source)
         self.assertIn("projectionReady(it)", self.source)

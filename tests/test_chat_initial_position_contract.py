@@ -322,7 +322,11 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('return@awaitEachGesture', hidden)
         self.assertIn('event.changes.forEach { it.consume() }', hidden)
         self.assertNotIn('consumedScrollSerial =', hidden)
-        self.assertIn('followBottom = false; wasDragged = false', visible)
+        self.assertNotIn('scrollIntent.press()', hidden)
+        self.assertIn('scrollIntent.press()', visible)
+        intent = CHAT.with_name('ChatScrollIntent.kt').read_text()
+        press = intent.split('fun press() {', 1)[1].split('}', 1)[0]
+        self.assertLess(press.index('detach()'), press.index('touch.value++'))
         self.assertIn('!initialPositionPending && scrollResumed && turn.status', chat)
         receipts = chat.split('// Read confirmation', 1)[1].split('Box(modifier', 1)[0]
         self.assertGreaterEqual(receipts.count('!initialPositionPending'), 2)
@@ -335,8 +339,8 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val currentTailIndex by rememberUpdatedState(tailIndex)', chat)
         self.assertLess(gesture.index(empty_guard), gesture.index('if (initialPositionPending)'))
         self.assertLess(gesture.index(empty_guard), gesture.index('down.consume()'))
-        self.assertLess(gesture.index(empty_guard), gesture.index('followBottom = false'))
-        self.assertLess(gesture.index(empty_guard), gesture.index('touchEpoch++'))
+        self.assertLess(gesture.index(empty_guard), gesture.index('scrollIntent.press()'))
+        self.assertLess(gesture.index(empty_guard), gesture.index('consumedScrollSerial = currentScrollSerial'))
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneVisualTest.kt').read_text()
         regression = device.split('fun testEmptyChatSwipesOpenDrawerWithoutCancellingInitialBottomPlacement()', 1)[1]
         regression = regression.split('fun testDrawerOnlyDims', 1)[0]

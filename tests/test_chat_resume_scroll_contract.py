@@ -11,6 +11,7 @@ class ChatResumeScrollContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.chat = (BASE / 'ChatMessageList.kt').read_text()
+        cls.intent = (BASE / 'ChatScrollIntent.kt').read_text()
         cls.typing = (BASE / 'MarkdownTyping.kt').read_text()
 
     def test_presentation_diagnostics_observe_actual_gates_without_overriding_them(self):
@@ -90,7 +91,10 @@ class ChatResumeScrollContract(unittest.TestCase):
         for token in ('"resume_follow_end"', '"tail_measured_px" to measured?.size',
                       '"tail_content_px" to currentNestedTail.contentHeight', '"reopen_waiting_baseline"'):
             self.assertIn(token, end)
-        self.assertEqual(1, end.count('resumeFollowPending = false'))
+        self.assertEqual(1, end.count('scrollIntent.finishReturn(currentFollowVisit)'))
+        finish = self.intent.split('fun finishReturn(', 1)[1].split('fun press()', 1)[0]
+        self.assertLess(finish.index('if (!current.matches(visit.value, touch.value)) return'), finish.index('current.finish()'))
+        self.assertEqual(1, finish.count('pending.value = false'))
         for reason in ('aligned', 'physical_end', 'alignment_scroll'):
             self.assertIn(f'finishResumeFollow("{reason}")', self.chat)
         draw = self.chat.split('val (geometryTail, recoveryFields)', 1)[1].split('if (!initialPositionPending) {', 1)[0]
@@ -101,15 +105,33 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertNotIn('requestLayout(', end + draw)
 
     def test_pause_cancels_follow_without_erasing_scroll_ownership(self):
-        self.assertIn('Lifecycle.Event.ON_PAUSE -> {', self.chat)
-        pause = self.chat.split('Lifecycle.Event.ON_PAUSE -> {', 1)[1].split('Lifecycle.Event.ON_RESUME', 1)[0]
-        self.assertIn('scrollResumed = false', pause)
-        self.assertIn('resumeFollowPending = true', pause)
-        self.assertIn('wasDragged = false', pause)
-        for forbidden in ('consumedScrollSerial =', 'followBottom = true', 'scrollToItem', 'control?.finish()'):
-            self.assertNotIn(forbidden, pause)
-        self.assertIn('lifecycle.addObserver(observer)', self.chat)
-        self.assertIn('onDispose { lifecycle.removeObserver(observer) }', self.chat)
+        self.assertIn('val scrollResumed by scrollIntent.bindLifecycle(lifecycle, activePage)', self.chat)
+        pause = self.intent.split('Lifecycle.Event.ON_PAUSE -> {', 1)[1].split('Lifecycle.Event.ON_RESUME', 1)[0]
+        self.assertLess(pause.index('scrollResumed = false'), pause.index('paused()'))
+        paused = self.intent.split('fun paused() {', 1)[1].split('}', 1)[0]
+        self.assertIn('updateGate(false)', paused)
+        self.assertIn('interrupt()', paused)
+        interrupt = self.intent.split('private fun interrupt() {', 1)[1].split('}', 1)[0]
+        self.assertIn('pending.value = true', interrupt)
+        self.assertIn('drag.value = false', interrupt)
+        for forbidden in ('consumedScrollSerial =', 'saved.value =', 'scrollToItem', 'control?.finish()'):
+            self.assertNotIn(forbidden, pause + paused + interrupt)
+        self.assertIn('lifecycle.addObserver(observer)', self.intent)
+        self.assertIn('onDispose { lifecycle.removeObserver(observer) }', self.intent)
+
+    def test_list_reads_live_intent_but_only_the_intent_owner_writes_it(self):
+        for local, port, kind in (('followBottom', 'following', 'Boolean'), ('wasDragged', 'dragPending', 'Boolean'),
+                                  ('resumeFollowPending', 'returnPending', 'Boolean'), ('touchEpoch', 'gesture', 'Long'),
+                                  ('resumeFollowEpoch', 'epoch', 'Long')):
+            self.assertIn(f'val {local} by scrollIntent.{port}', self.chat)
+            self.assertIn(f'val {port}: State<{kind}>', self.intent)
+            self.assertNotIn(f'var {local} by', self.chat)
+            self.assertNotIn(f'scrollIntent.{port}.value =', self.chat)
+        for forbidden in ('LazyListState', 'ChatTurnUi', 'LayoutCoordinates', 'scrollToItem(', 'scrollBy(',
+                          'consumedScrollSerial', 'withFrameNanos', 'LaunchedEffect('):
+            self.assertNotIn(forbidden, self.intent)
+        self.assertIn('if (request != null) saved.value = request.followBottom && request.messageId == null && request.listKey == null', self.intent)
+        self.assertIn('scrollIntent.beginPlacement(request)', self.chat)
 
     def test_resume_does_not_issue_a_new_request_or_replay_a_consumed_serial(self):
         request = self.chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
@@ -180,14 +202,19 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('snapshotFlow { Triple(scrollResumed, currentDragging,', self.chat)
         drag = self.chat.split('snapshotFlow { Triple(scrollResumed, currentDragging,', 1)[1].split('// Keep a single motion', 1)[0]
         self.assertNotIn('snapshotFlow { listState.canScrollForward', drag)
-        settle = drag.split('else if (!scrolling && wasDragged) {', 1)[1]
-        self.assertLess(settle.index('wasDragged = false'), settle.index('followBottom = !listState.canScrollForward'))
+        self.assertIn('if (resumed && dragged) disclosureViewport.cancelAnchor()', drag)
+        self.assertIn('scrollIntent.dragSample(resumed, dragged, scrolling) { !listState.canScrollForward }', drag)
+        settle = self.intent.split('else if (!scrolling && drag.value) {', 1)[1].split('}', 1)[0]
+        self.assertLess(settle.index('drag.value = false'), settle.index('saved.value = atEnd()'))
 
     def test_resume_preserves_body_reveal_lane_and_formatted_body(self):
         self.assertIn('val revealResetEpoch = 0L', self.chat)
-        self.assertIn('var resumeFollowEpoch by remember { mutableStateOf(0L) }', self.chat)
-        self.assertEqual(1, self.chat.count('resumeFollowEpoch++'))
-        self.assertIn('if (resumeGate.open(pageActive && scrollResumed)) resumeFollowEpoch++', self.chat)
+        self.assertIn('private val visit = mutableStateOf(0L)', self.intent)
+        self.assertEqual(1, self.intent.count('visit.value++'))
+        self.assertIn('if (resumeGate.open(ready)) visit.value++', self.intent)
+        self.assertIn('updateGate(active && resumed)', self.intent)
+        self.assertIn('resumed(page.value)', self.intent)
+        self.assertIn('pageChanged(page.value, scrollResumed)', self.intent)
         visit = (BASE / 'ChatFollowVisit.kt').read_text()
         self.assertIn('val returned = suspended && ready', visit)
         self.assertIn('suspended = !ready', visit)
@@ -222,7 +249,8 @@ class ChatResumeScrollContract(unittest.TestCase):
         restore = (BASE / 'WorkflowRestore.kt').read_text()
         self.assertIn('interlude = ReopenedInterlude.capture(row, snapshot)', restore)
         self.assertIn('workflowRestore.install(reopenedControl, reopenedSnapshot, reconnects)', self.chat)
-        self.assertIn('followHandoff.install(resumeFollowEpoch, restored.layout)', self.chat)
+        self.assertIn('scrollIntent.armReturn(followHandoff, restored.layout)', self.chat)
+        self.assertIn('handoff.install(visit.value, layout)', self.intent)
         self.assertNotIn('restoreWorkflowSnapshot(', self.chat)
         self.assertNotIn('val bodyRevealEpoch = remember(turn.listKey)', self.chat)
         narration = (BASE / 'WorkflowNarration.kt').read_text()

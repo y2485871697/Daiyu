@@ -73,6 +73,103 @@ class StreamingHistoryRefreshTest {
         assertNull(scrollSlot(0, null, 1, listOf(first)))
     }
 
+    @Test fun listAndLifecycleResumeOnceInEitherOrderWithoutTakingTheReadersAnchor() {
+        for (pageFirst in listOf(true, false)) {
+            val intent = ChatScrollIntent()
+            intent.resumed(true)
+            intent.pageChanged(true, true)
+            assertEquals(0L, intent.epoch.value)
+            intent.press()
+            intent.dragSample(true, true, true) { error("still dragging") }
+            assertTrue(intent.dragPending.value)
+            if (pageFirst) intent.pageChanged(false, true)
+            intent.paused()
+            intent.pageChanged(false, false)
+            assertFalse(intent.dragPending.value)
+            assertTrue(intent.returnPending.value)
+            if (pageFirst) intent.pageChanged(true, false) else intent.resumed(false)
+            assertEquals(0L, intent.epoch.value)
+            if (pageFirst) intent.resumed(true) else intent.pageChanged(true, true)
+            intent.pageChanged(true, true)
+            assertEquals(1L, intent.epoch.value)
+            assertEquals(1L, intent.gesture.value)
+            assertFalse(intent.following.value)
+            intent.paused()
+            intent.resumed(true)
+            assertEquals(2L, intent.epoch.value)
+            assertTrue(intent.returnPending.value)
+            assertFalse(intent.following.value)
+        }
+    }
+
+    @Test fun staleGestureOrReturnCannotFinishTheNewFollowersAlignment() {
+        val intent = ChatScrollIntent()
+        val handoff = FollowHandoff()
+        val layout = object : FollowLayout { override val placementPending = false }
+        intent.paused()
+        intent.resumed(true)
+        intent.navigate(toBottom = true)
+        intent.armReturn(handoff, layout)
+        val current = FollowVisit(1, 1, handoff)
+        intent.finishReturn(FollowVisit(0, 1, handoff))
+        intent.finishReturn(FollowVisit(1, 0, handoff))
+        assertTrue(intent.returnPending.value)
+        assertSame(layout, current.receivedLayout)
+        intent.finishReturn(current)
+        assertFalse(intent.returnPending.value)
+        assertNull(current.receivedLayout)
+        assertTrue(intent.following.value)
+        intent.navigate(toBottom = false)
+        assertFalse(intent.following.value)
+        assertFalse(intent.returnPending.value)
+        assertEquals(2L, intent.gesture.value)
+    }
+
+    @Test fun dragSettlesOnlyOnceAndGeometryAloneNeverTakesFollowOwnership() {
+        val intent = ChatScrollIntent()
+        var samples = 0
+        fun sample(dragged: Boolean, scrolling: Boolean, end: Boolean, resumed: Boolean = true) =
+            intent.dragSample(resumed, dragged, scrolling) { samples++; end }
+        intent.press()
+        assertFalse(sample(false, false, true))
+        assertFalse(sample(true, true, true))
+        assertFalse(sample(false, true, true))
+        assertEquals(0, samples)
+        assertTrue(sample(false, false, false))
+        assertFalse(sample(false, false, true))
+        assertFalse(intent.following.value)
+        assertEquals(1, samples)
+        assertFalse(sample(true, true, false))
+        assertTrue(sample(false, false, true))
+        assertTrue(intent.following.value)
+        assertFalse(sample(true, true, false))
+        assertFalse(sample(false, false, true, resumed = false))
+        assertFalse(sample(false, false, true))
+        assertFalse(intent.following.value)
+        assertEquals(2, samples)
+    }
+
+    @Test fun explicitTargetsAndPassiveAnchorsNeverInheritAnEarlierBottomChoice() {
+        val intent = ChatScrollIntent()
+        intent.beginPlacement(ChatScrollRequest(1, messageId = "message"))
+        assertFalse(intent.following.value)
+        intent.acceptSend()
+        assertTrue(intent.following.value)
+        intent.beginPlacement(ChatScrollRequest(2, listKey = "part"))
+        assertFalse(intent.following.value)
+        intent.beginPlacement(ChatScrollRequest(3))
+        assertTrue(intent.following.value)
+        intent.restoreAnchor()
+        intent.beginPlacement(null)
+        assertFalse(intent.following.value)
+        intent.resumeFollow()
+        assertTrue(intent.following.value)
+        intent.detach()
+        assertFalse(intent.following.value)
+        assertEquals(0L, intent.gesture.value)
+        assertEquals(0L, intent.epoch.value)
+    }
+
     @Test fun followVisitRejectsPriorGesturesAndCannotReleaseAnotherEpochsLayout() {
         val gate = FollowResumeGate()
         assertFalse(gate.open(true))

@@ -122,8 +122,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.data.model.AppearanceMessageNavigationSide
@@ -917,10 +915,11 @@ private fun ChatMessageListContent(
     val compressionAfter = content.compressionAfter
     val noReconnect = remember { ReconnectParts(emptyList(), emptySet()) }
     val sealedBodies = rememberSealedBodies(turnSnapshot, reconnectPartsByKey)
-    val followIntentState = rememberSaveable { mutableStateOf(true) }
-    var followBottom by followIntentState
-    var wasDragged by remember { mutableStateOf(false) }
-    var touchEpoch by remember { mutableStateOf(0L) }
+    val scrollIntent = rememberChatScrollIntent()
+    // Delegate to the read ports: a callback must see live intent, not its launch frame.
+    val followBottom by scrollIntent.following
+    val wasDragged by scrollIntent.dragPending
+    val touchEpoch by scrollIntent.gesture
     var consumedScrollSerial by rememberSaveable { mutableStateOf<Long?>(null) }
     // No request yet is also a first visit, not live output. Keep this pending
     // through an empty snapshot; otherwise cold Markdown growth is animated.
@@ -1025,52 +1024,18 @@ private fun ChatMessageListContent(
         archiveMotion.preview = indexedHistory?.takeIf { it.preview }
     }
     val listPageActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
-    val pageActive by rememberUpdatedState(listPageActive)
+    val activePage = rememberUpdatedState(listPageActive)
+    val pageActive by activePage
     val pageInputOwned by rememberUpdatedState(app.daiyu.android.ui.navigation.LocalPageInputOwned.current)
     val presentationActive by rememberUpdatedState(LocalChatPresentationActive.current)
     val currentHistoryReady by rememberUpdatedState(historyReady)
     val currentHistoryPrefix by rememberUpdatedState(indexedPrefixSize)
     val currentIndexedHistory by rememberUpdatedState(indexedHistory)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var scrollResumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var resumeFollowPending by remember { mutableStateOf(false) }
+    val scrollResumed by scrollIntent.bindLifecycle(lifecycle, activePage)
+    val resumeFollowPending by scrollIntent.returnPending
+    val resumeFollowEpoch by scrollIntent.epoch
     val revealResetEpoch = 0L
-    var resumeFollowEpoch by remember { mutableStateOf(0L) }
-    // A covered page loses two gates in either order. Geometry may remain pending for the
-    // entire time the user reads history, so it cannot double as a one-shot resume signal.
-    val resumeGate = remember { FollowResumeGate() }
-    fun updateFollowGate() {
-        if (resumeGate.open(pageActive && scrollResumed)) resumeFollowEpoch++
-    }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            synchronousTrace("daiyu.chat.restore-lifecycle") {
-                when (event) {
-                    Lifecycle.Event.ON_PAUSE -> {
-                        scrollResumed = false
-                        updateFollowGate()
-                        resumeFollowPending = true
-                        wasDragged = false
-                    }
-                    Lifecycle.Event.ON_RESUME -> {
-                        scrollResumed = true
-                        updateFollowGate()
-                    }
-                    else -> Unit
-                }
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    DisposableEffect(pageActive, lifecycle) {
-        updateFollowGate()
-        if (!pageActive) {
-            resumeFollowPending = true
-            wasDragged = false
-        }
-        onDispose { }
-    }
     val density = LocalDensity.current
     val headerInsetPx = with(density) { headerTopInset.roundToPx() }
     val currentHeaderInsetPx by rememberUpdatedState(headerInsetPx)
@@ -1250,8 +1215,7 @@ private fun ChatMessageListContent(
             // Read the epoch at commit. A retained child can miss both lifecycle edges.
             // Arm only this follower: never reclaim a reader or start a second visit.
             if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
-                followHandoff.install(resumeFollowEpoch, restored.layout)
-                resumeFollowPending = true
+                scrollIntent.armReturn(followHandoff, restored.layout)
             }
             if (ChatGeometryTrace.active) restored.traceRestore(currentFollowVisit.epoch, resumeFollowEpoch,
                 followHandoff.receivedFor(resumeFollowEpoch) != null, workflowRestore.interlude != null,
@@ -1591,7 +1555,7 @@ private fun ChatMessageListContent(
                 }
             },
             resumeFollow = { if (pageActive && scrollResumed && !currentDragging) {
-                followBottom = true
+                scrollIntent.resumeFollow()
                 traceSendScroll("disclosure_resume")
             } },
             canAnchor = { pageActive && scrollResumed && !currentDragging && !initialPositionPending && !currentRetainingRows && !currentNestedTail.migrating &&
@@ -1674,7 +1638,7 @@ private fun ChatMessageListContent(
                                     list.size.height - currentOcclusionPx - currentFollowClearancePx)
                         })
             },
-            detachFollow = { followBottom = false; wasDragged = false },
+            detachFollow = scrollIntent::detach,
             correctAnchor = { itemKey, remaining ->
                 var consumed = 0f
                 val trace = app.daiyu.android.diagnostics.ChatGeometryTrace.active
@@ -1959,8 +1923,7 @@ private fun ChatMessageListContent(
                     "reopen_waiting_baseline" to (restoreOnEntry && !workflowRestore.applied))
             }
         }
-        currentFollowVisit.finish()
-        resumeFollowPending = false
+        scrollIntent.finishReturn(currentFollowVisit)
     }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {
         val visit = currentFollowVisit
@@ -2316,8 +2279,7 @@ private fun ChatMessageListContent(
             SideEffect {
                 disclosureViewport.cancelAnchor()
                 listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
-                followBottom = true
-                wasDragged = false
+                scrollIntent.acceptSend()
                 editPlaced = true
             }
         }
@@ -2353,8 +2315,7 @@ private fun ChatMessageListContent(
             // The overshoot is clamped to the end, including the composer inset and tail gap.
             traceSendScroll("regeneration_bottom")
             listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
-            followBottom = true
-            wasDragged = false
+            scrollIntent.acceptSend()
             placedRegeneration = landedReply
             if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
                 app.daiyu.android.diagnostics.ChatGeometryTrace.record("regeneration_position",
@@ -2400,7 +2361,7 @@ private fun ChatMessageListContent(
         if (passive != null) {
             if (!currentHistoryReady) return@LaunchedEffect
             if (requestedIndex >= 0) {
-                followBottom = false
+                scrollIntent.restoreAnchor()
                 withFrameNanos { }
                 if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect
                 if (!currentHistoryReady || !ownsPlacement()) return@LaunchedEffect
@@ -2423,12 +2384,9 @@ private fun ChatMessageListContent(
             request = passive.copy(listKey = null, ownerMessageId = null, viewportOffsetPx = null, followBottom = true)
         }
         if (request != null || initialPositionPending && scrollRequest == null) {
-            if (request != null) {
-                followBottom = request.followBottom && request.messageId == null && request.listKey == null
-                traceSendScroll("request_intent")
-            }
+            scrollIntent.beginPlacement(request)
+            if (request != null) traceSendScroll("request_intent")
             initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)
-            wasDragged = false
             val probe = landingWork?.takeIf { followBottom && tailIndex >= 0 &&
                 request?.messageId == null && request?.listKey == null }
             probe?.position(LandingPosition.START)
@@ -2651,11 +2609,8 @@ private fun ChatMessageListContent(
     LaunchedEffect(listState) {
         snapshotFlow { Triple(scrollResumed, currentDragging, listState.isScrollInProgress) }
             .collect { (resumed, dragged, scrolling) ->
-                if (!resumed) wasDragged = false
-                else if (dragged) { disclosureViewport.cancelAnchor(); followBottom = false; wasDragged = true }
-                else if (!scrolling && wasDragged) {
-                    wasDragged = false
-                    followBottom = !listState.canScrollForward
+                if (resumed && dragged) disclosureViewport.cancelAnchor()
+                if (scrollIntent.dragSample(resumed, dragged, scrolling) { !listState.canScrollForward }) {
                     traceSendScroll("drag_settled")
                 }
             }
@@ -3403,8 +3358,7 @@ private fun ChatMessageListContent(
         val end = previous.offset + previous.size
         if (previous.size <= 0 || previous.offset >= bottom || end <= top || end - bottom > bottom - top) return
         if (currentTurns.none { it is ChatTurnUi.User && !it.pending && it.id == request.messageId }) return
-        wasDragged = false
-        followBottom = true
+        scrollIntent.acceptSend()
         traceSendScroll("supplement_resume")
     }
     LaunchedEffect(userMessageEntrance, listState) {
@@ -3528,10 +3482,7 @@ private fun ChatMessageListContent(
         disclosureViewport.cancelAnchor()
         replacementSpace.clearAnchor()
         consumedScrollSerial = currentScrollSerial
-        touchEpoch++
-        wasDragged = false
-        followBottom = toBottom
-        resumeFollowPending = toBottom
+        scrollIntent.navigate(toBottom)
         navigationAnchor = destination
         if (toBottom) {
             val tail = currentNestedTail
@@ -4006,9 +3957,8 @@ private fun ChatMessageListContent(
                     "next_gesture" to (touchEpoch + 1), "follow_before" to followBottom,
                     "outer_can_scroll" to listState.canScrollForward)
                 // A down over a child action also cancels follow and an in-flight user-message jump.
-                followBottom = false; wasDragged = false
                 consumedScrollSerial = currentScrollSerial
-                touchEpoch++
+                scrollIntent.press()
                 cancelNavigationStep()
                 navigationAnchor = null
                 historyGestureObserved = false
@@ -4049,7 +3999,7 @@ private fun ChatMessageListContent(
                 if (idleTap && released && unclaimed && !historyGestureObserved && touchEpoch == pointerEpoch &&
                     currentTailKey == pressedTail && currentScrollSerial == pressedRequest && pageActive &&
                     pageInputOwned && scrollResumed && !currentDragging && !listState.isScrollInProgress) {
-                    followBottom = true
+                    scrollIntent.resumeFollow()
                     traceSendScroll("idle_tap_resume")
                 }
                 traceSendScroll("release")
@@ -4187,7 +4137,7 @@ private fun ChatMessageListContent(
                             },
                             LocalReplyPlayback provides playback,
                             LocalReplyCursorDetached provides (playback != null && turn.listKey == tailOwner && detachedReplyOwnsCursor()),
-                            LocalChatBottomFollowIntent provides followIntentState,
+                            LocalChatBottomFollowIntent provides scrollIntent.following,
                             LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
                             LocalReopenedInterlude provides (if (playback != null && playback.control === reopenedControl)

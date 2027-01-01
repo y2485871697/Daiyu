@@ -24,6 +24,7 @@ internal object ReplayFrameProbe {
         WINDOW_REUSED, WINDOW_CHANGED, SLOT_KEPT, FONT_STALE, POOL_UNBOUND, TABLE_BODY,
         LAYER_FIRST, LAYER_REPEAT, LAYER_WAITING, LAYER_RETAINED,
         PROJECTION_CURRENT, PROJECTION_PREFIX, PROJECTION_WAIT, CELL_CARRIED,
+        EARLIER_UNKNOWN, EARLIER_SAME, EARLIER_CHANGED,
     }
     // Subtypes of already timed work, or standalone observations. Never use
     // the inclusive detail times as additional contributions to a frame.

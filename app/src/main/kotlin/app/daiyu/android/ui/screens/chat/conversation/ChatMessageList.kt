@@ -3332,6 +3332,21 @@ private fun ChatMessageListContent(
                 val viewportState = nestedStates[turn.listKey]
                 val rowStartedNs = remember(turn.listKey) { System.nanoTime() }
                 val isTailRow = rowIndex == turnKeys.lastIndex
+                // Count applied non-tail lazy items, not writes or Markdown table rows.
+                // A missing/collected comparison is unknown. No strong history or state read.
+                if (app.daiyu.android.BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic" &&
+                    !isTailRow && ReplayFrameProbe.sink != null) {
+                    val earlier = remember { arrayOfNulls<java.lang.ref.WeakReference<ChatTurnUi>>(1) }
+                    SideEffect {
+                        val previous = earlier[0]?.get()
+                        ReplayFrameProbe.sink?.event(when {
+                            previous == null -> ReplayFrameProbe.Event.EARLIER_UNKNOWN
+                            previous === turn -> ReplayFrameProbe.Event.EARLIER_SAME
+                            else -> ReplayFrameProbe.Event.EARLIER_CHANGED
+                        })
+                        if (previous !== turn) earlier[0] = java.lang.ref.WeakReference(turn)
+                    }
+                }
                 if (settledPins != null && turn is ChatTurnUi.Assistant && turn.status == RunStatus.COMPLETED &&
                     !turn.isStreaming && !turn.stopRequested && !turn.workflowPrefixSealed) {
                     RetainSettledReply(settledPins, listState, turn.listKey)

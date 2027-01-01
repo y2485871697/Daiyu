@@ -375,6 +375,46 @@ class PrivateLedgerTest(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 self.ledger.verify(self.wire(changed))
 
+    def test_slow_onsets_pair_only_once_with_a_verified_same_window_predecessor(self):
+        actions = [f'iso_{kind}={i} iso_n=1' for i in range(1, 12) for kind in ('cost', 'step')]
+        stats = ['runner=1', *actions, 'runner=0', 'test_ok=1', 'runner=-1']
+        echoes = [' '.join('echo_' + field for field in line.split()) for line in actions]
+        rows = self.rows[:3]
+        rows[0] += ' pc_path=1'
+        rows[2] += ' pf_earlier=1'
+        # The second slow frame is not another onset. Index 5 is absent; 7
+        # changes window. No predecessor is inferred across either boundary.
+        for index, window, slow, us in [(2, 0, 0, 6), (3, 0, 1, 8), (4, 0, 1, 400),
+                                         (6, 0, 1, 10), (7, 1, 1, 11)]:
+            prior = 'pf_c=-1 pf_prev=-1' if index in (2, 6) else 'pf_c=0 pf_prev=32000 pf_gap=33000'
+            rows += [f'pc_i={index} jn=0 jx=0 cr=0 jt=0 jm=0 jo=0',
+                     f'pm_i={index} pm_ui=1 qr=1 qo=0 q0=0 q1=1 q2=0 q3=0',
+                     f'pf_i={index} pf_w={window} pf_tn={index * 33000000} pf_status=0 pf_in=0 '
+                     f'pf_en=5000000 pf_ttl={32000000 + slow} pf_s={slow} {prior} un137=1 u22={us} '
+                     f'un122=2 un152=3 un153=4 un154=5 u90=12']
+        rows += ['pr_count=0', 'pf_count=5 pf_slow=4 pf_invalid=0 pf_missing=0']
+        analyze = self.ledger.slow_chains
+        wire = self.wire(rows)
+        result = analyze(wire, stats, echoes)
+        self.assertEqual({0, 1}, set(result))
+        self.assertEqual([4, 3, 2, 2, 1, 1], [result[0][k] for k in
+                         ('frames', 'slow', 'chains', 'longest', 'paired', 'missing')])
+        self.assertEqual([6, 18, 1, 2, 4, 6, 8, 10, 24], [result[0][k] for k in
+                         ('prior_u22', 'start_u22', 'prior_q1', 'start_q1', 'start_un122',
+                          'start_un152', 'start_un153', 'start_un154', 'start_u90')])
+        self.assertEqual(1, result[1]['missing'])
+        self.assertNotIn('prior_u22', result[1])
+        self.assertNotIn('pf_tn', str(result))
+        self.assertNotIn('pf_i', str(result))
+        with self.assertRaisesRegex(ValueError, 'action disagreement'):
+            analyze(wire, stats, echoes[::-1])
+        with self.assertRaisesRegex(ValueError, 'wire integrity'):
+            analyze(wire.replace(b'u22=6', b'u22=7'), stats, echoes)
+        with self.assertRaisesRegex(ValueError, 'missing window'):
+            analyze(self.wire([r.replace(' pf_w=0', '') for r in rows]), stats, echoes)
+        old = [r.split(' un152=')[0].replace(' pf_earlier=1', '') for r in rows]
+        self.assertNotIn('start_un152', analyze(self.wire(old), stats, echoes)[0])
+
     def test_previous_ui_delay_is_not_the_previous_total_or_the_current_work(self):
         overlap = self.ledger.previous_overlap
         ms = 1_000_000

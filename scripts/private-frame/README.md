@@ -78,3 +78,15 @@ from logcat. Use `LC_ALL=C awk -v target="$target" -v stats="runner" -f status.a
 the raw runner stream, checking both exit codes. Reserve `receipt` for the
 emulator fixture, never the handset. Independent visit, collector, window
 and action receipts are still required. A passed transport check alone never admits a sample.
+
+`ledger.slow_chains(wire, stats, echoes)` is an optional handset-only reduction.
+It verifies both action streams and the entire ledger before using costs. Per
+zero-based `pf_w`, `start_` sums the first frames of slow runs, `prior_` their
+verified immediate same-window predecessors. A gap, unknown predecessor or new
+window breaks continuity. `missing` is not zero cost. Do not add the two sets or
+infer savings. `u22/23/24/26/72/90` are exclusive microseconds for table pass,
+table row composition/measure, body placement, list composition and row publish.
+`q0/1/2/3/qo` count table row executions; `un122` counts replaced message slots.
+Only with `pf_earlier=1`, `un152/153/154` count applied non-tail message items
+with unknown/same/different previous object in this item slot. Unknown includes
+mounts and collected references. These are not unique rows or rendering times.

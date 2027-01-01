@@ -114,7 +114,10 @@ def previous_overlap(previous, frame, pre):
 
 def verify(wire):
     """Check the actual ledger. Return counts only, not a score."""
-    records = transport(wire)
+    return _verify(transport(wire))
+
+
+def _verify(records):
     cursor = 0
 
     def take(key):
@@ -171,3 +174,59 @@ def verify(wire):
              summary.get('pf_slow') == slow and summary.get('pf_invalid') == summary.get('pf_missing') == 0,
              'frame coverage')
     return len(records), frames, calls
+
+
+def slow_chains(wire, stats, echoes):
+    """On-device only. No frame payloads, identifiers or timestamps leave this reducer."""
+    verify_actions(stats, echoes)
+    records = transport(wire)
+    _verify(records)
+    _require(records[0].get('pc_path') == 1, 'need overlap path')
+    earlier = records[2].get('pf_earlier', 0)
+    _require(earlier in (0, 1), 'earlier version')
+    # PrivateFrameLedger.code: Area 25+ starts at 60. New events are n(111+ordinal).
+    # Exclusive UI us, row writes, then applied non-tail items (if instrumented).
+    costs = ('u22', 'u23', 'u24', 'u26', 'u72', 'u90', 'un122')
+    if earlier:
+        costs += ('un152', 'un153', 'un154')
+    slots = ('q0', 'q1', 'q2', 'q3', 'qo')
+    result = {}
+    previous = None
+    length = 0
+
+    def account(bucket, part, frame, detail):
+        for source, keys in ((frame, costs), (detail, slots)):
+            for key in keys:
+                value = source.get(key, 0)
+                _require(value >= 0, 'negative cost')
+                label = part + key
+                bucket[label] = bucket.get(label, 0) + value
+
+    for i, row in enumerate(records):
+        if next(iter(row)) != 'pf_i':
+            continue
+        # Only verified, in-order records. The UI detail is always immediately
+        # before the frame; do not look up an arbitrary earlier matching index.
+        detail = records[i - 1]
+        window = row.get('pf_w', -1)
+        _require(window >= 0, 'missing window')
+        bucket = result.setdefault(window, dict(frames=0, slow=0, chains=0, longest=0, paired=0, missing=0))
+        bucket['frames'] += 1
+        adjacent = (previous is not None and previous['pf_w'] == window and
+                    previous['pf_i'] + 1 == row['pf_i'] and row['pf_c'] >= 0)
+        if not adjacent or not row['pf_s']:
+            length = 0
+        if row['pf_s']:
+            if not length:
+                bucket['chains'] += 1
+                account(bucket, 'start_', row, detail)
+                if adjacent:
+                    bucket['paired'] += 1
+                    account(bucket, 'prior_', previous, prior_detail)
+                else:
+                    bucket['missing'] += 1
+            length += 1
+            bucket['slow'] += 1
+            bucket['longest'] = max(length, bucket['longest'])
+        previous, prior_detail = row, detail
+    return result

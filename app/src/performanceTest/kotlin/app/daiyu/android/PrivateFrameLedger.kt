@@ -228,7 +228,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             " pf_foreign=${foreignSpans.get()}")
         emit("pf_version=3 pf_spans=$count pf_lost=$lost pf_compose_errors=$compositionErrors" +
             " pf_sched=${dispatch.size} pf_sched_skipped=${dispatch.skipped} pf_gc=$gcCount pf_gc_lost=$gcLost" +
-            " pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size}")
+            " pf_earlier=1 pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size}")
     }
     private fun at(i: Int): Long = (edges[i] ushr SHIFT) + base
     // Unattributed time is partitioned by FrameMetrics boundaries. These are *gaps*,

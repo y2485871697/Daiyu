@@ -35,6 +35,13 @@ internal interface ModelHttpConnection {
     fun disconnect()
 }
 
+// HTTPS/HTTP can defer writing until responseCode; the legacy adapter writes
+// inside send. Close at the end of the actual one-shot write in either case.
+// The caller's outer use also covers approval, setup and never-invoked writers.
+internal fun ModelHttpConnection.send(body: PreparedRequestBody, cancelled: () -> Boolean) {
+    send(body.size.toLong()) { output -> body.use { it.writeTo(output, cancelled) } }
+}
+
 internal object ModelHttpTransport {
     // Match the original model transport, without giving OkHttp ownership of request replay.
     internal val client = OkHttpClient.Builder()

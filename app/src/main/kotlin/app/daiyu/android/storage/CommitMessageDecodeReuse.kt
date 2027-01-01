@@ -56,8 +56,14 @@ internal class CommitMessageDecodeReuse(
     private val maxEntries: Int = 8,
 ) : Closeable {
     init { require(maxCharacters >= 0 && maxEntries >= 0) }
-    private data class Entry(val columns: StoredMessageColumns, val message: Message, val generation: Int,
-        val privatePair: Boolean = false)
+    private var memory: DmrCheckpoint? = null
+    private class Entry(val columns: StoredMessageColumns, val message: Message, val generation: Int,
+        val privatePair: Boolean = false, val ticket: DmrCheckpoint.Slot = DmrCheckpoint.Slot())
+    private fun release(entry: Entry): StoredMessageColumns {
+        entry.ticket.close()
+        characters -= entry.columns.characterCount
+        return entry.columns
+    }
     private val entries = ArrayList<Entry>()
     internal val historyReceipts = ScreenHistoryReceiptReuse()
     internal val textReads = SQLiteVerifiedTextReuse()
@@ -70,8 +76,28 @@ internal class CommitMessageDecodeReuse(
         val spelling: CheckpointJsonWriter.Spelling?)
     // Only the writer mutates the index. Standalone WAL readers can take a single
     // immutable value, never a working entry, mutable list, or reusable byte array.
-    private val packedRows = Collections.synchronizedMap(LinkedHashMap<String, PackedRow>())
-    internal fun publishedRow(id: String): PackedRow? = packedRows[id]
+    private class Publication(val row: PackedRow, val ticket: DmrCheckpoint.Slot)
+    private val packedRows = Collections.synchronizedMap(LinkedHashMap<String, Publication>())
+    // Writer-confined lookup. Off-monitor readers must use withPublishedRow.
+    internal fun publishedRow(id: String): PackedRow? = packedRows[id]?.row
+
+    // Pin accounting only while scanning an immutable publication. Serialize
+    // the share with removal; run no comparison or caller code under the map lock.
+    internal fun <T> withPublishedRow(id: String, read: (PackedRow) -> T): T? {
+        val row: PackedRow
+        val lease: app.daiyu.android.memory.DmrLease?
+        synchronized(packedRows) {
+            val current = packedRows[id] ?: return null
+            row = current.row
+            lease = current.ticket.share()
+        }
+        return try { read(row) } finally { lease?.close() }
+    }
+
+    private val packerTicket = DmrCheckpoint.Slot()
+    private val recycleTicket = DmrCheckpoint.Slot()
+    private val receiptTicket = DmrCheckpoint.Slot()
+    private val rawTicket = DmrCheckpoint.Slot()
     private var packer: PackedSqlBytes.Encoder? = null
     private var packing = false
     private class Prefix(val id: String, val proof: CheckpointJsonWriter.Accepted,
@@ -100,7 +126,28 @@ internal class CommitMessageDecodeReuse(
             if (receipts > limit / 2) historyReceipts.clear()
             writer.trimOptionalText(limit - historyReceipts.retainedCharacters * 2L)
         }
+        accountIndexes()
         return charge
+    }
+
+    // External validators populate these two indexes during the operation. Only
+    // carry their actual contents into the next operation with a matching grant.
+    private fun accountIndexes() {
+        if (!receiptTicket.admit(memory, 2L * historyReceipts.retainedCharacters)) historyReceipts.clear()
+        if (!rawTicket.admit(memory, 2L * textReads.retainedCharacters)) textReads.clear()
+    }
+
+    internal fun trimForPressure(level: Int, current: String) {
+        if (level == 0) return
+        if (level >= 2) { clear(); return }
+        releaseScratch()
+        clearPacked()
+        for (i in entries.lastIndex downTo 0) {
+            val c = entries[i].columns
+            if (c.messageId != current && c.characterCount >= 64 * 1024) release(entries.removeAt(i))
+        }
+        textReads.clear(); historyReceipts.clear()
+        accountIndexes()
     }
 
     internal fun limitPacking(bytes: Int) {
@@ -110,16 +157,28 @@ internal class CommitMessageDecodeReuse(
     private val extra get() = packedCost + (if (packer == null) 0L else 544L * 1024) +
         (recycleHistory?.size ?: 0) + (recycleBody?.size ?: 0)
     private var smallSlots = maxEntries
-    internal fun enablePacking(rotatingRows: Boolean = false) {
+    internal fun enablePacking(rotatingRows: Boolean = false, memory: DmrCheckpoint? = null) {
         check(entries.isEmpty())
+        this.memory = memory
         packing = true
         smallSlots = if (rotatingRows && maxEntries == 8) 40 else maxEntries
     }
-    private fun removePacked(id: String): PackedRow? = packedRows.remove(id)?.also { packedCost -= it.charge }
+    private fun removePacked(id: String) {
+        val old = packedRows.remove(id) ?: return
+        packedCost -= old.row.charge
+        old.ticket.close()
+    }
+    private fun clearPacked() {
+        // Only the serialized writer mutates the map. Close outside its monitor.
+        while (packedRows.isNotEmpty()) removePacked(packedRows.keys.first())
+    }
+    private fun dropRecycle() {
+        recycleHistory = null; recycleBody = null; recycleTicket.close()
+    }
     private fun makeSpace(need: Long) {
         while (packedRows.isNotEmpty() && characters + extra + need > budget) removePacked(packedRows.keys.first())
         if (characters + extra + need > budget) {
-            recycleHistory = null; recycleBody = null; packer = null
+            dropRecycle(); packer = null; packerTicket.close()
         }
     }
     // A successful commit must still provide the exact checkpoint buffer. Only
@@ -128,7 +187,9 @@ internal class CommitMessageDecodeReuse(
     internal fun packPayload(id: String, encoded: ByteArray, copied: CheckpointJsonWriter.Spelling?): PackedSqlBytes? {
         val prior = prefix ?: return null
         if (id != prior.id || copied == null || encoded.size !in (512 * 1024)..(4 * 1024 * 1024)) return null
-        return prior.pages.reframe(prior.proof, copied, encoded, minOf(encoded.size / 3, 512 * 1024))
+        val limit = minOf(encoded.size / 3, 512 * 1024)
+        if (memory?.speculate(limit.toLong()) == false) return null
+        return prior.pages.reframe(prior.proof, copied, encoded, limit)
     }
     // Called only by the private store AFTER its database transaction succeeded.
     internal fun committed(id: String) {
@@ -153,28 +214,41 @@ internal class CommitMessageDecodeReuse(
             message.reportedReasoning.isNotEmpty() || message.error != null) return
         val fields = entry.columns.copy(historyWitness = null, blocksWitness = null)
         if (fields.characterCount > 4096) return
-        val codec = packer ?: PackedSqlBytes.Encoder()
-        // The SQL proof and independent canonical checks of both NEW columns
-        // have already completed. A missing span always uses ordinary packing.
-        fun pack(raw: ByteArray, current: CheckpointJsonWriter.Spelling?): PackedSqlBytes? {
-            if (previous != null && previous.id == id && previous.proof.next === text.text &&
-                current != null) {
-                previous.pages.reframe(previous.proof, current, raw, 512 * 1024)?.let { return it }
+        val attempt = DmrCheckpoint.Slot()
+        if (!attempt.admit(memory, 2L * 512 * 1024)) return
+        try {
+            if (!packerTicket.admit(memory, 544L * 1024)) return
+            val codec = packer ?: PackedSqlBytes.Encoder()
+            // The SQL proof and independent canonical checks of both NEW columns
+            // have already completed. A missing span always uses ordinary packing.
+            fun pack(raw: ByteArray, current: CheckpointJsonWriter.Spelling?): PackedSqlBytes? {
+                if (previous != null && previous.id == id && previous.proof.next === text.text &&
+                    current != null) {
+                    previous.pages.reframe(previous.proof, current, raw, 512 * 1024)?.let { return it }
+                }
+                return codec.pack(raw, 512 * 1024)
             }
-            return codec.pack(raw, 512 * 1024)
+            val history = pack(h, spelling) ?: return
+            val body = pack(b, span) ?: return
+            val charge = fields.characterCount + history.charge + body.charge + text.text.length + 1024L
+            entries.remove(entry); release(entry)
+            if (recycleTicket.admit(memory, h.size.toLong() + b.size)) {
+                recycleHistory = h; recycleBody = b
+            } else dropRecycle()
+            packer = codec
+            makeSpace(charge)
+            if (characters + extra + charge > budget) return
+            if (packedRows.size >= 32) removePacked(packedRows.keys.first())
+            val ticket = DmrCheckpoint.Slot()
+            val row = PackedRow(fields, message, history, body, charge, spelling?.takeIf { it.source === text.text })
+            ticket.publish(memory, charge + text.text.length + fields.characterCount) {
+                packedRows[id] = Publication(row, ticket)
+                packedCost += charge
+            }
+        } finally {
+            attempt.close()
+            if (packer == null) packerTicket.close()
         }
-        val history = pack(h, spelling) ?: return
-        val body = pack(b, span) ?: return
-        val charge = fields.characterCount + history.charge + body.charge + text.text.length + 1024L
-        entries.remove(entry)
-        characters -= entry.columns.characterCount
-        recycleHistory = h; recycleBody = b; packer = codec
-        makeSpace(charge)
-        if (characters + extra + charge > budget) return
-        if (packedRows.size >= 32) removePacked(packedRows.keys.first())
-        packedRows[id] = PackedRow(fields, message, history, body, charge,
-            spelling?.takeIf { it.source === text.text })
-        packedCost += charge
     }
     // Unpack a single candidate before the first read. Both reads must still
     // pass verifiedHistory's complete SQL equality and the scalar checks.
@@ -185,16 +259,24 @@ internal class CommitMessageDecodeReuse(
         // Keep the previous immutable publication visible to readers whose WAL
         // snapshot already predates this commit. It stays fully charged, is
         // eligible for ordinary eviction, and is never used without fresh SQL.
-        val row = packedRows[id] ?: return
-        val h = recycleHistory?.takeIf { it.size == row.history.size } ?: ByteArray(row.history.size)
-        val b = recycleBody?.takeIf { it.size == row.body.size } ?: ByteArray(row.body.size)
-        recycleHistory = null; recycleBody = null
-        row.history.restore(h); row.body.restore(b)
-        val fields = row.fields.copy(historyWitness = h, blocksWitness = b)
-        // Prefer dropping our own publication over evicting other hot rows.
-        if (characters + extra + fields.characterCount > budget) removePacked(id)
-        if (reserve(fields, fields.characterCount)) {
-            entries.add(Entry(fields, row.message, decodeCount))
+        val row = publishedRow(id) ?: return
+        val oldHistory = recycleHistory?.takeIf { it.size == row.history.size }
+        val oldBody = recycleBody?.takeIf { it.size == row.body.size }
+        dropRecycle()
+        val ticket = DmrCheckpoint.Slot()
+        val cost = row.fields.characterCount + row.history.size + row.body.size
+        if (!ticket.admit(memory, 2L * cost)) return
+        var retained = false
+        try {
+            val h = oldHistory ?: ByteArray(row.history.size)
+            val b = oldBody ?: ByteArray(row.body.size)
+            row.history.restore(h); row.body.restore(b)
+            val fields = row.fields.copy(historyWitness = h, blocksWitness = b)
+            // Prefer dropping our own publication over evicting other hot rows.
+            if (characters + extra + fields.characterCount > budget) removePacked(id)
+            if (!reserve(fields, fields.characterCount)) return
+            entries.add(Entry(fields, row.message, decodeCount, ticket = ticket))
+            retained = true
             characters += fields.characterCount
             ownedHistory = h; ownedBody = b
             ownedSpelling = row.spelling
@@ -206,7 +288,7 @@ internal class CommitMessageDecodeReuse(
                     prefix = Prefix(id, proof, row.history)
                 }
             }
-        }
+        } finally { if (!retained) ticket.close() }
     }
     // A history-only write previously allocated a fresh column on every delta,
     // then lost private ownership for all subsequent deltas. Only detach a pair
@@ -217,8 +299,8 @@ internal class CommitMessageDecodeReuse(
         if (!packing || smallSlots <= maxEntries) return null
         val index = entries.indexOfFirst { it.privatePair && it.message === prior && it.columns.messageId == prior.id.value }
         if (index < 0) return null
-        val old = entries.removeAt(index).columns
-        characters -= old.characterCount
+        val old = release(entries.removeAt(index))
+        memory?.hold(checkNotNull(old.compactBody).size)
         writer.lendHistory(checkNotNull(old.compactHistory))
         return checkNotNull(old.compactBody)
     }
@@ -233,8 +315,7 @@ internal class CommitMessageDecodeReuse(
         if (prior != null && smallSlots > maxEntries) {
             val index = entries.indexOfFirst { it.privatePair && it.message === prior && it.columns.messageId == id }
             if (index >= 0) {
-                val retired = entries.removeAt(index).columns
-                characters -= retired.characterCount
+                val retired = release(entries.removeAt(index))
                 writer.lendColumns(checkNotNull(retired.compactHistory), checkNotNull(retired.compactBody))
                 return
             }
@@ -243,7 +324,7 @@ internal class CommitMessageDecodeReuse(
         val b = ownedBody ?: return
         val entry = entries.firstOrNull { it.columns.messageId == id &&
             it.columns.historyWitness === h && it.columns.blocksWitness === b } ?: return
-        entries.remove(entry); characters -= entry.columns.characterCount
+        entries.remove(entry); release(entry)
         ownedHistory = null; ownedBody = null
         ownedSpelling = null
         writer.lendColumns(h, b)
@@ -295,13 +376,14 @@ internal class CommitMessageDecodeReuse(
 
     internal fun copyBoundBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): ByteArray? {
         if (bytes.size < SQLiteText.CHUNK_BYTES || bytes.size.toLong() > historyWitnessLimit) return null
+        if (memory?.speculate(bytes.size.toLong()) == false) return null
         val copy = bytes.copyOf()
         return copy.takeIf { proveBlocks(db, id, it) }
     }
 
     private fun proveBlocks(db: SQLiteDatabase, id: String, bytes: ByteArray): Boolean {
         check(!closed && db.inTransaction())
-        if (bytes.size < 64 * 1024 || bytes.size.toLong() > historyWitnessLimit) return false
+        if (bytes.size < 64 * 1024 || bytes.size.toLong() > boundLimit) return false
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(blocks AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, bytes)
@@ -518,7 +600,7 @@ internal class CommitMessageDecodeReuse(
             message.role != Message.ASSISTANT_ROLE || message.error != null || message.protocolItems.isNotEmpty() ||
             message.reportedReasoning.isNotEmpty()) return null
         check(!closed && db.inTransaction())
-        val limit = historyWitnessLimit
+        val limit = boundLimit
         if (body.size.toLong() !in SQLiteText.CHUNK_BYTES.toLong()..limit ||
             history.size.toLong() !in SQLiteText.CHUNK_BYTES.toLong()..limit ||
             body.size.toLong() + history.size > maxCharacters) return null
@@ -576,7 +658,7 @@ internal class CommitMessageDecodeReuse(
             return VerifiedHistory(witness, entry.message.historySegments, blocks)
         }
         entries.remove(entry)
-        characters -= entry.columns.characterCount
+        release(entry)
         return null
     }
 
@@ -611,10 +693,11 @@ internal class CommitMessageDecodeReuse(
         textHint: String?, owned: Boolean, writer: CheckpointJsonWriter? = null,
         segment: MessageHistorySegment? = null, written: RuntimeRowRead.Written? = null): BoundPair? {
         check(!closed && db.inTransaction())
-        val limit = historyWitnessLimit
+        val limit = boundLimit
         if (history.size < SQLiteText.CHUNK_BYTES || blocks.size < SQLiteText.CHUNK_BYTES ||
             history.size.toLong() > limit || blocks.size.toLong() > limit ||
             history.size.toLong() + blocks.size > maxCharacters) return null
+        if (!owned && memory?.speculate(blocks.size.toLong()) == false) return null
         val witness = if (owned) blocks else blocks.copyOf()
         // Rebuild a private single-text candidate, not the caller's lists. It never
         // participates in the proof of the independent owner column.
@@ -640,7 +723,7 @@ internal class CommitMessageDecodeReuse(
     internal fun coldPair(db: SQLiteDatabase, id: String, historySize: Long, prior: Message,
         writer: CheckpointJsonWriter, encodeBlocks: (List<MessageBlock>) -> org.json.JSONArray): BoundPair? {
         check(!closed && db.inTransaction())
-        val limit = historyWitnessLimit
+        val limit = boundLimit
         if (historySize !in SQLiteText.CHUNK_BYTES.toLong()..limit || hasRow(id) ||
             prior.id.value != id || prior.status != app.daiyu.android.domain.RunStatus.RUNNING ||
             prior.role != Message.ASSISTANT_ROLE) return null
@@ -650,11 +733,13 @@ internal class CommitMessageDecodeReuse(
             segment.protocolItems.isNotEmpty() || segment.reportedReasoning.isNotEmpty() ||
             text.itemId.length !in 1..200 || text.text.length !in SQLiteText.CHUNK_BYTES..limit.toInt()) return null
         if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
+        // This speculative pair is only a proposed spelling. Denial falls back
+        // to the independent SQL decoder, never a hit on the incoming message.
+        if ((memory?.pressure() ?: 0) > 0) return null
         val candidate = MessageHistoryCodec.encode(prior.historySegments, historyReceipts)
-        val history = writer.writeRunningColumnUtf8(candidate, RunCheckpointCodec.MAX_BYTES)
-        if (history.size.toLong() != historySize) return null
-        val body = writer.writeRunningColumnUtf8(encodeBlocks(prior.blocks), RunCheckpointCodec.MAX_BYTES)
-        if (body.size < SQLiteText.CHUNK_BYTES || body.size.toLong() > limit || historySize + body.size > maxCharacters) return null
+        val history = writer.proposedColumn(candidate, historySize..historySize) ?: return null
+        val window = SQLiteText.CHUNK_BYTES.toLong()..minOf(limit, maxCharacters - historySize)
+        val body = writer.proposedColumn(encodeBlocks(prior.blocks), window) ?: return null
         return provePair(db, id, history, body, text.text, cold = true, writer = writer, canonical = candidate)
     }
 
@@ -708,7 +793,7 @@ internal class CommitMessageDecodeReuse(
     internal fun readBoundHistory(db: SQLiteDatabase, id: String, bytes: ByteArray):
         SQLiteText.Streamed<List<MessageHistorySegment>>? {
         check(!closed && db.inTransaction())
-        if (bytes.size < SQLiteText.CHUNK_BYTES || bytes.size.toLong() > historyWitnessLimit) return null
+        if (bytes.size < SQLiteText.CHUNK_BYTES || bytes.size.toLong() > boundLimit) return null
         val same = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_PROOF) {
             db.compileStatement("SELECT CAST(history_segments AS BLOB)=? FROM messages WHERE id=?").use {
                 it.bindBlob(1, bytes)
@@ -739,13 +824,19 @@ internal class CommitMessageDecodeReuse(
     }
 
     internal companion object { const val MAX_WITNESS_BYTES = 8L * SQLiteText.CHUNK_BYTES }
-    internal val historyWitnessLimit: Long get() = minOf(maxCharacters, MAX_WITNESS_BYTES, HistoryMemoryBudget.current().pageBytes)
+    // SQL readers can omit the additional witness under pressure. Already-bound
+    // bytes still qualify for exact in-place verification and strict decoding.
+    private val boundLimit by lazy(LazyThreadSafetyMode.NONE) {
+        // pageBytes depends on the VM limit, not the live heap reading.
+        minOf(maxCharacters, MAX_WITNESS_BYTES, HistoryMemoryBudget.current().pageBytes)
+    }
+    internal val historyWitnessLimit: Long get() = if ((memory?.pressure() ?: 0) > 0) 0L else boundLimit
 
     internal fun readUncached(id: String, decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed)
         entries.firstOrNull { it.columns.messageId == id }?.let {
             entries.remove(it)
-            characters -= it.columns.characterCount
+            release(it)
         }
         decodeCount++
         return try { snapshot(decode()).also(validate) } catch (failure: Throwable) {
@@ -779,11 +870,12 @@ internal class CommitMessageDecodeReuse(
         if (used < capacity - capacity / 4) return
         val iterator = entries.iterator()
         while (iterator.hasNext()) {
-            val row = iterator.next().columns
+            val entry = iterator.next()
+            val row = entry.columns
             if (row.historyWitness != null && row.blocksWitness != null &&
                 row.blocksWitness.size >= SQLiteText.CHUNK_BYTES) {
                 iterator.remove()
-                characters -= row.characterCount
+                release(entry)
             }
         }
     }
@@ -800,11 +892,12 @@ internal class CommitMessageDecodeReuse(
         if (used <= room) return
         val iterator = entries.iterator()
         while (used > room && iterator.hasNext()) {
-            val old = iterator.next().columns
+            val entry = iterator.next()
+            val old = entry.columns
             if (old.rotating()) {
                 iterator.remove()
                 used -= old.characterCount
-                characters -= old.characterCount
+                release(entry)
             }
         }
     }
@@ -812,13 +905,17 @@ internal class CommitMessageDecodeReuse(
     private fun reserve(columns: StoredMessageColumns, size: Long): Boolean {
         if (columns.historyWitness != null && columns.blocksWitness != null &&
             columns.blocksWitness.size >= SQLiteText.CHUNK_BYTES && entries.isNotEmpty()) {
-            val runtime = Runtime.getRuntime()
-            trimPairs(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+            val gate = memory?.gate
+            if (gate != null) trimPairs(gate.sampledUsage(), gate.heap)
+            else {
+                val runtime = Runtime.getRuntime()
+                trimPairs(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+            }
         }
-        if (maxEntries == 0 || size > maxCharacters) return false
+        if (maxEntries == 0 || size > maxCharacters || (memory?.pressure() ?: 0) > 0) return false
         makeSpace(size)
         while (entries.isNotEmpty() && characters > minOf(maxCharacters, budget - extra) - size) {
-            characters -= entries.removeAt(0).columns.characterCount
+            release(entries.removeAt(0))
         }
         if (smallSlots > maxEntries && columns.rotating()) makeRotationSpace(size)
         if (entries.size < maxEntries) return true
@@ -830,7 +927,7 @@ internal class CommitMessageDecodeReuse(
             } else {
                 val cold = entries.indexOfFirst { !it.columns.rotating() }
                 if (cold >= 0) {
-                    characters -= entries.removeAt(cold).columns.characterCount
+                    release(entries.removeAt(cold))
                     return true
                 }
             }
@@ -843,7 +940,7 @@ internal class CommitMessageDecodeReuse(
             if (small >= 0) victim = small
             else if (columns.smallUser()) return false
         }
-        characters -= entries.removeAt(victim).columns.characterCount
+        release(entries.removeAt(victim))
         return true
     }
 
@@ -860,11 +957,11 @@ internal class CommitMessageDecodeReuse(
         if (hit != null) {
             try { validate(hit.message) } catch (failure: Throwable) {
                 entries.remove(hit)
-                characters -= hit.columns.characterCount
+                release(hit)
                 discardFailedRead()
                 throw failure
             }
-            textReads.remember(columns)
+            remember(columns)
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.MESSAGE_DECODE, RuntimeDiagnostics.Code.CACHE_HIT)
             return hit.message
         }
@@ -873,7 +970,7 @@ internal class CommitMessageDecodeReuse(
         while (superseded.hasNext()) {
             val entry = superseded.next()
             if (entry.columns.messageId == columns.messageId) {
-                characters -= entry.columns.characterCount
+                release(entry)
                 superseded.remove()
             }
         }
@@ -890,15 +987,26 @@ internal class CommitMessageDecodeReuse(
             discardFailedRead()
             throw failure
         } // Never retain a partially decoded or unverified database read.
-        textReads.remember(columns)
+        remember(columns)
         if (retain) {
             val privatePair = smallSlots > maxEntries && writtenBody != null && writtenHistory != null &&
                 writtenBody !== writtenHistory && columns.compactBody === writtenBody &&
                 columns.compactHistory === writtenHistory && columns.smallRunning()
-            entries.add(Entry(columns, message, decodeCount, privatePair))
-            characters += size
+            // Budget units count either code units or witness bytes. Allow an
+            // extra unit for the immutable decoded leaves beside byte witnesses.
+            val entry = Entry(columns, message, decodeCount, privatePair)
+            entry.ticket.publish(memory, 2L * size) {
+                entries.add(entry)
+                characters += size
+            }
         }
         return message
+    }
+
+    private fun remember(columns: StoredMessageColumns) {
+        if ((memory?.pressure() ?: 0) > 0) return
+        textReads.remember(columns)
+        if (!rawTicket.admit(memory, 2L * textReads.retainedCharacters)) textReads.clear()
     }
 
     // Scope the secondary validation indexes too. They may outlive a primary
@@ -922,12 +1030,13 @@ internal class CommitMessageDecodeReuse(
             historyReceipts.clear()
             textReads.clear()
         }
+        accountIndexes()
     }
 
     private fun releaseScratch() {
         prefix = null; bodySpan = null; ownedSpelling = null
-        recycleHistory = null; recycleBody = null; ownedHistory = null; ownedBody = null
-        packer = null
+        dropRecycle(); ownedHistory = null; ownedBody = null
+        packer = null; packerTicket.close()
     }
 
     internal fun retire(message: Message) {
@@ -937,13 +1046,14 @@ internal class CommitMessageDecodeReuse(
         for (i in entries.lastIndex downTo 0) {
             val fields = entries[i].columns
             if (fields.conversationId == c && fields.runId == r)
-                characters -= entries.removeAt(i).columns.characterCount
+                release(entries.removeAt(i))
         }
         val id = message.id.value
-        val row = packedRows[id]?.fields
+        val row = publishedRow(id)?.fields
         if (row != null && row.conversationId == c && row.runId == r) removePacked(id)
         historyReceipts.retire(c, r)
         textReads.retire(c, r)
+        accountIndexes()
         if (conversation == c && run == r) { conversation = null; run = null }
         releaseScratch()
     }
@@ -951,9 +1061,10 @@ internal class CommitMessageDecodeReuse(
     fun clear() {
         conversation = null; run = null
         releaseScratch()
-        packedRows.clear(); packedCost = 0L; credit = 0L
-        textReads.clear()
-        historyReceipts.clear()
+        clearPacked(); credit = 0L
+        textReads.clear(); rawTicket.close()
+        historyReceipts.clear(); receiptTicket.close()
+        entries.forEach { it.ticket.close() }
         entries.clear()
         characters = 0
     }

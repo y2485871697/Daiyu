@@ -1,9 +1,13 @@
 package app.daiyu.android.model
 
 import app.daiyu.android.domain.*
+import app.daiyu.android.memory.DmrArea
 import org.json.JSONObject
 import java.util.SortedMap
 import java.io.BufferedReader
+
+private fun SortedMap<Int, String>.combined(): String =
+    if (size == 1) values.first() else values.joinToString("")
 
 internal object ResponsesStream {
     private val outputItemSearchChecks = ModelSearchValidationCheck.entries.associateBy { it.name }
@@ -50,6 +54,43 @@ internal object ResponsesStream {
         "computer_call" -> ModelTerminalItemKind.COMPUTER_CALL
         "file_search_call" -> ModelTerminalItemKind.FILE_SEARCH_CALL
         else -> ModelTerminalItemKind.OTHER
+    }
+
+    /** A validated, single-part, append-only run inside ONE unacknowledged batch.
+     * The committed prefix remains immutable. Never defer corrections, out-of-order
+     * parts or binding changes; only the suffix costs space until the batch barrier. */
+    private class DeltaRun(
+        private val id: String, private val rawId: String, private val slot: Int?, private val index: Int,
+        private val parts: SortedMap<Int, String>, private val reasoning: Boolean, private val first: String,
+    ) {
+        private val prefix = parts[index].orEmpty()
+        private var more: StringBuilder? = null
+
+        // Called only for the SAME event type, raw item ID and batch key. Coercible
+        // values must go back through index(), response ID and identity validation.
+        fun extend(event: JSONObject, delta: String): Boolean {
+            if (event.has("response") || event.opt("item_id") != rawId || event.opt("output_index") != slot) return false
+            val content = event.opt("content_index") ?: 0
+            if (content !is Int || content < 0) return false
+            val part = if (reasoning) event.opt("summary_index") ?: content else content
+            if (part !is Int || part != index || prefix.length + first.length + (more?.length ?: 0) + delta.length > 2_000_000) return false
+            val suffix = more ?: StringBuilder().also { more = it }
+            suffix.append(delta)
+            return true
+        }
+
+        fun finish(): ModelEvent {
+            val suffix = more
+            val text = when {
+                suffix != null -> buildString(prefix.length + first.length + suffix.length) {
+                    append(prefix); append(first); append(suffix)
+                }
+                prefix.isEmpty() -> first
+                else -> prefix + first
+            }
+            parts[index] = text
+            return if (reasoning) ModelEvent.ReasoningDelta(id, text, cumulative = true) else ModelEvent.TextFinal(id, text)
+        }
     }
 
     /** Working deltas are bounded; only an accepted batch advances the resumable cursor. */
@@ -104,7 +145,7 @@ internal object ResponsesStream {
             put("done_items", org.json.JSONArray(doneItems.values.map { (slot, item) -> JSONObject().put("slot", slot ?: JSONObject.NULL).put("item", item) }))
             put("calls", org.json.JSONArray(calls.values.map { call -> JSONObject().put("id",call.id.value).put("name",call.name).put("arguments",call.arguments) }))
             output?.let { put("output",org.json.JSONArray(it)) }
-        }.toString()
+        }.let { ProtocolJson.encode(it, area = DmrArea.STREAM) }
 
         private data class Memory(val id: String?, val sequence: Long?, val output: List<String>?,
             val usage: ModelEvent.Usage?, val calls: Map<String, ToolInvocation>, val callSlots: Map<String, Int>,
@@ -143,7 +184,21 @@ internal object ResponsesStream {
 
         fun read(reader:BufferedReader, cancelled:()->Boolean, legacySink:(ModelEvent)->Unit = {},
                  prefix: List<String>? = null,
-                 acknowledgedSink: ((ModelEventBatch)->ModelDeliveryAck)? = null):List<String> {
+                 acknowledgedSink: ((ModelEventBatch)->ModelDeliveryAck)? = null):List<String> =
+            StreamWorkingSet(chars.toLong()).use { memory ->
+                readFrames(reader, cancelled, legacySink, prefix?.let { items -> { items } }, acknowledgedSink, memory)
+            }
+
+        // Don't materialize a transcript just to start (or resume) an SSE read.
+        // The terminal ACK must still include the exact protocol snapshot.
+        fun readAcknowledged(reader: BufferedReader, cancelled: () -> Boolean, prefix: () -> List<String>,
+            sink: (ModelEventBatch) -> ModelDeliveryAck): List<String> = StreamWorkingSet(chars.toLong()).use {
+            readFrames(reader, cancelled, {}, prefix, sink, it)
+        }
+
+        private fun readFrames(reader: BufferedReader, cancelled: () -> Boolean, legacySink: (ModelEvent) -> Unit,
+                 prefix: (() -> List<String>)?, acknowledgedSink: ((ModelEventBatch) -> ModelDeliveryAck)?,
+                 memory: StreamWorkingSet): List<String> {
         check(!poisoned && output == null)
         val batch = mutableListOf<ModelEvent>()
         val sink: (ModelEvent)->Unit = batch::add
@@ -163,12 +218,32 @@ internal object ResponsesStream {
                 throw ModelRequestException(ModelFailure.PROTOCOL)
             }
         }
-        fun clearPending() { pending.clear(); base = null; tail = null; pendingKey = null; pendingCharacters = 0; pendingFrames = 0 }
+        fun appendPending(event: ModelEvent) {
+            val last = pending.lastOrNull()
+            val replacement = when {
+                event is ModelEvent.TextFinal && last is ModelEvent.TextFinal && event.itemId == last.itemId &&
+                    event.text.startsWith(last.text) -> event
+                event is ModelEvent.ReasoningDelta && last is ModelEvent.ReasoningDelta && event.cumulative &&
+                    last.cumulative && event.itemId == last.itemId && event.text.startsWith(last.text) -> event
+                else -> null
+            }
+            if (replacement == null) pending.add(event) else pending[pending.lastIndex] = replacement
+        }
+        var run: DeltaRun? = null
+        fun finishRun() {
+            val current = run ?: return
+            run = null
+            appendPending(current.finish())
+        }
+        fun clearPending() {
+            run = null; pending.clear(); base = null; tail = null; pendingKey = null; pendingCharacters = 0; pendingFrames = 0
+        }
         fun discardPending() { base?.let(::restore); clearPending() }
         fun flushPending() {
             val saved = base ?: return
             if (cancelled()) { discardPending(); throw InterruptedException() }
             try {
+                finishRun()
                 if (acknowledgedSink != null) {
                     val sequence = checkNotNull(tail)
                     val checkpoint = TransportCheckpoint(responseId ?: throw ModelRequestException(ModelFailure.PROTOCOL),
@@ -185,16 +260,14 @@ internal object ResponsesStream {
                 throw failure
             }
         }
-        fun appendPending(event: ModelEvent) {
-            val last = pending.lastOrNull()
-            val replacement = when {
-                event is ModelEvent.TextFinal && last is ModelEvent.TextFinal && event.itemId == last.itemId &&
-                    event.text.startsWith(last.text) -> event
-                event is ModelEvent.ReasoningDelta && last is ModelEvent.ReasoningDelta && event.cumulative &&
-                    last.cumulative && event.itemId == last.itemId && event.text.startsWith(last.text) -> event
-                else -> null
-            }
-            if (replacement == null) pending.add(event) else pending[pending.lastIndex] = replacement
+        fun advanceBatch(sequence: Long?, key: String?, deltaChars: Int) {
+            tail = sequence
+            pendingKey = key
+            pendingFrames++
+            pendingCharacters += deltaChars
+            memory.update(chars.toLong())
+            if (key == null || pendingCharacters >= 512 || pendingFrames >= 512 || nanoTime() - startedNanos >= 250_000_000L)
+                flushPending()
         }
         fun index(event: JSONObject, key: String, fallback: Int = 0): Int {
             val value = event.opt(key)
@@ -329,8 +402,13 @@ internal object ResponsesStream {
             pendingText.remove(rawId)?.forEach { (part, text) ->
                 if (part != index) content.putIfAbsent(part, text)
             }
+            if (!final && bufferDeltas && (content.isEmpty() || content.size == 1 && content.containsKey(index))) {
+                checkProtocol((content[index]?.length ?: 0) + value.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
+                run = DeltaRun(id, rawId, slot, index, content, false, value)
+                return
+            }
             content[index] = if (final) value else content.getOrDefault(index, "") + value
-            val combined = content.values.joinToString("")
+            val combined = content.combined()
             checkProtocol(combined.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.TextFinal(id, combined))
         }
@@ -352,9 +430,9 @@ internal object ResponsesStream {
             val unmatched = finalText.keys.filterNot(resolved::containsKey).singleOrNull()
             if (orphan != null && unmatched != null && orphan !in textIds.values) {
                 val text = finalText.getValue(unmatched).second
-                if (text.isNotBlank() && parts.getValue(orphan).values.joinToString("") == text &&
+                if (text.isNotBlank() && parts.getValue(orphan).combined() == text &&
                     finalText.values.count { it.second == text } == 1 &&
-                    parts.values.count { it.values.joinToString("") == text } == 1) resolved[unmatched] = orphan
+                    parts.values.count { it.combined() == text } == 1) resolved[unmatched] = orphan
             }
             return resolved
         }
@@ -398,14 +476,20 @@ internal object ResponsesStream {
         }
         fun summary(event:JSONObject, value:String, final:Boolean) {
             val slot = outputIndex(event)
-            val id = reasoningId(event.getString("item_id"), slot)
+            val rawId = event.getString("item_id")
+            val id = reasoningId(rawId, slot)
             markReasoningActive(id, slot)
             val index=index(event, "summary_index", index(event, "content_index"))
             checkProtocol(index>=0, ModelStreamIssue.INDEX_VALUE)
             val content=summaries.getOrPut(id) {sortedMapOf()}
+            if (!final && bufferDeltas && (content.isEmpty() || content.size == 1 && content.containsKey(index))) {
+                checkProtocol((content[index]?.length ?: 0) + value.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
+                run = DeltaRun(id, rawId, slot, index, content, true, value)
+                return
+            }
             content[index]=if(final) value.takeUnless { it.isBlank() && content[index]?.isNotBlank() == true }
                 ?: content.getValue(index) else content.getOrDefault(index,"")+value
-            val combined=content.values.joinToString("")
+            val combined=content.combined()
             checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             sink(ModelEvent.ReasoningDelta(id,combined, cumulative = true))
         }
@@ -414,7 +498,7 @@ internal object ResponsesStream {
             val id = reasoningId(item.getString("id"), outputIndex)
             val parts = if (!item.has("summary") || item.isNull("summary")) null else item.getJSONArray("summary")
             if (parts == null || parts.length() == 0) {
-                summaries[id]?.let { sink(ModelEvent.ReasoningFinal(id, it.values.joinToString(""))) }
+                summaries[id]?.let { sink(ModelEvent.ReasoningFinal(id, it.combined())) }
                 return
             }
             val content=sortedMapOf<Int,String>()
@@ -424,7 +508,7 @@ internal object ResponsesStream {
             }
             // Empty/redacted terminal metadata closes the item; it is not a text correction.
             val finalContent = if (content.values.none { it.isNotBlank() }) summaries[id] ?: content else content
-            val combined=finalContent.values.joinToString("")
+            val combined=finalContent.combined()
             checkProtocol(combined.length<=2_000_000, ModelStreamIssue.CONTENT_LIMIT)
             summaries[id]=finalContent
             sink(ModelEvent.ReasoningFinal(id,combined))
@@ -491,6 +575,19 @@ internal object ResponsesStream {
             val key = if (deltaFrame) "$type:${event.optString("item_id")}:${event.optInt("content_index", 0)}:${event.optInt("summary_index", 0)}" else null
             if (!deltaFrame || key != pendingKey) flushPending()
             batch.clear()
+            val current = run
+            if (current != null) {
+                val delta = event.opt("delta")
+                if (delta is String && chars + delta.length <= 2_000_000 && current.extend(event, delta)) {
+                    // No identity or container mutation, hence no per-token deep rollback copy.
+                    chars += delta.length
+                    advanceBatch(seq, key, delta.length)
+                    return@read true
+                }
+                // A different/invalid binding needs its own rollback point. Do not
+                // publish the previous run early or change the ACK boundary.
+                finishRun()
+            }
             val saved = capture()
             val response = event.optJSONObject("response")
             if (acknowledgedSink != null && response != null && response.has("id")) {
@@ -584,11 +681,18 @@ internal object ResponsesStream {
                             } catch (_: IllegalArgumentException) { throw ModelRequestException(ModelFailure.PROTOCOL) }
                         }
                         check = ModelOutputItemDoneCheck.REASONING
+                        // Reuse the same immutable spelling in both indexes. Never materialize
+                        // the raw image item for this purpose.
+                        var unindexed: String? = null
                         // Unindexed, renamed summaries need the complete output to prove identity.
                         if (item.optString("type") != "reasoning" || outputIndex(event) != null ||
                             item.optString("id") in reasoningAliases || summaries.isEmpty())
                             summaryItem(item, outputIndex(event))
-                        else pendingReasoning[item.getString("id")] = item.toString()
+                        else {
+                            val id = item.getString("id")
+                            unindexed = ProtocolJson.encode(item, area = DmrArea.STREAM)
+                            pendingReasoning[id] = unindexed
+                        }
                         check = ModelOutputItemDoneCheck.OUTPUT_INDEX
                         val doneIndex = outputIndex(event)
                         val reasoningSlot = doneIndex?.takeIf { item.optString("type") == "reasoning" }
@@ -605,7 +709,8 @@ internal object ResponsesStream {
                             imageOutput.remember(item)
                         } else {
                             check = ModelOutputItemDoneCheck.ITEM_RETENTION
-                            val entry = doneIndex to item.toString()
+                            val raw = unindexed ?: ProtocolJson.encode(item, area = DmrArea.STREAM)
+                            val entry = doneIndex to raw
                             val previous = doneItems.putIfAbsent(doneKey, entry)
                             lookupDone?.track(entry, previous)
                         }
@@ -734,10 +839,10 @@ internal object ResponsesStream {
                     if (unmatched.size == available.size) {
                         val plan = unmatched.map { (i, item) ->
                             val text = finalSummary(item)
-                            val matches = available.filterValues { it.values.joinToString("") == text }
+                            val matches = available.filterValues { it.combined() == text }
                             val candidate = matches.keys.singleOrNull()?.takeIf { oldId ->
                                 text != null && finalReasoning.count { finalSummary(it.second) == text } == 1 &&
-                                    summaries.values.count { it.values.joinToString("") == text } == 1 &&
+                                    summaries.values.count { it.combined() == text } == 1 &&
                                     finalReasoning.none { it.second.getString("id") == oldId } &&
                                     reasoningIds.none { (slot, id) -> id == oldId && slot != i }
                             }
@@ -771,7 +876,7 @@ internal object ResponsesStream {
                         }
                     }
                     pendingText.forEach { (id, values) ->
-                        val full = values.values.joinToString("")
+                        val full = values.combined()
                         checkProtocol(full.length <= 2_000_000, ModelStreamIssue.CONTENT_LIMIT)
                         sink(ModelEvent.TextFinal(id, full))
                     }
@@ -788,14 +893,14 @@ internal object ResponsesStream {
                                 "video_metadata_call", "video_metadata_call_output")) return@mapNotNull null
                         if (imageOutput != null && item.opt("type") == ResponsesImageOutput.TYPE) return@mapNotNull null
                         app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
-                        item.toString()
+                        ProtocolJson.encode(item, area = DmrArea.STREAM)
                     }
                     imageOutput?.finish(out, cancelled, sink)
                     // Tools become executable only after the whole successful terminal is valid.
                     calls.values.forEach { sink(ModelEvent.ToolReady(it)) }
                     // The terminal wire sequence is not ACKed before its derived tail events.
                     usage?.let(sink)
-                    if (prefix != null) sink(ModelEvent.ProtocolOutput(prefix + checkNotNull(output)))
+                    if (prefix != null) sink(ModelEvent.ProtocolOutput(prefix() + checkNotNull(output)))
                 }
                 "response.failed","error" -> {
                     trace?.lookupTrace?.streamExit = if (type == "error") LookupSearchTrace.StreamExit.ERROR
@@ -824,20 +929,15 @@ internal object ResponsesStream {
                             terminalItems.optJSONObject(it)?.optString("type") in setOf("message", "reasoning")
                         }) throw ModelRequestException(ModelFailure.INCOMPLETE, ModelRequestDiagnostic(confirmedOutputLimit = true))
                     }
-                    val texts = (parts + pendingText).map { (id, values) -> id to values.values.joinToString("") }
+                    val texts = (parts + pendingText).map { (id, values) -> id to values.combined() }
                         .filter { it.second.isNotEmpty() }
                     if (!summaryRequest && reason == "max_output_tokens" && calls.isEmpty() && texts.isNotEmpty()) throw OutputLimitReached(texts)
                     throw ModelRequestException(ModelFailure.INCOMPLETE)
                 }
             }
             if (base == null) { base = saved; startedNanos = nanoTime() }
-            tail = seq
-            pendingKey = key
             batch.forEach(::appendPending)
-            pendingFrames++
-            if (deltaFrame) pendingCharacters += event.getString("delta").length
-            if (!deltaFrame || pendingCharacters >= 512 || pendingFrames >= 512 || nanoTime() - startedNanos >= 250_000_000L)
-                flushPending()
+            advanceBatch(seq, key, if (deltaFrame) event.getString("delta").length else 0)
             } catch (failure: Exception) {
                 if (failure !== deliveryFailure) {
                     restore(saved)

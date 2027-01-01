@@ -136,10 +136,10 @@ class NativeCompletionModel internal constructor(
                 NativeCompletionRequest.result(settings.protocol, output.callId.value, pending.getValue(output.callId.value), output.output)
             }
             NativeCompletionRequest.groupResults(settings.protocol, resultRows).forEach { row ->
-                val raw = row.toString()
-                require(raw.length <= 1_000_000 || (settings.protocol == ProviderProtocol.CHAT_COMPLETIONS &&
+                val length = ProtocolJson.length(row)
+                require(length <= 1_000_000 || (settings.protocol == ProviderProtocol.CHAT_COMPLETIONS &&
                     ScreenToolImageInput.boundedNativeReceipt(rows, settings.protocol, row))) { "工具结果超过原生历史存储上限" }
-                transcript.append(row, raw)
+                transcript.append(row, length = length)
             }
             val continuation = retry.continuation
             if (continuation.hasAcceptedOutput) {
@@ -196,123 +196,124 @@ class NativeCompletionModel internal constructor(
                     failure.failure == app.daiyu.android.media.ImageAttachmentFailure.TOO_LARGE)) throw UseFileReferences()
                 throw failure
             }
-            VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
-            var deliveryFailure: Exception? = null
-            var voiceSearch: VoiceSearchRequestTrace? = null
-            val progress = RuntimeDiagnostics.beginNativeModelStream()
-            var requestCompleted = false
-            val eventBuffer = StreamEventBuffer({ event ->
-                checkCancelled()
-                try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-                if (event is ModelEvent.TextDelta) progress?.mark(Point.FIRST_TEXT_DELIVERED)
-            }, immediateReasoning = summaryRequest)
-            val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
-            trace.observeVideo(sessionContext?.videoChatTrace)
-            val deliver: (ModelEvent) -> Unit = { event ->
-                if (!cancelled.get()) direct?.observe(event)
-                trace.videoChat?.decoded(event)
-                if (progress != null) when (event) {
-                    is ModelEvent.ReasoningDelta -> {
-                        progress.mark(Point.FIRST_REASONING)
-                        progress.mark(Point.LAST_REASONING)
-                    }
-                    is ModelEvent.TextDelta -> progress.mark(Point.FIRST_TEXT_DECODED)
-                    else -> Unit
-                }
-                voiceSearch?.received(event)
-                eventBuffer.accept(event)
-            }
-            var owned: ModelHttpConnection? = null
-            settings.requestOptions.lookupTrace?.wire(request)
-            var configuringRequest = true
-            try {
-                checkCancelled()
-                val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint); owned = conn; connectionTrace = conn to trace; connection = conn
-                checkCancelled()
-                conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
-                conn.setRequestProperty(if (settings.protocol == ProviderProtocol.GEMINI) "x-goog-api-key" else "Authorization",
-                    if (settings.protocol == ProviderProtocol.GEMINI) settings.apiKey else "Bearer ${settings.apiKey}")
-                settings.customHeaders.applyTo(conn)
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Accept", "text/event-stream")
-                headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-                configuringRequest = false
-                trace.phase = ModelTransportPhase.SENDING
-                if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(settings.protocol, request)
-                trace.videoChat?.inspect(request)
-                trace.postBodyBytes = bytes.size
-                val firstPost = sessionContext?.textSendWire?.claim()
-                conn.send(bytes.size.toLong()) { bytes.writeTo(it, cancelled::get) }
-                checkCancelled()
-                val status = conn.responseCode {
-                    screenInput.bodySent()
-                    firstPost?.sent()
-                    ChildModelPostObservation.sent()
-                    trace.phase = ModelTransportPhase.WAITING_HEADERS
-                    progress?.mark(Point.SENT)
-                    voiceSearch?.sent()
-                }
-                firstPost?.headers()
-                progress?.mark(Point.HEADERS)
-                screenInput.response(status)
-                trace.headersReceived(status); trace.responseHeaders(conn)
-                checkCancelled()
-                if (status !in 200..299) {
-                    val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, request,
-                        if (firstMedia) direct else null)
-                    if (rejection.unsupportedMedia) throw UseFileReferences()
-                    throw rejection.exception
-                }
-                if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true)
-                    throw ModelRequestException(ModelFailure.PROTOCOL)
-                trace.phase = ModelTransportPhase.READING_STREAM
-                trace.reader(conn.inputStream).useProviderResponse { reader ->
-                    val row = NativeCompletionStream.read(settings.protocol, reader, cancelled::get, deliver,
-                        if (settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) NativeSearchPolicy.family(endpoint) else null, summaryRequest)
-                    trace.completionReceived()
-                    progress?.mark(Point.TERMINAL)
-                    voiceSearch?.completed()
+            bytes.use {
+                VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, request)
+                var deliveryFailure: Exception? = null
+                var voiceSearch: VoiceSearchRequestTrace? = null
+                val progress = RuntimeDiagnostics.beginNativeModelStream()
+                var requestCompleted = false
+                val eventBuffer = StreamEventBuffer({ event ->
                     checkCancelled()
-                    app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(row)
-                    val calls = NativeCompletionRequest.calls(settings.protocol, row)
-                    transcript.append(row)
-                    deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
-                    checkCancelled(); pending = calls
-                }
-                checkCancelled()
-                direct?.confirm()
-                requestCompleted = true
-            } catch (fallback: UseFileReferences) {
-                eventBuffer.discard()
-                throw fallback
-            } catch (original: Exception) {
-                var failure = original
-                if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
-                    try { eventBuffer.flush() } catch (delivery: Exception) {
-                        failure = delivery
+                    try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
+                    if (event is ModelEvent.TextDelta) progress?.mark(Point.FIRST_TEXT_DELIVERED)
+                }, immediateReasoning = summaryRequest)
+                val trace = ProviderRequestTrace(progress = progress).also { it.redactRequest(request) }
+                trace.observeVideo(sessionContext?.videoChatTrace)
+                val deliver: (ModelEvent) -> Unit = { event ->
+                    if (!cancelled.get()) direct?.observe(event)
+                    trace.videoChat?.decoded(event)
+                    if (progress != null) when (event) {
+                        is ModelEvent.ReasoningDelta -> {
+                            progress.mark(Point.FIRST_REASONING)
+                            progress.mark(Point.LAST_REASONING)
+                        }
+                        is ModelEvent.TextDelta -> progress.mark(Point.FIRST_TEXT_DECODED)
+                        else -> Unit
                     }
-                } else eventBuffer.discard()
-                if (failure === deliveryFailure) {
-                    if (failure is ModelDeliveryRejectedException) retry.failed(failure) else retry.completed()
-                    throw failure
+                    voiceSearch?.received(event)
+                    eventBuffer.accept(event)
                 }
-                checkCancelled()
-                val classified = providerTransportFailure(failure, configuringRequest, trace, owned)
-                trace.videoChat?.failure(classified)
-                if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
-                throw classified
-            } finally {
-                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
-                progress?.end(when {
-                    requestCompleted -> Outcome.COMPLETED
-                    cancelled.get() || Thread.currentThread().isInterrupted -> Outcome.INTERRUPTED
-                    else -> Outcome.FAILED
-                })
-                voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
-                bytes.close()
-                try { owned?.errorStream?.close() } catch (_: Exception) {}
-                try { owned?.disconnect() } catch (_: Exception) {} finally { connection = null; connectionTrace = null }
+                var owned: ModelHttpConnection? = null
+                settings.requestOptions.lookupTrace?.wire(request)
+                var configuringRequest = true
+                try {
+                    checkCancelled()
+                    val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint); owned = conn; connectionTrace = conn to trace; connection = conn
+                    checkCancelled()
+                    conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
+                    conn.setRequestProperty(if (settings.protocol == ProviderProtocol.GEMINI) "x-goog-api-key" else "Authorization",
+                        if (settings.protocol == ProviderProtocol.GEMINI) settings.apiKey else "Bearer ${settings.apiKey}")
+                    settings.customHeaders.applyTo(conn)
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("Accept", "text/event-stream")
+                    headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
+                    configuringRequest = false
+                    trace.phase = ModelTransportPhase.SENDING
+                    if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(settings.protocol, request)
+                    trace.videoChat?.inspect(request)
+                    trace.postBodyBytes = bytes.size
+                    val firstPost = sessionContext?.textSendWire?.claim()
+                    conn.send(bytes, cancelled::get)
+                    checkCancelled()
+                    val status = conn.responseCode {
+                        screenInput.bodySent()
+                        firstPost?.sent()
+                        ChildModelPostObservation.sent()
+                        trace.phase = ModelTransportPhase.WAITING_HEADERS
+                        progress?.mark(Point.SENT)
+                        voiceSearch?.sent()
+                    }
+                    firstPost?.headers()
+                    progress?.mark(Point.HEADERS)
+                    screenInput.response(status)
+                    trace.headersReceived(status); trace.responseHeaders(conn)
+                    checkCancelled()
+                    if (status !in 200..299) {
+                        val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, request,
+                            if (firstMedia) direct else null)
+                        if (rejection.unsupportedMedia) throw UseFileReferences()
+                        throw rejection.exception
+                    }
+                    if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", true) != true)
+                        throw ModelRequestException(ModelFailure.PROTOCOL)
+                    trace.phase = ModelTransportPhase.READING_STREAM
+                    trace.reader(conn.inputStream).useProviderResponse { reader ->
+                        val row = NativeCompletionStream.read(settings.protocol, reader, cancelled::get, deliver,
+                            if (settings.requestOptions.nativeSearchEnabled(settings.protocol, settings.model, settings.endpoint, tools)) NativeSearchPolicy.family(endpoint) else null, summaryRequest)
+                        trace.completionReceived()
+                        progress?.mark(Point.TERMINAL)
+                        voiceSearch?.completed()
+                        checkCancelled()
+                        app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(row)
+                        val calls = NativeCompletionRequest.calls(settings.protocol, row)
+                        transcript.append(row)
+                        deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
+                        checkCancelled(); pending = calls
+                    }
+                    checkCancelled()
+                    direct?.confirm()
+                    requestCompleted = true
+                } catch (fallback: UseFileReferences) {
+                    eventBuffer.discard()
+                    throw fallback
+                } catch (original: Exception) {
+                    var failure = original
+                    if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
+                        try { eventBuffer.flush() } catch (delivery: Exception) {
+                            failure = delivery
+                        }
+                    } else eventBuffer.discard()
+                    if (failure === deliveryFailure) {
+                        if (failure is ModelDeliveryRejectedException) retry.failed(failure) else retry.completed()
+                        throw failure
+                    }
+                    checkCancelled()
+                    val classified = providerTransportFailure(failure, configuringRequest, trace, owned)
+                    trace.videoChat?.failure(classified)
+                    if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
+                    throw classified
+                } finally {
+                    trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
+                    progress?.end(when {
+                        requestCompleted -> Outcome.COMPLETED
+                        cancelled.get() || Thread.currentThread().isInterrupted -> Outcome.INTERRUPTED
+                        else -> Outcome.FAILED
+                    })
+                    voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
+                    try { owned?.errorStream?.close() } catch (_: Exception) {}
+                    try { owned?.disconnect() } catch (_: Exception) {} finally { connection = null; connectionTrace = null }
+                }
             }
             checkCancelled(); usable = true; retry.completed()
         }

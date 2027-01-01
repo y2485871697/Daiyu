@@ -47,7 +47,13 @@ class DaiyuPromptCacheContractTest(unittest.TestCase):
   s=(M/'model/DaiyuPromptCaching.kt').read_text()
   for text in ['cache_control','ephemeral','ttl','DaiyuPromptCacheRetention.NONE']:
    self.assertIn(text,s)
-  self.assertIn('JSONObject(request.toString())',s)
+  self.assertIn('val result = RequestBodyMerge.wireCopy(request)',s)
+  self.assertNotIn('JSONObject(request.toString())',s)
+  merge=(M/'model/RequestBodyMerge.kt').read_text()
+  self.assertIn('fun wireCopy(source: JSONObject): JSONObject = copyObject(source, true)',merge)
+  self.assertIn('copyValue(source.get(key), wire)',merge)
+  self.assertIn('copyValue(source.get(index), wire)',merge)
+  self.assertIn('JSONTokener(JSONObject.numberToString(value)).nextValue()',merge)
  def test_title_preserves_the_provider_retention(self):
   s=(M/'title/TitleModelCoordinator.kt').read_text()
   self.assertIn('promptCacheRetention = provider.requestOptions.promptCacheRetention',s)

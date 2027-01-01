@@ -11,6 +11,7 @@ import app.daiyu.android.media.ImageAttachmentFailure
 import app.daiyu.android.media.MessageImageResolver
 import app.daiyu.android.model.ProviderProtocol
 import app.daiyu.android.model.ProviderSnapshot
+import app.daiyu.android.model.borrowReceipt
 import app.daiyu.android.storage.ModelSettings
 import org.json.JSONException
 import org.json.JSONArray
@@ -124,8 +125,9 @@ class FrozenMessageImagePlan private constructor(
                 }
                 row.protocolItems.forEach { raw ->
                     val item = try {
-                        app.daiyu.android.model.MessagesRequest.jsonObject(raw,
-                            app.daiyu.android.model.MessagesRequest.MAX_MESSAGE_CONTAINER_DEPTH)
+                        protocol?.let { row.blocks.borrowReceipt(raw, it) }
+                            ?: app.daiyu.android.model.MessagesRequest.jsonObject(raw,
+                                app.daiyu.android.model.MessagesRequest.MAX_MESSAGE_CONTAINER_DEPTH)
                     } catch (failure: JSONException) {
                         if (mustValidateSyntax) throw failure
                         rejectMalformedRawMedia(raw)

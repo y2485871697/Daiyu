@@ -12,7 +12,7 @@ class PromptCacheWireDiagnosticsContractTest(unittest.TestCase):
         source = (M / 'MessagesModel.kt').read_text()
         tokens = ('request = DaiyuPromptCaching.apply(', 'val requestBytes = ImageRequestPreflight.prepare(',
                   'val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)',
-                  'trace.promptCache = cacheTrace', 'conn.send(', 'val status = conn.responseCode {',
+                  'trace.promptCache = cacheTrace', 'conn.send(requestBytes, cancelled::get)', 'val status = conn.responseCode {',
                   'cacheTrace.sent()', 'cacheTrace.status(status)', 'if (status !in 200..299)',
                   'cacheTrace.close(cacheFailure)')
         cursor = 0
@@ -21,6 +21,8 @@ class PromptCacheWireDiagnosticsContractTest(unittest.TestCase):
             self.assertGreaterEqual(index, cursor, token)
             cursor = index + len(token)
         self.assertIn('cacheFailure = original', source)
+        transport = (M / 'ModelHttpConnection.kt').read_text()
+        self.assertIn('send(body.size.toLong()) { output -> body.use { it.writeTo(output, cancelled) } }', transport)
 
     def test_trace_distinguishes_both_ttls_missing_usage_and_zero_without_payloads(self):
         source = (M / 'PromptCacheRequestTrace.kt').read_text()
@@ -39,7 +41,7 @@ class PromptCacheWireDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('trace?.promptCache?.messageStop(', source)
         self.assertIn('if (reason == null && id != null && blocks.values.all { it.stopped }', source)
         self.assertIn('it.wire.getString("type") in setOf("text", "thinking", "redacted_thinking")', source)
-        self.assertIn('it.wire.getString("type") == "text" && it.text.isNotBlank()', source)
+        self.assertIn('it.wire.getString("type") == "text" && it.wire.getString("text").isNotBlank()', source)
         for issue in ('MISSING_STOP_REASON', 'EMPTY_RESPONSE', 'UNCLOSED_BLOCK', 'TOOL_STOP_MISMATCH'):
             self.assertIn('ModelStreamIssue.' + issue, source)
         runtime = (T / 'PromptCacheRequestTraceTest.kt').read_text()

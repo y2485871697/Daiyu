@@ -123,10 +123,12 @@ internal object NativeCompletionRequest {
             require(!hasImages || protocol == ProviderProtocol.CHAT_COMPLETIONS) { "当前协议尚不支持图片输入" }
             require(!hasImages || message.role == "user") { "Images require user history" }
             require(!hasImages || message.protocolItems.isEmpty()) { "Images cannot also replay protocolItems" }
-            val raw = message.protocolItems.map { MessagesRequest.jsonObject(it).also { row -> calls(protocol, row) } }
+            val raw = message.protocolItems.map {
+                (message.blocks.borrowReceipt(it, protocol) ?: MessagesRequest.jsonObject(it)).also { row -> calls(protocol, row) }
+            }
             if (message.role == "assistant" && message.status != RunStatus.COMPLETED) {
                 if (message.status == RunStatus.INTERRUPTED) {
-                    val text = message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                    val text = message.blocks.requestText()
                     if (text.isNotBlank()) rows.put(textMessage(protocol, "assistant", "$text\n\n[回复已中断]"))
                 }
                 return@forEachIndexed
@@ -155,7 +157,7 @@ internal object NativeCompletionRequest {
                 rows.put(row)
             }
             if (raw.isEmpty()) {
-                val text = message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                val text = message.blocks.requestText()
                 val tools = message.blocks.filterIsInstance<MessageBlock.Tool>()
                 if (tools.isEmpty()) {
                     if (direct != null && direct.matches(message)) {

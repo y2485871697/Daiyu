@@ -34,10 +34,12 @@ internal object NativeCompletionStream {
             try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
         }
         try {
-            return when (protocol) {
-                ProviderProtocol.CHAT_COMPLETIONS -> chat(reader, cancelled, ::deliver, nativeSearchFamily, summaryRequest)
-                ProviderProtocol.GEMINI -> gemini(reader, cancelled, ::deliver)
-                else -> throw UnsupportedProviderException(protocol.wireName)
+            return StreamWorkingSet().use { memory ->
+                when (protocol) {
+                    ProviderProtocol.CHAT_COMPLETIONS -> chat(reader, cancelled, ::deliver, nativeSearchFamily, summaryRequest, memory)
+                    ProviderProtocol.GEMINI -> gemini(reader, cancelled, ::deliver, memory)
+                    else -> throw UnsupportedProviderException(protocol.wireName)
+                }
             }
         } catch (failure: JSONException) {
             if (failure === deliveryFailure) throw failure
@@ -51,7 +53,7 @@ internal object NativeCompletionStream {
     /* Adapted from RikkaHub ChatCompletionsStreamDecoder (AGPL-3.0); completion
        remains Daiyu's confirmed-terminal contract, never upstream's EOF success. */
     private fun chat(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
-                     nativeSearchFamily: NativeSearchPolicy.Family?, summaryRequest: Boolean): JSONObject {
+                     nativeSearchFamily: NativeSearchPolicy.Family?, summaryRequest: Boolean, memory: StreamWorkingSet): JSONObject {
         val text = StringBuilder()
         val reasoning = StringBuilder()
         val details = sortedMapOf<Int, JSONObject>()
@@ -68,7 +70,7 @@ internal object NativeCompletionStream {
         var done = false
         var usage: ModelEvent.Usage? = null
         var chars = 0L
-        fun account(size: Int) { chars += size; protocol(chars <= 2_000_000) }
+        fun account(size: Int) { chars += size; protocol(chars <= 2_000_000); memory.update(chars) }
         fun append(target: StringBuilder, value: String) { account(value.length); target.append(value) }
         fun thought(value: String) {
             append(reasoning, value)
@@ -91,8 +93,9 @@ internal object NativeCompletionStream {
             if (hasSearchInfo) {
                 val info = chunk.get("search_info")
                 protocol(info is JSONObject || info is JSONArray)
-                account(info.toString().length)
-                protocol(info.toString().length <= 262144)
+                val size = info.toString().length
+                account(size)
+                protocol(size <= 262144)
                 rawSearchInfo = info
             }
             val searchPhase = when (chunk.optString("type")) {
@@ -218,7 +221,7 @@ internal object NativeCompletionStream {
                 if (wire.has("type")) protocol(wire.string("type") == "function")
                 if (wire.has("id")) {
                     val value = wire.string("id")
-                    if (call.id.toString() != value) append(call.id, value)
+                    if (!value.contentEquals(call.id)) append(call.id, value)
                 }
                 wire.optJSONObject("function")?.let { f ->
                     if (f.has("name")) {
@@ -266,15 +269,15 @@ internal object NativeCompletionStream {
         calls.values.forEach { call ->
             val callId = call.id.toString(); val name = call.name.toString()
             protocol(callId.isNotBlank() && name.isNotBlank() && ids.add(callId))
-            val args = MessagesRequest.jsonObject(call.arguments.toString())
+            val args = MessagesRequest.jsonObject(call.arguments.toString()).toString()
             wireCalls.put(JSONObject().put("id", callId).put("type", "function").put("function",
-                JSONObject().put("name", name).put("arguments", args.toString())))
-            confirmed.add(ToolInvocation(ToolCallId(callId), name, args.toString()))
+                JSONObject().put("name", name).put("arguments", args)))
+            confirmed.add(ToolInvocation(ToolCallId(callId), name, args))
         }
         if (wireCalls.length() > 0) row.put("tool_calls", wireCalls)
         MessagesRequest.validateObject(row, MessagesRequest.MAX_MESSAGE_CONTAINER_DEPTH)
-        protocol(row.toString().length <= 1_000_000)
-        if (reasoning.isNotEmpty()) sink(ModelEvent.ReasoningFinal("$eventId:reasoning", reasoning.toString()))
+        protocol(ProtocolJson.length(row) <= 1_000_000)
+        if (reasoning.isNotEmpty()) sink(ModelEvent.ReasoningFinal("$eventId:reasoning", row.getString("reasoning_content")))
         if (text.isNotEmpty()) sink(ModelEvent.TextFinal("$eventId:text", ChatSearchProtocol.displayText(row)))
         if (serverSearchSeen) sink(ModelEvent.NativeSearch("$eventId:web-search", NativeSearchPhase.COMPLETED))
         confirmed.forEach { sink(ModelEvent.ToolReady(it)) }
@@ -282,9 +285,9 @@ internal object NativeCompletionStream {
         return row
     }
 
-    private fun gemini(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit): JSONObject {
+    private fun gemini(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
+        memory: StreamWorkingSet): JSONObject {
         val parts = JSONArray()
-        val text = StringBuilder()
         class VisibleText(val streamed: Boolean, val reasoning: Boolean = false) {
             val id = "gemini-${java.util.UUID.randomUUID()}:${if (reasoning) "reasoning" else "text"}"
             val value = StringBuilder()
@@ -338,7 +341,8 @@ internal object NativeCompletionStream {
                     val array = content.getJSONArray("parts")
                     for (i in 0 until array.length()) {
                         val part = array.getJSONObject(i)
-                        chars += part.toString().length; protocol(chars <= 2_000_000 && parts.length() < 1024)
+                        chars += ProtocolJson.length(part); protocol(chars <= 2_000_000 && parts.length() < 1024)
+                        memory.update(chars)
                         protocol(!(part.has("text") && part.has("functionCall")) && (part.has("text") || part.has("functionCall") || part.has("thoughtSignature")))
                         protocol(part.keys().asSequence().all { it in setOf("text", "functionCall", "thought", "thoughtSignature") })
                         if (part.has("thought")) protocol(part.opt("thought") is Boolean)
@@ -346,7 +350,6 @@ internal object NativeCompletionStream {
                         if (part.has("text")) {
                             val fragment = part.get("text") as? String ?: throw ModelRequestException(ModelFailure.PROTOCOL)
                             val thought = part.optBoolean("thought", false)
-                            if (!thought) text.append(fragment)
                             val section = (sequence.lastOrNull() as? VisibleText)?.takeIf { it.reasoning == thought }
                                 ?: VisibleText(confirmed.isEmpty(), thought).also { sequence.add(it) }
                             section.value.append(fragment)
@@ -362,7 +365,7 @@ internal object NativeCompletionStream {
                             val args = if (f.has("args")) f.getJSONObject("args") else JSONObject().also { f.put("args", it) }
                             val invocation = ToolInvocation(ToolCallId(id), name, args.toString())
                             sink(ModelEvent.OutputDelta("gemini:$id:name", name))
-                            if (args.length() > 0) sink(ModelEvent.OutputDelta("gemini:$id:arguments", args.toString()))
+                            if (args.length() > 0) sink(ModelEvent.OutputDelta("gemini:$id:arguments", invocation.arguments))
                             confirmed.add(invocation); sequence.add(invocation)
                         }
                         parts.put(part)
@@ -386,13 +389,14 @@ internal object NativeCompletionStream {
         if (hasGrounding) row.put("groundingMetadata", grounding.geminiWire())
         val lastAnswer = sequence.filterIsInstance<VisibleText>().lastOrNull { !it.reasoning }
         MessagesRequest.validateObject(row, MessagesRequest.MAX_MESSAGE_CONTAINER_DEPTH)
-        protocol(row.toString().length <= 1_000_000)
+        protocol(ProtocolJson.length(row) <= 1_000_000)
         sequence.forEach { item ->
             when (item) {
                 is VisibleText -> if (item.value.isNotEmpty()) {
-                    if (!item.streamed) sink(if (item.reasoning) ModelEvent.ReasoningDelta(item.id, item.value.toString()) else ModelEvent.TextDelta(item.id, item.value.toString()))
-                    sink(if (item.reasoning) ModelEvent.ReasoningFinal(item.id, item.value.toString()) else ModelEvent.TextFinal(item.id,
-                        if (item === lastAnswer) grounding.display(item.value.toString()) else item.value.toString()))
+                    val value = item.value.toString()
+                    if (!item.streamed) sink(if (item.reasoning) ModelEvent.ReasoningDelta(item.id, value) else ModelEvent.TextDelta(item.id, value))
+                    sink(if (item.reasoning) ModelEvent.ReasoningFinal(item.id, value) else ModelEvent.TextFinal(item.id,
+                        if (item === lastAnswer) grounding.display(value) else value))
                 }
                 is ToolInvocation -> sink(ModelEvent.ToolReady(item))
             }

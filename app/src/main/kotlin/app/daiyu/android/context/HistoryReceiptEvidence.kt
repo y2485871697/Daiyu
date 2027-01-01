@@ -146,7 +146,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
     // No access to the writer's scratch, mutable validation memo or checkpoint.
     private fun running(owner: ConversationId, id: MessageId, run: RunId, time: Long?): Message? {
         val writer = synchronized(lock) { stores[db]?.writer?.get() } ?: return null
-        val pair = writer.publishedRow(id.value) ?: return null
+        // Keep the exact immutable generation charged until the last SQL read and
+        // validation finish, even if the writer replaces it in the meantime.
+        return writer.withPublishedRow(id.value) { pair -> verifyRunning(owner, id, run, time, pair) }
+    }
+
+    private fun verifyRunning(owner: ConversationId, id: MessageId, run: RunId, time: Long?,
+        pair: CommitMessageDecodeReuse.PackedRow): Message? {
         val row = pair.message
         val c = pair.fields
         if (row.id != id || row.conversationId != owner || row.runId != run || row.createdAt != time ||

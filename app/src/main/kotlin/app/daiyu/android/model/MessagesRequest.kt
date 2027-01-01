@@ -237,7 +237,7 @@ internal object MessagesRequest {
     /** Raw items remain authoritative wire data; blocks supply only missing completed results. */
     internal fun replayHistory(owner: Message, validateOnly: Boolean = false): List<JSONObject> {
         val items = owner.protocolItems.map { raw ->
-            val item = jsonObject(raw, MAX_MESSAGE_CONTAINER_DEPTH)
+            val item = owner.blocks.borrowReceipt(raw, ProviderProtocol.MESSAGES) ?: jsonObject(raw, MAX_MESSAGE_CONTAINER_DEPTH)
             require(item.optString("role") in setOf("user", "assistant") &&
                 item.optJSONArray("content") != null) {
                 "History is not Anthropic Messages protocol data"

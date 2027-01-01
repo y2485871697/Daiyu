@@ -27,6 +27,8 @@ internal class CheckpointPayload private constructor(
         // on that fallback: copy the checked prefix to an independent array instead.
         reusedWitness = prior != null && cache.detachVerified(prior.first, prior.second, bytes)
         val start = end - suffix.size
+        // detachVerified transfers ownership, not an optional-cache grant.
+        cache.memory?.hold(size)
         val result = heapSite(if (reusedWitness) HeapSite.REUSE_VERIFIED_PREFIX else HeapSite.NEW_UNVERIFIED_COPY, size) {
             if (reusedWitness) bytes else ByteArray(size).also { bytes.copyInto(it, endIndex = start) }
         }
@@ -38,7 +40,7 @@ internal class CheckpointPayload private constructor(
     /** Encode all bytes outside SQLite. Compare the long prefix as slabs arrive,
      * retaining only the last 64 KiB of logical JSON. An early difference switches
      * to ordinary full output in the SAME pass, including the current slab. */
-    internal class Prefix(private val old: ByteArray, private val end: Int) {
+    internal class Prefix(private val old: ByteArray, private val end: Int, private val memory: DmrCheckpoint? = null) {
         private val boundary = end - TAIL_BYTES
         private val slab = ByteArray(CheckpointJsonWriter.UTF8_CHUNK_CHARS)
         private var tail: ByteArray? = null
@@ -59,12 +61,14 @@ internal class CheckpointPayload private constructor(
             check(length in 0..(end - offset))
             val prefix = minOf(length, (boundary - offset).coerceAtLeast(0))
             if (full == null && prefix > 0 && !same(bytes, start, prefix)) {
+                memory?.hold(old.size)
                 full = heapSite(HeapSite.NEW_PREFIX_FALLBACK, old.size) { ByteArray(old.size) }.also { old.copyInto(it, endIndex = offset) }
             }
             val output = full
             if (output != null) {
                 bytes.copyInto(output, offset, start, start + length)
             } else if (length > prefix) {
+                if (tail == null) memory?.hold(TAIL_BYTES)
                 val suffix = tail ?: heapSite(HeapSite.NEW_TAIL, TAIL_BYTES) { ByteArray(TAIL_BYTES) }.also { tail = it }
                 bytes.copyInto(suffix, offset + prefix - boundary, start + prefix, start + length)
             }

@@ -10,7 +10,6 @@ import app.daiyu.android.domain.RunStatus
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
-import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import org.json.JSONObject
 
@@ -26,7 +25,8 @@ internal class LargeSqlJson(val size: Int, private val padding: Int,
     fun rowHint(): Message? = heapSite(HeapSite.WORK_REBUILD_ROW, size, 5) { restore?.invoke() }
 
     internal fun chunks(slab: ByteArray, consume: (Int, Int) -> Unit) {
-        require(slab.size == SLAB)
+        // One chunk choice for the whole comparison, even if pressure changes.
+        require(slab.size in 1..SLAB)
         var offset = 0
         var used = 0
         fun flush() {
@@ -39,19 +39,19 @@ internal class LargeSqlJson(val size: Int, private val padding: Int,
             check(count in 0..(size - padding - offset - used))
             var pos = start
             while (pos < start + count) {
-                val n = minOf(start + count - pos, SLAB - used)
+                val n = minOf(start + count - pos, slab.size - used)
                 bytes.copyInto(slab, used, pos, pos + n)
                 pos += n
                 used += n
-                if (used == SLAB) flush()
+                if (used == slab.size) flush()
             }
         }
         check(offset + used == size - padding)
         while (offset + used < size) {
-            val end = minOf(SLAB, size - offset)
+            val end = minOf(slab.size, size - offset)
             slab.fill(32, used, end)
             used = end
-            if (used == SLAB) flush()
+            if (used == slab.size) flush()
         }
         if (used != 0) flush()
         check(offset == size)
@@ -79,7 +79,7 @@ internal class LargeSqlJson(val size: Int, private val padding: Int,
     @android.annotation.TargetApi(35)
     fun matches(db: SQLiteDatabase, id: String, slab: ByteArray): Boolean {
         check(db.inTransaction())
-        val actual = ByteArray(SLAB)
+        val actual = ByteArray(slab.size)
         return try {
             db.createRawStatement("SELECT CAST(payload AS BLOB) FROM runtime_checkpoints WHERE message_id=?").use { query ->
                 query.bindText(1, id)
@@ -179,29 +179,44 @@ internal class LargeCheckpointRecipe private constructor(
         private const val LIMIT = 2 * 1024 * 1024
         private const val COST = 112
         const val LEAF = 4096
-        fun capture(root: JSONObject, size: Int, padding: Int): LargeCheckpointRecipe? {
-            val literal = ByteArrayOutputStream(8192)
-            val positions = ArrayList<Int>()
-            val ordinals = ArrayList<Int>()
-            var ordinal = 0
-            val strings = ArrayList<WeakReference<String>>()
+        fun capture(root: JSONObject, size: Int, padding: Int, memory: DmrCheckpoint? = null): LargeCheckpointRecipe? {
+            if ((memory?.pressure() ?: 0) > 0) return null
+            // Count only literals and diverted leaf positions. Neither pass copies
+            // the large leaves. Avoid a doubling stream plus its toByteArray copy.
             val writer = CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false)
-            return try {
+            var count = 0
+            var bytes = 0
+            try {
                 writer.emitLarge(root, divert = { text ->
                     if (text.isNotEmpty()) {
-                        if (strings.size == 4096 || literal.size() > LIMIT - 256 - COST * (strings.size + 1)) throw TooWide()
-                        positions.add(literal.size())
-                        ordinals.add(ordinal)
-                        strings.add(WeakReference(text))
+                        if (++count > 4096 || bytes > LIMIT - 256 - COST * count) throw TooWide()
                     }
-                    ordinal++
-                }) { bytes, start, length ->
-                    if (length > LIMIT - 256 - COST * strings.size - literal.size()) throw TooWide()
-                    literal.write(bytes, start, length)
+                }) { _, _, length ->
+                    if (length > LIMIT - 256 - COST * count - bytes) throw TooWide()
+                    bytes += length
                 }
-                LargeCheckpointRecipe(size, padding, literal.toByteArray(), positions.toIntArray(),
-                    ordinals.toIntArray(), strings.toTypedArray())
-            } catch (_: TooWide) { null } // still bind the full tree; no cache admission
+            } catch (_: TooWide) { return null }
+            if (memory?.speculate(256L + bytes + COST * count) == false) return null
+            val literals = ByteArray(bytes)
+            val positions = IntArray(count)
+            val ordinals = IntArray(count)
+            val strings = arrayOfNulls<WeakReference<String>>(count)
+            var offset = 0
+            var ordinal = 0
+            var next = 0
+            writer.emitLarge(root, divert = { text ->
+                if (text.isNotEmpty()) {
+                    positions[next] = offset
+                    ordinals[next] = ordinal
+                    strings[next++] = WeakReference(text)
+                }
+                ordinal++
+            }) { data, start, length ->
+                data.copyInto(literals, offset, start, start + length)
+                offset += length
+            }
+            check(offset == bytes && next == count)
+            return LargeCheckpointRecipe(size, padding, literals, positions, ordinals, strings.requireNoNulls())
         }
     }
 }

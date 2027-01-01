@@ -38,7 +38,7 @@ internal object ResponsesRequest {
                 videos?.blocks(messageIndex)?.forEach { content.put(it) }
                 // Preserve the legacy text-only wire shape; mixed content uses ordered blocks.
                 val wireContent: Any = if (message.blocks.any { it is MessageBlock.Image } || videos?.hasVideos(messageIndex) == true) content
-                    else message.blocks.filterIsInstance<MessageBlock.Text>().joinToString("\n") { it.text }
+                    else message.blocks.requestText()
                 input.put(JSONObject().put("role", "user").put("content", wireContent))
             } else if (message.status == RunStatus.COMPLETED ||
                 (message.role == "assistant" && message.status == RunStatus.INTERRUPTED)) {
@@ -46,7 +46,7 @@ internal object ResponsesRequest {
                 val interrupted = message.status == RunStatus.INTERRUPTED
                 if (message.protocolItems.isNotEmpty()) {
                     val items = message.protocolItems.map { raw ->
-                        val item = JSONObject(raw)
+                        val item = message.blocks.borrowReceipt(raw, ProviderProtocol.RESPONSES) ?: JSONObject(raw)
                         ResponsesSearchProtocol.validateItem(item)
                         require(item.has("type") || item.optJSONArray("content") == null ||
                             item.optString("role") !in setOf("user", "assistant")) {

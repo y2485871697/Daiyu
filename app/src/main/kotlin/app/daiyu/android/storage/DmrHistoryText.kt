@@ -7,7 +7,7 @@ import app.daiyu.android.memory.DmrArea
 import app.daiyu.android.memory.DmrLease
 import java.io.Closeable
 
-/** Private to one token (or one strictly decoded SQL column). No geometric
+/** Private to one token, strictly decoded SQL column or SSE frame. No geometric
  * growth, UTF-8 round trip or assumption that a page ends on a code point.
  * Only spill completed runs. A checked hint prefix is a range, not a copy.
  * The input and the final short run are borrowed from the caller. */
@@ -91,7 +91,11 @@ internal class DmrHistoryText(
         if (units == 0) return String(tail, 0, count).also { active() }
         val size = units + count
         val small = narrow && fits(tail, 0, count)
-        val site = if (area == DmrArea.SQL) HeapSite.WORK_SQL_STRING else HeapSite.WORK_HISTORY_STRING
+        val site = when (area) {
+            DmrArea.SQL -> HeapSite.WORK_SQL_STRING
+            DmrArea.STREAM -> null // Not a history allocation; the stream owner records it below.
+            else -> HeapSite.WORK_HISTORY_STRING
+        }
         val work = if (small) size.toLong() else 2L * size
         return Dmr.track(area, work, owner).use {
             val output = DmrHistoryOutput(size, small)
@@ -113,7 +117,9 @@ internal class DmrHistoryText(
             output.append(tail, count)
             releaseRuns()
             active()
-            heapSite(site, work.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) { output.string() }.also {
+            val text = if (site == null) output.string() else
+                heapSite(site, work.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) { output.string() }
+            text.also {
                 Dmr.observe(area, work, owner)
                 active()
             }

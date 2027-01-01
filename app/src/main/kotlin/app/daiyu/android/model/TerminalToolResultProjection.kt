@@ -1,5 +1,9 @@
 package app.daiyu.android.model
 
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import java.io.OutputStream
+import java.io.OutputStreamWriter
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -17,9 +21,41 @@ internal object TerminalToolResultProjection {
         val text = result.opt("stdout") as? String ?: return raw
         val encoded = result.opt("stdout_base64") as? String ?: return raw
         // Preserve binary/non-UTF-8 output when the text is not a lossless representation.
-        if (Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)) != encoded) return raw
+        if (!exactBase64(text, encoded)) return raw
         result.remove("stdout_base64")
-        return result.toString()
+        return ProtocolJson.encode(result)
+    }
+
+    // Do not coexist with a whole UTF-8 array, a base64 array and a second base64
+    // string. Compare the canonical encoder output, including padding, not a lenient decode.
+    private fun exactBase64(text: String, encoded: String): Boolean {
+        if (text.length < 4096) return Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)) == encoded
+        val chunk = (Dmr.chunkBytes(32 * 1024) / 2).coerceAtLeast(1)
+        return Dmr.track(DmrArea.RECEIPT, 8192L + 2L * chunk, Dmr.owner()).use {
+            var offset = 0
+            var equal = true
+            val compare = object : OutputStream() {
+                override fun write(value: Int) {
+                    if (equal && (offset == encoded.length || encoded[offset++].code != (value and 255))) equal = false
+                }
+                override fun write(buffer: ByteArray, off: Int, len: Int) {
+                    if (!equal) return
+                    if (len > encoded.length - offset) { equal = false; return }
+                    for (i in off until off + len) {
+                        if (encoded[offset++].code != buffer[i].toInt()) { equal = false; return }
+                    }
+                }
+            }
+            OutputStreamWriter(Base64.getEncoder().wrap(compare), Charsets.UTF_8).use { writer ->
+                var at = 0
+                while (at < text.length && equal) {
+                    val count = minOf(chunk, text.length - at)
+                    writer.write(text, at, count)
+                    at += count
+                }
+            }
+            equal && offset == encoded.length
+        }
     }
 
     fun request(body: JSONObject, protocol: ProviderProtocol): JSONObject {

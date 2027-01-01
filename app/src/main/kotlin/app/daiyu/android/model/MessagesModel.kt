@@ -162,108 +162,110 @@ class MessagesModel internal constructor(
             sessionContext?.mediaSend?.apply(settings, request)
             screenInput.inspectFileWire(request)
             val requestBytes = ImageRequestPreflight.prepare(request, settings, imagePlan, cancelled::get, quoted = quotedStreams)
-            var deliveryFailure: Exception? = null
-            val eventBuffer = StreamEventBuffer({ event ->
-                checkCancelled()
-                try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-            }, immediateReasoning = summaryRequest)
-            var ownedConnection: ModelHttpConnection? = null
-            settings.requestOptions.lookupTrace?.wire(request)
-            val trace = ProviderRequestTrace().also { it.redactRequest(request) }
-            trace.observeVideo(sessionContext?.videoChatTrace)
-            val deliver: (ModelEvent) -> Unit = { event ->
-                trace.videoChat?.decoded(event)
-                eventBuffer.accept(event)
-            }
-            val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)
-            trace.promptCache = cacheTrace
-            var cacheFailure: Throwable? = null
-            var configuringRequest = true
-            try {
-                checkCancelled()
-                val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint)
-                ownedConnection = conn; connectionTrace = conn to trace; connection = conn
-                checkCancelled()
-                conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
-                setMessagesCredential(URI(endpoint), settings.apiKey, conn::setRequestProperty)
-                conn.setRequestProperty("anthropic-version", settings.requestOptions.anthropicVersion ?: "2023-06-01")
-                settings.customHeaders.applyTo(conn)
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Accept", "text/event-stream")
-                sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-                configuringRequest = false
-                trace.phase = ModelTransportPhase.SENDING
-                trace.videoChat?.inspect(request)
-                trace.postBodyBytes = requestBytes.size
-                val firstPost = sessionContext?.textSendWire?.claim()
-                conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
-                checkCancelled()
-                val status = conn.responseCode {
-                    screenInput.bodySent()
-                    cacheTrace.sent()
-                    firstPost?.sent()
-                    ChildModelPostObservation.sent()
-                    trace.phase = ModelTransportPhase.WAITING_HEADERS
-                }
-                firstPost?.headers()
-                cacheTrace.status(status)
-                screenInput.response(status)
-                trace.headersReceived(status); trace.responseHeaders(conn)
-                checkCancelled()
-                if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
-                if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true)
-                    throw ModelRequestException(ModelFailure.PROTOCOL)
-                trace.phase = ModelTransportPhase.READING_STREAM
-                trace.reader(conn.inputStream).useProviderResponse { reader ->
-                    val raw = MessagesStream.readWithStopReason(reader, cancelled::get, deliver,
-                        if (settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools))
-                            { reason: String -> serverContinuation = reason == "pause_turn" } else null, summaryRequest)
-                    trace.completionReceived()
+            requestBytes.use {
+                var deliveryFailure: Exception? = null
+                val eventBuffer = StreamEventBuffer({ event ->
                     checkCancelled()
-                    if (serverContinuation) {
-                        if (raw == lastServerPause) throw ModelRequestException(ModelFailure.INCOMPLETE)
-                        lastServerPause = raw
-                    } else lastServerPause = null
-                    val item = JSONObject(raw)
-                    app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
-                    val content = item.getJSONArray("content")
-                    val calls = mutableSetOf<String>()
-                    for (i in 0 until content.length()) {
-                        val block = content.getJSONObject(i)
-                        if (block.getString("type") == "tool_use") calls.add(block.getString("id"))
-                    }
-                    transcript.append(item, raw)
-                    deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
+                    try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
+                }, immediateReasoning = summaryRequest)
+                var ownedConnection: ModelHttpConnection? = null
+                settings.requestOptions.lookupTrace?.wire(request)
+                val trace = ProviderRequestTrace().also { it.redactRequest(request) }
+                trace.observeVideo(sessionContext?.videoChatTrace)
+                val deliver: (ModelEvent) -> Unit = { event ->
+                    trace.videoChat?.decoded(event)
+                    eventBuffer.accept(event)
+                }
+                val cacheTrace = PromptCacheRequestTrace(request, settings.requestOptions.promptCacheRetention, requestBytes.size)
+                trace.promptCache = cacheTrace
+                var cacheFailure: Throwable? = null
+                var configuringRequest = true
+                try {
                     checkCancelled()
-                    pending = calls
-                }
-                checkCancelled()
-            } catch (original: Exception) {
-                cacheFailure = original
-                var failure = original
-                if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
-                    try { eventBuffer.flush() } catch (delivery: Exception) {
-                        failure = delivery
+                    val conn = ModelHttpTransport.open(URL(endpoint), connect, beforeConnect, settings.endpoint)
+                    ownedConnection = conn; connectionTrace = conn to trace; connection = conn
+                    checkCancelled()
+                    conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
+                    setMessagesCredential(URI(endpoint), settings.apiKey, conn::setRequestProperty)
+                    conn.setRequestProperty("anthropic-version", settings.requestOptions.anthropicVersion ?: "2023-06-01")
+                    settings.customHeaders.applyTo(conn)
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("Accept", "text/event-stream")
+                    sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
+                    configuringRequest = false
+                    trace.phase = ModelTransportPhase.SENDING
+                    trace.videoChat?.inspect(request)
+                    trace.postBodyBytes = requestBytes.size
+                    val firstPost = sessionContext?.textSendWire?.claim()
+                    conn.send(requestBytes, cancelled::get)
+                    checkCancelled()
+                    val status = conn.responseCode {
+                        screenInput.bodySent()
+                        cacheTrace.sent()
+                        firstPost?.sent()
+                        ChildModelPostObservation.sent()
+                        trace.phase = ModelTransportPhase.WAITING_HEADERS
                     }
-                } else eventBuffer.discard()
-                // Caller failures retain identity even when the sink also cancels the session.
-                if (failure === deliveryFailure) {
-                    if (failure is ModelDeliveryRejectedException) retry.failed(failure) else retry.completed()
-                    throw failure
+                    firstPost?.headers()
+                    cacheTrace.status(status)
+                    screenInput.response(status)
+                    trace.headersReceived(status); trace.responseHeaders(conn)
+                    checkCancelled()
+                    if (status !in 200..299) throw ProviderHttpFailure.from(conn, status, cancelled::get, request = request)
+                    if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true)
+                        throw ModelRequestException(ModelFailure.PROTOCOL)
+                    trace.phase = ModelTransportPhase.READING_STREAM
+                    trace.reader(conn.inputStream).useProviderResponse { reader ->
+                        val envelope = MessagesStream.readEnvelope(reader, cancelled::get, deliver,
+                            if (settings.requestOptions.nativeSearchEnabled(ProviderProtocol.MESSAGES, settings.model, settings.endpoint, tools))
+                                { reason: String -> serverContinuation = reason == "pause_turn" } else null, summaryRequest)
+                        trace.completionReceived()
+                        checkCancelled()
+                        val raw = envelope.raw
+                        if (serverContinuation) {
+                            if (raw == lastServerPause) throw ModelRequestException(ModelFailure.INCOMPLETE)
+                            lastServerPause = raw
+                        } else lastServerPause = null
+                        val item = RequestBodyMerge.wireCopy(envelope.item)
+                        app.daiyu.android.model.images.FrozenMessageImagePlan.rejectRawImageNode(item)
+                        val content = item.getJSONArray("content")
+                        val calls = mutableSetOf<String>()
+                        for (i in 0 until content.length()) {
+                            val block = content.getJSONObject(i)
+                            if (block.getString("type") == "tool_use") calls.add(block.getString("id"))
+                        }
+                        transcript.append(item, raw)
+                        deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
+                        checkCancelled()
+                        pending = calls
+                    }
+                    checkCancelled()
+                } catch (original: Exception) {
+                    cacheFailure = original
+                    var failure = original
+                    if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
+                        try { eventBuffer.flush() } catch (delivery: Exception) {
+                            failure = delivery
+                        }
+                    } else eventBuffer.discard()
+                    // Caller failures retain identity even when the sink also cancels the session.
+                    if (failure === deliveryFailure) {
+                        if (failure is ModelDeliveryRejectedException) retry.failed(failure) else retry.completed()
+                        throw failure
+                    }
+                    checkCancelled()
+                    val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection)
+                    trace.videoChat?.failure(classified)
+                    if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
+                    throw classified
+                } finally {
+                    trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
+                    cacheTrace.close(cacheFailure)
+                    // Do not read or expose provider error bodies. Close any already available error stream.
+                    try { ownedConnection?.errorStream?.close() } catch (_: Exception) {}
+                    try { ownedConnection?.disconnect() } catch (_: Exception) {} finally { connection = null; connectionTrace = null }
                 }
-                checkCancelled()
-                val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection)
-                trace.videoChat?.failure(classified)
-                if (sessionContext?.mediaSend != null) retry.completed() else retry.failed(classified)
-                throw classified
-            } finally {
-                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
-                cacheTrace.close(cacheFailure)
-                requestBytes.close()
-                // Do not read or expose provider error bodies. Close any already available error stream.
-                try { ownedConnection?.errorStream?.close() } catch (_: Exception) {}
-                try { ownedConnection?.disconnect() } catch (_: Exception) {} finally { connection = null; connectionTrace = null }
             }
             checkCancelled()
             usable = true

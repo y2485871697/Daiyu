@@ -516,6 +516,43 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun sectionAppendKeepsOnlyEqualCardInputsAndNeverTheOldAnswer() = runBlocking {
+        val host = Host(this)
+        val step = WorkStepUi("call", "tool", "first")
+        val card = WorkProcessUi(listOf(WorkSegmentUi(steps = listOf(step))), "live", running = true)
+        val first = AssistantWorkflowContent(card, listOf(MessageContentUi.Tool(step)), emptyList(),
+            plainNarration = setOf("n"), pending = listOf(MessageContentUi.Text("p", "first")))
+        val source = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        lateinit var rendered: AssistantWorkflowContent
+        try {
+            host.composition.setContent {
+                val section = source.value.withRetainedSteps()
+                SideEffect { rendered = section }
+            }
+            host.settle()
+            val appended = first.copy(work = card.copy(segments = listOf(card.segments.single().copy())),
+                steps = listOf(MessageContentUi.Tool(step.copy())), plainNarration = mutableSetOf("n"),
+                body = listOf(MessageContentUi.Text("p", "first + second")), pending = emptyList())
+            source.value = appended
+            host.settle()
+            assertSame(card, rendered.work)
+            assertSame(first.plainNarration, rendered.plainNarration)
+            assertSame(first.steps, rendered.steps)
+            assertSame(appended.body, rendered.body)
+            assertTrue(rendered.pending.isEmpty())
+            val stopped = appended.copy(work = card.copy(running = false, summary = "done"), plainNarration = emptySet())
+            source.value = stopped
+            host.settle()
+            assertSame(stopped.work, rendered.work)
+            assertSame(stopped.plainNarration, rendered.plainNarration)
+            val changed = stopped.copy(work = card.copy(segments = listOf(WorkSegmentUi(steps = listOf(
+                step.copy(renderKey = "new occurrence"))))))
+            source.value = changed
+            host.settle()
+            assertSame(changed.work, rendered.work)
+        } finally { host.close() }
+    }
+
     @Test fun navigationChecksEqualStepsOnceButAlwaysUsesTheNewBodyAndChangedTools() = runBlocking {
         val host = Host(this)
         var comparisons = 0

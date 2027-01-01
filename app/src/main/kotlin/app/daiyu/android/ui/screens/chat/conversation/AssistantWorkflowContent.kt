@@ -328,12 +328,17 @@ internal fun <T> rememberEqualNavigationInput(input: NavigationInput<T>): T {
     return selected.value
 }
 
-/** Reuse only equal steps, never the surrounding work, body or delivery state. */
+/** Repartitioning a multi-section reply also builds a fresh last card. Compare the
+ * resolved card at this boundary, not the aggregate answer. The new section always
+ * owns its prose, pending content, receipts and decisions about disclosure. */
 @Composable
 internal fun AssistantWorkflowContent.withRetainedSteps(): AssistantWorkflowContent {
     val retained = rememberEqualNavigationInput(NavigationInput(steps))
+    val card = rememberEqualNavigationInput(NavigationInput(work))
+    val narration = rememberEqualNavigationInput(NavigationInput(plainNarration))
     return remember(WorkflowSnapshotKey(this)) {
-        if (retained === steps) this else copy(steps = retained)
+        if (retained === steps && card === work && narration === plainNarration) this
+        else copy(steps = retained, work = card, plainNarration = narration)
     }
 }
 

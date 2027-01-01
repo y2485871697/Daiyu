@@ -663,6 +663,64 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { report(value) }
     }
 
+    @Test fun liveNoticeUsesCurrentAliasesAndTailWithoutRevisitingUnchangedHistory() = runBlocking {
+        val host = Host(this)
+        val owner = WorkStepOwnerUi("A", "run", "answer")
+        val anchor = app.daiyu.android.timeline.TimelineAnchor("A", "old", "joined", 0)
+        val pinned = app.daiyu.android.timeline.CompressionActivity("p", "A", 3, null, anchor = anchor)
+        val loose = pinned.copy(id = "l", anchor = null)
+        val notices = mutableStateOf(listOf(pinned, loose))
+        var scans = 0
+        val aliases = object : AbstractList<String>() {
+            override val size = 1
+            override fun get(index: Int): String { require(index == 0); scans++; return anchor.listKey }
+        }
+        val earlier = ChatTurnUi.Assistant("earlier", sourceListKeys = aliases)
+        val tail = ChatTurnUi.Assistant("answer", finalText = "a", status = app.daiyu.android.domain.RunStatus.RUNNING)
+        val first = StreamingTurns.join(listOf(earlier), 1, listOf(tail), owner)
+        val rows = mutableStateOf(first, androidx.compose.runtime.referentialEqualityPolicy())
+        lateinit var shown: ChatFeedTimeline
+        var commits = 0
+        try {
+            host.composition.setContent {
+                val content = rememberChatFeedTimeline(TurnSnapshotKey(rows.value), emptyList(), null, notices.value)
+                SideEffect { shown = content; commits++ }
+            }
+            host.settle()
+            assertEquals(mapOf("earlier" to listOf(pinned), "answer" to listOf(loose)), shown.compressionAfter)
+            val initial = shown
+            val initialScans = scans
+            assertTrue(initialScans > 0)
+            val previousCommits = commits
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(finalText = "ab")), owner)
+            host.settle()
+            assertTrue(commits > previousCommits)
+            assertEquals(initialScans, scans)
+            assertSame(initial, shown)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail, ChatTurnUi.User("draft", "d", pending = true)), owner)
+            host.settle()
+            assertEquals(initialScans, scans)
+            assertSame(initial, shown)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(workflowPrefixSealed = true)), owner)
+            host.settle()
+            assertEquals(listOf(loose), shown.compressionAfter[null])
+            // A joined alias in the run supersedes the prefix, even at identical row count.
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(sourceListKeys = listOf(anchor.listKey))), owner)
+            host.settle()
+            assertEquals(mapOf("answer" to listOf(pinned, loose)), shown.compressionAfter)
+            rows.value = StreamingTurns.join(first, 1, listOf(tail.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED)), owner)
+            host.settle()
+            assertEquals(mapOf("earlier" to listOf(pinned), null to listOf(loose)), shown.compressionAfter)
+            rows.value = StreamingTurns.join(listOf(earlier.copy(listKey = "replacement")), 1,
+                listOf(tail.copy(status = app.daiyu.android.domain.RunStatus.COMPLETED)), owner)
+            host.settle()
+            assertEquals(listOf(pinned), shown.compressionAfter["replacement"])
+            notices.value = listOf(pinned.copy(running = false), loose)
+            host.settle()
+            assertEquals(mapOf(null to listOf(loose)), shown.compressionAfter)
+        } finally { host.close() }
+    }
+
     @Test fun feedRetainsOnlyUnconfirmedRowsAndReleasesOnConfirmedEmpty() = runBlocking {
         val host = Host(this)
         val first = listOf(ChatTurnUi.User("q", "same"))

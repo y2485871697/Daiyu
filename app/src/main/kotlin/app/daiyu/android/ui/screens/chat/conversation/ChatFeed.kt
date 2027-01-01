@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.timeline.CompressionActivity
 
@@ -48,6 +49,18 @@ internal class ChatFeedTimeline(
     val notices: List<CompressionActivity>,
     val compressionAfter: Map<String?, List<CompressionActivity>>,
 )
+
+// Only the run can shadow an earlier match while the history stamp is unchanged.
+// A missing match is significant: the notice must fall back to the earlier row or
+// the current running reply. Keep keys only, never the historical rows or a tail.
+private data class LiveNoticePlacement(
+    val history: StreamingTurns.Stamp, val matches: List<String?>, val runningTail: String?,
+)
+
+private fun liveNoticePlacement(stream: StreamingTurns, notices: List<CompressionActivity>) =
+    LiveNoticePlacement(stream.stamp, notices.map { notice ->
+        notice.anchor?.listKey?.let { key -> stream.runRows.lastOrNull { it.matchesKey(key) }?.listKey }
+    }, presentationReply(stream)?.takeIf { it.status == RunStatus.RUNNING }?.listKey)
 
 @Composable
 internal fun rememberChatFeedTimeline(
@@ -92,8 +105,13 @@ internal fun rememberChatFeedTimeline(
     val allCompressions = remember(compressionActivities, compressionActivity) {
         if (compressionActivity == null) compressionActivities else compressionActivities + compressionActivity
     }
-    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else remember(turnSnapshot, allCompressions, timeline) {
-        compressionNoticesForTurns(turns, allCompressions, timeline)
+    val compressionAfter = if (allCompressions.isEmpty()) emptyMap() else {
+        val placementKey: Any = if (stream == null) turnSnapshot else remember(turnSnapshot, allCompressions) {
+            liveNoticePlacement(stream, allCompressions)
+        }
+        remember(placementKey, allCompressions, timeline) {
+            compressionNoticesForTurns(turns, allCompressions, timeline)
+        }
     }
     return remember(reconnects, reconnectPartsByKey, fallbackAfter, allCompressions, compressionAfter) {
         ChatFeedTimeline(reconnects, reconnectPartsByKey, fallbackAfter, allCompressions, compressionAfter)

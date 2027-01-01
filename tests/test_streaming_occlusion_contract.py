@@ -646,7 +646,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         source = CHAT.read_text()
         for token in ("val rowViewports = remember(rowStructure)", "appliedRows.prepareViewports(windowRows)",
                       "mutableStateOf(rowViewports, androidx.compose.runtime.referentialEqualityPolicy())",
-                      "put(turn.listKey, viewports[turn.listKey] ?: create(turn))", "rowViewports[tailOwner]",
+                      "appliedRows.commit(rowBasis, rowViewports, workflowAdmissions)", "rowViewports[tailOwner]",
                       "LaunchedEffect(nestedTail, currentTailKey, rowStructure, terminalOwner",
                       "currentNestedTail === nestedTail", "nestedStates[key] === nestedTail",
                       "if (!ownsMigration()) return@LaunchedEffect",
@@ -655,6 +655,11 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "turn.listKey == assistantOwnerKey && followBottom",
                       "if (key != requestSlot?.key)", "nestedStates[key]?.let", "nestedStates[key] !== nestedTail"):
             self.assertIn(token, source)
+        bindings = CHAT.with_name("ChatRowBindings.kt").read_text()
+        prepare, commit = bindings.split("fun prepareViewports(", 1)[1].split("fun commit(", 1)
+        self.assertIn("put(turn.listKey, viewports[turn.listKey] ?: create(turn))", prepare)
+        self.assertNotIn("viewports =", prepare)
+        self.assertIn("viewports = members", commit)
         self.assertNotIn("val nestedTail = remember(currentTailKey)", source)
         device = DEVICE.read_text()
         for token in ("testCompressionAndNewAssistantRetainOldManualAnchor",

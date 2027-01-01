@@ -982,6 +982,45 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun archiveRefreshRequiresTheEntireOrderedIndexAndEveryCurrentDerivedRow() = runBlocking {
+        val conversation = ConversationId("conversation")
+        val meta = ChatHistoryIndex.Row(1L, "reply", "run", Message.USER_ROLE, 1L, emptyList(), "reply")
+        val owner = app.daiyu.android.domain.MessageImageOwner("conversation", "reply")
+        val image = MessageImageUi(owner, app.daiyu.android.domain.MessageImageReference(owner,
+            "00000000-0000-0000-0000-000000000001", "image/png", 1, "a".repeat(64), 1, 1))
+        val original = ChatTurnUi.User("reply", "", content = listOf(MessageContentUi.Image(image)))
+        val supplement = ChatTurnUi.User("s", "more", ownerMessageId = "reply")
+        val loaded = mutableListOf<String>()
+        val media = mutableListOf<String>()
+        val details = mutableListOf<String>()
+        fun refresh(id: String, prior: IndexedChatHistory? = null, turn: ChatTurnUi.User = original,
+            metadata: List<ChatHistoryIndex.Row> = listOf(meta.copy())) =
+            IndexedChatHistory.prepare(ChatHistoryIndex(conversation, metadata), 1, {}, previous = prior, load = {
+                loaded.add(id)
+                IndexedChatHistory.Content(listOf(turn, supplement), emptyList(), emptyMap(), emptyList(), 1L)
+            }, prepareMedia = { media.add(id); null }, detail = { _, _ -> details.add(id); null })
+        val before = refresh("first")
+        val after = refresh("same", before, original.copy())
+        assertNotSame(before.footprint, after.footprint)
+        assertSame(before.mediaTurns(1), after.mediaTurns(1))
+        assertEquals(listOf("first", "same"), loaded)
+        assertEquals(loaded, media)
+        after.loadToolDetail(0, "step"); before.loadToolDetail(0, "step")
+        assertEquals(listOf("same", "first"), details)
+        val row = ChatTurnUi.User("s", "joined")
+        val pending = row.copy(pending = true)
+        val recent = listOf(original, row, pending, supplement, row)
+        assertEquals(listOf(original, pending, supplement), after.recentTurns(1, recent))
+        assertSame(recent, after.recentTurns(0, recent))
+        val edited = original.copy(text = "edit")
+        val changed = refresh("edit", after, edited)
+        assertSame(edited, changed.mediaTurns(1).single())
+        assertNotSame(after.mediaTurns(1), refresh("rev", after, metadata = listOf(meta.copy(revision = 2L))).mediaTurns(1))
+        val longer = refresh("suffix", after, metadata = listOf(meta, meta.copy(seq = 2L, key = "other")))
+        assertNotSame(after.mediaTurns(1), longer.mediaTurns(1))
+        assertSame(original, before.mediaTurns(1).single())
+    }
+
     @Test fun feedRetainsOnlyUnconfirmedRowsAndReleasesOnConfirmedEmpty() = runBlocking {
         val host = Host(this)
         val first = listOf(ChatTurnUi.User("q", "same"))

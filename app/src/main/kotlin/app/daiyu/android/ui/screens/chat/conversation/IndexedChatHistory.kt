@@ -151,13 +151,15 @@ class IndexedChatHistory private constructor(
     internal val footprint get() = gallery.footprint
 
     private class Gallery(rows: List<Content>, markdown: List<PreparedHistoryMarkdown?>,
-        checkActive: () -> Unit, val slots: ArchiveTurnSlots?) {
+        checkActive: () -> Unit, val slots: ArchiveTurnSlots?, sameRows: Gallery? = null) {
+        // Only sealed indices can cross a refresh. Never share the mounted reader
+        // count, accounting leases, media loads, detail callbacks or the old gallery.
         val footprint: ArchiveFootprint
-        val turns = Sparse<ChatTurnUi>()
-        val bindings = Sparse<MessageMediaVideoBinding>()
+        val turns: Sparse<ChatTurnUi> = sameRows?.turns ?: Sparse()
+        val bindings: Sparse<MessageMediaVideoBinding> = sameRows?.bindings ?: Sparse()
         // Prepared turns, not the full DB index, prove which supplements are mounted.
         // listKey frames conversation, run, source id and occurrence.
-        val supplements = HashMap<String, Int>()
+        val supplements: HashMap<String, Int> = sameRows?.supplements ?: HashMap()
 
         // Only the speculative 96px pass gets this view. The archive, slot plan,
         // media gallery and normal resolver always see every original row. Use
@@ -188,6 +190,7 @@ class IndexedChatHistory private constructor(
                 checkActive()
                 pageBytes += item.bytes.coerceAtLeast(0L)
                 markdownBytes += markdown[row]?.retainedBytes ?: 0L
+                if (sameRows != null) return@forEachIndexed
                 for (turn in item.turns) {
                     if (turn is ChatTurnUi.User && turn.ownerMessageId != turn.id) supplements[turn.listKey] = row
                     val blocks = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
@@ -209,7 +212,16 @@ class IndexedChatHistory private constructor(
             return row in firstGalleryRow until end
         }
         // Preserve the streaming partition and reference identity on the common path.
-        return if (recent.none(::mirrored)) recent else recent.filterNot(::mirrored)
+        // Do not inspect the same prefix twice when a supplement crosses the cut.
+        val first = recent.indexOfFirst(::mirrored)
+        if (first < 0) return recent
+        return buildList(recent.size - 1) {
+            for (i in 0 until first) add(recent[i])
+            for (i in first + 1 until recent.size) {
+                val turn = recent[i]
+                if (!mirrored(turn)) add(turn)
+            }
+        }
     }
 
     private val firstGalleryRow: Int get() = layout?.endRow(slotStart) ?: galleryStart
@@ -325,6 +337,13 @@ class IndexedChatHistory private constructor(
                 // vectors; only its references are appended, never the entire older batch.
                 val size = end - from
                 val capacity = size + (near?.prepared?.size ?: 0)
+                // Slot collision checks also involve the unprepared suffix. Either
+                // its index is identical, or the merge below must verify every row.
+                var sameRows = prior?.takeIf {
+                    !previewOnly && near == null && from == 0 && size == it.prepared.size &&
+                        it.layout == null && it.galleryStart == 0 &&
+                        (index.rows === it.index.rows || size == index.rows.size && size == it.index.rows.size)
+                }?.gallery
                 val rows = ArrayList<Content>(capacity)
                 val markdown = ArrayList<PreparedHistoryMarkdown?>(capacity)
                 onBatchPhase?.invoke(previewOnly || from > 0, near != null, BatchPhase.CONTENT, size)
@@ -341,12 +360,14 @@ class IndexedChatHistory private constructor(
                             while (oldPosition < prior.prepared.size && old[oldPosition].seq < row.seq) oldPosition++
                             if (oldPosition < prior.prepared.size && old[oldPosition] == row &&
                                 current == prior.prepared[oldPosition]) {
+                                if (oldPosition != position) sameRows = null
                                 rows.add(prior.prepared[oldPosition])
                                 markdown.add(prior.markdown[oldPosition])
                                 oldPosition++
                                 continue
                             }
                         }
+                        sameRows = null
                         rows.add(current)
                         markdown.add(null)
                     }
@@ -369,7 +390,9 @@ class IndexedChatHistory private constructor(
                 // Never wait for a file, controller lock or codec to extend a preview.
                 // Its visible rows can still use the normal owner-checked image loader.
                 val gallery = heapHistoryPhase(Stage.HISTORY_BATCH_LAYOUT) {
-                    Gallery(rows, markdown, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
+                    val shared = sameRows
+                    val slots = if (shared == null) ArchiveTurnSlots.prepare(index, from, rows, checkActive) else shared.slots
+                    Gallery(rows, markdown, checkActive, slots, shared)
                 }
                 checkActive()
                 if (from > 0) {

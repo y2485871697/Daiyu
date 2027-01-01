@@ -72,23 +72,31 @@ class ChatMessageNavigationContract(unittest.TestCase):
     def test_only_message_steps_animate_and_a_new_action_or_user_scroll_can_interrupt(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         nav = listing.split('fun navigateMessages(', 1)[1].split('val viewportHeightPx', 1)[0]
-        self.assertLess(nav.index('cancelNavigationStep()'), nav.index('scrollIntent.navigate(toBottom)'))
-        self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
-        self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listState.requestScrollToItem\(index\)\s+\} else')
-        self.assertLess(nav.index('navigationAnchor ='), nav.index('listState.animateScrollToItem(index)'))
-        self.assertIn('navigationAnchor == destination && navigationSlot(index) == destination', nav)
-        self.assertIn('navigationStepJob === coroutineContext[Job]', nav)
+        steps = (CHAT / 'ChatNavigationSteps.kt').read_text()
+        select = steps.split('fun select(destination: ScrollSlot)', 1)[1].split('}', 1)[0]
+        self.assertLess(select.index('cancelStep()'), select.index('anchor = destination'))
+        interrupt = steps.split('fun interrupt(', 1)[1].split('}', 1)[0]
+        self.assertLess(interrupt.index('cancelStep()'), interrupt.index('anchor = null'))
+        self.assertLess(nav.index('navigation.select(destination)'), nav.index('scrollIntent.navigate(toBottom)'))
+        self.assertIn('listMotion.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
+        self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listMotion.requestScrollToItem\(index\)\s+\} else')
+        self.assertLess(nav.index('navigation.select(destination)'), nav.index('navigation.animate(navigationScope, listMotion, destination,'))
+        self.assertIn('currentScrollSerial == serial && touchEpoch == gesture', nav)
+        self.assertIn('if (ownsStep()) {\n                    track.animateScrollToItem(destination.index)', steps)
+        self.assertIn('landed = ownsStep()', steps)
+        self.assertIn('eligible() && anchor == destination && slotAt(destination.index) == destination', steps)
+        self.assertIn('if (job === coroutineContext[Job])', steps)
         pre_scroll = listing.split('override fun onPreScroll(available: Offset, source: NestedScrollSource)', 1)[1]
-        self.assertIn('cancelNavigationStep()\n                    navigationAnchor = null', pre_scroll)
-        self.assertIn('scrollIntent.press()\n                cancelNavigationStep()\n                navigationAnchor = null', listing)
-        self.assertIn('keepingVisible = { currentDragging || wasDragged || navigationStepJob != null }', listing)
+        self.assertIn('navigation.interrupt()', pre_scroll.split('override fun onPostScroll', 1)[0])
+        self.assertIn('scrollIntent.press()\n                navigation.interrupt()', listing)
+        self.assertIn('keepingVisible = { currentDragging || wasDragged || navigation.running }', listing)
 
     def test_follow_uses_live_last_message_before_saved_or_visible_anchor(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         targets = listing.split('fun navigationTargets()', 1)[1].split('return MessageNavigationTargets', 1)[0]
         self.assertIn('val anchor = if (followBottom) lastMessage else', targets)
-        self.assertLess(targets.index('if (followBottom)'), targets.index('navigationAnchor'))
-        self.assertLess(targets.index('navigationAnchor'), targets.index('listState.firstVisibleItemIndex'))
+        self.assertLess(targets.index('if (followBottom)'), targets.index('navigation.anchor'))
+        self.assertLess(targets.index('navigation.anchor'), targets.index('listState.firstVisibleItemIndex'))
 
     def test_next_is_disabled_when_latest_message_end_is_readable_without_a_pinned_step(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
@@ -98,7 +106,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('it.index == index && it.key == key', geometry)
         self.assertIn('item.size > 0 && item.offset < bottom && end > visibleTop(layout) && end <= bottom + 1', geometry)
         self.assertIn('?: if (visibleMessageEnd(lastMessage)) lastMessage', targets)
-        self.assertLess(targets.index('navigationAnchor?.takeIf'), targets.index('visibleMessageEnd(lastMessage)'))
+        self.assertLess(targets.index('navigation.anchor?.takeIf'), targets.index('visibleMessageEnd(lastMessage)'))
         self.assertLess(targets.index('visibleMessageEnd(lastMessage)'), targets.index('listState.firstVisibleItemIndex'))
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
         self.assertIn('MessageNavigationAction.NEXT -> anchor < lastMessageIndex', controls)
@@ -126,7 +134,7 @@ class ChatMessageNavigationContract(unittest.TestCase):
         self.assertIn('touch.value++', navigate)
         self.assertIn('saved.value = toBottom', navigate)
         self.assertIn('pending.value = toBottom', navigate)
-        self.assertIn('listState.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
+        self.assertIn('listMotion.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
 
 
 if __name__ == '__main__':

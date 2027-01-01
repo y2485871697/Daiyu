@@ -30,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 
 /** 在主机 Compose 运行时检查菜单重组隔离。 */
 @RunWith(RobolectricTestRunner::class)
@@ -190,6 +191,190 @@ class ChatMenuIsolationCompositionTest {
             assertArrayEquals(intArrayOf(2, 3, 4), seen)
             assertArrayEquals(intArrayOf(2, 2, 2), executions)
             for (index in slots.indices) assertSame(initial[index], slots[index])
+        } finally { host.close() }
+    }
+
+    @Test fun barBindingsSeparateMessageFlagsHeaderDraftAndAttachmentPublications() = runBlocking {
+        val host = Host(this)
+        val page = mutableStateOf(ChatScreenState("first", conversationKey = "chat"))
+        val revision = mutableStateOf(0)
+        val editing = mutableStateOf<String?>(null)
+        val attachment = mutableStateOf(1)
+        val commits = IntArray(3)
+        val slots = arrayOfNulls<Any>(3)
+        val calls = mutableListOf<String>()
+        val playback = ReplyPlayback(ReplyPresentationControl("reply", true), false)
+        val idle = chatCallActions(true, null, DoubaoCallActions())
+        lateinit var header: ChatHeaderBinding
+        lateinit var editor: ChatEditorBinding
+        lateinit var pageActions: ChatScreenActions
+        var shownAttachment = 0
+        fun panel(version: Int): @Composable () -> Unit = {
+            SideEffect { commits[2]++; shownAttachment = version }
+        }
+        val showHeader: @Composable (ChatHeaderBinding, LayerBackdrop?) -> Unit = { value, _ ->
+            SideEffect { commits[0]++; header = value }
+        }
+        val showEditor: @Composable (ChatEditorBinding, LayerBackdrop?) -> Unit = { value, _ ->
+            SideEffect { commits[1]++; editor = value }
+            value.attachmentSlot()
+        }
+        try {
+            host.composition.setContent {
+                val model = page.value
+                val version = revision.value
+                val raw = ChatScreenActions(
+                    messageActionsEnabled = version == 0, replyAdmissionRevision = version.toLong(),
+                    workflowClosingKeys = setOf("reply:$version"), editingMessageKey = editing.value,
+                    onOpenSidebar = { calls.add("sidebar:$version") }, onSend = { calls.add("send:$it:$version") },
+                    onMenuAction = { calls.add("menu:$version") }, onCopy = { calls.add("copy:$version") },
+                )
+                val actions = rememberRetainedPageActions(true, model.conversationKey, 1L, raw)
+                val top = chatHeaderBinding(model, actions.headerWrites(), null, menuAvailable = true)
+                val panelVersion = attachment.value
+                val attachmentSlot = rememberChatSlot(remember(panelVersion) { panel(panelVersion) })
+                val bottom = ChatEditorBinding(
+                    composer = model.composer, editingMessageKey = actions.editingMessageKey,
+                    writes = rememberChatEditorControls(actions.editorWrites(), model.composer.phase, playback),
+                    balance = model.balanceState, assistant = null, floatingPanel = null, mediaLayer = null,
+                    callUi = null, callMotion = null, callEntryMotion = null, callInProgress = false,
+                    presentationActive = true, onMinimize = idle.onMinimize, submittedEdit = false, imageLoader = null,
+                    quoteLookup = rememberChatQuoteLookup(model.turns, model.indexedHistory), attachmentSlot = attachmentSlot,
+                )
+                val h = rememberChatBarSlot(top, showHeader)
+                val e = rememberChatBarSlot(bottom, showEditor)
+                SideEffect { slots[0] = h; slots[1] = e; slots[2] = attachmentSlot; pageActions = actions }
+                h(null); e(null)
+            }
+            host.settle()
+            val initial = slots.copyOf()
+            val originalPage = pageActions
+            val h = header.writes.asActions()
+            val e = editor.writes.asActions(editor.editingMessageKey)
+            revision.value++
+            page.value = page.value.copy(turns = listOf(ChatTurnUi.Assistant("reply", finalText = "new")))
+            host.settle()
+            assertNotSame(originalPage, pageActions)
+            assertFalse(pageActions.messageActionsEnabled)
+            assertArrayEquals(intArrayOf(1, 1, 1), commits)
+            h.onOpenSidebar(); e.onSend("draft"); h.onMenuAction(ChatMenuAction.COLLABORATION)
+            e.onMenuAction(ChatMenuAction.COLLABORATION); h.onSend("blocked"); e.onOpenSidebar()
+            h.onCopy("blocked"); e.onCopy("blocked"); pageActions.onCopy("reply")
+            assertEquals(listOf("sidebar:1", "send:draft:1", "menu:1", "menu:1", "copy:1"), calls)
+            attachment.value++
+            host.settle()
+            assertEquals(2, shownAttachment)
+            assertArrayEquals(intArrayOf(1, 1, 2), commits)
+            page.value = page.value.copy(title = "second", progressText = "working", automaticCompressionPending = true)
+            host.settle()
+            assertEquals("second", header.title)
+            assertEquals("working", header.progressText)
+            assertTrue(header.automaticCompressionPending)
+            assertArrayEquals(intArrayOf(2, 1, 2), commits)
+            page.value = page.value.copy(composer = ComposerUi(text = "draft"))
+            host.settle()
+            assertEquals("draft", editor.composer.text)
+            assertArrayEquals(intArrayOf(2, 2, 2), commits)
+            editing.value = "edit"
+            host.settle()
+            assertEquals("edit", editor.editingMessageKey)
+            assertArrayEquals(intArrayOf(2, 3, 2), commits)
+            for (index in slots.indices) assertSame(initial[index], slots[index])
+        } finally { host.close() }
+    }
+
+    @Test fun barWritesKeepVisitAndPressedPlaybackButFollowLiveCallbacksAndDraftCapability() = runBlocking {
+        val host = Host(this)
+        val generation = mutableStateOf(1L)
+        val version = mutableStateOf(0)
+        val active = mutableStateOf(true)
+        val first = ReplyPresentationControl("first", true)
+        val second = ReplyPresentationControl("second", true)
+        val control = mutableStateOf(first)
+        val phase = mutableStateOf(ComposerPhase.IDLE)
+        val calls = mutableListOf<String>()
+        lateinit var header: ChatScreenActions
+        lateinit var editor: ChatScreenActions
+        try {
+            host.composition.setContent {
+                val visit = "${generation.value}:${version.value}"
+                val raw = ChatScreenActions(
+                    onMore = { calls.add("more:$visit") }, onPrimaryTap = { calls.add("tap:$visit") },
+                    onPrimaryLongPress = { calls.add("stop:$visit") }, onControlRelease = { calls.add("up:$visit") },
+                    onEditQueuedSupplement = { calls.add("edit:$it:$visit"); true },
+                    onProjectedDraftEdit = if (version.value == 0) null else { _, text, _, _ ->
+                        calls.add("draft:$text:$visit"); true
+                    },
+                )
+                val actions = rememberRetainedPageActions(active.value, "chat", generation.value, raw)
+                val writes = rememberChatEditorControls(actions.editorWrites(), phase.value, ReplyPlayback(control.value, false))
+                SideEffect {
+                    header = actions.headerWrites().asActions()
+                    editor = writes.asActions(actions.editingMessageKey)
+                }
+            }
+            host.settle()
+            val pressed = editor
+            val oldHeader = header
+            assertNull(pressed.onProjectedDraftEdit)
+            control.value = second; phase.value = ComposerPhase.RUNNING; version.value++
+            host.settle()
+            pressed.onPrimaryTap()
+            assertTrue(first.pauseRequested)
+            assertFalse(second.pauseRequested)
+            pressed.onPrimaryLongPress()
+            assertTrue(first.stopped)
+            assertFalse(second.stopped)
+            assertTrue(editor.onProjectedDraftEdit!!.invoke("", "x", 1, 1))
+            val live = editor
+            generation.value++; version.value++
+            host.settle()
+            oldHeader.onMore(); pressed.onControlRelease(); live.onPrimaryTap(); live.onPrimaryLongPress()
+            assertTrue(live.onEditQueuedSupplement("q"))
+            header.onMore(); editor.onPrimaryTap()
+            active.value = false
+            host.settle()
+            header.onMore(); editor.onPrimaryTap(); editor.onControlRelease()
+            assertNull(editor.onProjectedDraftEdit)
+            assertEquals(listOf("draft:x:1:1", "more:1:1", "up:1:1", "tap:1:1", "stop:1:1", "edit:q:1:1",
+                "more:2:2", "tap:2:2"), calls)
+        } finally { host.close() }
+    }
+
+    @Test fun quoteChipAloneReadsEvenAnEqualReplacementPublication() = runBlocking {
+        val host = Host(this)
+        val owner = app.daiyu.android.domain.MessageImageOwner("conversation", "reply")
+        val image = MessageImageUi(owner, app.daiyu.android.domain.MessageImageReference(owner,
+            "00000000-0000-0000-0000-000000000001", "image/png", 1, "a".repeat(64), 1, 1))
+        fun row(value: MessageImageUi) = ChatTurnUi.User("reply", "", content = listOf(MessageContentUi.Image(value)))
+        val locator = row(image).messageQuoteLocator()
+        val rows = mutableStateOf<List<ChatTurnUi>>(listOf(row(image)), androidx.compose.runtime.referentialEqualityPolicy())
+        val seen = mutableListOf<MessageImageUi?>()
+        var editorCommits = 0
+        val chip: @Composable ((String) -> MessageImageUi?) -> Unit = { read ->
+            val value = read(locator)
+            SideEffect { seen.add(value) }
+        }
+        try {
+            host.composition.setContent {
+                val lookup = rememberChatQuoteLookup(rows.value, null)
+                val editor = rememberChatBarSlot(lookup) { read, _ ->
+                    SideEffect { editorCommits++ }
+                    chip(read)
+                }
+                editor(null)
+            }
+            host.settle()
+            val replacement = image.copy()
+            rows.value = listOf(row(replacement))
+            host.settle()
+            assertSame(image, seen.first())
+            assertSame(replacement, seen.last())
+            rows.value = emptyList()
+            host.settle()
+            assertNull(seen.last())
+            assertEquals(3, seen.size)
+            assertEquals(1, editorCommits)
         } finally { host.close() }
     }
 

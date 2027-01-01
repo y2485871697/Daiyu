@@ -237,7 +237,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
         self.assertLess(section.index('Snapshot.sendApplyNotifications()'), section.rindex('forceRemeasure()'))
         self.assertLess(section.index('viewport.remeasurement?.forceRemeasure()'),
                         section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
-        self.assertIn('listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)', section)
+        self.assertIn('listMotion.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)', section)
         self.assertLess(section.index('requestScrollToItem('), section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
         self.assertEqual(3, section.count('forceRemeasure()'))
 
@@ -297,7 +297,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
     def test_nested_disclosure_keeps_strict_geometry_and_forces_its_actual_outer_extent(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
         viewport = source.split('internal class StreamingTailViewport(', 1)[1].split('@Composable', 1)[0]
-        self.assertIn(': RemeasurementModifier', viewport)
+        self.assertIn(': ChatTailTransfer(initiallyBounded), RemeasurementModifier', viewport)
         self.assertIn('override fun onRemeasurementAvailable(remeasurement: Remeasurement)', viewport)
         self.assertIn('Layout(modifier = modifier.then(state)', source)
         device = (DEVICE / 'ui/screens/chat/conversation/WorkflowDisclosureDirectionTest.kt').read_text()

@@ -17,7 +17,7 @@ internal val LocalStreamingTextClearance = compositionLocalOf<StreamingTextClear
 
 /** One geometry writer per streaming viewport. A text reservation may influence
  * follow intent, but is never a replacement for measured space or a draw receipt. */
-internal class StreamingTextClearance : TableViewportBounds {
+internal class StreamingTextClearance : TableViewportBounds, FollowPacing {
     private data class Geometry(val list: LayoutCoordinates?, val viewport: LayoutCoordinates?, val offset: Int,
         val clearance: Int, val height: Int, val clampToViewport: Boolean,
         val listHeight: Int, val viewportTop: Float, val viewportHeight: Int)
@@ -93,8 +93,8 @@ internal class StreamingTextClearance : TableViewportBounds {
         val extra = lineSpace.values.maxOrNull() ?: return 0
         return extra.takeIf { contentHeight <= viewportHeight - it } ?: 0
     }
-    val typingPending: Boolean get() = typingOwners.isNotEmpty()
-    var pacedFollowing by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
+    override val typingPending: Boolean get() = typingOwners.isNotEmpty()
+    override var pacedFollowing by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
         private set
 
     fun setTypingPending(owner: Any, pending: Boolean) {
@@ -103,7 +103,7 @@ internal class StreamingTextClearance : TableViewportBounds {
             pacedFollowing = true
         } else typingOwners.remove(owner)
     }
-    fun finishPacedFollow() {
+    override fun finishPacedFollow() {
         if (!typingPending) pacedFollowing = false
     }
     val held: Boolean get() = !positioned || geometry?.let {

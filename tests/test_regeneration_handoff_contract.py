@@ -49,10 +49,10 @@ class RegenerationHandoffContract(unittest.TestCase):
                       'turns.indexOfLast { it.id == anchorId }', 'extent - filled - pendingGap'):
             self.assertIn(token, space)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
-        for token in ('it.replaceFromKey != null && it.text == null', 'listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', 'scrollIntent.acceptSend()'):
+        for token in ('it.replaceFromKey != null && it.text == null', 'listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', 'scrollIntent.acceptSend()'):
             self.assertIn(token, rows)
         regeneration = rows.split('if (regenerationCanPlace) {', 1)[1].split('placedRegeneration = landedReply', 1)[0]
-        self.assertLess(regeneration.index('listState.requestScrollToItem('), regeneration.index('scrollIntent.acceptSend()'))
+        self.assertLess(regeneration.index('listMotion.requestScrollToItem('), regeneration.index('scrollIntent.acceptSend()'))
         intent = (CHAT / 'ChatScrollIntent.kt').read_text()
         self.assertIn('saved.value = true', intent.split('fun acceptSend() {', 1)[1].split('}', 1)[0])
         for oracle in ('Retained question must land beside the composer', '"revision-tail-space").assertDoesNotExist()',

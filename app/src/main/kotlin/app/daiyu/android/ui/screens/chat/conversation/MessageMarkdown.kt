@@ -556,11 +556,11 @@ private fun TextLayoutResult?.measureInputChange(input: AnnotatedString): Scroll
 internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: Modifier, style: TextStyle,
     softWrap: Boolean = true, nextLineText: AnnotatedString? = null, trailingHiddenChars: Int = 0) {
     val clearance = LocalStreamingTextClearance.current
-    val ink = LocalMarkdownInk.current.takeIf { paintOffset != null || LocalInkOffset.current >= 0 }
+    val lane = LocalMarkdownInk.current.takeIf { paintOffset != null || LocalInkOffset.current >= 0 }
     val inkControl = LocalReplyPlayback.current?.control
     val inkOffset = paintOffset ?: LocalInkOffset.current
     // Only unprotected, non-animated text has no outstanding draw receipt.
-    if (clearance == null && ink == null) {
+    if (clearance == null && lane == null) {
         val viewport = LocalMarkdownTableViewport.current
         val leaf = modifier.traceSelectionLeaf(text, paintOffset, "static")
         if (viewport != null && text.length in 1..8192 && nextLineText == null && trailingHiddenChars == 0 &&
@@ -570,8 +570,9 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         return
     }
     val origin = LocalScrollTextOrigin.current
-    if (clearance == null && ink != null && ink === LocalRestoredBodyInk.current &&
-        inkOffset >= 0 && inkOffset <= ink.baselineEnd - text.length && nextLineText == null && trailingHiddenChars == 0) {
+    if (clearance == null && lane != null && lane === LocalRestoredBodyInk.current &&
+        inkOffset >= 0 && inkOffset <= lane.baselineEnd - text.length && nextLineText == null && trailingHiddenChars == 0) {
+        val ink = lane.drawing
         // The full native layout is the visible layout. Keep selection, links, timing and
         // real draw receipts, without a second layout callback or grapheme cursor per cell.
         val measured = remember(text, style, softWrap) { booleanArrayOf(false) }
@@ -596,9 +597,12 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
         return
     }
     val thought = if (replayWorkflowSampling) LocalReplayThought.current else null
-    val drawCursor = remember(ink, inkOffset, thought) {
-        ink?.let { MarkdownInkDrawCursor(it, inkOffset, thought?.let(::ReplayThoughtLeaf)) }
+    val drawCursor = remember(lane, inkOffset, thought) {
+        lane?.let { MarkdownInkDrawCursor(it, inkOffset, thought?.let(::ReplayThoughtLeaf)) }
     }
+    // Admission and measurement have only a read view. The native draw cursor
+    // above owns the write path for this exact lane and offset.
+    val ink: MarkdownLeafInk? = lane
     val hasMoreText by rememberUpdatedState(nextLineText != null)
     // A prefix ending at a hard break creates a native empty line before any ink reaches it.
     fun inkHeight(layout: TextLayoutResult): Int = when {
@@ -964,7 +968,7 @@ private fun MarkdownInlineText(
         remember(visibility) { derivedStateOf { visibility.value > 0 } }.value
     if (!shown) { Box(modifier); return }
     val body = rememberInlineBody(content, openLink)
-    val ink = LocalMarkdownInk.current
+    val ink: MarkdownWrapInput? = LocalMarkdownInk.current
     val needsWordLayout = remember(ink, paintOffset, body) {
         ink != null && paintOffset + body.length > ink.baselineEnd
     }
@@ -1009,7 +1013,7 @@ internal class MarkdownInlineWrapProbe(
 }
 
 @Composable
-private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedString, visibility: State<Int>?,
+private fun PlannedMarkdownInline(ink: MarkdownWrapInput, width: Int, body: AnnotatedString, visibility: State<Int>?,
     visibleCharacters: Int, paintOffset: Int, style: TextStyle, tableCell: Boolean) {
     val probes = if (tableCell) LocalTableWrapProbes.current else null
     val resolver = LocalFontFamilyResolver.current
@@ -1040,7 +1044,7 @@ private fun PlannedMarkdownInline(ink: MarkdownInk, width: Int, body: AnnotatedS
         }
     }
     val wrapEnds = plan.lineBreaks
-    SideEffect { ink.linePacing.measured(paintOffset, body.length, wrapEnds) }
+    SideEffect { ink.measuredLines(paintOffset, body.length, wrapEnds) }
     // Changing the admitted prefix must invalidate only the native text leaf,
     // not the scope that owns its width and wrap plan.
     MarkdownInlinePrefix(planned, visibility, visibleCharacters, paintOffset, Modifier, style)
@@ -1158,15 +1162,15 @@ private fun MarkdownBlockBody(block: MarkdownBlock, openLink: (String) -> Unit, 
         is MarkdownBlock.Table -> MarkdownTable(block, openLink, visibility, paintOffset = paintOffset,
             bodyWidth = inlineWidth)
         MarkdownBlock.Rule -> {
-            val ink = LocalMarkdownInk.current
+            val ink = LocalMarkdownInk.current?.drawing
             val control = LocalReplyPlayback.current?.control
             // A rule occupies one reveal slot but has no text node to acknowledge it.
             // Wait for the real rule draw at its end before allowing the following leaf to start.
-            val ready = remember(ink, paintOffset) { derivedStateOf { ink?.position == paintOffset + 1.0 } }
+            val ready = remember(ink, paintOffset) { derivedStateOf { ink?.ruleReady(paintOffset) == true } }
             Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp)
                 .drawWithContent {
                     drawContent()
-                    if (ready.value && control?.stopped != true) ink?.acknowledgeDraw(paintOffset, 1)
+                    if (ready.value && control?.stopped != true) ink?.ruleDraw(paintOffset)
                 }
                 .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)))
         }

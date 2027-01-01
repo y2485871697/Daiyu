@@ -123,6 +123,152 @@ class MarkdownTableGridTest {
         assertTrue(bodyRevealPlan(emptyList(), revised).groups.isEmpty())
     }
 
+    // Opaque identities in place of composable lambdas. Exercise the production
+    // owner and real return budget, without a composition, device or frame clock.
+    private class Slot(val rows: List<Int>)
+    private class WindowFixture(count: Int, individual: Boolean = false) {
+        val edges = IntArray(count + 1) { it * 10 }
+        val budget = ShortReturnBudget()
+        val seats = Array(count) { ShortRowSeat(budget, 4, 12) }
+        val events = mutableListOf<Pair<Int, Boolean>>()
+        val owners = Array<ShortRowSeat.Owner>(count) { i -> object : ShortRowSeat.Owner {
+            override fun setAside(hidden: Boolean) { events.add(i to hidden) }
+        } }
+        val window = ShortRowWindow(count, seats, true, individual, object : ShortRowSlots<Slot> {
+            override fun allocate(count: Int): Array<Slot?> = arrayOfNulls(count)
+            override fun row(index: Int, mask: Int, seat: ShortRowSeat?): Slot {
+                assertSame(seats[index], seat)
+                return Slot(listOf(index))
+            }
+            override fun band(start: Int, slots: Array<out Slot?>) = Slot(slots.filterNotNull().flatMap { it.rows })
+        })
+
+        init { for (i in seats.indices) seats[i].bind(owners[i]) }
+
+        fun mount(vararg rows: Int): Array<out Slot?> {
+            window.begin()
+            for (i in rows) window.admit(i, -1)
+            val bands = checkNotNull(window.window())
+            window.placeAdmitted { }
+            return bands
+        }
+    }
+
+    @Test fun sparseWindowKeepsNativeOrderButOnlyPlacesAdmissionsAndRearmsBeforeReturn() {
+        val grid = WindowFixture(8)
+        val w = grid.window
+        val initial = grid.mount(0, 1, 2, 5, 6, 7)
+        val left = checkNotNull(initial[0])
+        val right = checkNotNull(initial[1])
+        assertEquals(listOf(0, 1, 2), left.rows)
+        assertEquals(listOf(5, 6, 7), right.rows)
+        assertFalse(w.contiguousFrom(0))
+
+        w.begin()
+        w.admit(2, -1)
+        w.admit(5, -1)
+        w.keepOmitted(2, 6, grid.edges, -25f, 30, 0) { true }
+        val retained = checkNotNull(w.window())
+        assertSame(initial, retained)
+        assertEquals(6, w.windowSize)
+        assertEquals(2, w.admittedCount)
+        assertEquals(2, w.fullCount)
+        assertFalse(w.contiguousFrom(2))
+        assertEquals(listOf(1, 0, 6, 7), grid.events.map { it.first })
+        val placed = mutableListOf<Pair<Int, Int>>()
+        w.placeAdmitted { placed.add(it to w.position(it)) }
+        assertEquals(listOf(2 to 2, 5 to 3), placed)
+
+        w.begin()
+        assertEquals(3, w.cover(1, 3)) // held: not continuously placed
+        assertEquals(-1, w.cover(2, 3))
+        val gaps = mutableListOf<Int>()
+        for (i in listOf(0, 1, 2, 5, 6, 7)) w.admit(i, if (i == 1) 3 else -1) {
+            assertEquals(i to false, grid.events.last())
+            gaps.add(it)
+        }
+        val returned = checkNotNull(w.window())
+        assertEquals(listOf(1, 1, 1, 1), gaps)
+        assertEquals(0, grid.budget.held)
+        assertEquals(5, w.fullCount)
+        assertNotSame(left, returned[0])
+        assertSame(right, returned[1])
+    }
+
+    @Test fun returnBandCannotCreateAdmissionsOrResurrectDisposedSlots() {
+        val grid = WindowFixture(4)
+        val w = grid.window
+        grid.mount(0, 2)
+        w.begin()
+        w.keepOmitted(0, 0, grid.edges, 20f, 20, 0) { true }
+        val retained = checkNotNull(w.window())
+        // Row two starts exactly at the open return boundary. Missing row one
+        // is not created even though it would have been inside that boundary.
+        assertEquals(listOf(0), checkNotNull(retained[0]).rows)
+        assertEquals(1, grid.budget.held)
+        assertFalse(w.hasAdmissions)
+        assertEquals(0, w.fullCount)
+        assertFalse(w.contiguousFrom(0))
+        w.placeAdmitted { fail("held row reached placement") }
+
+        w.begin()
+        w.keepOmitted(0, 0, grid.edges, 20f, 20, 0) { false }
+        assertNull(w.window())
+        assertFalse(w.hadWindow)
+        grid.seats[0].unbind(grid.owners[0])
+        assertEquals(0, grid.budget.held)
+        w.begin()
+        w.keepOmitted(0, 0, grid.edges, 20f, 20, 0) { error("no previous owner") }
+        assertNull(w.window())
+        assertEquals(3, w.cover(2, 3))
+    }
+
+    @Test fun eagerContentWithoutNativePlacementCannotSupplyAReturnSeat() {
+        val grid = WindowFixture(4)
+        val w = grid.window
+        w.begin()
+        repeat(4) { w.admit(it, -1) }
+        w.window()
+        assertTrue(w.contiguousFrom(0))
+        w.begin()
+        w.keepOmitted(4, 4, grid.edges, -40f, 40, 0) { true }
+        assertNull(w.window())
+        assertTrue(grid.events.isEmpty())
+        grid.mount(0, 1, 2, 3)
+        w.begin()
+        w.keepOmitted(4, 4, grid.edges, -80f, 40, 0) { error("outside return reach") }
+        assertNull(w.window())
+        assertTrue(grid.events.isEmpty())
+    }
+
+    @Test fun sharedLastBandFreezesExpiryAcrossBothCutsButIndividualSeatsExpireAlone() {
+        for (individual in listOf(false, true)) {
+            val grid = WindowFixture(128, individual)
+            val w = grid.window
+            grid.mount(124, 125, 126, 127)
+            for (pass in 1..9) {
+                w.begin()
+                val suffix = if (pass <= 6) 128 else 127
+                for (i in 125 until suffix) w.admit(i, -1)
+                w.keepOmitted(125, suffix, grid.edges, -1250f, 20, 0) { true }
+                w.window()
+                w.placeAdmitted { assertTrue(it in 125 until suffix) }
+                if (pass == 8) {
+                    assertTrue(grid.seats[124].expires)
+                    assertFalse(grid.seats[127].expires)
+                    assertEquals(4, w.windowSize)
+                }
+            }
+            assertEquals(125, w.firstRow)
+            assertEquals(if (individual) 127 else 126, w.lastRow)
+            assertEquals(!individual, w.contiguousFrom(125))
+            // The native disposal, not window retirement, releases the budget.
+            assertEquals(2, grid.budget.held)
+            for (i in listOf(124, 127)) grid.seats[i].unbind(grid.owners[i])
+            assertEquals(0, grid.budget.held)
+        }
+    }
+
     @Test fun parkedSeatsExpireOnlyAfterEightSkipsAndCannotTransferADebt() {
         val budget = ShortReturnBudget()
         val calls = mutableListOf<Boolean>()

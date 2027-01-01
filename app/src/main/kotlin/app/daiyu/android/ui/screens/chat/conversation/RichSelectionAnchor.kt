@@ -87,70 +87,72 @@ internal class RichAnchor(private val controller: SelectionController?) {
     // Keep the Foundation gesture chain outside the leaf. One node owns the
     // same selectable's geometry, semantics and background under the glyphs.
     val modifier = (controller?.modifier ?: Modifier).then(AnchorElement(this))
-    fun drawSelection(scope: ContentDrawScope) { controller?.draw(scope) }
-    fun register(work: ReplayFrameProbe.Work) {
+    private fun drawSelection(scope: ContentDrawScope) { controller?.draw(scope) }
+    private fun register(work: ReplayFrameProbe.Work) {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.REGISTER)
         ReplayFrameProbe.classified(ReplayFrameProbe.Area.SELECT_BIND, work) { controller?.onPlaced() }
     }
-    fun unregister() {
+    private fun unregister() {
         ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.UNREGISTER)
         ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_UNBIND) { controller?.onUnplaced() }
     }
-    fun positioned(here: LayoutCoordinates) {
+    private fun positioned(here: LayoutCoordinates) {
         ReplayFrameProbe.timed(ReplayFrameProbe.Area.SELECT_POSITION) { controller?.updateLayoutCoordinates(here) }
     }
-}
 
-private data class AnchorElement(val anchor: RichAnchor) : ModifierNodeElement<AnchorNode>() {
-    override fun create() = AnchorNode(anchor)
-    override fun update(node: AnchorNode) = node.replace(anchor)
-    override fun InspectorInfo.inspectableProperties() { name = "richSelection" }
-}
+    // Only the installed modifier node can bind, position or retire a selectable.
+    // The paragraph owner publishes layout; it cannot drive registration or draw selection.
+    private data class AnchorElement(val anchor: RichAnchor) : ModifierNodeElement<AnchorNode>() {
+        override fun create() = AnchorNode(anchor)
+        override fun update(node: AnchorNode) = node.replace(anchor)
+        override fun InspectorInfo.inspectableProperties() { name = "richSelection" }
+    }
 
-// A retained but unplaced lazy item must not be in the selectable range.
-private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), LayoutAwareModifierNode,
-    GlobalPositionAwareModifierNode, UnplacedAwareModifierNode, SemanticsModifierNode, DrawModifierNode {
-    override fun SemanticsPropertyReceiver.applySemantics() {
-        anchor.layout?.let { text = it.layoutInput.text }
-        getTextLayoutResult { out -> anchor.layout?.let { out.add(it) } ?: false }
-    }
-    override fun ContentDrawScope.draw() {
-        anchor.drawSelection(this)
-        drawContent()
-    }
-    private var placed = false
-    private var seen = false
-    private var here: LayoutCoordinates? = null
-    fun replace(next: RichAnchor) {
-        if (anchor === next) return
-        if (placed) anchor.unregister()
-        anchor = next
-        seen = placed
-        if (placed) {
-            anchor.register(ReplayFrameProbe.Work.ANCHOR_REPLACE)
-            here?.takeIf { it.isAttached }?.let(anchor::positioned)
+    // A retained but unplaced lazy item must not be in the selectable range.
+    private class AnchorNode(private var anchor: RichAnchor) : Modifier.Node(), LayoutAwareModifierNode,
+        GlobalPositionAwareModifierNode, UnplacedAwareModifierNode, SemanticsModifierNode, DrawModifierNode {
+        override fun SemanticsPropertyReceiver.applySemantics() {
+            anchor.layout?.let { text = it.layoutInput.text }
+            getTextLayoutResult { out -> anchor.layout?.let { out.add(it) } ?: false }
         }
-    }
-    override fun onPlaced(coordinates: LayoutCoordinates) {
-        if (!placed) {
-            anchor.register(if (seen) ReplayFrameProbe.Work.ANCHOR_AGAIN else ReplayFrameProbe.Work.ANCHOR_FIRST)
-            seen = true
-            placed = true
+        override fun ContentDrawScope.draw() {
+            anchor.drawSelection(this)
+            drawContent()
         }
+        private var placed = false
+        private var seen = false
+        private var here: LayoutCoordinates? = null
+        fun replace(next: RichAnchor) {
+            if (anchor === next) return
+            if (placed) anchor.unregister()
+            anchor = next
+            seen = placed
+            if (placed) {
+                anchor.register(ReplayFrameProbe.Work.ANCHOR_REPLACE)
+                here?.takeIf { it.isAttached }?.let(anchor::positioned)
+            }
+        }
+        override fun onPlaced(coordinates: LayoutCoordinates) {
+            if (!placed) {
+                anchor.register(if (seen) ReplayFrameProbe.Work.ANCHOR_AGAIN else ReplayFrameProbe.Work.ANCHOR_FIRST)
+                seen = true
+                placed = true
+            }
+        }
+        override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+            here = coordinates
+            anchor.positioned(coordinates)
+        }
+        override fun onUnplaced() {
+            here = null
+            if (placed) { placed = false; anchor.unregister() }
+        }
+        // The layout node can outlive a retired subcomposition. It must stop
+        // owning selection before another row can bind it, even on immediate reuse.
+        override fun onReset() {
+            onUnplaced()
+            seen = false
+        }
+        override fun onDetach() = onUnplaced()
     }
-    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        here = coordinates
-        anchor.positioned(coordinates)
-    }
-    override fun onUnplaced() {
-        here = null
-        if (placed) { placed = false; anchor.unregister() }
-    }
-    // The layout node can outlive a retired subcomposition. It must stop
-    // owning selection before another row can bind it, even on immediate reuse.
-    override fun onReset() {
-        onUnplaced()
-        seen = false
-    }
-    override fun onDetach() = onUnplaced()
 }

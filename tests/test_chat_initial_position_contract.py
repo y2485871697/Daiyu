@@ -112,9 +112,11 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_only_fresh_initial_bottom_position_is_concealed(self):
         chat = CHAT.read_text()
-        initial = chat.split('var initialPositionPending by remember {', 1)[1].split('val lifecycle', 1)[0]
+        initial = CHAT.with_name('ChatPosition.kt').read_text()
+        self.assertIn('val position = rememberChatPosition(scrollRequest, scrollIntent.following)', chat)
+        self.assertIn('val initialPositionPending by position.initial', chat)
         policy = (CHAT.parent / 'ChatInitialPosition.kt').read_text()
-        self.assertIn('initialChatPositionPending(scrollRequest, consumedScrollSerial, followBottom)', initial)
+        self.assertIn('initialChatPositionPending(initialRequest, serial.value, following)', initial)
         self.assertIn('it.serial != consumedSerial', policy)
         self.assertIn('it.followBottom && it.messageId == null && it.listKey == null', policy)
         self.assertIn('} ?: followBottom', policy)
@@ -131,16 +133,17 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_initial_alignment_waits_for_measured_ready_content_and_snaps(self):
         chat = CHAT.read_text()
-        initial = chat.split('if (initialPositionPending || currentEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
+        self.assertIn('override fun ready(row: ChatTurnUi.Assistant) = projectionReady(row)', chat)
+        initial = CHAT.with_name('ChatRequestPlacement.kt').read_text().split('if (initialPositionPending || entrance?.request?.claimed == false) {', 1)[1].split('position.placed(request)', 1)[0]
         for token in ('withFrameNanos', 'layout.viewportSize.height', 'layout.visibleItemsInfo',
-                      '!projectionReady(row)', 'layout.visibleItemsInfo.any { item ->', 'row.status != RunStatus.RUNNING',
-                      'layout.afterContentPadding - layout.viewportEndOffset', 'listState.canScrollForward',
-                      'listState.scrollBy(overflow.toFloat())', 'aligned = true'):
+                      '!ready(row)', 'layout.visibleItemsInfo.any { item ->', 'row.status != RunStatus.RUNNING',
+                      'layout.afterContentPadding - layout.viewportEndOffset', 'track.canScrollForward',
+                      'track.scrollBy(overflow.toFloat())', 'position.aligned(followBottom)'):
             self.assertIn(token, initial)
-        self.assertNotIn('revealSettled(', initial)  # Hidden content cannot acknowledge a draw.
+        self.assertNotIn('settled(', initial)  # Hidden content cannot acknowledge a draw.
         self.assertIn('projectionReady(it) && revealSettled(it)', chat)
         self.assertNotIn('animateScroll', initial)
-        self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.rindex('aligned = true'))
+        self.assertLess(initial.index('track.scrollBy(overflow.toFloat())'), initial.rindex('position.aligned(followBottom)'))
 
     def test_cold_sidebar_terminal_is_history_before_the_first_workflow_section(self):
         screen = (CHAT.parent / 'ChatScreen.kt').read_text()
@@ -212,16 +215,16 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_sidebar_skips_only_projection_wait_after_measured_tail_alignment(self):
         chat = CHAT.read_text()
-        initial = chat.split('if (initialPositionPending || currentEntrance?.request?.claimed == false) {', 1)[1].split('consumedScrollSerial = request.serial', 1)[0]
-        self.assertIn('if (!allowPendingProjection) {', initial)
-        gate = initial.split('if (!allowPendingProjection) {', 1)[1].split('aligned = true', 1)[0]
-        self.assertIn('val replies = currentAssistants', gate)
+        initial = CHAT.with_name('ChatRequestPlacement.kt').read_text().split('if (initialPositionPending || entrance?.request?.claimed == false) {', 1)[1].split('position.placed(request)', 1)[0]
+        self.assertIn('if (!allowsPending) {', initial)
+        gate = initial.split('if (!allowsPending) {', 1)[1].split('position.aligned(followBottom)', 1)[0]
+        self.assertIn('val replies = assistants', gate)
         self.assertIn('layout.visibleItemsInfo.any { item ->', gate)
         self.assertIn('val row = replies[item.key] ?: return@any false', gate)
-        self.assertIn('row.status != RunStatus.RUNNING && !projectionReady(row)', gate)
-        self.assertNotIn('currentTurns.filterIsInstance', gate)
-        self.assertLess(initial.index('listState.scrollBy(overflow.toFloat())'), initial.index('if (!allowPendingProjection) {'))
-        self.assertLess(initial.index('if (!allowPendingProjection) {'), initial.index('aligned = true'))
+        self.assertIn('row.status != RunStatus.RUNNING && !ready(row)', gate)
+        self.assertNotIn('rows.filterIsInstance', gate)
+        self.assertLess(initial.index('track.scrollBy(overflow.toFloat())'), initial.index('if (!allowsPending) {'))
+        self.assertLess(initial.index('if (!allowsPending) {'), initial.index('position.aligned(followBottom)'))
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testSidebarHandoffCommitsPositionedPageWhileOneProjectionIsBlocked', device)
 
@@ -231,8 +234,11 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('followBottom && touchEpoch == requestTouchEpoch', chat)
         self.assertIn('val landingReady = !sidebarLandingOwnsFollow() || sidebarLandingAligned(layout)', chat)
         self.assertIn('formatted && landingReady', chat)
-        self.assertIn('val alignment = sidebarLandingOwnsFollow() ||', chat)
-        self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', chat)
+        driver = CHAT.with_name('ChatFollowDriver.kt').read_text()
+        self.assertIn('override fun ownsSidebar() = sidebarLandingOwnsFollow()', chat)
+        self.assertIn('val alignment = shouldAlignFollow(ownsSidebar(), pending,', driver)
+        self.assertIn('sidebar || pending && !paced() || received()', driver)
+        self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', driver)
         self.assertIn('(!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))', chat)
         self.assertIn('chatView.post { sidebarLandingPending = false }', chat)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
@@ -284,7 +290,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertNotIn('chatView.post', gate)
         self.assertIn('!projectionReady(earlier)) measure?.forceRemeasure()', gate)
         self.assertIn('state.dispatchRawDelta(drift.toFloat()) > 0f) measure?.forceRemeasure()', anchor)
-        self.assertIn('historyAnchor.recordAligned(listState, currentTailIndex, tail)', chat)
+        self.assertIn('historyAnchor.recordAligned(listMotion, currentTailIndex, tail)', chat)
         self.assertIn('indexedHistory?.expandedMarkdown(indexedPrefixSize, turn)', chat)
 
     def test_sidebar_window_expansion_only_reanchors_an_aligned_unchanged_tail(self):
@@ -295,7 +301,7 @@ class ChatInitialPositionContract(unittest.TestCase):
                       '!exactNavigationOwnsScroll', 'canFollowBottom()', '!listState.isScrollInProgress',
                       'last.index == layout.totalItemsCount - 1', 'last.key == currentTailKey',
                       'last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset',
-                      'listState.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)'):
+                      'listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)'):
             self.assertIn(token, gate)
         for token in ('withFrameNanos', 'chatView.post', 'followBottom =', 'dispatchRawDelta'):
             self.assertNotIn(token, gate)
@@ -304,10 +310,13 @@ class ChatInitialPositionContract(unittest.TestCase):
         chat = CHAT.read_text()
         self.assertIn('rememberLazyListState(initialFirstVisibleItemIndex = initialIndex,', chat)
         self.assertIn('initialChatListIndex(scrollRequest, requestedIndex, tailIndex)', chat)
-        self.assertIn('initialPositionPending = retainInitialChatPosition(initialPositionPending, followBottom)', chat)
-        self.assertNotIn('if (!followBottom || tailIndex < 0)', chat)
-        self.assertIn('request != null || initialPositionPending && scrollRequest == null', chat)
-        self.assertIn('it.index == index && it.key == currentTailKey', chat)
+        position = CHAT.with_name('ChatPosition.kt').read_text()
+        placement = CHAT.with_name('ChatRequestPlacement.kt').read_text()
+        self.assertIn('position.begin(followBottom)', placement)
+        self.assertIn('pending.value = retainInitialChatPosition(pending.value, following)', position)
+        self.assertNotIn('if (!followBottom || tailIndex < 0)', placement)
+        self.assertIn('request != null || initialPositionPending && scrollRequest == null', placement)
+        self.assertIn('it.index == index && it.key == endKey', placement)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testEmptySnapshotKeepsFirstPlacementPendingUntilHistoryArrives', device)
         self.assertIn('testTemporaryEmptyRowsCannotEraseAnAlreadyCommittedViewport', device)
@@ -321,7 +330,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         hidden, visible = gesture.split('// A down over a child action', 1)
         self.assertIn('return@awaitEachGesture', hidden)
         self.assertIn('event.changes.forEach { it.consume() }', hidden)
-        self.assertNotIn('consumedScrollSerial =', hidden)
+        self.assertNotIn('position.', hidden)
         self.assertNotIn('scrollIntent.press()', hidden)
         self.assertIn('scrollIntent.press()', visible)
         intent = CHAT.with_name('ChatScrollIntent.kt').read_text()
@@ -340,7 +349,7 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertLess(gesture.index(empty_guard), gesture.index('if (initialPositionPending)'))
         self.assertLess(gesture.index(empty_guard), gesture.index('down.consume()'))
         self.assertLess(gesture.index(empty_guard), gesture.index('scrollIntent.press()'))
-        self.assertLess(gesture.index(empty_guard), gesture.index('consumedScrollSerial = currentScrollSerial'))
+        self.assertLess(gesture.index(empty_guard), gesture.index('position.interrupt(currentScrollSerial)'))
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ConversationPaneVisualTest.kt').read_text()
         regression = device.split('fun testEmptyChatSwipesOpenDrawerWithoutCancellingInitialBottomPlacement()', 1)[1]
         regression = regression.split('fun testDrawerOnlyDims', 1)[0]
@@ -354,20 +363,28 @@ class ChatInitialPositionContract(unittest.TestCase):
         request = chat.split('LaunchedEffect(scrollRequest,', 1)[1].split('// Keep a single motion', 1)[0]
         self.assertIn('requestedIndex, requestSlot, turns.size, tailIndex, placementTail, placementViewport,', request)
         self.assertIn('touchEpoch, scrollResumed, pageActive, retainingRows, viewportRestore == null || historyReady', request)
-        self.assertIn('currentRequestSlot == requestSlot', request)
-        self.assertIn('currentNestedTail === placementViewport', request)
+        self.assertIn('inputs.placeRequest(listMotion, position, scrollIntent,', request)
+        target = CHAT.with_name('ChatPosition.kt').read_text()
+        request = CHAT.with_name('ChatRequestPlacement.kt').read_text()
+        self.assertIn('target.matches(scrollIntent.gesture.value, serial, consumedScrollSerial,', request)
+        self.assertIn('epoch == currentEpoch && touchEpoch == gesture', target)
+        self.assertIn('slot, endIndex, endKey, viewport, scrollIntent.epoch.value)', request)
+        self.assertIn('placementTail, placementViewport, scrollIntent.epoch.value)', request)
+        self.assertIn('currentRequestSlot == requestSlot', target)
+        self.assertIn('currentNestedTail === placementViewport', target)
         self.assertIn('val currentEntrance by rememberUpdatedState(userMessageEntrance)', chat)
-        self.assertGreaterEqual(request.count('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect'), 2)
-        self.assertIn('listState.animateScrollToItem(liveTarget)', request)
-        self.assertIn('listState.scrollToItem(requestedIndex, restoreOffset)', request)
+        self.assertGreaterEqual(request.count('if (!resumed || !active || retaining) return'), 2)
+        self.assertIn('track.animateScrollToItem(liveTarget)', request)
+        self.assertIn('track.scrollToItem(requestedIndex, restoreOffset)', request)
         self.assertIn('viewportOffsetPx = null, followBottom = true', request)
-        follow = chat.split('// Keep a single motion', 1)[1].split('// Read confirmation', 1)[0]
+        follow = CHAT.with_name('ChatFollowDriver.kt').read_text()
         self.assertIn('snapshotFlow {', follow)
-        self.assertIn('Triple(canFollowBottom(),', follow)
-        guard = chat.split('fun canFollowBottom(): Boolean =', 1)[1].split('\n\n', 1)[0]
-        self.assertIn('!initialPositionPending &&', guard)
+        self.assertIn('Triple(canFollow(),', follow)
+        guard = CHAT.with_name('ChatFollowAuthority.kt').read_text()
+        self.assertIn('!initial &&', guard)
+        self.assertIn('override val initial get() = initialPositionPending', chat)
         self.assertIn('val frameFollowDistance = maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())', follow)
-        self.assertIn('delta = motion.step(frameFollowDistance, frameTimeNanos, currentDensity, continuous = currentNestedTail.textClearance.typingPending)', ' '.join(follow.split()))
+        self.assertIn('delta = motion.step(frameFollowDistance, frameTimeNanos, densityScale, continuous = viewport.textClearance.typingPending)', ' '.join(follow.split()))
         self.assertNotIn('System.nanoTime()', follow)
 
 

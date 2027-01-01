@@ -5,6 +5,28 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.text.TextLayoutResult
+
+/** The wrap planner can submit measured line ends, not drive the clock or grant paint. */
+internal interface MarkdownWrapInput {
+    val baselineEnd: Int
+    fun paintPositionForWrap(offset: Int): Double
+    fun measuredLines(offset: Int, length: Int, wraps: List<Int>)
+}
+
+/** A leaf sees the published layout constraints, never a writable playback lane. */
+internal interface MarkdownLeafInk {
+    val baselineEnd: Int
+    val detached: Boolean
+    val dynamicPlayback: Boolean
+    val feedbackFrontier: Int
+    val position: Double
+    fun visibleHeight(layout: TextLayoutResult, offset: Int, stopped: Boolean): Int
+    fun pastSpentRange(start: Int, length: Int): Boolean
+    fun atDrainedEnd(start: Int, length: Int): Boolean
+    fun pendingDrainBatch(end: Int): Boolean
+    fun paintedLength(offset: Int): Int
+}
 
 /** A completed block's budget stays unchanged while later blocks reveal. */
 internal fun markdownVisibility(parent: State<Int>, start: Int, length: Int): State<Int> =

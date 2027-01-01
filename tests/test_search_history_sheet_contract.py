@@ -151,7 +151,9 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertIn('historyHitLanding !== landing', close)
         self.assertIn('chatState.scrollRequest?.serial == serial', close)
         messages = (SRC / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        self.assertIn('if (request.snapToTarget) listState.scrollToItem(liveTarget)', messages)
+        placement = (SRC / 'ui/screens/chat/conversation/ChatRequestPlacement.kt').read_text()
+        self.assertIn('if (request.snapToTarget) track.scrollToItem(liveTarget)', placement)
+        self.assertIn('inputs.placeRequest(listMotion, position, scrollIntent,', messages)
         self.assertIn('scrollRequest.serial == consumedScrollSerial', messages)
         self.assertIn('onHistoryHitDraw(scrollRequest.serial)', messages)
 

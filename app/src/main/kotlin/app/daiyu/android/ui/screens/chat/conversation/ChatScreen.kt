@@ -54,7 +54,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private class NativeChatStatusBarInsets(
@@ -190,6 +189,10 @@ data class ChatScreenActions(
     val onBackgroundTextAdvance: (String, Boolean) -> Unit = { _, _ -> },
 )
 
+// Covered visits never receive a live bar writer. Constructing new default no-ops for
+// each message appearance change would nevertheless look like a new command owner.
+private val InactiveChatActions = ChatScreenActions()
+
 // The footer can still be seen under another surface. Its appearance is not
 // authority to handle input, observe completion or report a foreground draw.
 internal data class ChatActionAppearance(
@@ -206,7 +209,7 @@ internal data class ChatActionAppearance(
     fun covered(
         readBackgroundReply: (String) -> ChatTurnUi.Assistant?,
         onBackgroundTextAdvance: (String, Boolean) -> Unit,
-    ) = ChatScreenActions(
+    ) = InactiveChatActions.copy(
         editingMessageKey = editingMessageKey,
         messageActionsEnabled = messageActionsEnabled,
         messageBranchEnabled = messageBranchEnabled,
@@ -270,39 +273,41 @@ internal fun rememberRetainedPageActions(active: Boolean, owner: String?, genera
 @Composable
 internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Boolean = false): ChatScreenActions {
     val latest = rememberUpdatedState(a)
+    val (header, editor) = rememberChatBarRelays(a)
     // At the page boundary preserve a real receipt token; the list uses its
     // identity to reject a visible-completion callback from the previous visit.
     val readOwner = if (retainReadOwner) a.onVisibleCompleted as? CompletionReadAction else null
     return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null, readOwner) { ChatScreenActions(
-        onOpenSidebar = { latest.value.onOpenSidebar() },
-        onMore = { latest.value.onMore() },
-        onCompressionSendBlocked = { latest.value.onCompressionSendBlocked() },
-        onSend = { p0 -> latest.value.onSend(p0) },
-        onSupplement = { p0 -> latest.value.onSupplement(p0) },
-        onEditQueuedSupplement = { id -> latest.value.onEditQueuedSupplement(id) },
-        onCancelQueuedSupplement = { id -> latest.value.onCancelQueuedSupplement(id) },
-        onTextChange = { p0 -> latest.value.onTextChange(p0) },
-        onSelectionChange = { p0, p1 -> latest.value.onSelectionChange(p0, p1) },
-        onReferenceShortcut = { p0, p1 -> latest.value.onReferenceShortcut(p0, p1) },
-        onProjectedDraftEdit = if (a.onProjectedDraftEdit == null) null else { p0, p1, p2, p3 ->
-            latest.value.onProjectedDraftEdit?.invoke(p0, p1, p2, p3) ?: false
-        },
-        onControlPress = { latest.value.onControlPress() },
-        onControlRelease = { latest.value.onControlRelease() },
-        onPrimaryTap = { latest.value.onPrimaryTap() },
-        onCancelSend = { latest.value.onCancelSend() },
-        onTogglePendingSend = { latest.value.onTogglePendingSend() },
-        onPauseRegeneration = { latest.value.onPauseRegeneration() },
-        onPrimaryLongPress = { latest.value.onPrimaryLongPress() },
-        onAttach = { latest.value.onAttach() },
-        onVoice = { latest.value.onVoice() },
-        onVoiceLongPress = { latest.value.onVoiceLongPress() },
-        onModelClick = { latest.value.onModelClick() },
+        onOpenSidebar = header.onOpenSidebar,
+        onMore = header.onMore,
+        onCompressionSendBlocked = editor.onCompressionSendBlocked,
+        onSend = editor.onSend,
+        onSupplement = editor.onSupplement,
+        onEditQueuedSupplement = editor.onEditQueuedSupplement,
+        onCancelQueuedSupplement = editor.onCancelQueuedSupplement,
+        onTextChange = editor.onTextChange,
+        onSelectionChange = editor.onSelectionChange,
+        onReferenceShortcut = editor.onReferenceShortcut,
+        onProjectedDraftEdit = if (a.onProjectedDraftEdit == null) null else editor.onProjectedDraftEdit,
+        onControlPress = editor.onControlPress,
+        onControlRelease = editor.onControlRelease,
+        onPrimaryTap = editor.onPrimaryTap,
+        onCancelSend = editor.onCancelSend,
+        onTogglePendingSend = editor.onTogglePendingSend,
+        onPauseRegeneration = editor.onPauseRegeneration,
+        onPrimaryLongPress = editor.onPrimaryLongPress,
+        onAttach = editor.onAttach,
+        onVoice = editor.onVoice,
+        onVoiceLongPress = editor.onVoiceLongPress,
+        onModelClick = editor.onModelClick,
+        onOpenReasoning = editor.onOpenReasoning,
+        onCycleGptSpeed = editor.onCycleGptSpeed,
+        onOpenAssistant = editor.onOpenAssistant,
+        onCancelMessageEdit = editor.onCancelMessageEdit,
+        onOpenWorkspace = editor.onOpenWorkspace,
+        onMenuAction = header.onMenuAction,
         onReasoningClick = { latest.value.onReasoningClick() },
         onAssistantClick = { latest.value.onAssistantClick() },
-        onOpenReasoning = { latest.value.onOpenReasoning() },
-        onCycleGptSpeed = { latest.value.onCycleGptSpeed() },
-        onOpenAssistant = { latest.value.onOpenAssistant() },
         messageActionsEnabled = a.messageActionsEnabled,
         messageBranchEnabled = a.messageBranchEnabled,
         regenerationPreparing = a.regenerationPreparing,
@@ -319,13 +324,10 @@ internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Bo
         onBranch = { p0 -> latest.value.onBranch(p0) },
         onEditUser = { p0 -> latest.value.onEditUser(p0) },
         editingMessageKey = a.editingMessageKey,
-        onCancelMessageEdit = { latest.value.onCancelMessageEdit() },
         onDeleteTurn = { p0 -> latest.value.onDeleteTurn(p0) },
         onRetryStep = { p0 -> latest.value.onRetryStep(p0) },
-        onMenuAction = { p0 -> latest.value.onMenuAction(p0) },
         onInteractiveModeChange = { p0 -> latest.value.onInteractiveModeChange(p0) },
         onVisibleCompleted = readOwner ?: { p0 -> latest.value.onVisibleCompleted(p0) },
-        onOpenWorkspace = { latest.value.onOpenWorkspace() },
         onVisibleTextAdvance = { p0 -> latest.value.onVisibleTextAdvance(p0) },
         onVisibleToolCard = { key, callId -> latest.value.onVisibleToolCard(key, callId) },
         onTerminalTextAdvance = { key -> latest.value.onTerminalTextAdvance(key) },
@@ -354,6 +356,49 @@ private val IdleChatCallActions = DoubaoCallActions()
 
 internal fun chatCallActions(active: Boolean, ui: DoubaoCallUi?, supplied: DoubaoCallActions): DoubaoCallActions =
     if (active && ui != null) supplied else IdleChatCallActions
+
+// A press may finish after a different reply has mounted. Bind the playback owner
+// at projection time, never via a mutable "latest playback" relay.
+@Composable
+internal fun rememberChatEditorControls(
+    actions: ChatEditorWrites,
+    runtimePhase: ComposerPhase,
+    playback: ReplyPlayback,
+): ChatEditorWrites {
+    val presentation = playback.control
+    return remember(actions, runtimePhase, playback) {
+        actions.copy(
+            onPrimaryTap = {
+                if (runtimePhase == ComposerPhase.IDLE) presentation.pause(!playback.paused)
+                else actions.onPrimaryTap()
+            },
+            onPrimaryLongPress = {
+                if (runtimePhase == ComposerPhase.IDLE) presentation.stopAtVisible()
+                else actions.onPrimaryLongPress()
+            },
+        )
+    }
+}
+
+internal fun chatHeaderBinding(
+    state: ChatScreenState,
+    writes: ChatHeaderWrites,
+    readAutomaticCompression: (() -> ChatAutomaticCompressionState)?,
+    menuAvailable: Boolean,
+) = ChatHeaderBinding(
+    title = state.title,
+    progressText = state.progressText,
+    assistantLabel = state.composer.assistantLabel,
+    modelLabel = state.composer.modelLabel,
+    screenControlMode = state.screenControlMode,
+    questionCardMode = state.questionCardMode,
+    interactiveModeChangeEnabled = state.interactiveModeChangeEnabled,
+    automaticCompression = state.automaticCompression,
+    automaticCompressionPending = state.automaticCompressionPending,
+    readAutomaticCompression = readAutomaticCompression,
+    menuAvailable = menuAvailable,
+    writes = writes,
+)
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -403,7 +448,6 @@ internal fun DaiyuChatScreen(
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     val callCoordinates = remember(state.conversationKey) { ChatCallAnchorCoordinates() }
     val latestCallAnchorChanged by rememberUpdatedState(onCallAnchorChanged)
-    val submittedEdit = state.submissionPreview?.isEdit == true
     val revision = androidx.compose.runtime.key(state.conversationKey) {
         // An attachment edit takes the bubble slot immediately; ordinary revisions retain the exit.
         rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)
@@ -574,24 +618,11 @@ internal fun DaiyuChatScreen(
                 "stopped" to presentation.stopped,
                 "terminal_feedback" to presentation.permitsTerminalFeedback(reply))
     }
-    // The editor, its action wrapper and the header do not own the row snapshot.
-    // Preserve every appearance/control input, including a changed completion owner.
     val controlKey = if (presentationOnly) "presentation:${state.conversationKey}:${reply?.actionKey}"
         else state.composer.controlOwnerKey
-    val composer = remember(state.composer, composerPhase, presentationOnly, controlKey) {
-        state.composer.copy(phase = composerPhase, presentationOnly = presentationOnly, controlOwnerKey = controlKey)
-    }
-    val composerActions = remember(actions, runtimePhase, playback, presentation) {
-        actions.copy(
-            onPrimaryTap = {
-                if (runtimePhase == ComposerPhase.IDLE) presentation.pause(!playback.paused)
-                else actions.onPrimaryTap()
-            },
-            onPrimaryLongPress = {
-                if (runtimePhase == ComposerPhase.IDLE) presentation.stopAtVisible()
-                else actions.onPrimaryLongPress()
-            },
-        )
+    val draft = state.composer
+    val composer = remember(draft, composerPhase, presentationOnly, controlKey) {
+        draft.copy(phase = composerPhase, presentationOnly = presentationOnly, controlOwnerKey = controlKey)
     }
     val userMessageEntrance = suppliedUserMessageEntrance ?:
         rememberUserMessageEntrance(state.userMessageEntrance, presentationActive, awaitPlacement = true)
@@ -661,28 +692,29 @@ internal fun DaiyuChatScreen(
     val mediaLayer = mediaParameterLayer(state.conversationKey, floatingPanel, modelPickerVisible,
         presentationActive && composer.enabled)
     val floatingContent = mediaLayer?.takeIf { it.panel.expanded }?.floating
-    val assistantLabel = state.composer.assistantLabel
-    val modelLabel = state.composer.modelLabel
-    val balance = state.balanceState
-    val title = state.title
-    val screenControlMode = state.screenControlMode
-    val questionCardMode = state.questionCardMode
-    val interactiveModeChangeEnabled = state.interactiveModeChangeEnabled
-    val automaticCompressionPending = state.automaticCompressionPending
-    val automaticCompression = state.automaticCompression
-    val progressText = state.progressText
-    val statusVisible = progressText != null
-    // Only an image reference chip subscribes to this lookup. A new immutable
-    // publication must be visible even when the old and new rows compare equal.
-    val quoteRows = rememberUpdatedState(TurnSnapshotKey(state.turns))
-    val quoteArchive = state.indexedHistory
-    val quoteLookup = remember(quoteRows, quoteArchive) {
-        { source: String ->
-            quoteRows.value.turns.firstNotNullOfOrNull { turn ->
-                turn.firstQuotedImage()?.takeIf { turn.messageQuoteLocator() == source }
-            } ?: quoteArchive?.quoteImage(source)
-        }
-    }
+    // Publish before building the screen content. Neither bar reads the page, message
+    // actions or the other bar's state. Attachments and quoted images have their own readers.
+    val headerBinding = chatHeaderBinding(state, actions.headerWrites(), readAutomaticCompression, menuAvailable)
+    val statusVisible = headerBinding.progressText != null
+    val editorBinding = ChatEditorBinding(
+        composer = composer,
+        editingMessageKey = actions.editingMessageKey,
+        writes = rememberChatEditorControls(actions.editorWrites(), runtimePhase, playback),
+        balance = state.balanceState,
+        assistant = assistant,
+        floatingPanel = floatingPanel,
+        mediaLayer = mediaLayer,
+        callUi = callUi,
+        callMotion = motionState.takeIf { callUi != null },
+        callEntryMotion = callEntryMotion,
+        callInProgress = callInProgress,
+        presentationActive = presentationActive,
+        onMinimize = callActions.onMinimize,
+        submittedEdit = state.submissionPreview?.isEdit == true,
+        imageLoader = imageLoader,
+        quoteLookup = rememberChatQuoteLookup(state.turns, state.indexedHistory),
+        attachmentSlot = rememberChatSlot(composerAttachments),
+    )
     ChatMenuLayer(modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().traceChatTextSelection(ChatSelectionSurface.CHAT).onGloballyPositioned {
         overlayOrigin = it.positionInRoot()
@@ -707,64 +739,56 @@ internal fun DaiyuChatScreen(
                 drawContent()
             }
         }
-        // Keep message publication out of both fixed slots. The editor reads the
-        // current rows through quoteLookup only when it needs a quoted message.
-        val headerSlot: @Composable (LayerBackdrop?) -> Unit = remember(
-            stableStatusBars, title, actions, dismissInputOnTap, headerGeometry, assistantLabel, modelLabel,
-            screenControlMode, questionCardMode, interactiveModeChangeEnabled, automaticCompression,
-            automaticCompressionPending, readAutomaticCompression, menuAvailable, progressText,
-        ) {
-            { backdrop ->
-                val headerStart = ReplayFrameProbe.beginSample()
-                // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
-                Column(Modifier.windowInsetsPadding(stableStatusBars)) {
-                    ChatTopBar(title, actions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
-                        modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
-                        assistantLabel = assistantLabel, modelLabel = modelLabel,
-                        screenControlMode = screenControlMode,
-                        questionCardMode = questionCardMode,
-                        interactiveModeChangeEnabled = interactiveModeChangeEnabled,
-                        automaticCompression = automaticCompression, automaticCompressionPending = automaticCompressionPending,
-                        readAutomaticCompression = readAutomaticCompression, menuAvailable = menuAvailable)
-                    progressText?.let { progress ->
-                        top.yukonga.miuix.kmp.basic.Text(progress,
-                            modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
-                                .onGloballyPositioned { headerGeometry.status = it }
-                                .background(MiuixTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 4.dp)
-                                .semantics { liveRegion = LiveRegionMode.Polite },
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            style = MiuixTheme.textStyles.footnote1)
-                    }
+        val headerSlot = rememberChatBarSlot(headerBinding) { header, backdrop ->
+            val headerStart = ReplayFrameProbe.beginSample()
+            val headerActions = remember(header.writes) { header.writes.asActions() }
+            // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
+            Column(Modifier.windowInsetsPadding(stableStatusBars)) {
+                ChatTopBar(header.title, headerActions, dismissImeOnTap = dismissInputOnTap, backdrop = backdrop,
+                    modifier = Modifier.onGloballyPositioned { headerGeometry.title = it },
+                    assistantLabel = header.assistantLabel, modelLabel = header.modelLabel,
+                    screenControlMode = header.screenControlMode,
+                    questionCardMode = header.questionCardMode,
+                    interactiveModeChangeEnabled = header.interactiveModeChangeEnabled,
+                    automaticCompression = header.automaticCompression, automaticCompressionPending = header.automaticCompressionPending,
+                    readAutomaticCompression = header.readAutomaticCompression, menuAvailable = header.menuAvailable)
+                header.progressText?.let { progress ->
+                    top.yukonga.miuix.kmp.basic.Text(progress,
+                        modifier = dismissInputOnTap.testTag("chat-status").fillMaxWidth()
+                            .onGloballyPositioned { headerGeometry.status = it }
+                            .background(MiuixTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 4.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.footnote1)
                 }
-                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
             }
+            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
         }
-        // Only the attachment lane needs a replacement panel callback. Draft
-        // ownership, permissions and the current editor are read inside it.
-        val attachmentSlot = rememberChatSlot(composerAttachments)
-        val editorSlot: @Composable (LayerBackdrop?) -> Unit = remember(
-            composer, composerActions, floatingPanel, mediaLayer, assistant, balance, callCoordinates,
-            callUi, motionState, callEntryMotion, callInProgress, presentationActive, callActions,
-            submittedEdit, imageLoader, quoteLookup, attachmentSlot,
-        ) {
-            { backdrop ->
-                val editorStart = ReplayFrameProbe.beginSample()
-                ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
-                    modifier = Modifier.onGloballyPositioned {
-                        composerBounds = it.boundsInRoot()
-                        callCoordinates.composer = it
-                    },
-                    onVoiceAnchorBounds = { voiceAnchor = it },
-                    onVoiceAnchorCoordinates = { callCoordinates.voice = it }, callUi = callUi, callMotion = motionState.takeIf { callUi != null }, callEntryMotion = callEntryMotion,
-                    callInProgress = callInProgress,
-                    onInputFocusChanged = { focused ->
-                        draftFocused = focused
-                        if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
-                    }, isInputDismissInProgress = { inputDismissInProgress },
-                    hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
-                    quoteImage = quoteLookup, attachmentContent = attachmentSlot)
-                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
+        val editorSlot = rememberChatBarSlot(editorBinding) { editor, backdrop ->
+            val editorStart = ReplayFrameProbe.beginSample()
+            val composerActions = remember(editor.writes, editor.editingMessageKey) {
+                editor.writes.asActions(editor.editingMessageKey)
             }
+            val callUi = editor.callUi
+            val presentationActive = editor.presentationActive
+            val onMinimize = editor.onMinimize
+            ChatComposer(editor.composer, composerActions, mediaParameters = editor.floatingPanel, mediaLayer = editor.mediaLayer,
+                assistant = editor.assistant, balanceState = editor.balance, backdrop = backdrop,
+                modifier = Modifier.onGloballyPositioned {
+                    composerBounds = it.boundsInRoot()
+                    callCoordinates.composer = it
+                },
+                onVoiceAnchorBounds = { voiceAnchor = it },
+                onVoiceAnchorCoordinates = { callCoordinates.voice = it }, callUi = callUi,
+                callMotion = editor.callMotion, callEntryMotion = editor.callEntryMotion,
+                callInProgress = editor.callInProgress,
+                onInputFocusChanged = { focused ->
+                    draftFocused = focused
+                    if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) onMinimize()
+                }, isInputDismissInProgress = { inputDismissInProgress },
+                hideSubmittedEditAttachments = editor.submittedEdit, quoteImageLoader = editor.imageLoader,
+                quoteImage = editor.quoteLookup, attachmentContent = editor.attachmentSlot)
+            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
         }
         ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = headerSlot,
             floatingContent = floatingContent, composer = editorSlot, messages = { topInset, bottomInset, messageBackdrop ->

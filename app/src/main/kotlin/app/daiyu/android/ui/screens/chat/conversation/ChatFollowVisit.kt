@@ -46,6 +46,25 @@ internal class FollowVisit(val epoch: Long, val gesture: Long, private val hando
     fun finish() = handoff.finish(epoch)
 }
 
+/** Read only what this frame needs. In particular a follower cannot unwrap a row,
+ * stop a fling, replace a receipt or move the inner text offset. */
+internal interface FollowPacing {
+    val typingPending: Boolean
+    val pacedFollowing: Boolean
+    fun finishPacedFollow()
+}
+
+internal interface FollowViewport {
+    val bounded: Boolean
+    val migrating: Boolean
+    val contentHeight: Int
+    val followCatchup: Boolean
+    val textClearance: FollowPacing
+    fun caughtUp()
+    var followDiagnostic: String
+    var clearanceDiagnostic: String
+}
+
 internal class FollowClearanceLayout : RemeasurementModifier {
     var remeasurement: Remeasurement? = null
     var correcting = false
@@ -56,15 +75,32 @@ internal class FollowClearanceLayout : RemeasurementModifier {
     var active = false
     var coordinates: LayoutCoordinates? = null
     var followViewport: Triple<androidx.compose.ui.unit.IntSize, Int, Int>? = null
+        private set
     var viewportVisit: FollowVisit? = null
         private set
-    val viewportLoss = BottomFollowViewport()
+    private val viewportLoss = BottomFollowViewport()
+    val pendingPx get() = viewportLoss.pendingPx
 
-    fun bind(visit: FollowVisit) {
-        if (viewportVisit === visit) return
+    fun clearViewport() {
         viewportLoss.reset()
         followViewport = null
-        viewportVisit = visit
+    }
+
+    fun observe(visit: FollowVisit, viewport: Triple<androidx.compose.ui.unit.IntSize, Int, Int>,
+        owner: String?, safeHeight: Int, following: Boolean,
+    ) {
+        if (viewportVisit !== visit) {
+            clearViewport()
+            viewportVisit = visit
+        }
+        viewportLoss.observe(owner, safeHeight, following)
+        followViewport = viewport
+    }
+
+    fun correction(obscured: Float) = viewportLoss.correction(obscured)
+
+    fun consume(visit: FollowVisit, owner: String?, consumed: Float) {
+        if (viewportVisit === visit && viewportLoss.owner == owner) viewportLoss.consume(consumed)
     }
 
     override fun onRemeasurementAvailable(remeasurement: Remeasurement) {

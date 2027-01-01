@@ -125,7 +125,7 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('(!state.bounded && !state.relayToList)', inner)
         relay = chat.split('fun relayTailTopEdge(', 1)[1].split('val boundaryRequests', 1)[0]
         self.assertIn('val anchorCorrection = -viewport.viewportOffset', relay)
-        self.assertIn('listState.dispatchRawDelta(anchorCorrection.toFloat())', relay)
+        self.assertIn('listMotion.dispatchRawDelta(anchorCorrection.toFloat())', relay)
         self.assertNotIn('stopScroll(', relay)
         self.assertNotIn('scrollToItem(', relay)
         self.assertIn('state.bounded || state.relayToList', chat)
@@ -144,10 +144,18 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         for token in ('scrollToItem(', 'scrollBy(', 'requestScrollToItem(', 'followBottom =', 'withFrame',
                       'snapshotFlow', 'delay(', '.text', 'messageId', 'last == null'):
             self.assertNotIn(token, window + probe)
+        driver = (SRC / 'ui/screens/chat/conversation/ChatFollowDriver.kt').read_text()
+        placement = (SRC / 'ui/screens/chat/conversation/ChatRequestPlacement.kt').read_text()
+        self.assertEqual(2, chat.count('override fun trace(phase: String) = traceSendScroll(phase)'))
         for phase in ('history_attach', 'before_press', 'press', 'release', 'pre_fling', 'post_fling',
                       'request_intent', 'request_bottom', 'request_retry', 'request_overflow', 'request_complete',
                       'drag_settled', 'idle_tap_resume', 'disclosure_resume', 'navigation_bottom', 'follow_missing_tail'):
-            self.assertIn(f'"{phase}"', chat)
+            if phase.startswith('request_'):
+                self.assertIn(f'trace("{phase}")', placement)
+            elif phase == 'follow_missing_tail':
+                self.assertIn(f'trace("{phase}")', driver)
+            else:
+                self.assertIn(f'"{phase}"', chat)
         gestures = chat.split('val historyGestures = remember(listState)', 1)[1]
         for method, phase in [('onPreFling', 'pre_fling'), ('onPostFling', 'post_fling')]:
             fling = gestures.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]

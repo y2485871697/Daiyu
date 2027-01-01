@@ -119,6 +119,9 @@ class ChatMenuScrollIsolationContract(unittest.TestCase):
             source = (CHAT / name).read_text()
             self.assertIn('readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null', source)
             self.assertIn('readAutomaticCompression = readAutomaticCompression', source)
+        screen = (CHAT / 'ChatScreen.kt').read_text()
+        self.assertIn('chatHeaderBinding(state, actions.headerWrites(), readAutomaticCompression, menuAvailable)', screen)
+        self.assertIn('readAutomaticCompression = header.readAutomaticCompression', screen)
         overflow = (CHAT / 'ChatMenus.kt').read_text().split('internal fun ChatOverflowMenu(', 1)[1].split('private fun ChatMenuItem(', 1)[0]
         self.assertLess(overflow.index('ChatAnchoredMenu('), overflow.index('ChatAutomaticCompressionContent('))
         self.assertIn('ChatAutomaticCompressionContent(readAutomaticCompression ?: {', overflow)

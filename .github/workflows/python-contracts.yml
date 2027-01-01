@@ -37,7 +37,23 @@ jobs:
             test_streaming_follow_contract test_chat_message_navigation_contract \
             test_chat_tail_follow_diagnostics_contract.ChatTailFollowDiagnosticsContractTest.test_publication_paint_and_press_are_separate_and_passive \
             test_regeneration_handoff_contract.RegenerationHandoffContract.test_edited_tail_keeps_extent_but_regeneration_positions_the_real_bottom \
-            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_downward_opening_detaches_follow_and_ignores_composer_overflow
+            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_downward_opening_detaches_follow_and_ignores_composer_overflow \
+            test_background_reply_cursor_contract.BackgroundReplyCursorContract.test_replacement_anchor_cannot_be_the_removed_tail_or_steal_a_gesture \
+            test_candidate_current_fixture_contract.CandidateCurrentFixtureContractTests.test_disclosure_anchor_flushes_a_new_inner_extent_before_sampling_the_physical_edge \
+            test_candidate_current_fixture_contract.CandidateCurrentFixtureContractTests.test_nested_disclosure_keeps_strict_geometry_and_forces_its_actual_outer_extent \
+            test_chat_menu_scroll_isolation_contract.ChatMenuScrollIsolationContract.test_page_passes_a_deferred_configuration_reader_to_the_menu_leaf \
+            test_chat_submission_preview_contract.ChatSubmissionPreviewContractTest.test_send_first_paint_waits_for_current_tail_geometry_and_reserves_the_reply_gap \
+            test_chat_tail_follow_diagnostics_contract.ChatTailFollowDiagnosticsContractTest.test_reply_top_relay_rebases_only_geometry_keeps_the_original_drag_and_fling \
+            test_chat_tail_follow_diagnostics_contract.ChatTailFollowDiagnosticsContractTest.test_send_scroll_evidence_is_bounded_passive_and_survives_an_offscreen_tail \
+            test_chat_timeline_contract.ChatTimelineContractTest.test_compression_uses_frozen_anchor_and_only_unanchored_items_extend_tail \
+            test_jank_diagnostics_contract.JankDiagnosticsContract.test_document_growth_keeps_the_clip_without_snapping_the_body \
+            test_markdown_stream_progress_contract.MarkdownStreamProgressContract.test_resume_follow_accepts_displayed_streaming_prefix_without_relaxing_exact_readiness \
+            test_message_revision_exit_contract.MessageRevisionExitContract.test_regeneration_fade_and_landing_do_not_gate_runner_and_report_waits_separately \
+            test_message_revision_exit_contract.MessageRevisionExitContract.test_edited_replacement_reading_anchor_and_gesture_release \
+            test_reasoning_typewriter_contract.ReasoningTypewriterContract.test_terminal_state_is_independent_of_first_display_backlog \
+            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_external_catchup_survives_unwrapping_until_the_same_owner_is_settled \
+            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_disclosure_scroll_moves_the_window_not_only_its_clipped_contents \
+            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_following_gap_is_single_source_and_catchup_is_not_a_global_scroll_override
   contracts:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

@@ -458,8 +458,10 @@ class PageBackGestureContractTest(unittest.TestCase):
         for name in ('layers.transition', 'layers.frame', 'layers.find'):
             self.assertIn(f'synchronousTrace("daiyu.back.{name}")', layers)
         self.assertNotIn('try { retainedRootContent(active)', self.host)
-        for name in ('position-seed', 'restore-clearance'):
-            self.assertIn(f'synchronousTrace("daiyu.chat.{name}")', chat)
+        correction = (APP / 'ui/screens/chat/conversation/ChatFollowCorrection.kt').read_text()
+        self.assertIn('synchronousTrace("daiyu.chat.position-seed")', chat)
+        self.assertIn('synchronousTrace("daiyu.chat.restore-clearance")', correction)
+        self.assertIn('latestCorrection.correctFollowClearance()', chat)
         self.assertIn('scrollIntent.bindLifecycle(lifecycle, activePage)', chat)
         intent = (APP / 'ui/screens/chat/conversation/ChatScrollIntent.kt').read_text()
         binding = intent.split('fun ChatScrollIntent.bindLifecycle(', 1)[1]
@@ -470,7 +472,7 @@ class PageBackGestureContractTest(unittest.TestCase):
         self.assertIn(trace + ' { when (event) {', ' '.join(observer.split()))
         for forbidden in ('launch', 'withFrameNanos', 'scrollToItem', 'scrollBy('):
             self.assertNotIn(forbidden, observer)
-        clearance = chat.split('    fun correctFollowClearance()', 1)[1].split('\n    }\n', 1)[0]
+        clearance = correction.split('    fun correctFollowClearance()', 1)[1].split('\n    }\n', 1)[0]
         self.assertNotIn('withFrameNanos', clearance)
         self.assertNotIn('scrollToItem', clearance)
         self.assertIn('remeasurement.forceRemeasure()', clearance)

@@ -10,6 +10,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
 import kotlinx.coroutines.CoroutineStart
@@ -56,6 +58,111 @@ class MarkdownPreparationCompositionTest {
         available.value = 72f
         assertTrue(fits.value)
         assertEquals(3, measures)
+    }
+
+    @Test fun layoutAndWrapCannotAcknowledgeTheScheduledEndpoint() {
+        val text = "abcdef"
+        val bounds = MarkdownTextBoundaries(text)
+        val ink = MarkdownInk(0)
+        val wrap: MarkdownWrapInput = ink
+        val leaf: MarkdownLeafInk = ink
+        val cursor = MarkdownInkDrawCursor(ink, 0)
+        ink.layoutLeaves(listOf(2, text.length))
+        wrap.measuredLines(0, text.length, listOf(2))
+        assertEquals(1, ink.layoutEnd(text.length, false))
+        assertEquals(0.0, cursor.read(2, 0), 0.0)
+        assertFalse(ink.canStep(text, text.length))
+        cursor.drawingFor(leaf, 0).confirmPosition(0, 2, 0.0)
+        ink.advance(text, bounds, text.length, .05)
+        val scheduled = cursor.read(2, 0)
+        assertEquals(1.8, scheduled, .000001)
+        assertEquals(scheduled, ink.drawing.visiblePosition(0, 2, false, scheduled), 0.0)
+        assertEquals(0.0, ink.drawing.visiblePosition(0, 2, true, scheduled), 0.0)
+        assertEquals(0, leaf.paintedLength(0))
+        assertEquals(0.0, wrap.paintPositionForWrap(0), 0.0)
+        assertEquals(0, ink.layoutEnd(text.length, true))
+        ink.advance(text, bounds, text.length, .05)
+        assertEquals(scheduled, leaf.position, 0.0)
+        assertFalse(ink.hasPaintedGlyph)
+        cursor.drawingFor(leaf, 0).confirmPosition(0, 2, scheduled)
+        assertEquals(scheduled, wrap.paintPositionForWrap(0), 0.0)
+        assertTrue(ink.canStep(text, text.length))
+        assertEquals(0, leaf.feedbackFrontier)
+        assertFalse(ink.hasPaintedGlyph)
+        ink.drawing.reportDraw(0, 1, bounds)
+        assertEquals(1, leaf.feedbackFrontier)
+        assertTrue(ink.hasPaintedGlyph)
+        assertEquals(scheduled, leaf.position, 0.0)
+        assertEquals(scheduled, ink.layoutPosition, 0.0)
+    }
+
+    @Test fun sweepPrefixIsNotAnEndpointAndOldDrawsStayWithTheirOwnSource() {
+        val text = "abcdef"
+        val ink = MarkdownInk(0, MarkdownTypingSource("p", text))
+        val cursor = MarkdownInkDrawCursor(ink, 0)
+        val draw = cursor.drawingFor(ink, 0)
+        ink.restorePrefix(4)
+        draw.paintedPrefix(0, 2)
+        assertEquals(2.0, draw.visiblePosition(0, 4, true, 4.0), 0.0)
+        assertEquals(-1.0, ink.diagnosticDrawCursor, 0.0)
+        assertFalse(ink.canStep(text, text.length))
+        val next = ink.forSource(MarkdownTypingSource("p", "uvwxyz"), 0, false)
+        assertNotSame(ink, next)
+        assertThrows(IllegalStateException::class.java) { cursor.drawingFor(next, 0) }
+        assertThrows(IllegalStateException::class.java) { cursor.drawingFor(ink, 1) }
+        draw.confirmPosition(0, 4, 4.0)
+        draw.reportDraw(0, 4, MarkdownTextBoundaries(text))
+        assertTrue(ink.canStep(text, text.length))
+        assertEquals(4, ink.paintedLength(0))
+        assertEquals(0, next.paintedLength(0))
+        assertFalse(next.hasPaintedGlyph)
+        assertEquals(-1.0, next.diagnosticDrawCursor, 0.0)
+        assertEquals(0, next.feedbackFrontier)
+    }
+
+    @Test fun selectionRecoveryConsumesOnlyItsOwnLatestHoldAndUsesNativeOffsets() {
+        val requests = RichSelectionRequests()
+        val other = RichSelectionRequests()
+        val target = AnnotatedString("word")
+        val duplicate = AnnotatedString("word")
+        requests.request(duplicate, TextRange(0, 1), 11L)
+        val old = requests.epoch
+        requests.request(target, TextRange(1, 4), 12L)
+        other.request(target, TextRange(0, 1), 13L)
+        assertNull(requests.take(old))
+        val request = checkNotNull(requests.take(requests.epoch))
+        assertEquals(12L, request.started)
+        assertEquals(TextRange(7, 10), request.rangeIn(listOf(AnnotatedString("• "), duplicate, target)))
+        assertEquals(TextRange(1, 4), request.rangeIn(listOf(duplicate)))
+        assertNull(request.rangeIn(listOf(duplicate, AnnotatedString("word"))))
+        assertNull(requests.take(requests.epoch))
+        other.cancel()
+        assertEquals(1, other.epoch)
+        assertNull(other.take(other.epoch))
+    }
+
+    @Test fun onlySelectionRebindObservesHoldAndOnlyPaintReaderObservesReceipt() {
+        val ink = MarkdownInk(4)
+        val requests = RichSelectionRequests()
+        val observer = SnapshotStateObserver { it() }
+        val invalidations = mutableListOf<String>()
+        val invalidate: (String) -> Unit = { invalidations.add(it) }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observer.observeReads("selection", invalidate) { requests.epoch }
+            observer.observeReads("layout", invalidate) { ink.layoutEnd(4, stopped = false) }
+            observer.observeReads("receipt", invalidate) { ink.diagnosticDrawCursor }
+            requests.request(AnnotatedString("word"), TextRange(0, 4), 1L)
+            Snapshot.sendApplyNotifications()
+            assertEquals(listOf("selection"), invalidations)
+            invalidations.clear()
+            observer.observeReads("selection", invalidate) { requests.epoch }
+            ink.drawing.baselineDraw(0, 4)
+            Snapshot.sendApplyNotifications()
+            assertEquals(listOf("receipt"), invalidations)
+            assertNotNull(requests.take(1))
+        } finally { observer.stop(); observer.clear() }
     }
 
     @Test fun firstNativeReceiptWakesReadersButNotTheDrawThatReportedIt() {

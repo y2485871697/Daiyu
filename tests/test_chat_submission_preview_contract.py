@@ -190,11 +190,14 @@ class ChatSubmissionPreviewContractTest(unittest.TestCase):
         self.assertIn('if (queued) ChatScrollRequest(++scrollSerial) else chatState.scrollRequest', send)
         self.assertNotIn('jumpToBottom()', send)
         rows = (CHAT / 'ChatMessageList.kt').read_text()
+        placement = (CHAT / 'ChatRequestPlacement.kt').read_text()
+        self.assertIn('override val entrance get() = currentEntrance', rows)
+        self.assertIn('initialPositionPending || entrance?.request?.claimed == false', placement)
         for token in ('internal val ChatTurnSpacing = 26.dp', 'val pendingReplyGap =',
                       'lastUser.matchesKey(it.key) || lastUser.matchesKey(it.messageId)',
                       'composerBottomInset + tailClearance + pendingReplyGap',
                       'Arrangement.spacedBy(ChatTurnSpacing)',
-                      'initialPositionPending || currentEntrance?.request?.claimed == false',
+
                       'followBottom && listState.canScrollForward -> "tail_not_aligned"',
                       'item.offset + item.size > visibleBottom - currentFollowClearancePx + 1 -> "row_below_clearance"',
                       'entrance.updatePlacement(listState, positioned)'):

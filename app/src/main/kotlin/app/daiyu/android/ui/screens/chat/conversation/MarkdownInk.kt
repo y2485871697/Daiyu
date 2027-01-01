@@ -18,9 +18,61 @@ import androidx.compose.ui.text.TextLayoutResult
 
 internal const val REPLY_DRAIN_MS = 200L
 
+// Only the native draw path can write these facts. A scheduled cursor, a
+// measured paragraph and a selection rebind are not evidence of a draw.
+private class MarkdownDrawReceipts {
+    var lastDrawnProgress by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK_PAINT, mutableDoubleStateOf(-1.0))
+        private set
+    var lastReceiptStart = -1; private set
+    var lastReceiptLength = -1; private set
+
+    var firstGlyphCursor: Double? = null; private set
+    var firstGlyphRoute: String? = null; private set
+    var hasPaintedGlyph by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableStateOf(false))
+        private set
+    private val paintedEnds = mutableMapOf<Int, Double>()
+    val ends: Map<Int, Double> get() = paintedEnds
+
+    fun visiblePosition(offset: Int, length: Int, stopped: Boolean, cursor: Double): Double {
+        val visible = (cursor - offset).coerceIn(0.0, length.toDouble())
+        if (stopped) return (paintedEnds[offset] ?: 0.0).coerceAtMost(visible)
+        return visible
+    }
+
+    fun confirmPosition(offset: Int, length: Int, cursor: Double, visible: Double) {
+        acknowledgeDraw(offset, length, cursor)
+        paintedEnds[offset] = visible
+    }
+    fun acknowledgeDraw(offset: Int, length: Int, cursor: Double) {
+        if (cursor >= offset && cursor <= offset.toDouble() + length) {
+            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
+                lastReceiptStart = offset
+                lastReceiptLength = length
+            }
+            lastDrawnProgress = cursor
+        }
+    }
+    // A mask can expose a prefix, but not the current scheduled endpoint.
+    // Remember it for stop/wrap without moving the native draw gate backwards.
+    fun paintedPrefix(offset: Int, whole: Int) { paintedEnds[offset] = whole.toDouble() }
+    fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
+    fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
+
+    inline fun recordGlyph(offset: Int, whole: Int, lastAdvanceRoute: String?, crossinline position: () -> Double) {
+        val end = offset + whole
+        if (whole > 0 && firstGlyphCursor == null) {
+            firstGlyphCursor = Snapshot.withoutReadObservation { position() }
+            firstGlyphRoute = lastAdvanceRoute ?: "initial"
+        }
+        // This is a receipt, not an input to this draw. The state setter already
+        // suppresses equal writes; the first true must wake readers, not the writer.
+        if (end > 0) hasPaintedGlyph = true
+    }
+}
+
 /** Position is a fractional UTF-16 offset for drawing; the clock spends graphemes, not code units. */
 internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource? = null,
-    private val archiveMount: ArchiveProse.Mount? = null) {
+    private val archiveMount: ArchiveProse.Mount? = null) : MarkdownLeafInk, MarkdownWrapInput {
     val archiveProse get() = archiveMount?.prose
     fun forSource(next: MarkdownTypingSource, baseline: Int, stopped: Boolean, exactRewriteEnd: Int? = null): MarkdownInk {
         if (stopped) return this
@@ -55,8 +107,8 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return leafEnds.size - next
     }
 
-    val baselineEnd = start
-    var position by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableDoubleStateOf(start.toDouble())); private set
+    override val baselineEnd = start
+    override var position by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableDoubleStateOf(start.toDouble())); private set
     // Only layout and paint may lag. Progress, completion and feedback always use position.
     private var published by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK_PAINT, mutableDoubleStateOf(start.toDouble()))
     val layoutPosition: Double get() = published
@@ -66,8 +118,13 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         if (!below) published = position
     }
 
-    private val paintedEnds = mutableMapOf<Int, Double>()
-    fun paintCursor(offset: Int, end: Double): State<Double> = derivedStateOf(structuralEqualityPolicy()) {
+    private val receipts = MarkdownDrawReceipts()
+    // Existing diagnostic probes inspect these offsets. This is a read-only view of
+    // the same storage, not a second history or another snapshot subscription.
+    private val paintedEnds: Map<Int, Double> = receipts.ends
+    private val lastDrawnProgress get() = receipts.lastDrawnProgress
+
+    private fun paintCursor(offset: Int, end: Double): State<Double> = derivedStateOf(structuralEqualityPolicy()) {
         val cursor = layoutPosition
         when {
             cursor < offset -> Double.NEGATIVE_INFINITY
@@ -76,29 +133,20 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         }
     }
 
+    // Compatibility entry for existing native cells and direct receipt callers.
     fun paintPosition(offset: Int, length: Int, stopped: Boolean, cursor: Double = position): Double {
-        val visible = (cursor - offset).coerceIn(0.0, length.toDouble())
-        if (stopped) return (paintedEnds[offset] ?: 0.0).coerceAtMost(visible)
-        acknowledgeDraw(offset, length, cursor)
-        paintedEnds[offset] = visible
+        val visible = receipts.visiblePosition(offset, length, stopped, cursor)
+        if (!stopped) receipts.confirmPosition(offset, length, cursor, visible)
         return visible
     }
-    fun acknowledgeDraw(offset: Int, length: Int, cursor: Double = position) {
-        if (cursor >= offset && cursor <= offset.toDouble() + length) {
-            if (app.daiyu.android.diagnostics.ChatGeometryTrace.active) {
-                lastReceiptStart = offset
-                lastReceiptLength = length
-            }
-            lastDrawnProgress = cursor
-        }
-    }
-    // A mask can expose a prefix, but not the current scheduled endpoint.
-    // Remember it for stop/wrap without moving the native draw gate backwards.
-    fun paintedPrefix(offset: Int, whole: Int) { paintedEnds[offset] = whole.toDouble() }
-    fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
-    fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
+    fun acknowledgeDraw(offset: Int, length: Int, cursor: Double = position) =
+        receipts.acknowledgeDraw(offset, length, cursor)
+    override fun paintPositionForWrap(offset: Int) = receipts.paintPositionForWrap(offset)
+    override fun paintedLength(offset: Int) = receipts.paintedLength(offset)
+    override fun measuredLines(offset: Int, length: Int, wraps: List<Int>) = linePacing.measured(offset, length, wraps)
+
     private var tickFrontier = start
-    val feedbackFrontier: Int get() = tickFrontier
+    override val feedbackFrontier: Int get() = tickFrontier
 
     // Re-entering an appended part may reuse the original cursor with an older
     // baseline. Require BOTH the layout and the already spent feedback range to
@@ -107,7 +155,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     // A batched restore may cross multiple native paragraphs in one frame. This
     // licenses preparing the earlier leaf, not publishing or drawing it.
-    fun pastSpentRange(start: Int, length: Int): Boolean {
+    override fun pastSpentRange(start: Int, length: Int): Boolean {
         val end = start.toLong() + length
         return start >= 0 && length > 0 && end < tickFrontier && end.toDouble() < layoutPosition
     }
@@ -122,10 +170,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
     // Keep provenance on the retained cursor so a remount can report how it reached its first glyph.
     private var lastAdvanceRoute: String? = null
-    var firstGlyphCursor: Double? = null; private set
-    var firstGlyphRoute: String? = null; private set
-    var hasPaintedGlyph by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableStateOf(false))
-        private set
+    val firstGlyphCursor: Double? get() = receipts.firstGlyphCursor
+    val firstGlyphRoute: String? get() = receipts.firstGlyphRoute
+    val hasPaintedGlyph: Boolean get() = receipts.hasPaintedGlyph
     fun resumePainted(next: MarkdownTypingSource): MarkdownInk? {
         val previous = source ?: return null
         if (!hasPaintedGlyph || previous != next && !markdownTypingAppends(listOf(previous), listOf(next))) return null
@@ -170,14 +217,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
     }
 
     private fun recordFirstGlyph(offset: Int, whole: Int) {
-        val end = offset + whole
-        if (whole > 0 && firstGlyphCursor == null) {
-            firstGlyphCursor = Snapshot.withoutReadObservation { position }
-            firstGlyphRoute = lastAdvanceRoute ?: "initial"
-        }
-        // This is a receipt, not an input to this draw. The state setter already
-        // suppresses equal writes; the first true must wake readers, not the writer.
-        if (end > 0) hasPaintedGlyph = true
+        receipts.recordGlyph(offset, whole, lastAdvanceRoute) { position }
         archiveMount?.paintedLeaf(this, offset, whole)
     }
     fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) =
@@ -200,12 +240,9 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         }
         if (count > 0) { HapticTrace.mark(HC.INK_DRAW, count); notify(if (dynamicPlayback) 1 else count) }
     }
-    private var lastDrawnProgress by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK_PAINT, mutableDoubleStateOf(-1.0))
     val diagnosticDrawCursor: Double get() = lastDrawnProgress
     val diagnosticSourceChars: Int? get() = source?.text?.length
     val diagnosticTargetChars: Int get() = documentEnd
-    private var lastReceiptStart = -1
-    private var lastReceiptLength = -1
 
     fun traceForegroundWait(owner: Long, phase: String, elapsedNanos: Long, admitted: Int,
         displayText: String, canStep: Boolean, held: Boolean, paintReady: Boolean) {
@@ -219,7 +256,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             "text_chars" to displayText.length, "can_step" to canStep,
             "before_cursor_kind" to inkWaitSlotKind(displayText.getOrNull(cursor - 1)),
             "at_cursor_kind" to inkWaitSlotKind(displayText.getOrNull(cursor)),
-            "receipt_start_chars" to lastReceiptStart, "receipt_length_chars" to lastReceiptLength,
+            "receipt_start_chars" to receipts.lastReceiptStart, "receipt_length_chars" to receipts.lastReceiptLength,
             "previous_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex - 1),
             "next_leaf_end_chars" to leafEnds.getOrNull(nextLeafIndex),
             "clearance_held" to held, "publication_ready" to paintReady)
@@ -235,7 +272,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         return maxOf(bootstrap, kotlin.math.ceil(frontier).toInt()).coerceAtMost(admitted)
     }
 
-    fun visibleHeight(layout: TextLayoutResult, offset: Int, stopped: Boolean): Int {
+    override fun visibleHeight(layout: TextLayoutResult, offset: Int, stopped: Boolean): Int {
         val length = layout.layoutInput.text.length
         val local = if (stopped) paintedEnds[offset] ?: 0.0 else position - offset
         if (local < 0.0 || length == 0 || stopped && local == 0.0) return 0
@@ -250,7 +287,32 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
         step(text, boundaries, limit, seconds, "foreground", handoffEnd = handoffEnd)
     }
 
-    val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
+    // One per retained ink, not per leaf or draw. A draw receives this port,
+    // never the source, viewport, clock or feedback bindings themselves.
+    val drawing = Drawing()
+    internal inner class Drawing {
+        val glyphPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
+        fun belongsTo(source: MarkdownLeafInk) = this@MarkdownInk === source
+        fun ruleReady(offset: Int) = position == offset + 1.0
+        fun ruleDraw(offset: Int) = receipts.acknowledgeDraw(offset, 1, position)
+        val sweep get() = this@MarkdownInk.sweep
+        val baselineEnd get() = this@MarkdownInk.baselineEnd
+        val layoutPosition get() = this@MarkdownInk.layoutPosition
+        val feedbackFrontier get() = this@MarkdownInk.feedbackFrontier
+        fun paintCursor(offset: Int, end: Double) = this@MarkdownInk.paintCursor(offset, end)
+        fun visiblePosition(offset: Int, length: Int, stopped: Boolean, cursor: Double) =
+            receipts.visiblePosition(offset, length, stopped, cursor)
+        fun confirmPosition(offset: Int, length: Int, cursor: Double) {
+            paintPosition(offset, length, stopped = false, cursor = cursor)
+        }
+        fun paintedPrefix(offset: Int, whole: Int) = receipts.paintedPrefix(offset, whole)
+        fun acknowledgeDraw(offset: Int, length: Int, cursor: Double) = receipts.acknowledgeDraw(offset, length, cursor)
+        fun baselineDraw(offset: Int, length: Int) = this@MarkdownInk.baselineDraw(offset, length)
+        fun reportDraw(offset: Int, whole: Int, boundaries: MarkdownTextBoundaries) =
+            this@MarkdownInk.reportDraw(offset, whole, boundaries)
+        inline fun reportDraw(offset: Int, whole: Int, boundaries: () -> MarkdownTextBoundaries) =
+            this@MarkdownInk.reportDraw(offset, whole, boundaries)
+    }
     // The detached coroutine can outlive an individual parse. An older effect must
     // not revoke a later effect's claim, even if both used the very same lane.
     private var viewportOwner: Any? = null
@@ -274,7 +336,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
             prior.id == next.id && prior.text.isNotEmpty() && (next.text === prior.text || next.text.startsWith(prior.text))
     }
     private var detachedOwner by ReplayFrameProbe.tag(ReplayFrameProbe.Source.INK, mutableStateOf(false))
-    var detached: Boolean
+    override var detached: Boolean
         get() = detachedOwner
         set(value) {
             viewportOwner = null
@@ -308,7 +370,7 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     // A deadline belongs to the retained cursor, not a row, popup or network chunk.
     // Never fake a native draw: spend the skipped feedback frontier before publishing.
-    var dynamicPlayback = false
+    override var dynamicPlayback = false
     val linePacing by lazy(LazyThreadSafetyMode.NONE) { ReplyLinePacing() }
     var sweep: ReplyInkSweep? = null
         private set
@@ -334,13 +396,13 @@ internal class MarkdownInk(start: Int, private var source: MarkdownTypingSource?
 
     // Only the exact end restored by this deadline, not a scheduled batch,
     // a background restore or a table boundary. This grants no draw credit.
-    fun atDrainedEnd(start: Int, length: Int): Boolean = dynamicPlayback && !detached &&
+    override fun atDrainedEnd(start: Int, length: Int): Boolean = dynamicPlayback && !detached &&
         start >= 0 && length > 0 && start.toLong() + length == drainedEnd.toLong() &&
         drainedEnd == tickFrontier && layoutPosition == drainedEnd.toDouble()
 
     // A native candidate can be prepared for this exact scheduled batch only.
     // The viewport can still reject it at placement/draw. No receipt is issued here.
-    fun pendingDrainBatch(end: Int): Boolean = sealedAtNanos != null && dynamicPlayback && !detached &&
+    override fun pendingDrainBatch(end: Int): Boolean = sealedAtNanos != null && dynamicPlayback && !detached &&
         linePacing.mode == ReplyLinePacing.Mode.BATCH && end == linePacing.pulseAt &&
         end > tickFrontier && layoutPosition == end.toDouble()
 
@@ -587,12 +649,20 @@ internal fun rememberPartInk(reveal: MarkdownPresentation, id: String, bodyPaint
 
 /** Keep earlier drawing layers independent of subsequent cursor steps. Include both ends
  * of the range so a real draw can acknowledge the exact boundary or hidden final newline. */
-internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val offset: Int,
+internal class MarkdownInkDrawCursor(source: MarkdownInk, private val offset: Int,
     val receipt: ReplayThoughtLeaf? = null) {
+    private val ink = source.drawing
     private var end = Double.NaN
     private var cursor: State<Double>? = null
     private var boundsText: String? = null
     private var cachedBounds: MarkdownTextBoundaries? = null
+
+    // The draw cursor and the receipt must belong to the same retained lane
+    // and leaf. Never apply an old sample to a replacement document.
+    fun drawingFor(source: MarkdownLeafInk, start: Int): MarkdownInk.Drawing {
+        check(start == offset && ink.belongsTo(source))
+        return ink
+    }
 
     fun boundaries(text: String): MarkdownTextBoundaries {
         cachedBounds?.let { if (text === boundsText || text == boundsText) return it }
@@ -618,14 +688,15 @@ internal class MarkdownInkDrawCursor(private val ink: MarkdownInk, private val o
     }
 }
 
-internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: MarkdownInk?, offset: Int,
+internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, source: MarkdownLeafInk?, offset: Int,
     stopped: Boolean, drawCursor: MarkdownInkDrawCursor?, trailingHiddenChars: Int = 0,
     origin: ScrollTextTiming.Origin? = null) {
-    if (ink == null) { drawContent(); return }
+    if (source == null) { drawContent(); return }
     if (layout == null) return
+    val ink = checkNotNull(drawCursor).drawingFor(source, offset)
     val text = layout.layoutInput.text
     val end = text.length
-    val cursor = checkNotNull(drawCursor).read(end, trailingHiddenChars)
+    val cursor = drawCursor.read(end, trailingHiddenChars)
     val timing = ScrollTextTiming.active?.draws
     val start = if (timing == null) 0L else System.nanoTime()
     val sweep = if (stopped) null else ink.sweep
@@ -635,7 +706,7 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
         try {
             val painted = sweep.draw(this, layout, offset, localEnd)
             if (painted < localEnd) ink.paintedPrefix(offset, painted) else {
-                ink.paintPosition(offset, end, false, cursor)
+                ink.confirmPosition(offset, end, cursor)
                 if (painted == end && trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
             }
             if (painted > 0) {
@@ -645,11 +716,12 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
         } finally { timing?.add(ScrollDrawTiming.Kind.PARTIAL_INK, start, System.nanoTime()) }
         return
     }
-    val p = ink.paintPosition(offset, end, stopped, cursor)
+    val p = ink.visiblePosition(offset, end, stopped, cursor)
     try {
         if (p >= end) {
             drawContent()
             if (!stopped) {
+                ink.confirmPosition(offset, end, cursor)
                 // A compact code window can omit its final newline without dropping its cursor slot.
                 if (trailingHiddenChars > 0) ink.acknowledgeDraw(offset + end, trailingHiddenChars, cursor)
                 if (end > 0) {
@@ -673,6 +745,9 @@ internal fun ContentDrawScope.drawMarkdownInk(layout: TextLayoutResult?, ink: Ma
                 try { scope.drawContent() } finally { canvas.restore() }
             }
         }
+        // The zero endpoint also opens the initial draw gate. A stopped pass
+        // or a failed native draw may not move either the gate or the prefix.
+        if (!stopped) ink.confirmPosition(offset, end, cursor)
         if (!stopped && whole > 0) {
             ink.reportDraw(offset, whole, boundaries)
             drawCursor.receipt?.painted(layout, offset, whole, density)

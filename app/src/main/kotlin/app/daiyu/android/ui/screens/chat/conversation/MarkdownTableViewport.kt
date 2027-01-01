@@ -326,12 +326,6 @@ private class PinnedBatch(private val content: @Composable (Int) -> Unit) {
     }
 }
 
-// A fixed band keeps the same subcomposition across vertical moves, selection
-// expansion and prefix retraction. Its id must not alias the ordinary row ids.
-private const val ROW_BAND = 4
-private data class NativeBandKey(val number: Int)
-private data class NativeRowKey(val index: Int)
-
 // Only the isolated row experiment uses row-sized subcompositions. The choice
 // is independent of scrolling, selection, column mask and playback grants.
 // Recycle at most a band's worth of *deactivated* nodes per such grid (32
@@ -340,32 +334,17 @@ internal fun shortRowShells(rows: Int, columns: Int, guarded: Boolean, length: I
     if (guarded && rows in 4..128 && columns in 4..32 && length in 1..8192)
         minOf(ROW_BAND, 32 / columns) else 0
 
-// Subcompose compares content identity. Keep one wrapper per requested index of
-// the mounted short table. Only the subcomposition owns its native layout;
-// never store a Measurable, Placeable or coordinates in a return seat.
-private class NativeRowContent(count: Int, private val content: State<@Composable (Int) -> Unit>,
-    val seats: Array<ShortRowSeat>? = null, private val plan: MovingTable?,
+// Only the immutable slot inputs reach composition. Neither a row nor a band
+// captures the window, its mutable picks, or the previous placement's children.
+private typealias NativeSlot = @Composable () -> Unit
+
+private class NativeRowContent(
+    private val content: State<@Composable (Int) -> Unit>, private val plan: MovingTable?,
     private val factory: SpentRowFactory?, private val directStatic: Boolean,
-    separateRows: Boolean,
-) {
-    val rowKeys = if (separateRows) Array(count) { NativeRowKey(it) } else null
-    private val slots: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
-    private val masks = IntArray(count) { -1 }
-    // slots[] also caches content *after* disposal. Only the last mounted
-    // window can supply a return candidate, and the seat must still own it.
-    val hadWindow get() = previous != null
-    fun current(index: Int) = previous?.get(index)
-    private fun row(index: Int, mask: Int): @Composable () -> Unit {
-        if (masks[index] == mask) slots[index]?.let {
-            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_REUSED)
-            return it
-        }
-        ReplayFrameProbe.sink?.event(if (slots[index] == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
-        if (ReplayFrameProbe.sink != null && slots[index] != null) {
-            ReplayFrameProbe.point(if (mask == -1) ReplayFrameProbe.Work.COLUMNS_GROWN
-                else ReplayFrameProbe.Work.COLUMNS_SHIFTED)
-        }
-        val seat = seats?.get(index)
+) : ShortRowSlots<NativeSlot> {
+    override fun allocate(count: Int): Array<NativeSlot?> = arrayOfNulls(count)
+
+    override fun row(index: Int, mask: Int, seat: ShortRowSeat?): NativeSlot {
         val render: @Composable () -> Unit = {
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_EXECUTED)
             // The shared grant proves the entire plain table, including the end
@@ -389,166 +368,13 @@ private class NativeRowContent(count: Int, private val content: State<@Composabl
             } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
                 LocalNativeColumns provides mask, LocalRowPlan provides plan) { content.value(index) }
         }
-        masks[index] = mask
-        slots[index] = render
         return render
     }
 
-    // Scratch arrays are private to one placement; the lambdas handed to
-    // Compose must never read them. Retained rows are NOT measured.
-    private val wanted: Array<(@Composable () -> Unit)?> = arrayOfNulls(count)
-    private val positions = IntArray(count)
-    // Admissions come first, then disjoint held prefix/suffix picks. Only
-    // the first placedRows indices may be measured and placed by the caller.
-    val active = IntArray(count)
-    private var picked = 0
-    var hasAdmissions = false
-        private set
-    private var sameSlots = false
-    private var previous: Array<(@Composable () -> Unit)?>? = null
-    var windowSize = 0
-        private set
-    var firstRow = 0
-        private set
-    var lastRow = 0
-        private set
-    val keys = Array((count + ROW_BAND - 1) / ROW_BAND) { NativeBandKey(it) }
-    // Only a lambda whose entire set of slots survived by reference may be
-    // reused. Removing a whole band doesn't recompose a neighbour.
-    private var bands: Array<(@Composable () -> Unit)?>? = null
-    private val full = BooleanArray(count)
-
-    // A return or selection can require a wider set than the horizontal clip.
-    // Do not immediately tear down those real anchors if the same row continues
-    // to be placed. Only widen; never omit a column requested by this pass.
-    // full is updated on each pick (false for a parked row). Entries outside
-    // the previous window are scratch, never evidence of continuous placement.
-    fun cover(index: Int, requested: Int) =
-        if (factory != null && full[index] && current(index) != null) -1 else requested
-
-    // Reference identity in this exact table, never a key or a text hash.
-    // A slot can be cached after its native composition was disposed.
-    // Diagnostic labels only. Do not keep old lambdas, coordinates or composition handles.
-    private var bandLabels: Array<ReplayFrameProbe.Work?>? = null
-    fun finishBand(index: Int, started: Long) {
-        if (started == 0L) return
-        val label = if (incomingKinds == -1) ReplayFrameProbe.Work.BAND_KEPT
-            else bandLabels?.get(index) ?: ReplayFrameProbe.Work.BAND_UNSEEN
-        ReplayFrameProbe.finishSample(label, started)
-    }
-    private var incomingKinds = 0
-    val windowWork get() = when (incomingKinds) {
-        -1 -> ReplayFrameProbe.Work.WINDOW_SAME
-        0 -> ReplayFrameProbe.Work.WINDOW_TRIM
-        1 -> ReplayFrameProbe.Work.WINDOW_FRESH
-        2 -> ReplayFrameProbe.Work.WINDOW_REENTER
-        4 -> ReplayFrameProbe.Work.WINDOW_REBIND
-        else -> ReplayFrameProbe.Work.WINDOW_MIXED
-    }
-    fun begin() {
-        incomingKinds = 0
-        picked = 0
-        hasAdmissions = false
-        sameSlots = previous != null
-    }
-    private fun pick(index: Int, render: @Composable () -> Unit, wide: Boolean) {
-        if (sameSlots && current(index) !== render) sameSlots = false
-        active[picked++] = index
-        wanted[index] = render
-        full[index] = wide
-    }
-    fun admit(index: Int, mask: Int) {
-        if (ReplayFrameProbe.sink != null) {
-            incomingKinds = incomingKinds or when {
-                slots[index] == null -> 1
-                masks[index] != mask -> 4
-                previous?.get(index) == null -> 2
-                else -> 0
-            }
-        }
-        hasAdmissions = true
-        pick(index, row(index, mask), mask == -1)
-    }
-    fun retain(index: Int, existing: @Composable () -> Unit) {
-        ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_KEPT)
-        pick(index, existing, false)
-    }
-    fun position(index: Int) = positions[index]
-
-    // Only the immutable content crosses passes. Flatten native children in
-    // ascending row order in the current subcompose pass (including held rows).
-    fun window(): Array<(@Composable () -> Unit)?>? {
-        val prior = previous
-        // A completely absent grid normally stays absent for many placements.
-        // Forget the prior window once, then avoid touching any per-row arrays.
-        if (picked == 0) {
-            if (prior != null) {
-                windowSize = 0
-                previous = null
-                bands = null
-            }
-            return null
-        }
-        // Each index is picked at most once. Equal cardinality plus the exact
-        // reference at every picked index also rules out any missing old slot.
-        // A parked/active transition alone doesn't change child positions.
-        val same = sameSlots && picked == windowSize
-        ReplayFrameProbe.sink?.event(if (same)
-            ReplayFrameProbe.Event.WINDOW_REUSED else ReplayFrameProbe.Event.WINDOW_CHANGED)
-        if (same) {
-            incomingKinds = -1
-            return checkNotNull(bands)
-        }
-        val frozen = arrayOfNulls<@Composable () -> Unit>(wanted.size)
-        firstRow = wanted.size
-        lastRow = -1
-        repeat(picked) {
-            val index = active[it]
-            frozen[index] = wanted[index]
-            firstRow = minOf(firstRow, index)
-            lastRow = maxOf(lastRow, index)
-        }
-        if (rowKeys != null) {
-            // No sibling lambda changes when a single row enters, expires or
-            // expands. Keep exact logical order for native selection, including
-            // gaps between the admitted interval and earlier unplaced seats.
-            var n = 0
-            for (i in firstRow..lastRow) if (frozen[i] != null) positions[i] = n++
-            windowSize = n
-            previous = frozen
-            bands = frozen
-            return frozen
-        }
-        val nextBands = arrayOfNulls<@Composable () -> Unit>(keys.size)
-        val labels = if (ReplayFrameProbe.sink == null) null else bandLabels
-            ?: arrayOfNulls<ReplayFrameProbe.Work>(keys.size).also { bandLabels = it }
-        var n = 0
-        for (band in firstRow / ROW_BAND..lastRow / ROW_BAND) {
-            val start = band * ROW_BAND
-            val stop = minOf(start + ROW_BAND, frozen.size)
-            val before = n
-            var unchanged = prior != null
-            for (i in start until stop) {
-                val next = frozen[i]
-                if (next != null) positions[i] = n++
-                if (prior?.get(i) !== frozen[i]) unchanged = false
-            }
-            val occupied = n != before
-            if (!occupied) continue
-            if (labels != null) labels[band] = ReplayFrameProbe.band(unchanged, bands?.get(band) != null)
-            // Capture this band only, not a chain of retired windows.
-            nextBands[band] = if (unchanged) checkNotNull(bands)[band]
-                else if (keys.size == 1) rowBand(start, frozen)
-                else rowBand(start, frozen.copyOfRange(start, stop))
-        }
-        windowSize = n
-        bands = nextBands
-        previous = frozen
-        return nextBands
-    }
+    override fun band(start: Int, slots: Array<out NativeSlot?>) = rowBand(start, slots)
 }
 
-private fun rowBand(start: Int, slots: Array<(@Composable () -> Unit)?>): @Composable () -> Unit = {
+private fun rowBand(start: Int, slots: Array<out NativeSlot?>): @Composable () -> Unit = {
     val bandStart = ReplayFrameProbe.beginSample()
     for (slot in slots.indices) {
         val row = slots[slot] ?: continue
@@ -670,7 +496,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         val plain = directStatic && stableShort && guard == null && playback == null
         remember(count, seats, moving, factory, plain, shells) {
             ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_SLOTS_CREATED)
-            NativeRowContent(count, fallback, seats, moving, factory, plain, shells > 0)
+            ShortRowWindow(count, seats, factory != null, shells > 0,
+                NativeRowContent(fallback, moving, factory, plain))
         }
     } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
@@ -697,27 +524,24 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     SubcomposeLayout(state = rowLayout, modifier = display) { incoming ->
         val width = pixels?.sum() ?: widths.sumOf { it.roundToPx() }
         val margin = 96.dp.roundToPx()
-        fun returning(index: Int) {
-            val gap = seats?.get(index)?.returning() ?: 0
-            if (gap > 0) {
-                clock?.warmReturn(gap)
-                ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.RETURN_WARM)
-            }
+        fun returning(gap: Int) {
+            clock?.warmReturn(gap)
+            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.RETURN_WARM)
         }
         fun composeWindow(): List<Measurable> {
             val bands = nativeRows?.window() ?: return emptyList()
             return ReplayFrameProbe.classified(ReplayFrameProbe.Area.ROW_COMPOSE, nativeRows.windowWork) {
-                val rowKeys = nativeRows.rowKeys
+                val separateRows = nativeRows.separateRows
                 if (BuildConfig.PERF_TABLE_AB && trial != null && nativeRows.hasAdmissions)
-                    trial.window(rowKeys != null)
-                if (rowKeys != null) {
+                    trial.window(separateRows)
+                if (separateRows) {
                     // SubcomposeLayout owns deactivation. A retired SpentRow's
                     // effects are disposed; a reused node must run the incoming
                     // row's own composition, placement, registration and draw.
                     val rows = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
                     for (i in nativeRows.firstRow..nativeRows.lastRow) {
                         val render = bands[i] ?: continue
-                        val child = subcompose(rowKeys[i], render).single()
+                        val child = subcompose(nativeRows.rowKey(i), render).single()
                         rows?.add(child)
                     }
                     return@classified rows ?: emptyList()
@@ -727,7 +551,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 val firstBand = nativeRows.firstRow / ROW_BAND
                 if (firstBand == nativeRows.lastRow / ROW_BAND) {
                     val started = ReplayFrameProbe.beginSample()
-                    val group = subcompose(nativeRows.keys[firstBand], checkNotNull(bands[firstBand]))
+                    val group = subcompose(nativeRows.bandKey(firstBand), checkNotNull(bands[firstBand]))
                     nativeRows.finishBand(firstBand, started)
                     return@classified group
                 }
@@ -737,7 +561,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 for (band in firstBand..nativeRows.lastRow / ROW_BAND) {
                     val render = bands[band] ?: continue
                     val started = ReplayFrameProbe.beginSample()
-                    val group = subcompose(nativeRows.keys[band], render)
+                    val group = subcompose(nativeRows.bandKey(band), render)
                     nativeRows.finishBand(band, started)
                     if (children != null) for (i in group.indices) children.add(group[i])
                 }
@@ -756,7 +580,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         fun eager(length: Int): List<androidx.compose.ui.layout.Placeable> {
             if (nativeRows != null) {
                 nativeRows.begin()
-                repeat(length) { returning(it); nativeRows.admit(it, -1) }
+                repeat(length) { nativeRows.admit(it, -1) { gap -> returning(gap) } }
             }
             val group = composeWindow()
             return List(length) { native(it, group) }
@@ -848,58 +672,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     (cursor?.value == true).also { cursorPresent = it } && sealedBody != null && detachedInk != null && publication != null &&
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
                 fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
-                    if (seats == null || nativeRows == null || !nativeRows.hadWindow || !attached || !top.isFinite() ||
-                        playback == null || guard == null) return
-                    // Only indices in the last native window can own a seat.
-                    val prefix = minOf(prefixEnd, nativeRows.lastRow + 1)
-                    val suffix = maxOf(suffixStart, nativeRows.firstRow)
-                    if (prefix <= nativeRows.firstRow && suffix > nativeRows.lastRow) return
-                    val reach = height.toFloat() + margin
-                    if (top >= height + reach || top + edges.last() <= -reach) return
-                    if (playback.paused || playback.control.stopped || playback.control.finished ||
-                        selection.value || !guard.detachedList(checkNotNull(list))) return
-                    // Sealed earlier parts leave the detached clock. They may retain *existing*
-                    // slots only under the same exact-source proof as their deferred suffix.
-                    if (!ownsPrefix()) return
-                    val start = if (clock != null) System.nanoTime() else 0L
-                    var held = 0
-                    // Active rows already called returning(). Only previously
-                    // parked siblings may leave together when one lease expires.
-                    // Freeze this decision before incrementing ages in this pass;
-                    // the prefix and suffix can share the same band.
-                    var checkedBands = 0
-                    var expiringBands = 0
-                    fun keep(i: Int) {
-                        val existing = nativeRows.current(i) ?: return
-                        val band = i / ROW_BAND
-                        val bit = 1 shl band // <= 128 rows, so at most 32 bands
-                        // A row-sized slot never has to expire with a sibling.
-                        if (nativeRows.rowKeys == null && checkedBands and bit == 0) {
-                            checkedBands = checkedBands or bit
-                            val startRow = band * ROW_BAND
-                            for (j in startRow until minOf(startRow + ROW_BAND, count)) {
-                                if (seats[j].expires) { expiringBands = expiringBands or bit; break }
-                            }
-                        }
-                        if (expiringBands and bit != 0 && seats[i].held) return
-                        if (seats[i].keep()) {
-                            nativeRows.retain(i, existing)
-                            held++
-                        }
-                    }
-                    for (i in prefix - 1 downTo nativeRows.firstRow) {
-                        if (top + edges[i + 1] <= -reach) break
-                        keep(i)
-                    }
-                    for (i in suffix..nativeRows.lastRow) {
-                        if (top + edges[i] >= height + reach) break
-                        keep(i)
-                    }
-                    if (clock != null) {
-                        // This is seat bookkeeping only. Shared composition is charged once.
-                        val until = System.nanoTime()
-                        clock.kept(held, until - start)
-                        ReplayFrameProbe.sink?.region(ReplayFrameProbe.Area.TABLE_KEEP, start, until)
+                    if (!attached || playback == null || guard == null) return
+                    nativeRows?.keepOmitted(prefixEnd, suffixStart, edges, top, height, margin, clock) {
+                        !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                            !selection.value && guard.detachedList(checkNotNull(list)) && ownsPrefix()
                     }
                 }
                 // Test the last edge once in the same placement pass. Edges are
@@ -1015,8 +791,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 var heldBelow = false
                 var clipped = false
                 var detachedFrom = count
-                var placedRows = 0
-                var mounted = 0
+                var ungroupedRows = 0
+                var ungroupedFull = 0
                 var changed = false
                 val first = clearedTablePrefix(edges, top, height, margin, pinEndpoint) { bottom ->
                     guard == null || guard.whollyAboveViewport(here, bottom, list, top)
@@ -1030,7 +806,6 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     if (visits != null) clock?.finishRow(rowStart)
                     if (row.height != h || row.width != width) changed = true
                     ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
-                    seats?.get(i)?.placed()
                 }
                 var nextRow = first
                 while (nextRow < count) {
@@ -1095,8 +870,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         deferred?.pending(true)
                     }
                     if (nativeRows != null) {
-                        returning(i)
-                        nativeRows.admit(i, mask)
+                        nativeRows.admit(i, mask) { returning(it) }
                     } else placeNative(i, emptyList())
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
@@ -1111,21 +885,24 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             if (area == ShortEvent.ABOVE) shortTrace.short(ShortEvent.GUARD_ABOVE)
                         }
                     }
-                    placedRows++
-                    if (mask == -1) mounted++
+                    if (nativeRows == null) {
+                        ungroupedRows++
+                        if (mask == -1) ungroupedFull++
+                    }
                 }
                 if (nativeRows != null) {
                     keepOmitted(first, detachedFrom)
                     val group = composeWindow()
-                    repeat(placedRows) { placeNative(nativeRows.active[it], group) }
+                    nativeRows.placeAdmitted { placeNative(it, group) }
                 }
                 if (!heldBelow && !clipped) deferred?.pending(false)
+                val placedRows = nativeRows?.admittedCount ?: ungroupedRows
+                val mounted = nativeRows?.fullCount ?: ungroupedFull
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
                 // Retained rows must still age once per placement. Don't reuse
                 // a sparse window, or a window without a native size match.
-                if (!changed && nativeRows != null && nativeRows.windowSize == placedRows &&
-                    (placedRows == 0 || nativeRows.firstRow == first && nativeRows.lastRow == first + placedRows - 1))
+                if (!changed && nativeRows?.contiguousFrom(first) == true)
                     placement?.placed(edges, first, first + placedRows, margin, heldBelow || clipped)
                 ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
                 } finally {

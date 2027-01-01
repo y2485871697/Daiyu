@@ -67,8 +67,9 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         source = (CHAT / 'ChatMessageList.kt').read_text()
         self.assertNotIn('if (!state.bounded || !protect) state.followCatchup = false', source)
         self.assertIn('if (!protect) state.followCatchup = false', source)
-        self.assertIn('if (currentNestedTail.followCatchup) {', source)
-        self.assertIn('currentTailKey != assistantOwnerKey ||', source)
+        driver = (CHAT / 'ChatFollowDriver.kt').read_text()
+        self.assertIn('if (viewport.followCatchup) {', driver)
+        self.assertIn('tailKey != ownerKey ||', driver)
 
     def test_total_workflow_reversals_are_capped_by_placed_closing_geometry(self):
         motion = (CHAT / 'WorkflowDisclosureMotion.kt').read_text()
@@ -141,7 +142,7 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
     def test_disclosure_scroll_moves_the_window_not_only_its_clipped_contents(self):
         source = (CHAT / 'ChatMessageList.kt').read_text()
         anchor = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('fun canFollowBottom()', 1)[0]
-        self.assertIn('listState.dispatchRawDelta(delta)', anchor)
+        self.assertIn('listMotion.dispatchRawDelta(delta)', anchor)
         self.assertLess(anchor.index('forceRemeasure()'), anchor.index('val delta = remaining()'))
         self.assertNotIn('viewport.scrollOffset =', anchor)
         self.assertIn('disclosureViewport.active == null', source)
@@ -295,24 +296,26 @@ class WorkflowDisclosureCoverageTests(unittest.TestCase):
         drawing = source.split('.drawWithContent {', 1)[1].split('.scrollable', 1)[0]
         self.assertIn('val bounded = state.bounded', drawing)
         self.assertIn('(bounded || protect) && list != null && viewport != null', drawing)
-        correction = source.split('fun correctFollowClearance() {', 1)[1].split('val requestedIndex', 1)[0]
+        correction = (CHAT / 'ChatFollowCorrection.kt').read_text().split('fun correctFollowClearance() {', 1)[1]
         early_guard = correction.split('val remeasurement =', 1)[0]
         self.assertNotIn('followCatchup', early_guard)
-        for token in ('if (nestedTail.migrating ||', '!canFollowBottom()',
-                      'val shortBoundedTail = nestedTail.bounded && currentTailKey == assistantOwnerKey &&',
+        for token in ('if (nestedTail.migrating ||', '!authority.canFollowBottom()',
+                      'val shortBoundedTail = nestedTail.bounded && tailKey == assistantKey &&',
                       'nestedTail.contentHeight > 0 && nestedTail.contentHeight <= layout.viewportSize.height -',
-                      'val boundedTerminalReveal = nestedTail.bounded && currentTailKey == assistantOwnerKey &&',
+                      'val boundedTerminalReveal = nestedTail.bounded && tailKey == assistantKey &&',
                       'if (!protectMeasuredTail && (activeTail?.status == RunStatus.RUNNING || nestedTail.bounded)) return',
                       'val protectMeasuredTail = shortBoundedTail || boundedTerminalReveal || viewportCorrection',
                       'if (nestedTail.followCatchup && !viewportCorrection && !boundedTerminalReveal) return',
-                      'if (!protectMeasuredTail && resumeFollowPending',
+                      'if (!protectMeasuredTail && pending',
                       'activeTail.status != RunStatus.RUNNING && !activeTail.isStreaming',
-                      'projectionReady(activeTail)',
-                      '!revealSettled(activeTail)'):
+                      'projected(activeTail)',
+                      '!settled(activeTail)'):
             self.assertIn(token, correction)
-        follow = source.split('fun canFollowBottom(): Boolean =', 1)[1].split('SideEffect {', 1)[0]
-        self.assertIn('followBottom && !currentDragging', follow)
-        self.assertIn('!currentNestedTail.migrating && disclosureViewport.active == null', follow)
+        follow = (CHAT / 'ChatFollowAuthority.kt').read_text().split('fun canFollowBottom(): Boolean =', 1)[1].split('fun owns(', 1)[0]
+        self.assertIn('following && !dragging', follow)
+        self.assertIn('!migrating && !anchored', follow)
+        self.assertIn('override val migrating get() = currentNestedTail.migrating', source)
+        self.assertIn('override val anchored get() = disclosureViewport.active != null', source)
         self.assertIn('if (ready && (!followBottom || disclosureViewport.active == null &&', source)
         self.assertEqual(2, source.count('if (!awaitSettled()) return@LaunchedEffect'))
         self.assertIn('val protect = protectClearance()', source)

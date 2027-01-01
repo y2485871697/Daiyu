@@ -74,21 +74,27 @@ class MarkdownStreamProgressContract(unittest.TestCase):
         # tail have distinct gates. Check the call sites, not a duplicate count.
         code = ' '.join(chat.split())
         self.assertIn('val currentActivityWait by rememberUpdatedState(awaitingActivityPage)', code)
+        self.assertIn('override val waiting get() = currentActivityWait?.invoke() == true', code)
+        self.assertIn('override val workflowOwner get() = currentWorkflowTailOwner', code)
+        self.assertIn('override fun ready(tail: ChatTurnUi.Assistant) = readiness.resumePlacementReady(tail)', code)
+        readiness = ' '.join((BASE / 'ChatReturnReadiness.kt').read_text().split())
+        driver = ' '.join((BASE / 'ChatFollowDriver.kt').read_text().split())
+        correction = ' '.join((BASE / 'ChatFollowCorrection.kt').read_text().split())
         self.assertIn('fun resumePlacementReady(tail: ChatTurnUi.Assistant): Boolean { '
-                      'if (currentActivityWait?.invoke() == true) return false '
+                      'if (waiting) return false '
                       'val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested && '
-                      '!tail.workflowPrefixSealed && tail.listKey == currentWorkflowTailOwner && '
+                      '!tail.workflowPrefixSealed && tail.listKey == workflowOwner && '
                       'tail.workProcess?.running != false return if (tail.isStreaming || runningWorkflow) '
-                      'resumeSectionsLaidOut(tail) else projectionReady(tail) }', code)
-        self.assertIn('val resumeReady = !resumeFollowPending || tail == null || '
-                      'layout.visibleItemsInfo.none { it.key == tail.listKey } || resumePlacementReady(tail)', code)
-        self.assertEqual(2, code.count('resumePlacementReady(tail)'))
-        self.assertIn('if (resumeFollowPending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } && '
-                      '!resumePlacementReady(tail)) { currentNestedTail.followDiagnostic = "wait-resume-format" '
-                      'motion.reset() return@collect }', code)
-        self.assertIn('if (!protectMeasuredTail && resumeFollowPending && tail != null && !tail.isStreaming && '
+                      'resumeSectionsLaidOut(tail) else projectionReady(tail) }', readiness)
+        self.assertIn('val resumeReady = !pending || tail == null || '
+                      'layout.visibleItemsInfo.none { it.key == tail.listKey } || ready(tail)', driver)
+        self.assertEqual(2, driver.count('ready(tail)'))
+        self.assertIn('if (pending && tail != null && layout.visibleItemsInfo.any { it.key == tail.listKey } && '
+                      '!ready(tail)) { viewport.followDiagnostic = "wait-resume-format" '
+                      'motion.reset() return@collect }', driver)
+        self.assertIn('if (!protectMeasuredTail && pending && tail != null && !tail.isStreaming && '
                       'layout.visibleItemsInfo.any { it.key == tail.listKey } && '
-                      '(!projectionReady(tail) || !revealSettled(tail))) return', code)
+                      '(!projected(tail) || !settled(tail))) return', correction)
         self.assertIn('onContentDisplayed(hasDisplayBody || contentReady)', chat)
         self.assertIn('onContentDisplayed(false)', chat)
         typing = (BASE / 'MarkdownTyping.kt').read_text()

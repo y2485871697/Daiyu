@@ -149,7 +149,7 @@ class BackgroundReplyCursorContract(unittest.TestCase):
         anchor = chat.split('val replacementAnchor =', 1)[1].split('val replacementClearancePx', 1)[0]
         for token in ['replacementSpace.retainedBefore(anchoredReplacement.replaceFromKey)',
                       'retained.any { it.listKey == row.key }', 'retained.lastOrNull()',
-                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listState.scrollToItem(anchor + currentHistoryPrefix, -offset)']:
+                      'touchEpoch != gesture', 'listState.isScrollInProgress', 'listMotion.scrollToItem(anchor + currentHistoryPrefix, -offset)']:
             self.assertIn(token, anchor)
         tests = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
         for token in ['testRegeneratingTallAnswerRestoresARetainedQuestionInsteadOfAnEmptyPlaceholderViewport',

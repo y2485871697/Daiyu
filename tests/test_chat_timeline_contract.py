@@ -134,7 +134,8 @@ class ChatTimelineContractTest(unittest.TestCase):
         self.assertIn('turns.lastIndex + tailCompressions.size', listing)
         self.assertIn('compressionAfter[turn.listKey]', listing)
         self.assertIn('tailCompressions.forEachIndexed', listing)
-        self.assertIn('val index = currentTailIndex', listing)
+        self.assertIn('override val tailIndex get() = currentTailIndex', listing)
+        self.assertIn('val index = tailIndex', source('ui/screens/chat/conversation/ChatFollowDriver.kt'))
         item = listing.split('item(key = "chat-context-compressing:${activity.id}"', 1)[1].split('if (turnSpacing && index < tailCompressions.lastIndex', 1)[0]
         self.assertNotIn('animateItem(', item)
         self.assertIn('remember(activity.id)', item)

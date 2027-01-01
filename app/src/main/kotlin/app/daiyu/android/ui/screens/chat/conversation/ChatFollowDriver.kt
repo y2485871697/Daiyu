@@ -32,17 +32,12 @@ internal interface FollowInputs {
     fun ready(tail: ChatTurnUi.Assistant): Boolean
     fun settled(tail: ChatTurnUi.Assistant): Boolean
     fun ownsSidebar(): Boolean
-    fun received(visit: FollowVisit, tail: ChatTurnUi.Assistant?): Boolean
+    fun align(visit: FollowVisit, tail: ChatTurnUi.Assistant?): Boolean
     fun observe(layout: LazyListLayoutInfo): Unit
     fun correct(): Unit
-    fun finish(visit: FollowVisit, reason: String): Unit
+    fun landed(visit: FollowVisit, result: FollowLanding): Unit
     fun trace(phase: String): Unit
 }
-
-/** A matched, actually placed return may align once despite active typing. */
-internal inline fun shouldAlignFollow(sidebar: Boolean, pending: Boolean, paced: () -> Boolean,
-    received: () -> Boolean,
-): Boolean = sidebar || pending && !paced() || received()
 
 /** One motion clock per collector epoch. Recheck visit, index and geometry across
  * every suspension. Never pass a mutable request, gesture, workflow or list state. */
@@ -168,7 +163,7 @@ internal suspend fun FollowInputs.followList(track: FollowTrack, clearanceLayout
                         continue
                     }
                 }
-                finish(visit, "aligned")
+                landed(visit, FollowLanding.ALIGNED)
                 if (viewport.textClearance.typingPending) {
                     // There is no measured scroll debt; geometry or typing completion will wake us.
                     motion.pauseFrameClock()
@@ -181,9 +176,7 @@ internal suspend fun FollowInputs.followList(track: FollowTrack, clearanceLayout
             // Reveal may be waiting for this very movement to clear its next line.
             // A typing owner can straddle the stop. The matching, measured return belongs to
             // placement once; don't clear typing or change the speed of the next live step.
-            val alignment = shouldAlignFollow(ownsSidebar(), pending,
-                paced = { viewport.textClearance.pacedFollowing },
-                received = { received(visit, tail) && visit.receivedLayout?.placementPending == false })
+            val alignment = align(visit, tail)
             val documentOverflow = tail?.listKey == tailKey && tail?.isStreaming == true &&
                 pacedOwner != tailKey &&
                 (tail.hasBodyTextActions() && tail.workProcess?.running != true || tail.hasLiveWorkflowReasoning()) &&
@@ -193,7 +186,7 @@ internal suspend fun FollowInputs.followList(track: FollowTrack, clearanceLayout
             if (!track.canScrollForward && (documentOverflow ||
                     tail != null && tail.status != RunStatus.RUNNING && settled(tail) &&
                     !viewport.textClearance.typingPending)) {
-                finish(visit, "physical_end")
+                landed(visit, FollowLanding.PHYSICAL_END)
                 viewport.textClearance.finishPacedFollow()
                 motion.reset()
                 return@collect
@@ -263,7 +256,7 @@ internal suspend fun FollowInputs.followList(track: FollowTrack, clearanceLayout
                         if (current != null && placed.visibleItemsInfo.any { it.key == current.listKey } &&
                             !ready(current)) continue
                     }
-                    finish(visit, "alignment_scroll")
+                    landed(visit, FollowLanding.ALIGNMENT_SCROLL)
                 }
             } else if (!canFollow()) {
                 motion.reset()

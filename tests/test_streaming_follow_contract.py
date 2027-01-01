@@ -13,6 +13,7 @@ class StreamingFollowContract(unittest.TestCase):
         cls.source = CHAT.read_text()
         cls.guard = CHAT.with_name('ChatFollowAuthority.kt').read_text().split('fun canFollowBottom(): Boolean =', 1)[1]
         cls.follow = CHAT.with_name('ChatFollowDriver.kt').read_text()
+        cls.readiness = CHAT.with_name('ChatReturnReadiness.kt').read_text()
         cls.correction = CHAT.with_name('ChatFollowCorrection.kt').read_text()
         cls.visit = CHAT.with_name('ChatFollowVisit.kt').read_text()
         cls.binding = cls.source.split("// Keep a single motion", 1)[1].split(
@@ -46,31 +47,51 @@ class StreamingFollowContract(unittest.TestCase):
         for dependency in ('!initial', 'active', 'resumed', 'following', '!dragging', 'hasTail',
                            '!requestPending', '!migrating', '!anchored'):
             self.assertIn(dependency, self.guard)
+        self.assertIn('override fun canFollow() = canFollowBottom()', self.binding)
+        self.assertIn('fun canFollowBottom() = followAuthority.canFollowBottom()', self.source)
+        authority = self.source.split('object : FollowAuthority {', 1)[1].split('}', 1)[0]
         for port, value in (('initial', 'initialPositionPending'), ('active', 'pageActive'), ('resumed', 'scrollResumed'),
                             ('following', 'followBottom'), ('dragging', 'currentDragging'), ('hasTail', 'currentTailIndex >= 0'),
                             ('requestPending', 'currentScrollSerial != null && currentScrollSerial != consumedScrollSerial'),
-                            ('migrating', 'currentNestedTail.migrating')):
-            self.assertIn(f'override val {port} get() = {value}', self.source)
+                            ('migrating', 'currentNestedTail.migrating'), ('anchored', 'disclosureViewport.active != null')):
+            self.assertIn(f'override val {port} get() = {value}', authority)
 
     def test_measured_overflow_is_integrated_not_paid_as_a_single_scroll(self):
         self.assertIn("val followDistance = maxOf(overflow.toFloat(), obscuredTail.toFloat())", self.follow)
         self.assertIn("if (followDistance <= 0f)", self.follow)
-        self.assertIn('val alignment = shouldAlignFollow(ownsSidebar(), pending,', self.follow)
-        self.assertIn('paced = { viewport.textClearance.pacedFollowing }', self.follow)
-        self.assertIn('sidebar || pending && !paced() || received()', self.follow)
-        self.assertIn('received(visit, tail) && visit.receivedLayout?.placementPending == false', self.follow)
+        self.assertLess(self.follow.index('val alignment = align(visit, tail)'), self.follow.index('val documentOverflow ='))
+        self.assertIn('override fun ownsSidebar() = sidebarLandingOwnsFollow()', self.binding)
+        self.assertIn('override val viewport get() = currentNestedTail', self.binding)
+        self.assertIn('override fun align(visit: FollowVisit, tail: ChatTurnUi.Assistant?) = '
+                      'readiness.align(visit, tail, ownsSidebar(), viewport.textClearance)', ' '.join(self.binding.split()))
+        ports = self.source.split('object : ChatReturnReadiness() {', 1)[1].split('fun revealSettled(', 1)[0]
+        self.assertIn('override val pending get() = resumeFollowPending', ports)
+        self.assertIn('override val physicalTail get() = currentTailKey', ports)
+        self.assertIn('override val playbackActive get() = currentPlayback?.let { playback -> '
+                      '!playback.paused && !playback.control.stopped && !playback.control.finished } == true',
+                      ' '.join(ports.split()))
+        decision = self.readiness.split('fun shouldAlignFollow(', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('sidebar || pending && !paced() || received()', decision)
+        received, align = self.readiness.split('fun ownsReceivedLayout(', 1)[1].split('fun align(', 1)
+        self.assertIn('shouldAlignFollow(sidebar, pending, paced = { pacing.pacedFollowing }, '
+                      'received = { ownsReceivedLayout(visit, tail) && visit.receivedLayout?.placementPending == false })',
+                      ' '.join(align.split()))
+        self.assertIn('val received = visit.receivedLayout ?: return false', received)
+        self.assertIn('return pending && tail != null && tail.listKey == physicalTail && '
+                      'tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped && '
+                      'playbackActive && reopened(tail) === received', ' '.join(received.split()))
         self.assertIn("last.size >= layout.viewportSize.height - headerPx - occlusionPx", self.follow)
         self.assertIn("if (!alignment && !documentOverflow)", self.follow)
         self.assertIn("var delta = if (alignment || documentOverflow) followDistance else 0f", self.follow)
         self.assertIn("val frameFollowDistance = maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())", self.follow)
         self.assertIn("delta = motion.step(frameFollowDistance, frameTimeNanos, densityScale,", self.follow)
-        self.assertNotIn("delta = maxOf(", self.follow)
-        self.assertNotIn("System.nanoTime()", self.follow)
+        self.assertNotIn("delta = maxOf(", self.follow + self.readiness)
+        self.assertNotIn("System.nanoTime()", self.follow + self.readiness)
         self.assertIn("track.scrollBy(delta)", self.follow)
         self.assertIn("if (followDistance <= 0f)", self.follow)
         self.assertIn("while (canFollow())", self.follow)
         self.assertNotIn("alignViewport || pending) overflow.toFloat() else {", self.follow)
-        self.assertNotIn("animateScrollToItem", self.follow)
+        self.assertNotIn("animateScrollToItem", self.follow + self.readiness)
         self.assertIn("maxOf(frameOverflow.toFloat(), frameObscuredTail.toFloat())", self.follow)
 
     def test_settled_follow_observes_real_extent_and_reconciles_only_stale_lazy_geometry(self):
@@ -112,18 +133,32 @@ class StreamingFollowContract(unittest.TestCase):
         self.assertIn("motion.reset()", disabled)
         self.assertIn("clearanceLayout.clearViewport()", disabled)
         self.assertIn("resumed && following && !dragging", self.guard)
-        self.assertIn("scrollIntent.press()", self.source)
+        press = self.source.split('val pressedTail = currentTailKey', 1)[1].split('traceSendScroll("release")', 1)[0]
+        self.assertLess(press.index('position.interrupt(currentScrollSerial)'), press.index('scrollIntent.press()'))
+        self.assertLess(press.index('scrollIntent.press()'),
+                        press.index('val tapOrigin = if (idleTap) scrollIntent.origin(pressedRequest) else null'))
         intent = CHAT.with_name('ChatScrollIntent.kt').read_text()
-        self.assertIn('detach()', intent.split('fun press() {', 1)[1].split('}', 1)[0])
+        down = intent.split('fun press() {', 1)[1].split('}', 1)[0]
+        self.assertLess(down.index('detach()'), down.index('touch.value++'))
         detach = intent.split('fun detach() {', 1)[1].split('}', 1)[0]
         self.assertIn('saved.value = false', detach)
         self.assertIn('drag.value = false', detach)
-        self.assertIn("position.interrupt(currentScrollSerial)", self.source)
+        self.assertIn('val pressedRequest = currentScrollSerial', press)
+        self.assertIn('if (idleTap && released && unclaimed && !historyGestureObserved && tapOrigin != null && '
+                      'scrollIntent.resumeIdleTap(tapOrigin, currentScrollSerial, pressedTail, currentTailKey, '
+                      'pageActive && pageInputOwned && scrollResumed, currentDragging, listState.isScrollInProgress))',
+                      ' '.join(press.split()))
+        tap = intent.split('fun resumeIdleTap(', 1)[1].split('\n    }', 1)[0]
+        guard = 'if (!interactive || dragging || scrolling || pressedTail != tail || !press.matches(this, request)) return false'
+        self.assertLess(tap.index(guard), tap.index('resumeFollow()'))
+        self.assertIn('epoch == intent.epoch.value && gesture == intent.gesture.value && serial == request', intent)
         self.assertIn("track.animateScrollToItem(liveTarget)", CHAT.with_name('ChatRequestPlacement.kt').read_text())
         self.assertIn("projectionReady(it)", self.source)
         resume = self.follow.split("val resumeReady =", 1)[1].split("Triple(canFollow()", 1)[0]
         self.assertIn("ready(tail)", resume)
-        self.assertIn("else projectionReady(tail)", CHAT.with_name('ChatReturnReadiness.kt').read_text())
+        self.assertIn('override fun ready(tail: ChatTurnUi.Assistant) = readiness.resumePlacementReady(tail)', self.binding)
+        ready = self.readiness.split('fun resumePlacementReady(', 1)[1].split('fun ownsReceivedLayout(', 1)[0]
+        self.assertIn('else projectionReady(tail)', ready)
         self.assertNotIn("settled(", resume)
 
     def test_idle_wait_rechecks_current_layout_without_ending_the_worker(self):

@@ -35,6 +35,9 @@ jobs:
             test_markdown_body_visibility_contract test_streaming_occlusion_contract \
             test_short_geometry_contract test_sidebar_landing_work_contract \
             test_streaming_follow_contract test_chat_message_navigation_contract \
+            test_chat_tail_follow_diagnostics_contract.ChatTailFollowDiagnosticsContractTest.test_swipe_trace_distinguishes_edge_transfer_from_completion_and_observes_velocity \
+            test_regeneration_handoff_contract.RegenerationHandoffContract.test_position_diagnostics_distinguish_the_gate_request_and_draw \
+            test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_terminal_handoff_waits_for_geometric_offsets_not_catchup_flag \
             test_chat_tail_follow_diagnostics_contract.ChatTailFollowDiagnosticsContractTest.test_publication_paint_and_press_are_separate_and_passive \
             test_regeneration_handoff_contract.RegenerationHandoffContract.test_edited_tail_keeps_extent_but_regeneration_positions_the_real_bottom \
             test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_downward_opening_detaches_follow_and_ignores_composer_overflow \

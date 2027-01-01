@@ -34,14 +34,25 @@ class MessageRevisionExitContract(unittest.TestCase):
         self.assertIn('revision?.regeneration == true -> projectedTurns', screen)
         rows = (CHAT / 'ChatMessageList.kt').read_text()
         # Search instrumentation and local-send failure positioning have separate effects.
-        placement = rows.split('var placedRegeneration', 1)[1]
+        placement = rows.split('val regenerationPlacement = remember(regeneration?.key)', 1)[1]
         landing = placement[:placement.index('\n    }\n', placement.index('SideEffect {'))]
-        self.assertIn('SideEffect {\n        val regenerationCanPlace =', landing)
-        self.assertIn('revisionExit == null', landing)
-        self.assertIn('touchEpoch == regenerationGesture', landing)
-        self.assertIn('scrollRequest?.serial == regenerationNavigation', landing)
-        self.assertIn('listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', landing)
-        self.assertIn('placedRegeneration = landedReply', landing)
+        self.assertIn('ChatRevisionPlacement(composedOrigin)', landing)
+        self.assertIn('SideEffect {\n        val issued = regenerationPlacement.request(listMotion, scrollIntent, sendWindow,', landing)
+        self.assertIn('eligible = regeneration != null, accepted = landedReply', landing)
+        self.assertIn('val placedRegeneration by regenerationPlacement.requested', landing)
+        self.assertIn('override val exiting get() = currentRevisionExit != null', rows)
+        self.assertIn('val composedOrigin = remember(scrollIntent, resumeFollowEpoch, touchEpoch, scrollRequest?.serial)', rows)
+        motion = (CHAT / 'ChatSendPlacement.kt').read_text()
+        self.assertIn('fun available() = interactive && !retaining && !exiting && !dragging', motion)
+        request = motion.split('class ChatRevisionPlacement(', 1)[1].split('\n}', 1)[0]
+        for token in ('eligible && stage.value != accepted && origin.matches(intent, window.serial)',
+                      'window.available() && window.tailIndex >= 0', 'if (!allowed) return false',
+                      'track.requestScrollToItem(window.tailIndex, Int.MAX_VALUE / 4)', 'stage.value = accepted'):
+            self.assertIn(token, request)
+        origin = (CHAT / 'ChatScrollIntent.kt').read_text().split('class ScrollOrigin(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('epoch == intent.epoch.value && gesture == intent.gesture.value && serial == request', origin)
+        self.assertNotIn('withFrameNanos', request)
+        self.assertNotIn('suspend ', request)
         self.assertNotIn('withFrameNanos', landing)
         self.assertNotIn('LaunchedEffect', landing)
         self.assertIn('pendingRegeneration || lastUser.pending', rows)
@@ -63,7 +74,10 @@ class MessageRevisionExitContract(unittest.TestCase):
         self.assertIn('replacementViewportHeight, touchEpoch, scrollRequest?.serial)', rows)
         self.assertNotIn('listState.layoutInfo.viewportSize.height, touchEpoch', rows)
         self.assertIn('replacementSpace.anchorMessageId', rows)
-        self.assertIn('listMotion.dispatchRawDelta((anchor.offset - offset).toFloat())', rows)
+        self.assertIn('correctReadingAnchor(listMotion, anchor?.offset, offset)', rows)
+        correction = (CHAT / 'ChatAnchorMotion.kt').read_text().split('fun correctReadingAnchor(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('abs(measured - offset) > 1', correction)
+        self.assertIn('track.dispatchRawDelta((measured - offset).toFloat())', correction)
         space = (CHAT / 'ChatSubmissionPreview.kt').read_text()
         self.assertIn('scrollSerial != navigation) { extent = 0; clearAnchor() }', space)
         main = (APP / 'MainActivity.kt').read_text()

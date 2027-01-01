@@ -101,11 +101,18 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         for field in ('available_velocity_y_px_s', 'consumed_velocity_y_px_s', 'pointer_pressed',
                       'inner_scrolling', 'outer_scrolling', 'boundary_delta_px', 'row_origin_px'):
             self.assertIn(f'"{field}"', trace)
-        edge = chat.split('val boundaryRequests', 1)[1].split('// Unwrap only after', 1)[0]
-        self.assertLess(edge.index('traceTailScrollTransfer("edge_stop"'), edge.index('stopScroll('))
-        settled = chat.split('// Unwrap only after', 1)[1].split('var placedRegeneration', 1)[0]
-        self.assertLess(settled.index('traceTailScrollTransfer("settled_stop"'), settled.index('stopScroll('))
-        self.assertLess(settled.index('scrollToItem('), settled.index('traceTailScrollTransfer("settled_placed"'))
+        handoff = (SRC / 'ui/screens/chat/conversation/ChatTailHandoff.kt').read_text()
+        self.assertIn('traceTailScrollTransfer(stage, viewport, key)', chat)
+        self.assertIn('tailHandoff.transferEdges(boundaryRequests, handoffEpoch)', chat)
+        self.assertIn('tailHandoff.settleTerminal(key, nestedTail, handoffEpoch)', chat)
+        stop = handoff.split('fun stopBoth(', 1)[1].split('suspend fun transferEdges(', 1)[0]
+        self.assertLess(stop.index('stopInner('), stop.index('track.stopScroll('))
+        edge, settled = handoff.split('suspend fun transferEdges(', 1)[1].split('suspend fun settleTerminal(', 1)
+        self.assertLess(edge.index('traceTransfer("edge_stop"'), edge.index('stopBoth('))
+        self.assertLess(edge.index('track.scrollToItem('), edge.index('if (trace) traceEdge('))
+        self.assertLess(settled.index('traceTransfer("settled_stop"'), settled.index('stopBoth('))
+        self.assertLess(settled.index('track.scrollToItem('), settled.index('move.placed(payBoundary = false)'))
+        self.assertLess(settled.index('move.placed(payBoundary = false)'), settled.index('traceTransfer("settled_placed"'))
         history_gestures = chat.split('val historyGestures = remember(listState)', 1)[1]
         for method in ('onPreFling', 'onPostFling'):
             fling = history_gestures.split(f'override suspend fun {method}(', 1)[1].split('return Velocity.Zero', 1)[0]
@@ -123,11 +130,16 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (handoff && !relay)', inner)
         self.assertIn('} else consumed', inner)
         self.assertIn('(!state.bounded && !state.relayToList)', inner)
-        relay = chat.split('fun relayTailTopEdge(', 1)[1].split('val boundaryRequests', 1)[0]
+        self.assertIn('tailHandoff.relayTopEdge(key, viewport, remainder)', chat)
+        handoff = (SRC / 'ui/screens/chat/conversation/ChatTailHandoff.kt').read_text()
+        relay = handoff.split('fun relayTopEdge(', 1)[1].split('\n    }', 1)[0]
         self.assertIn('val anchorCorrection = -viewport.viewportOffset', relay)
-        self.assertIn('listMotion.dispatchRawDelta(anchorCorrection.toFloat())', relay)
-        self.assertNotIn('stopScroll(', relay)
-        self.assertNotIn('scrollToItem(', relay)
+        self.assertIn('track.dispatchRawDelta(anchorCorrection.toFloat())', relay)
+        self.assertLess(relay.index('traceTransfer("edge_relay_before"'), relay.index('viewport.startRelay()'))
+        self.assertLess(relay.index('track.dispatchRawDelta('), relay.index('measure.forceRemeasure()'))
+        self.assertLess(relay.index('measure.forceRemeasure()'), relay.index('if (trace) traceRelay('))
+        for intervention in ('stopBoth(', 'stopInner(', 'stopScroll(', 'scrollToItem(', 'nextFrame('):
+            self.assertNotIn(intervention, relay)
         self.assertIn('state.bounded || state.relayToList', chat)
 
     def test_send_scroll_evidence_is_bounded_passive_and_survives_an_offscreen_tail(self):

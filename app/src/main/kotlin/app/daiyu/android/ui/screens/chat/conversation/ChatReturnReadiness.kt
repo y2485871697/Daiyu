@@ -9,6 +9,11 @@ internal fun returnEndPlaced(offset: Int, size: Int, end: Int, padding: Int, occ
     return bottom + padding <= end && bottom + occlusion + clearance <= end
 }
 
+/** A matched, actually placed return may align once despite active typing. */
+internal inline fun shouldAlignFollow(sidebar: Boolean, pending: Boolean, paced: () -> Boolean,
+    received: () -> Boolean,
+): Boolean = sidebar || pending && !paced() || received()
+
 /** Read receipts only. A measured prefix is enough to position a streaming workflow,
  * not enough to announce a completed draw. Never keep a row or a playback controller. */
 internal abstract class ChatReturnReadiness {
@@ -40,4 +45,8 @@ internal abstract class ChatReturnReadiness {
             tail.status == RunStatus.RUNNING && !tail.stopRequested && !tail.reasoningStopped &&
             playbackActive && reopened(tail) === received
     }
+
+    fun align(visit: FollowVisit, tail: ChatTurnUi.Assistant?, sidebar: Boolean, pacing: FollowPacing): Boolean =
+        shouldAlignFollow(sidebar, pending, paced = { pacing.pacedFollowing },
+            received = { ownsReceivedLayout(visit, tail) && visit.receivedLayout?.placementPending == false })
 }

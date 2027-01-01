@@ -13,6 +13,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.daiyu.android.diagnostics.synchronousTrace
 
+/** A deferred action belongs to a particular page activation, press and request.
+ * No row, viewport or animation handle crosses this boundary. */
+internal class ScrollOrigin(val epoch: Long, val gesture: Long, val serial: Long?) {
+    fun matches(intent: ChatScrollIntent, request: Long?) =
+        epoch == intent.epoch.value && gesture == intent.gesture.value && serial == request
+}
+
 /** One writer per list. No scroll handles, rows, coordinates or jobs. Separate state
  * cells keep a reader of the saved follow choice independent of gesture and return.
  * The caller still checks the exact physical target before delivering an event. */
@@ -22,6 +29,16 @@ internal class ChatScrollIntent(private val saved: MutableState<Boolean> = mutab
     private val pending = mutableStateOf(false)
     private val visit = mutableStateOf(0L)
     private val resumeGate = FollowResumeGate()
+    private val binding = mutableStateOf<FollowVisit?>(null)
+
+    // Published in the same Compose snapshot as the viewport. Equal counters alone
+    // cannot identify an owner after the tail or its request has been replaced.
+    fun bindVisit(next: FollowVisit) { binding.value = next }
+    val currentVisit: FollowVisit get() = checkNotNull(binding.value)
+    fun owns(owner: FollowVisit, authority: FollowAuthority): Boolean =
+        authority.owns(owner, currentVisit, visit.value, touch.value)
+
+    fun origin(serial: Long?) = ScrollOrigin(visit.value, touch.value, serial)
 
     val following: State<Boolean> get() = saved
     val dragPending: State<Boolean> get() = drag
@@ -52,15 +69,32 @@ internal class ChatScrollIntent(private val saved: MutableState<Boolean> = mutab
         drag.value = false
     }
 
-    fun armReturn(handoff: FollowHandoff, layout: FollowLayout) {
+    // The commit can follow a resume edge. Use the epoch at commit, but never
+    // install into the previous request, tail or gesture, or reclaim a reader.
+    fun armReturn(handoff: FollowHandoff, layout: FollowLayout, align: Boolean, dragging: Boolean, initial: Boolean) {
+        if (!align || !saved.value || dragging || initial || !currentVisit.boundTo(handoff, touch.value)) return
         handoff.install(visit.value, layout)
         pending.value = true
     }
 
-    fun finishReturn(current: FollowVisit) {
-        if (!current.matches(visit.value, touch.value)) return
-        current.finish()
+    fun finishReturn(owner: FollowVisit, authority: FollowAuthority, result: FollowLanding,
+        trace: (FollowLanding) -> Unit,
+    ): Boolean {
+        if (!pending.value || !owns(owner, authority)) return false
+        trace(result) // Sample the received layout before clearing it.
+        owner.finish()
         pending.value = false
+        return true
+    }
+
+    // Eligibility at down comes from measured geometry. Only this same unclaimed
+    // release may restore it; a pause/resume can keep both the tail and serial.
+    fun resumeIdleTap(press: ScrollOrigin, request: Long?, pressedTail: String?, tail: String?,
+        interactive: Boolean, dragging: Boolean, scrolling: Boolean,
+    ): Boolean {
+        if (!interactive || dragging || scrolling || pressedTail != tail || !press.matches(this, request)) return false
+        resumeFollow()
+        return true
     }
 
     fun press() {

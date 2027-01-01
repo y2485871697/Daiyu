@@ -236,8 +236,11 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('formatted && landingReady', chat)
         driver = CHAT.with_name('ChatFollowDriver.kt').read_text()
         self.assertIn('override fun ownsSidebar() = sidebarLandingOwnsFollow()', chat)
-        self.assertIn('val alignment = shouldAlignFollow(ownsSidebar(), pending,', driver)
-        self.assertIn('sidebar || pending && !paced() || received()', driver)
+        self.assertIn('val alignment = align(visit, tail)', driver)
+        self.assertIn('readiness.align(visit, tail, ownsSidebar(), viewport.textClearance)', chat)
+        readiness = CHAT.with_name('ChatReturnReadiness.kt').read_text()
+        self.assertIn('shouldAlignFollow(sidebar, pending, paced = { pacing.pacedFollowing }', readiness)
+        self.assertIn('sidebar || pending && !paced() || received()', readiness)
         self.assertIn('var delta = if (alignment || documentOverflow) followDistance else 0f', driver)
         self.assertIn('(!sidebarLandingOwnsFollow() || sidebarLandingAligned(listState.layoutInfo))', chat)
         self.assertIn('chatView.post { sidebarLandingPending = false }', chat)
@@ -246,17 +249,34 @@ class ChatInitialPositionContract(unittest.TestCase):
 
     def test_async_archive_reindexes_the_measured_recent_anchor_before_drawing(self):
         chat = CHAT.read_text()
-        attach = chat.split('val appliedArchivePrefix = remember(listState)', 1)[1].split('val allowPendingProjection', 1)[0]
-        for token in ('SideEffect {', 'val previousPrefix = appliedArchivePrefix[0]',
-                      'indexedPrefixSize > previousPrefix',
-                      '!initialPositionPending && !currentRetainingRows', 'currentScrollSerial == consumedScrollSerial',
-                      'it.index == firstIndex', 'it.listKey == row.key',
+        wiring = chat.split('val archivePrefixPlacement = remember(listState)', 1)[1].split('val allowPendingProjection', 1)[0]
+        for token in ('ArchivePrefixPlacement(indexedPrefixSize)', 'SideEffect {',
+                      'archivePrefixPlacement.attach(listMotion, indexedPrefixSize, indexedHistory, turns,',
+                      'initialPositionPending, currentRetainingRows, currentScrollSerial, consumedScrollSerial,',
+                      'ArchiveKeyStep, movingArchive = { archiveMotion != null && listState.isScrollInProgress }',
+                      'firstVisibleIndex = { listState.firstVisibleItemIndex }', 'layoutInfo = { listState.layoutInfo }',
+                      'firstVisibleOffset = { listState.firstVisibleItemScrollOffset }',
+                      'if (sendScroll.active()) sendScroll.emit("history_attach", "gesture" to touchEpoch',
+                      '"first_index" to firstIndex, "target_index" to target',
+                      '"first_offset_px" to listState.firstVisibleItemScrollOffset, "follow" to followBottom'):
+            self.assertIn(token, wiring)
+        placement = CHAT.with_name('ChatHistoryPlacement.kt').read_text()
+        attach = placement.split('class ArchivePrefixPlacement(', 1)[1].split('\n}', 1)[0]
+        for token in ('private var appliedArchivePrefix: Int', 'fun attach(', 'listMotion: MeasureTrack',
+                      'val previousPrefix = appliedArchivePrefix', 'appliedArchivePrefix = indexedPrefixSize',
+                      'indexedPrefixSize > previousPrefix', '!initialPositionPending && !currentRetainingRows',
+                      'currentScrollSerial == null || currentScrollSerial == consumedScrollSerial',
+                      'val firstIndex = firstVisibleIndex()', 'layoutInfo().visibleItemsInfo.firstOrNull { it.index == firstIndex }',
                       'relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)',
-                      'plus(indexedPrefixSize)', 'target >= 0 && target != firstIndex',
-                      'archiveMotion != null && listState.isScrollInProgress', 'target - firstIndex in 1..ArchiveKeyStep', '!movingByKey',
-                      'requestScrollToItem(target, listState.firstVisibleItemScrollOffset)'):
+                      'if (archived >= 0) archived else anchor?.let', 'it.listKey == row.key',
+                      'plus(indexedPrefixSize)', 'target >= 0 && target != firstIndex && !movingByKey',
+                      'movingArchive() && target - firstIndex in 1..archiveKeyStep'):
             self.assertIn(token, attach)
-        self.assertNotIn('LaunchedEffect', attach)
+        self.assertLess(attach.index('appliedArchivePrefix = indexedPrefixSize'), attach.index('indexedPrefixSize > previousPrefix'))
+        self.assertLess(attach.index('trace(firstIndex, target)'),
+                        attach.index('listMotion.requestScrollToItem(target, firstVisibleOffset())'))
+        for token in ('LaunchedEffect', 'withFrameNanos', 'chatView.post', 'dispatchRawDelta', 'listState.requestScrollToItem'):
+            self.assertNotIn(token, wiring + attach)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatInitialPositionTest.kt').read_text()
         self.assertIn('testLargeAsyncArchiveKeepsRecentRowsStillOnEveryPresentedDraw', device)
         self.assertIn('testSidebarFirstDragCanReachPreparedHistory', device)
@@ -297,14 +317,27 @@ class ChatInitialPositionContract(unittest.TestCase):
         chat = CHAT.read_text()
         gate = chat.split('if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom) {', 1)[1]
         gate = gate.split('disclosureViewport.diagnostics =', 1)[0]
-        for token in ('SideEffect {', 'turns.size > appliedTurnCount[0]', 'touchEpoch == requestTouchEpoch',
-                      '!exactNavigationOwnsScroll', 'canFollowBottom()', '!listState.isScrollInProgress',
-                      'last.index == layout.totalItemsCount - 1', 'last.key == currentTailKey',
-                      'last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset',
-                      'listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)'):
+        for token in ('remember(listState, scrollRequest.serial) { RecentWindowPlacement(turns.size) }', 'SideEffect {',
+                      'recentWindowPlacement.expand(listMotion, turns, tailIndex, currentTailKey,',
+                      'touchEpoch, requestTouchEpoch, exactNavigationOwnsScroll, ::canFollowBottom',
+                      'scrolling = { listState.isScrollInProgress }', 'layoutInfo = { listState.layoutInfo }',
+                      'traceSendScroll("history_expand")'):
             self.assertIn(token, gate)
-        for token in ('withFrameNanos', 'chatView.post', 'followBottom =', 'dispatchRawDelta'):
-            self.assertNotIn(token, gate)
+        placement = CHAT.with_name('ChatHistoryPlacement.kt').read_text()
+        expand = placement.split('class RecentWindowPlacement(', 1)[1].split('\n}', 1)[0]
+        for token in ('private var appliedTurnCount: Int', 'fun expand(', 'listMotion: MeasureTrack',
+                      'turns.size > appliedTurnCount', 'appliedTurnCount = turns.size',
+                      'expanded && touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll',
+                      'canFollowBottom() && !scrolling() && currentTailKey == turns.lastOrNull()?.listKey',
+                      'val layout = layoutInfo()', 'val last = layout.visibleItemsInfo.lastOrNull()',
+                      'last.index == layout.totalItemsCount - 1', 'last.key == currentTailKey',
+                      'last.offset + last.size + layout.afterContentPadding == layout.viewportEndOffset'):
+            self.assertIn(token, expand)
+        self.assertLess(expand.index('appliedTurnCount = turns.size'), expand.index('if (expanded'))
+        self.assertLess(expand.index('trace()'), expand.index('listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)'))
+        for token in ('LaunchedEffect', 'withFrameNanos', 'chatView.post', 'followBottom =', 'dispatchRawDelta',
+                      'listState.requestScrollToItem'):
+            self.assertNotIn(token, gate + expand)
 
     def test_empty_snapshot_preserves_pending_and_first_measure_is_seeded(self):
         chat = CHAT.read_text()

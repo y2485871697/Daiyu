@@ -232,12 +232,19 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
 
     def test_disclosure_anchor_flushes_a_new_inner_extent_before_sampling_the_physical_edge(self):
         source = (MAIN / 'ui/screens/chat/conversation/ChatMessageList.kt').read_text()
-        section = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('val delta = remaining()', 1)[0]
+        binding = source.split('correctAnchor = { itemKey, remaining ->', 1)[1].split('            },', 1)[0]
+        self.assertIn('correctDisclosureAnchor(listMotion, clearanceLayout, viewport, itemKey, remaining,', binding)
+        self.assertIn('nestedStates[itemKey] === viewport && viewport?.migrating != true', binding)
+        motion = (MAIN / 'ui/screens/chat/conversation/ChatAnchorMotion.kt').read_text()
+        body = motion.split('fun correctDisclosureAnchor(', 1)[1]
+        section, dispatch = body.split('val delta = remaining()', 1)
+        self.assertIn('if (abs(delta) > .5f && stillOwned()) consumed = listMotion.dispatchRawDelta(delta)', dispatch)
+        self.assertIn('finally {\n        clearanceLayout.correcting = false', dispatch)
         self.assertIn('measuredItem.size != viewport.contentHeight', section)
         self.assertLess(section.index('Snapshot.sendApplyNotifications()'), section.rindex('forceRemeasure()'))
         self.assertLess(section.index('viewport.remeasurement?.forceRemeasure()'),
                         section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
-        self.assertIn('listMotion.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)', section)
+        self.assertIn('listMotion.requestScrollToItem(listMotion.firstVisibleItemIndex, listMotion.firstVisibleItemScrollOffset)', section)
         self.assertLess(section.index('requestScrollToItem('), section.rindex('clearanceLayout.remeasurement?.forceRemeasure()'))
         self.assertEqual(3, section.count('forceRemeasure()'))
 

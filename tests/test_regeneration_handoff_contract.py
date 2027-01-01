@@ -49,10 +49,14 @@ class RegenerationHandoffContract(unittest.TestCase):
                       'turns.indexOfLast { it.id == anchorId }', 'extent - filled - pendingGap'):
             self.assertIn(token, space)
         device = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ChatSubmissionActivityTest.kt').read_text()
-        for token in ('it.replaceFromKey != null && it.text == null', 'listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)', 'scrollIntent.acceptSend()'):
-            self.assertIn(token, rows)
-        regeneration = rows.split('if (regenerationCanPlace) {', 1)[1].split('placedRegeneration = landedReply', 1)[0]
-        self.assertLess(regeneration.index('listMotion.requestScrollToItem('), regeneration.index('scrollIntent.acceptSend()'))
+        self.assertIn('it.replaceFromKey != null && it.text == null', rows)
+        self.assertIn('regenerationPlacement.request(listMotion, scrollIntent, sendWindow,', rows)
+        self.assertIn('eligible = regeneration != null, accepted = landedReply', rows)
+        regeneration = (CHAT / 'ChatSendPlacement.kt').read_text().split('class ChatRevisionPlacement(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('track.requestScrollToItem(window.tailIndex, Int.MAX_VALUE / 4)', regeneration)
+        self.assertLess(regeneration.index('beforeRequest()'), regeneration.index('track.requestScrollToItem('))
+        self.assertLess(regeneration.index('track.requestScrollToItem('), regeneration.index('intent.acceptSend()'))
+        self.assertLess(regeneration.index('intent.acceptSend()'), regeneration.index('stage.value = accepted'))
         intent = (CHAT / 'ChatScrollIntent.kt').read_text()
         self.assertIn('saved.value = true', intent.split('fun acceptSend() {', 1)[1].split('}', 1)[0])
         for oracle in ('Retained question must land beside the composer', '"revision-tail-space").assertDoesNotExist()',
@@ -78,9 +82,14 @@ class RegenerationHandoffContract(unittest.TestCase):
 
     def test_position_diagnostics_distinguish_the_gate_request_and_draw(self):
         rows = (CHAT / 'ChatMessageList.kt').read_text()
-        gate = rows.split('val regenerationCanPlace =', 1)[1].split('LaunchedEffect(scrollRequest,', 1)[0]
-        self.assertLess(gate.index('"regeneration_position_gate"'), gate.index('if (regenerationCanPlace)'))
-        self.assertLess(gate.index('requestScrollToItem(tailIndex'), gate.index('"regeneration_position"'))
+        gate = rows.split('val issued = regenerationPlacement.request(', 1)[1].split('if (scrollRequest?.snapToTarget', 1)[0]
+        self.assertLess(gate.index('report = { regenerationCanPlace ->'), gate.index('"regeneration_position_gate"'))
+        self.assertLess(gate.index('"regeneration_position_gate"'), gate.index('traceSendScroll("regeneration_bottom")'))
+        self.assertLess(gate.index('if (issued)'), gate.index('"regeneration_position"'))
+        request = (CHAT / 'ChatSendPlacement.kt').read_text().split('class ChatRevisionPlacement(', 1)[1].split('\n}', 1)[0]
+        self.assertLess(request.index('report(allowed)'), request.index('if (!allowed) return false'))
+        self.assertLess(request.index('if (!allowed) return false'), request.index('beforeRequest()'))
+        self.assertLess(request.index('track.requestScrollToItem(window.tailIndex'), request.index('return true'))
         for token in ('"fading_original"', '"touch_changed"', '"navigation_changed"',
                       '"trace" to regenerationTrace.id', '"trace" to regenerationTrace?.id'):
             self.assertIn(token, gate)

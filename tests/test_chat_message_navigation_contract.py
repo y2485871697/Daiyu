@@ -6,10 +6,16 @@ CHAT = Path(__file__).resolve().parents[1] / 'app/src/main/kotlin/app/daiyu/andr
 
 
 class ChatMessageNavigationContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.steps = (CHAT / 'ChatNavigationSteps.kt').read_text()
+        cls.move = cls.steps.split('fun ChatNavigationSteps.move(', 1)[1].split('\n}', 1)[0]
+        cls.intent = (CHAT / 'ChatScrollIntent.kt').read_text()
+
     def test_buttons_only_wake_on_user_scroll_or_navigation_and_use_chat_haptics(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
-        gestures = listing.split('val historyGestures = remember', 1)[1]
+        gestures = listing.split('val historyGestures = remember', 1)[1].split('override fun onPostScroll', 1)[0]
         self.assertIn('source == NestedScrollSource.UserInput', gestures)
         self.assertIn('noteNavigationScroll()', gestures)
         self.assertIn('ChatIconButton(icon, action.label', controls)
@@ -71,21 +77,45 @@ class ChatMessageNavigationContract(unittest.TestCase):
 
     def test_only_message_steps_animate_and_a_new_action_or_user_scroll_can_interrupt(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
-        nav = listing.split('fun navigateMessages(', 1)[1].split('val viewportHeightPx', 1)[0]
-        steps = (CHAT / 'ChatNavigationSteps.kt').read_text()
+        binding = listing.split('fun navigateMessages(', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('navigation.move(action, navigationTargets(), currentTailIndex, listMotion, navigationScope, '
+                      'position, scrollIntent, serial = { currentScrollSerial }, enabled = { navigationAvailable }, '
+                      'slotAt = ::navigationSlot,', ' '.join(binding.split()))
+        self.assertIn('val currentScrollSerial by rememberUpdatedState(scrollRequest?.serial)', listing)
+        self.assertIn('note = ::noteNavigationScroll', binding)
+        motion = (CHAT / 'ChatListMotion.kt').read_text()
+        self.assertIn('interface NavigationTrack : MessageStepTrack, MeasureTrack', motion)
+        steps = self.steps
+        nav = self.move
+        self.assertIn('physicalEnd: Int, track: NavigationTrack, scope: CoroutineScope, position: ChatPosition,', nav)
+        cancel = steps.split('private fun cancelStep() {', 1)[1].split('}', 1)[0]
+        self.assertLess(cancel.index('job = null'), cancel.index('previous?.cancel()'))
         select = steps.split('fun select(destination: ScrollSlot)', 1)[1].split('}', 1)[0]
         self.assertLess(select.index('cancelStep()'), select.index('anchor = destination'))
         interrupt = steps.split('fun interrupt(', 1)[1].split('}', 1)[0]
         self.assertLess(interrupt.index('cancelStep()'), interrupt.index('anchor = null'))
-        self.assertLess(nav.index('navigation.select(destination)'), nav.index('scrollIntent.navigate(toBottom)'))
-        self.assertIn('listMotion.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
-        self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+listMotion.requestScrollToItem\(index\)\s+\} else')
-        self.assertLess(nav.index('navigation.select(destination)'), nav.index('navigation.animate(navigationScope, listMotion, destination,'))
-        self.assertIn('currentScrollSerial == serial && touchEpoch == gesture', nav)
-        self.assertIn('if (ownsStep()) {\n                    track.animateScrollToItem(destination.index)', steps)
-        self.assertIn('landed = ownsStep()', steps)
-        self.assertIn('eligible() && anchor == destination && slotAt(destination.index) == destination', steps)
-        self.assertIn('if (job === coroutineContext[Job])', steps)
+        self.assertIn('select(destination) cancelAnchors() position.interrupt(serial()) intent.navigate(toBottom)',
+                      ' '.join(nav.split()))
+        self.assertIn('if (toBottom) { bottom() track.requestScrollToItem(index, Int.MAX_VALUE / 4) } else {',
+                      ' '.join(nav.split()))
+        self.assertRegex(nav, r'if \(action == MessageNavigationAction.TOP\) \{\s+track\.requestScrollToItem\(index\)\s+\} else \{'
+                         r'\s+val origin = intent\.origin\(serial\(\)\)\s+animate\(scope, track, destination,')
+        self.assertLess(nav.index('select(destination)'), nav.index('animate(scope, track, destination,'))
+        self.assertLess(nav.index('intent.navigate(toBottom)'), nav.index('val origin = intent.origin(serial())'))
+        self.assertEqual(1, nav.count('animate('))
+        self.assertEqual(1, steps.count('track.animateScrollToItem('))
+        self.assertNotIn('animateScrollToItem(', binding + nav)
+        self.assertIn('eligible = { enabled() && origin.matches(intent, serial()) }, slotAt = slotAt, onSettled = note', nav)
+        self.assertIn('fun origin(serial: Long?) = ScrollOrigin(visit.value, touch.value, serial)', self.intent)
+        self.assertIn('fun matches(intent: ChatScrollIntent, request: Long?) = '
+                      'epoch == intent.epoch.value && gesture == intent.gesture.value && serial == request',
+                      ' '.join(self.intent.split()))
+        animate = steps.split('fun animate(scope: CoroutineScope, track: MessageStepTrack,', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('if (ownsStep()) {\n                    track.animateScrollToItem(destination.index)', animate)
+        self.assertLess(animate.index('track.animateScrollToItem(destination.index)'), animate.index('landed = ownsStep()'))
+        self.assertIn('eligible() && anchor == destination && slotAt(destination.index) == destination', animate)
+        self.assertIn('if (job === coroutineContext[Job])', animate)
+        self.assertIn('if (!landed) anchor = null', animate)
         pre_scroll = listing.split('override fun onPreScroll(available: Offset, source: NestedScrollSource)', 1)[1]
         self.assertIn('navigation.interrupt()', pre_scroll.split('override fun onPostScroll', 1)[0])
         self.assertIn('scrollIntent.press()\n                navigation.interrupt()', listing)
@@ -118,23 +148,35 @@ class ChatMessageNavigationContract(unittest.TestCase):
                          r'inner\.bounded && inner\.scrollOffset < inner\.maxOffset \|\| listState\.canScrollBackward\)')
         controls = (CHAT / 'ChatMessageNavigation.kt').read_text()
         self.assertIn('MessageNavigationAction.BOTTOM -> canGoBottom', controls)
-        self.assertIn('if (!targets.enabled(action)) return', listing)
+        binding = listing.split('fun navigateMessages(', 1)[1].split('\n    }', 1)[0]
+        self.assertLess(binding.index('if (!navigationAvailable) return'), binding.index('navigation.move('))
+        self.assertLess(self.move.index('if (!enabled() || !targets.enabled(action)) return'),
+                        self.move.index('val index = when (action)'))
 
     def test_step_indexes_exclude_status_rows_and_only_bottom_restores_follow(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
-        nav = listing.split('fun navigationTargets()', 1)[1].split('val viewportHeightPx', 1)[0]
-        self.assertIn('val lastMessage = currentHistoryPrefix + currentTurns.lastIndex', nav)
-        self.assertIn('PREVIOUS -> targets.anchor - 1', nav)
-        self.assertIn('NEXT -> targets.anchor + 1', nav)
-        self.assertIn('BOTTOM -> currentTailIndex', nav)
-        self.assertIn('disclosureViewport.cancelAnchor()', nav)
-        self.assertIn('scrollIntent.navigate(toBottom)', nav)
-        intent = (CHAT / 'ChatScrollIntent.kt').read_text()
-        navigate = intent.split('fun navigate(toBottom: Boolean) {', 1)[1].split('}', 1)[0]
+        targets, binding = listing.split('fun navigationTargets()', 1)[1].split('fun navigateMessages(', 1)
+        binding = binding.split('\n    }', 1)[0]
+        self.assertIn('val lastMessage = currentHistoryPrefix + currentTurns.lastIndex', targets)
+        self.assertIn('navigation.move(action, navigationTargets(), currentTailIndex, listMotion,', binding)
+        self.assertIn('cancelAnchors = { disclosureViewport.cancelAnchor() replacementSpace.clearAnchor() }',
+                      ' '.join(binding.split()))
+        self.assertIn('bottom = { currentNestedTail.navigateBottom()', ' '.join(binding.split()))
+        self.assertIn('reset = { key -> nestedStates[key]?.resetPosition() }', binding)
+        nav = self.move
+        self.assertIn('MessageNavigationAction.TOP -> 0', nav)
+        self.assertIn('MessageNavigationAction.PREVIOUS -> targets.anchor - 1', nav)
+        self.assertIn('MessageNavigationAction.NEXT -> targets.anchor + 1', nav)
+        self.assertIn('MessageNavigationAction.BOTTOM -> physicalEnd', nav)
+        self.assertIn('val toBottom = action == MessageNavigationAction.BOTTOM', nav)
+        self.assertIn('val destination = slotAt(if (toBottom) targets.lastMessageIndex else index) ?: return', nav)
+        self.assertIn('intent.navigate(toBottom)', nav)
+        self.assertIn('if (destination.live && destination.assistant) reset(destination.key)', nav)
+        navigate = self.intent.split('fun navigate(toBottom: Boolean) {', 1)[1].split('}', 1)[0]
         self.assertIn('touch.value++', navigate)
         self.assertIn('saved.value = toBottom', navigate)
         self.assertIn('pending.value = toBottom', navigate)
-        self.assertIn('listMotion.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
+        self.assertIn('track.requestScrollToItem(index, Int.MAX_VALUE / 4)', nav)
 
 
 if __name__ == '__main__':

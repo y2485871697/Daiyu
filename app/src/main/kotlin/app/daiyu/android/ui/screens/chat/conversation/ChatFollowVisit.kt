@@ -42,8 +42,14 @@ internal class FollowHandoff {
 
 internal class FollowVisit(val epoch: Long, val gesture: Long, private val handoff: FollowHandoff) {
     fun matches(currentEpoch: Long, currentGesture: Long) = epoch == currentEpoch && gesture == currentGesture
+    fun boundTo(source: FollowHandoff, touch: Long) = handoff === source && gesture == touch
     val receivedLayout get() = handoff.receivedFor(epoch)
     fun finish() = handoff.finish(epoch)
+}
+
+/** Only these observations from the physical list can settle a return. */
+internal enum class FollowLanding(val diagnostic: String) {
+    ALIGNED("aligned"), PHYSICAL_END("physical_end"), ALIGNMENT_SCROLL("alignment_scroll"),
 }
 
 /** Read only what this frame needs. In particular a follower cannot unwrap a row,

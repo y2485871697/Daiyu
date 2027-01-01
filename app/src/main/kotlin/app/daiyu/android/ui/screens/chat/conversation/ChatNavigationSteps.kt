@@ -69,3 +69,41 @@ internal class ChatNavigationSteps {
         step.start()
     }
 }
+
+/** Message steps address a live/archive occurrence. Bottom alone addresses the
+ * physical tail (which may be a status row). Neither a button nor its callbacks
+ * can launch a second writer or reuse an animation from a previous activation. */
+internal fun ChatNavigationSteps.move(action: MessageNavigationAction, targets: MessageNavigationTargets,
+    physicalEnd: Int, track: NavigationTrack, scope: CoroutineScope, position: ChatPosition,
+    intent: ChatScrollIntent, serial: () -> Long?, enabled: () -> Boolean, slotAt: (Int) -> ScrollSlot?,
+    cancelAnchors: () -> Unit, bottom: () -> Unit, reset: (String) -> Unit, note: () -> Unit,
+) {
+    if (!enabled() || !targets.enabled(action)) return
+    val index = when (action) {
+        MessageNavigationAction.TOP -> 0
+        MessageNavigationAction.PREVIOUS -> targets.anchor - 1
+        MessageNavigationAction.NEXT -> targets.anchor + 1
+        MessageNavigationAction.BOTTOM -> physicalEnd
+    }
+    if (index < 0) return
+    val toBottom = action == MessageNavigationAction.BOTTOM
+    val destination = slotAt(if (toBottom) targets.lastMessageIndex else index) ?: return
+    select(destination)
+    cancelAnchors()
+    position.interrupt(serial())
+    intent.navigate(toBottom)
+    if (toBottom) {
+        bottom()
+        track.requestScrollToItem(index, Int.MAX_VALUE / 4)
+    } else {
+        if (destination.live && destination.assistant) reset(destination.key)
+        if (action == MessageNavigationAction.TOP) {
+            track.requestScrollToItem(index)
+        } else {
+            val origin = intent.origin(serial())
+            animate(scope, track, destination,
+                eligible = { enabled() && origin.matches(intent, serial()) }, slotAt = slotAt, onSettled = note)
+        }
+    }
+    note()
+}

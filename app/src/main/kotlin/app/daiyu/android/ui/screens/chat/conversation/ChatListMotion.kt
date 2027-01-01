@@ -24,6 +24,11 @@ internal interface PlacementTrack : FollowTrack, MessageStepTrack {
     val isScrollInProgress: Boolean
 }
 
+/** A same-measure request is not a measured landing or an animation. */
+internal interface MeasureTrack {
+    fun requestScrollToItem(index: Int, offset: Int = 0)
+}
+
 internal interface CorrectionTrack {
     val layoutInfo: LazyListLayoutInfo
     val firstVisibleItemIndex: Int
@@ -31,18 +36,38 @@ internal interface CorrectionTrack {
     fun dispatchRawDelta(delta: Float): Float
 }
 
+internal interface NavigationTrack : MessageStepTrack, MeasureTrack
+
+/** Disclosure may correct a placed anchor or repeat the current measure, never seek. */
+internal interface AnchorTrack : CorrectionTrack, MeasureTrack {
+    val firstVisibleItemScrollOffset: Int
+    val canScrollBackward: Boolean
+}
+
+/** A handoff can stop and rebase this anchor, never enqueue a destination or animate. */
+internal interface TailHandoffTrack {
+    val isScrollInProgress: Boolean
+    val firstVisibleItemIndex: Int
+    val firstVisibleItemScrollOffset: Int
+    fun dispatchRawDelta(delta: Float): Float
+    suspend fun stopScroll(priority: MutatePriority)
+    suspend fun scrollToItem(index: Int, offset: Int)
+}
+
 /** Single outer-list actuator. No owner choice, intent, frame clock, queue or job.
  * In particular request, synchronous correction, seek and animation are NOT interchangeable. */
 @OptIn(ExperimentalFoundationApi::class)
-internal class ChatListMotion(private val list: LazyListState) : PlacementTrack, CorrectionTrack {
+internal class ChatListMotion(private val list: LazyListState) : PlacementTrack, NavigationTrack, AnchorTrack, TailHandoffTrack {
     override val firstVisibleItemIndex get() = list.firstVisibleItemIndex
+    override val firstVisibleItemScrollOffset get() = list.firstVisibleItemScrollOffset
     override val layoutInfo get() = list.layoutInfo
+    override val canScrollBackward get() = list.canScrollBackward
     override val canScrollForward get() = list.canScrollForward
     override val isScrollInProgress get() = list.isScrollInProgress
     override suspend fun scrollToItem(index: Int, offset: Int) = list.scrollToItem(index, offset)
     override suspend fun scrollBy(delta: Float) = list.scrollBy(delta)
     override suspend fun animateScrollToItem(index: Int) = list.animateScrollToItem(index)
-    suspend fun stopScroll(priority: MutatePriority) = list.stopScroll(priority)
+    override suspend fun stopScroll(priority: MutatePriority) = list.stopScroll(priority)
     override fun dispatchRawDelta(delta: Float) = list.dispatchRawDelta(delta)
-    fun requestScrollToItem(index: Int, offset: Int = 0) = list.requestScrollToItem(index, offset)
+    override fun requestScrollToItem(index: Int, offset: Int) = list.requestScrollToItem(index, offset)
 }

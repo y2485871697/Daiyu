@@ -117,9 +117,11 @@ class ReasoningTypewriterContract(unittest.TestCase):
         self.assertIn('val runningWorkflow = tail.status == RunStatus.RUNNING && !tail.stopRequested &&', placement)
         self.assertIn('!tail.workflowPrefixSealed && tail.listKey == workflowOwner && tail.workProcess?.running != false', placement)
         self.assertIn('if (tail.isStreaming || runningWorkflow) resumeSectionsLaidOut(tail) else projectionReady(tail)', placement)
-        self.assertIn('shouldAlignFollow(ownsSidebar(), pending,', driver)
-        self.assertIn('paced = { viewport.textClearance.pacedFollowing }', driver)
-        self.assertIn('sidebar || pending && !paced() || received()', driver)
+        self.assertIn('val alignment = align(visit, tail)', driver)
+        self.assertIn('readiness.align(visit, tail, ownsSidebar(), viewport.textClearance)', chat)
+        policy = (CHAT / 'ChatReturnReadiness.kt').read_text()
+        self.assertIn('shouldAlignFollow(sidebar, pending, paced = { pacing.pacedFollowing }', policy)
+        self.assertIn('sidebar || pending && !paced() || received()', policy)
 
     def test_body_adapter_and_reasoning_share_one_clock(self):
         typing = (CHAT / 'MarkdownTyping.kt').read_text()

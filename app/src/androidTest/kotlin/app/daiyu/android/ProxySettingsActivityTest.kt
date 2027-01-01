@@ -84,7 +84,7 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             creditChannels(auto, providers))
     }
     fun testCreditsScheduleEditor() {
-        val diagnostic = "签到失败：领取积分 · 请求过频（HTTP 429）"
+        val diagnostic = "签到失败：领取积分 · 请求过频 · 业务码 9074（HTTP 200）"
         val status = checkinStatus().copy(history = listOf(
             CreditRun("01-01 02:42 · 自动 · TRAE · 示例", diagnostic),
             CreditRun("01-01 01:44 · 自动补签 · TRAE · 示例", "签到失败：复查到账 · 仍显示未签到（HTTP 200）")

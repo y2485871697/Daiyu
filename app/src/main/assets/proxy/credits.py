@@ -117,8 +117,13 @@ def checkin_detail(text):
     if text == '失败：未确认本次领取':
         return '失败：旧记录未确认领取，未记录阶段'
     match = re.fullmatch(r'失败：([^ ]+) · ([^（]+)(?:（HTTP ([1-5][0-9]{2})）)?', text)
-    if match and match[1] in _CHECK_STEPS and match[2] in _CHECK_REASONS:
-        return text
+    if match and match[1] in _CHECK_STEPS:
+        reason = match[2]
+        if reason in _CHECK_REASONS:
+            return text
+        code = reason.partition(' · 业务码 ')[2]
+        if re.fullmatch(_CHECK_CODE, code) and reason == check_rejection(code):
+            return text
     return '失败'
 
 

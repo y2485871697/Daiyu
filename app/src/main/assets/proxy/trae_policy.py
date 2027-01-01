@@ -101,6 +101,37 @@ def trae_login(ticket):
         raise ValueError('TRAE identity unavailable') from None
 
 
+# TraeWork2API Android v0.4.90, TraeUpstream.ug (MIT, assets/proxy/trae).
+# Use the same account context as the existing CN credit reader. Only request
+# correlation fields are per call. Never try another identity or replay a POST.
+def checkin_post(client, action):
+    import uuid
+    from wbspy import benefits, trae_client as api
+    from wbspy.upstream import UpstreamError
+    if action not in ('status', 'claim'):
+        raise ValueError('action')
+    uid, token = client.doc.uid, client.doc.token
+    if not uid or not token:
+        raise ValueError('account')
+    headers = {
+        'Authorization': 'Cloud-IDE-JWT ' + token,
+        'Accept': '*/*', 'Content-Type': 'application/json',
+        'User-Agent': benefits.UA_TRAE, 'X-Market-Client-Id': 'VSCode 1.107.1',
+        'X-Market-User-Id': api.market_user_id(uid), 'X-Device-Id': api.device_id(uid),
+        'Vscode-Sessionid': api.session_id(uid), 'X-User-Region': 'CN',
+        'X-Lgw-Req-Sdk-Type': '3', 'Package-Type': 'stable_cn',
+        'X-Lscbd-Aid': '787976', 'X-Lscbd-Platform': 'windows', 'App-Version': '0.1.45',
+        'X-Tt-Trace-Id': '00-' + uuid.uuid4().hex[:16] + '-01', 'X-Request-Id': str(uuid.uuid4()),
+        'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Site': 'none',
+    }
+    response = api.requests.post(api.UG + client.PATH + '/' + action, headers=headers,
+                                 json={}, timeout=(10, 15), allow_redirects=False)
+    if 300 <= response.status_code < 400:
+        _check_http.set(response.status_code)
+        raise UpstreamError(502, 'upstream_error', 'redirect')
+    return benefits._json_or(response)
+
+
 # Observe only this call's HTTP status before the locked parser maps 403 to 401.
 _check_http = contextvars.ContextVar('check_http', default=None)
 
@@ -119,6 +150,23 @@ _CHECK_STEPS = ('查询状态', '领取积分', '复查到账')
 _CHECK_REASONS = ('未通过认证', '访问被拒', '请求过频', '服务异常', '请求失败', '网络超时',
                   '连接失败', '响应解析失败', '业务未通过', '缺少业务码', '业务码格式异常',
                   '签到状态异常', '仍显示未签到', '执行异常')
+
+
+# Business codes and transport status are independent. Never copy arbitrary
+# strings, upstream messages, identifiers or long numeric values into history.
+_CHECK_CODE = r'-?[1-9][0-9]{0,4}'
+_CHECK_HINTS = {'1001': '未通过认证', '9074': '请求过频'}
+
+
+def check_rejection(code):
+    if type(code) not in (int, str):
+        return '业务码格式异常'
+    if type(code) is int and not -99999 <= code <= 99999:
+        return '业务未通过'
+    value = str(code)
+    if not re.fullmatch(_CHECK_CODE, value):
+        return '业务未通过'
+    return _CHECK_HINTS.get(value, '业务未通过') + ' · 业务码 ' + value
 
 
 def trae_checkin(client):
@@ -144,7 +192,7 @@ def trae_checkin(client):
             if type(code) is bool or (claim and type(code) not in (int, str)):
                 return fail('业务码格式异常')
             if code not in (0, '0'):
-                return fail('业务未通过' if type(code) in (int, str) else '业务码格式异常')
+                return fail(check_rejection(code))
             if claim:
                 continue
             state = client._flags(data)
@@ -420,6 +468,7 @@ def install_trae_policy():
     from wbspy.credit_book import CreditBook
     trae.poll = trae_login
     benefits._json_or = check_parser(benefits._json_or)
+    benefits.TraeCheckin._post = checkin_post
     benefits.TraeCheckin.run = trae_checkin
     trae_client.models = trae_models
     trae_native.NativeResponse = native_response(trae_native.NativeResponse)

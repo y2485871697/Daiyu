@@ -193,9 +193,17 @@ def test_no_replay_after_role_only_and_disconnect():
     ([], 401, '查询状态 · 未通过认证（HTTP 401）'),
     ([], 403, '查询状态 · 访问被拒（HTTP 403）'),
     ([], 503, '查询状态 · 服务异常（HTTP 503）'),
-    ([], {'code': 200}, '查询状态 · 业务未通过（HTTP 200）'),
+    ([], {'code': 200}, '查询状态 · 业务未通过 · 业务码 200（HTTP 200）'),
+    ([], {'code': '1001', 'enable': False}, '查询状态 · 未通过认证 · 业务码 1001（HTTP 200）'),
+    ([{'checked_in': False}], {'code': 9074}, '领取积分 · 请求过频 · 业务码 9074（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '9004'}, '领取积分 · 业务未通过 · 业务码 9004（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '123456'}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}], {'code': 123456789}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '9074\nprivate'}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}, {'code': 0}], {'code': -2}, '复查到账 · 业务未通过 · 业务码 -2（HTTP 200）'),
     ([], {'checked_in': 0}, '查询状态 · 签到状态异常（HTTP 200）'),
     ([], 'invalid', '查询状态 · 响应解析失败（HTTP 200）'),
+    ([{'checked_in': False}], 307, '领取积分 · 请求失败（HTTP 307）'),
     ([{'checked_in': False}], 429, '领取积分 · 请求过频（HTTP 429）'),
     ([{'checked_in': False}], {'code': 'not-public'}, '领取积分 · 业务未通过（HTTP 200）'),
     ([{'checked_in': False}], {'code': False}, '领取积分 · 业务码格式异常（HTTP 200）'),
@@ -222,6 +230,7 @@ def test_checkin_stage_and_safe_http(prefix, problem, expected, monkeypatch):
             body = Mock(return_value=dict(item, message=canary))
         return Obj(status_code=item if type(item) is int else 200, json=body)
     post = Mock(side_effect=[reply(item) for item in [*prefix, problem]])
+    monkeypatch.setattr(TraeCheckin, '_post', g['checkin_post'])
     monkeypatch.setattr(benefits.requests, 'post', post)
     monkeypatch.setattr(benefits, '_json_or', g['check_parser'](benefits._json_or))
     result = g['trae_checkin'](TraeCheckin(account()))
@@ -232,10 +241,59 @@ def test_checkin_stage_and_safe_http(prefix, problem, expected, monkeypatch):
     assert [call.args[0].rsplit('/', 1)[-1] for call in post.call_args_list] == ['status', 'claim', 'status'][:len(prefix)+1]
 
 
+def test_installed_checkin_matches_pinned_ug_on_all_three_posts(monkeypatch):
+    import re
+    import uuid
+    from wbspy import benefits
+    from wbspy.credit_book import CreditBook
+    # Roll back all hooks installed by the real guest entry point after this test.
+    for obj, name in [(trae, 'poll'), (benefits, '_json_or'), (TraeCheckin, 'run'),
+                      (TraeCheckin, '_post'), (trae_client, 'models'),
+                      (trae_native, 'NativeResponse'), (CreditBook, 'due')]:
+        monkeypatch.setattr(obj, name, getattr(obj, name))
+    post = Mock(side_effect=[Obj(status_code=200, json=Mock(return_value=data)) for data in (
+        dict(code=0, enable=True, checked_in=False, credits=15), dict(code=0),
+        dict(code=0, enable=True, checked_in=True))])
+    monkeypatch.setattr(trae_client.requests, 'post', post)
+    g['install_trae_policy']()
+    doc = account()
+    client = TraeCheckin(doc)
+    assert client.run() == {'checkin': '签到成功 +15 积分'}
+    assert post.call_count == 3
+    ids, traces = set(), set()
+    for action, call in zip(('status', 'claim', 'status'), post.call_args_list):
+        assert call.args == ('https://api.trae.cn/trae/api/v2/ug/checkin_credits/' + action,)
+        kwargs = dict(call.kwargs)
+        headers = dict(kwargs.pop('headers'))
+        assert kwargs == dict(json={}, timeout=(10, 15), allow_redirects=False)
+        ids.add(uuid.UUID(headers.pop('X-Request-Id')))
+        trace = headers.pop('X-Tt-Trace-Id')
+        assert re.fullmatch('00-[0-9a-f]{16}-01', trace)
+        traces.add(trace)
+        assert headers == {
+            'Authorization': 'Cloud-IDE-JWT ' + doc.token,
+            'Accept': '*/*', 'Content-Type': 'application/json',
+            'User-Agent': 'VSCode 1.107.1 (TRAE SOLO CN)', 'X-Market-Client-Id': 'VSCode 1.107.1',
+            'X-Market-User-Id': trae_client.market_user_id(doc.uid),
+            'X-Device-Id': trae_client.device_id(doc.uid), 'Vscode-Sessionid': trae_client.session_id(doc.uid),
+            'X-Lgw-Req-Sdk-Type': '3', 'Package-Type': 'stable_cn', 'X-Lscbd-Aid': '787976',
+            'X-Lscbd-Platform': 'windows', 'App-Version': '0.1.45', 'X-User-Region': 'CN',
+            'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Site': 'none',
+        }
+    assert len(ids) == len(traces) == 3
+    with pytest.raises(ValueError):
+        client._post('other')
+    assert post.call_count == 3
+    assert g['_check_http'].get() is None
+
+
 def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
     path = tmp_path / 'mock-history.json'
     good = '失败：领取积分 · 请求过频（HTTP 429）'
-    data = [('trae:fixture', good), ('trae:fixture', '失败：未确认本次领取'),
+    rejected = '失败：领取积分 · 请求过频 · 业务码 9074（HTTP 200）'
+    data = [('trae:fixture', rejected), ('trae:fixture', rejected.replace('9074', '1001')),
+            ('trae:fixture', rejected.replace('9074', '123456')), ('trae:fixture', rejected + ' private'),
+            ('trae:fixture', '失败：领取积分 · 业务未通过（HTTP 200）'), ('trae:fixture', good), ('trae:fixture', '失败：未确认本次领取'),
             ('trae:fixture', good + ' private'), ('trae:fixture', '失败：查询状态 · private'),
             ('trae:fixture', '失败：查询状态 · 连接失败（HTTP 999）'), ('other', good),
             ('trae:fixture', '今日已签'), ('trae:fixture', '签到成功 +5 积分')]
@@ -245,6 +303,7 @@ def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
     credits = object.__new__(g['Credits'])
     credits.api, credits.saved = Obj(HISTORY_PATH=path), None
     assert [row['detail'] for row in credits.recent()] == [
+        '签到' + rejected, *(['签到失败'] * 3), '签到失败：领取积分 · 业务未通过（HTTP 200）',
         '签到' + good, '签到失败：旧记录未确认领取，未记录阶段', *(['签到失败'] * 4),
         '签到：今日已签', '签到：签到成功 +5 积分'] * 3
 

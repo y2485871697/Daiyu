@@ -398,6 +398,14 @@ private fun returnedFromStop(visit: ReplyRouteVisit, owner: String, ready: Boole
     return entry
 }
 
+// The global call window supplies only status, not callbacks to this page. In the
+// Android build a default constructor creates distinct no-op functions. They are
+// not new editor input. Never share or relay a real call owner's callbacks.
+private val IdleChatCallActions = DoubaoCallActions()
+
+internal fun chatCallActions(active: Boolean, ui: DoubaoCallUi?, supplied: DoubaoCallActions): DoubaoCallActions =
+    if (active && ui != null) supplied else IdleChatCallActions
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DaiyuChatScreen(
@@ -412,7 +420,7 @@ internal fun DaiyuChatScreen(
     composerAttachments: @Composable () -> Unit = {},
     speechMessageId: String? = null,
     callUi: DoubaoCallUi? = null,
-    callActions: DoubaoCallActions = DoubaoCallActions(),
+    callActions: DoubaoCallActions = IdleChatCallActions,
     callEntryMotion: DoubaoCallMotionState? = null,
     callInProgress: Boolean = false,
     onCallAnchorChanged: (DoubaoCallAnchor) -> Unit = {},
@@ -435,8 +443,7 @@ internal fun DaiyuChatScreen(
     val routeActive = app.daiyu.android.ui.navigation.LocalPageContentActive.current
     val presentationActive = LocalChatPresentationActive.current && routeActive
     val actions = if (presentationActive) actions else remember(actions) { coveredChatActions(actions) }
-    val suppliedCallActions = callActions
-    val callActions = if (presentationActive) suppliedCallActions else remember { DoubaoCallActions() }
+    val callActions = chatCallActions(presentationActive, callUi, callActions)
     val drawerSearchOwnsIme = app.daiyu.android.ui.components.LocalConversationDrawerSearchOwnsIme.current
     // Opening the drawer clears chat focus, but the composer keeps following the platform IME to rest.
     val conversationInsets = if (drawerSearchOwnsIme) WindowInsets.navigationBars

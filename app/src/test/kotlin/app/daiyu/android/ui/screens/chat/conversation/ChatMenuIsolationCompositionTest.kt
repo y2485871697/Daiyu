@@ -99,6 +99,55 @@ class ChatMenuIsolationCompositionTest {
         }
     }
 
+    @Test fun absentCallDoesNotRebindEditorButLiveCallUsesOnlyItsOwnActions() = runBlocking {
+        val host = Host(this)
+        val revision = mutableStateOf(0)
+        val active = mutableStateOf(true)
+        val ui = mutableStateOf<DoubaoCallUi?>(null)
+        val invoked = mutableListOf<Int>()
+        var bindings = 0
+        var shown = -1
+        lateinit var applied: DoubaoCallActions
+        try {
+            host.composition.setContent {
+                val version = revision.value
+                // Force different function identities on the JVM as well as on Android.
+                val supplied = DoubaoCallActions(onMinimize = { invoked.add(version) })
+                val actions = chatCallActions(active.value, ui.value, supplied)
+                val editor: @Composable () -> Unit = remember(actions) {
+                    { SideEffect { bindings++; applied = actions } }
+                }
+                SideEffect { shown = version }
+                rememberChatSlot(editor)()
+            }
+            host.settle()
+            val idle = applied
+            revision.value = 1
+            host.settle()
+            assertEquals(1, shown)
+            assertEquals(1, bindings)
+            assertSame(idle, applied)
+            applied.onMinimize()
+            assertTrue(invoked.isEmpty())
+            ui.value = DoubaoCallUi(sessionKey = 1L, conversationKey = "first", startedAtMillis = 0L)
+            host.settle()
+            val first = applied
+            first.onMinimize()
+            active.value = false
+            revision.value = 2
+            host.settle()
+            assertSame(idle, applied)
+            applied.onMinimize()
+            active.value = true
+            ui.value = DoubaoCallUi(sessionKey = 2L, conversationKey = "second", startedAtMillis = 1L)
+            host.settle()
+            applied.onMinimize()
+            first.onMinimize()
+            assertEquals(listOf(1, 2, 1), invoked)
+            assertEquals(4, bindings)
+        } finally { host.close() }
+    }
+
     @Test fun chatSlotsRetainTheirIdentityAndUpdateOnlyTheirOwnReader() = runBlocking {
         val host = Host(this)
         val executions = IntArray(3)

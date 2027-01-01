@@ -68,4 +68,38 @@ class DmrBookTest {
         }
         assertEquals(0L, checkNotNull(book.snapshot()).header[4])
     }
+    @Test fun unconfirmedOwnerRemainsVisibleWhenItsReaderExits() {
+        val book = DmrBook(12000)
+        book.record(true)
+        val installed = book.track(DmrArea.TASK, 400, 13)
+        installed.share().use {
+            installed.mark(DmrReason.SLICE)
+            val row = checkNotNull(book.snapshot()).holds
+            assertEquals(400L, row[2]); assertEquals(2L, row[3])
+        }
+        installed.mark(DmrReason.UNCONFIRMED)
+        val row = checkNotNull(book.snapshot()).holds
+        assertEquals(13L, row[1]); assertEquals(1L, row[3])
+        assertTrue(row[5] >= row[4]); assertEquals(DmrReason.UNCONFIRMED.ordinal.toLong(), row[7])
+        installed.close()
+        assertTrue(checkNotNull(book.snapshot()).holds.isEmpty())
+    }
+
+    @Test fun reusedWorkerDoesNotInheritFailedSlice() {
+        val outer = Dmr.owner()
+        val run = DmrRun()
+        run.install(10)
+        try {
+            Dmr.asOwner(outer) {
+                assertThrows(IllegalStateException::class.java) {
+                    run.slice {
+                        assertEquals(run.owner, Dmr.currentOwner())
+                        error("slice")
+                    }
+                }
+                assertEquals(outer, Dmr.currentOwner())
+            }
+            assertEquals(0L, Dmr.currentOwner())
+        } finally { run.close() }
+    }
 }

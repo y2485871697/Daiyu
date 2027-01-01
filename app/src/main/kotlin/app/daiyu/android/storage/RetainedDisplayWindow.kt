@@ -1,6 +1,9 @@
 package app.daiyu.android.storage
 
 import android.database.sqlite.SQLiteDatabase
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.memory.DmrLease
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.domain.RunStatus
@@ -10,17 +13,24 @@ internal class RetainedDisplayWindow {
     data class Key(val owner: ConversationId, val before: Long, val limit: Int, val minimumTailRows: Int)
     private data class Entry(val key: Key, val revision: Long, val window: MessageDisplayWindow)
     private var latest: Entry? = null
+    private var lease: DmrLease? = null
 
-    @Synchronized fun get(key: Key, revision: Long): MessageDisplayWindow? =
-        latest?.takeIf { it.key == key && it.revision == revision }?.window
-
-    @Synchronized fun put(key: Key, revision: Long, window: MessageDisplayWindow) {
-        latest = if (cacheable(window)) Entry(key, revision, window) else null
+    @Synchronized fun get(key: Key, revision: Long): MessageDisplayWindow? {
+        if (latest != null && Dmr.pressure() != 0) clear()
+        return latest?.takeIf { it.key == key && it.revision == revision }?.window
     }
 
-    @Synchronized fun clear() { latest = null }
+    @Synchronized fun put(key: Key, revision: Long, window: MessageDisplayWindow) {
+        clear()
+        if (Dmr.pressure() != 0) return
+        val cost = charge(window) ?: return
+        lease = Dmr.cache(DmrArea.PAGE, cost, Dmr.owner()) ?: return
+        latest = Entry(key, revision, window)
+    }
 
-    private fun cacheable(window: MessageDisplayWindow): Boolean {
+    @Synchronized fun clear() { latest = null; lease?.close(); lease = null }
+
+    private fun charge(window: MessageDisplayWindow): Long? {
         // Bound retained text and object count. Active runs still use the live runtime, never this cache.
         var budget = ChatCacheBudget.TAIL_BYTES
         fun spend(block: MessageBlock): Boolean {
@@ -32,7 +42,7 @@ internal class RetainedDisplayWindow {
             }
             return budget >= 0
         }
-        return window.rows.all { (_, row) ->
+        val fits = window.rows.all { (_, row) ->
             budget -= 128L + (row.error?.length ?: 0)
             row.assistantIdentity?.let { budget -= 48L + it.assistantId.length + it.name.length + (it.avatarPng?.length ?: 0) }
             row.status != RunStatus.RUNNING && budget >= 0 && row.blocks.all(::spend) && row.coordinateBlocks.all(::spend) &&
@@ -45,6 +55,8 @@ internal class RetainedDisplayWindow {
                         }
                 }
         }
+        // Preserve the old local eligibility rule; budget up to two bytes per unit globally.
+        return if (fits) 128L + 2 * (ChatCacheBudget.TAIL_BYTES - budget) else null
     }
 
     companion object {

@@ -3,6 +3,7 @@ package app.daiyu.android.diagnostics
 import app.daiyu.android.memory.Dmr
 import app.daiyu.android.memory.DmrArea
 import app.daiyu.android.memory.DmrEvent
+import app.daiyu.android.memory.DmrReason
 import app.daiyu.android.memory.DmrReport
 import app.daiyu.android.memory.DmrTrace
 import java.io.DataInputStream
@@ -44,7 +45,7 @@ internal object DmrRecorder {
     }
 
     // Use the heap-sampling worker during bursts and the existing watchdog otherwise.
-    // Save at most once per second, only after new evidence. Numeric file < 12 KiB.
+    // Save at most once per second, only after new evidence. Numeric file < 16 KiB.
     fun checkpoint(force: Boolean = false) {
         val session = active ?: return
         val now = System.nanoTime()
@@ -62,7 +63,7 @@ internal object DmrRecorder {
                     val out = DataOutputStream(stream.buffered())
                     out.writeInt(MAGIC)
                     out.writeLong(session.process); out.writeLong(session.epoch); out.writeLong(System.currentTimeMillis())
-                    for (row in arrayOf(report.header, report.current, report.peak, report.events)) {
+                    for (row in arrayOf(report.header, report.current, report.peak, report.events, report.holds)) {
                         out.writeInt(row.size)
                         for (number in row) out.writeLong(number)
                     }
@@ -89,7 +90,14 @@ internal object DmrRecorder {
                 else check(size == expected)
                 return LongArray(size) { input.readLong() }
             }
-            val report = DmrReport(row(8), row(DmrTrace.SUMMARY), row(DmrTrace.SUMMARY), row(-1))
+            val header = row(8); val current = row(DmrTrace.SUMMARY); val peak = row(DmrTrace.SUMMARY); val events = row(-1)
+            // Optional extension: the original v1 file ended directly after the event array.
+            val holds = if (input.available() == 0) LongArray(0) else {
+                val count = input.readInt()
+                check(count in 0..(DmrTrace.HOLD_WIDTH * DmrTrace.HOLDS_PER_AREA * DmrArea.entries.size) && count % DmrTrace.HOLD_WIDTH == 0)
+                LongArray(count) { input.readLong() }
+            }
+            val report = DmrReport(header, current, peak, events, holds)
             check(input.read() == -1)
             Entry(process, epoch, wall, report)
         }
@@ -116,7 +124,10 @@ internal object DmrRecorder {
                     .put("areas", JSONArray(DmrArea.entries.map { it.name })).put("kinds", JSONArray(DmrEvent.entries.map { it.name }))
                     .put("area_columns", "held_estimate,optional_estimate,blocks,peak_estimate,rejections,largest_request,collected,oldest_owner,oldest_since_ns")
                     .put("current", rows(report.current, DmrTrace.AREA_WIDTH)).put("at_heap_peak", rows(report.peak, DmrTrace.AREA_WIDTH))
-                    .put("event_columns", "seq,ns,kind,area,bytes_or_gc_count,owner,heap_sample,pressure,optional_estimate")
+                    .put("hold_columns", "area,owner,held_estimate,readers,since_ns,touched_ns,optional,reason")
+                    .put("oldest_holds", rows(report.holds, DmrTrace.HOLD_WIDTH))
+                    .put("hold_reasons", JSONArray(DmrReason.entries.map { it.name }))
+                    .put("event_columns", "seq,ns,kind,area,bytes_or_gc_count_or_state,owner,heap_sample,pressure,optional_estimate")
                     .put("events", rows(report.events, DmrTrace.WIDTH))
                     .put("note", "Logical managed capacities only. Includes external image estimates. Not a heap census. OBSERVE is not a live charge. Owner numbers are local, not message IDs."))
             }

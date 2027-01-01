@@ -16,6 +16,14 @@ internal object Dmr {
     private val nextSample = AtomicLong(Long.MIN_VALUE)
     private val sequence = AtomicLong()
     fun owner(): Long = sequence.incrementAndGet()
+    // Executor threads are reused. Never inherit an earlier slice or hold its object graph.
+    private val current = ThreadLocal<Long>()
+    fun currentOwner() = current.get() ?: 0L
+    fun <T> asOwner(id: Long, work: () -> T): T {
+        val before = current.get()
+        current.set(id)
+        try { return work() } finally { if (before == null) current.remove() else current.set(before) }
+    }
 
     // One sample per process per interval, not per reader. No ART query under the book lock.
     fun pressure(): Int {
@@ -38,15 +46,15 @@ internal object Dmr {
         return minOf(max, cap)
     }
 
-    fun track(area: DmrArea, bytes: Long, owner: Long = 0L): DmrLease {
+    fun track(area: DmrArea, bytes: Long, owner: Long = currentOwner()): DmrLease {
         pressure()
         return book.track(area, bytes, owner)
     }
-    fun cache(area: DmrArea, bytes: Long, owner: Long = 0L): DmrLease? {
+    fun cache(area: DmrArea, bytes: Long, owner: Long = currentOwner()): DmrLease? {
         pressure()
         return book.cache(area, bytes, owner)
     }
-    fun observe(area: DmrArea, bytes: Long, owner: Long = 0L) {
+    fun observe(area: DmrArea, bytes: Long, owner: Long = currentOwner()) {
         if (bytes >= 64 * 1024L && book.recording) book.observe(area, bytes, owner)
     }
     fun trim() = book.trim()
@@ -63,6 +71,7 @@ internal object Dmr {
  * accounting token, not authority to recycle or mutate what another reader sees. */
 internal class DmrLease internal constructor(private val book: DmrBook?) : Closeable {
     internal var ticket: DmrTicket? = null
+    fun mark(reason: DmrReason) { book?.mark(this, reason) }
     fun share(): DmrLease = book?.share(this) ?: DmrLease(null)
     fun resize(bytes: Long) { book?.resize(this, bytes) }
     override fun close() { book?.close(this) }
@@ -73,6 +82,8 @@ internal class DmrTicket(lease: DmrLease, queue: ReferenceQueue<DmrLease>, val b
 
 internal class DmrBlock(val area: DmrArea, var bytes: Long, val owner: Long, val optional: Boolean) {
     val since = System.nanoTime()
+    var touched = since
+    var reason = if (optional) DmrReason.CACHE else DmrReason.ACTIVE
     var readers = 0
     var prev: DmrBlock? = null
     var next: DmrBlock? = null
@@ -198,10 +209,16 @@ internal class DmrBook(val limit: Long, private val ticketLimit: Int = 8192) {
         lease.ticket = ticket
         return lease
     }
+    @Synchronized fun mark(lease: DmrLease, reason: DmrReason) {
+        val block = lease.ticket?.block ?: return
+        block.reason = reason
+        block.touched = System.nanoTime()
+        event(DmrEvent.STATE, block.area, reason.ordinal.toLong(), block.owner)
+    }
     @Synchronized fun share(lease: DmrLease): DmrLease {
         val block = checkNotNull(lease.ticket).block
-        // Do not silently give out an uncounted last reader of an admitted block.
-        // Shared handles cost no additional payload budget.
+        // Saturation degrades diagnostics, never the actual lifetime of a reader.
+        block.touched = System.nanoTime()
         if (tickets.size >= ticketLimit) {
             untracked++
             event(DmrEvent.OVERFLOW, block.area, block.bytes, block.owner)
@@ -217,6 +234,7 @@ internal class DmrBook(val limit: Long, private val ticketLimit: Int = 8192) {
         if (bytes > Long.MAX_VALUE - rest) { untracked++; return }
         if (block.bytes < BULK && bytes >= BULK) bulkReaders++
         if (block.bytes >= BULK && bytes < BULK) bulkReaders--
+        block.touched = System.nanoTime()
         block.bytes = bytes
         bucket.bytes = rest + bytes
         bucket.peak = maxOf(bucket.peak, bucket.bytes)
@@ -235,6 +253,7 @@ internal class DmrBook(val limit: Long, private val ticketLimit: Int = 8192) {
         if (!tickets.remove(ticket)) return
         ticket.clear()
         val block = ticket.block
+        block.touched = System.nanoTime()
         if (--block.readers != 0) return
         val bucket = buckets[block.area.ordinal]
         if (block.prev == null) bucket.first = block.next else block.prev?.next = block.next
@@ -274,7 +293,22 @@ internal class DmrBook(val limit: Long, private val ticketLimit: Int = 8192) {
         drain(32)
         val recorder = trace ?: return null
         if (recorder.sequence == 0L) return null
-        return recorder.freeze(limit, used, level, untracked, sampled).also { fill(it.current) }
+        // Bound the walk independently of the ticket limit. Show a few of the oldest
+        // outstanding holds in *each* area, including idle or unconfirmed generations.
+        val detail = LongArray(buckets.size * DmrTrace.HOLDS_PER_AREA * DmrTrace.HOLD_WIDTH)
+        var i = 0
+        for (bucket in buckets) {
+            var next = bucket.first
+            for (n in 0 until DmrTrace.HOLDS_PER_AREA) {
+                val block = next ?: break
+                detail[i++] = block.area.ordinal.toLong(); detail[i++] = block.owner
+                detail[i++] = block.bytes; detail[i++] = block.readers.toLong()
+                detail[i++] = block.since; detail[i++] = block.touched
+                detail[i++] = if (block.optional) 1L else 0L; detail[i++] = block.reason.ordinal.toLong()
+                next = block.next
+            }
+        }
+        return recorder.freeze(limit, used, level, untracked, sampled, detail.copyOf(i)).also { fill(it.current) }
     }
     private companion object { const val BULK = 64 * 1024L }
 }

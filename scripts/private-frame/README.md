@@ -90,3 +90,26 @@ table row composition/measure, body placement, list composition and row publish.
 Only with `pf_earlier=1`, `un152/153/154` count applied non-tail message items
 with unknown/same/different previous object in this item slot. Unknown includes
 mounts and collected references. These are not unique rows or rendering times.
+
+`ledger.return_starts(wire, stats, echoes, windows)` is also handset-only. Pass
+both independently verified committed `nav_phase=3` windows from this replay in
+receipt order: `{nav_index: (action_frames, slow_frames)}`. Never derive the
+window IDs from the costs. Band 1 (drag) is excluded. Band 2 includes frames
+ending on or crossing UP; the first two **post**-UP frames are taken in order
+from bands 3..6, not by sorting durations. Band 5 crosses motion end, 6 starts
+after it. Subsets overlap: never add their totals. `pf_lead` uses exact drag
+starts in [UP-100 ms, UP); on old wire the ambiguous -100000 us bin is unknown.
+`pf_ttl` supplies the 32 ms decision and nearest-rank P95; an empty bucket has
+`p95_missing=1`. The ledger is diagnostic, not a presentation or acceptance gate.
+
+With `pf_rebind=1` only, `pm_ui=1` has one ordered `rbN` mask per m108.
+1: earlier rebound; 2: immediately preceding publication was also a rebound
+of this visit; 4: both selected renderers' captures known; 8/16: previous/new
+route active; 32/64/128: changed publication reader / compression state / either
+speech state by identity. Without bit 4 these comparisons are **unknown**. They
+cover a subset of remember keys, not value changes or the sole cause of a miss.
+256: first matching visit-body read before another publish in this UI slice;
+512/1024: that read was requested/authorized. A publish or read is not a commit,
+layout, draw or cost. m71 counts creations, m105..108 retained/other/kept/rebound,
+m109/110 requested/frozen body reads. `previous_overlap_ns` is only a verified
+intersection with prior UI, not a cost to add to input wait or proof of causality.

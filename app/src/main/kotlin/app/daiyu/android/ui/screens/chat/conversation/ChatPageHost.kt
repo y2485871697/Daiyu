@@ -343,7 +343,11 @@ internal fun ChatVisitBody(visit: ChatPageVisit, requested: Boolean, authorized:
 ) {
     val visitStart = ReplayFrameProbe.beginSample()
     val body = visit.body
-    ReplayFrameProbe.point(if (requested) ReplayFrameProbe.Work.VISIT_LIVE else ReplayFrameProbe.Work.VISIT_FROZEN)
+    ReplayFrameProbe.sink?.let { probe ->
+        val at = System.nanoTime()
+        probe.sample(if (requested) ReplayFrameProbe.Work.VISIT_LIVE else ReplayFrameProbe.Work.VISIT_FROZEN, at, at)
+        probe.rebinds.read(at, visit, body, requested, authorized)
+    }
     val cap = ChatPageHostProbe.replayFlingCap
     if (cap == null) body(authorized, report) else {
         val platform = androidx.compose.ui.platform.LocalViewConfiguration.current

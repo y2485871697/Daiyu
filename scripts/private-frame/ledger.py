@@ -117,14 +117,41 @@ def verify(wire):
     return _verify(transport(wire))
 
 
+def _rebinds(ui, pre, version):
+    # No reattribution from the overlapping wait interval. rbN is ordered like
+    # m108, not keyed by page, conversation, frame or object identity.
+    masks = [k for k in ui if k.startswith('rb')]
+    _require(not any(k.startswith('rb') for k in pre), 'pre-input rebound')
+    if not version:
+        _require(not masks, 'undeclared rebound')
+        return
+    _require(len(masks) == ui.get('m108', 0) and bool(masks) == ('y108' in ui), 'rebound count')
+    live = frozen = 0
+    for n, key in enumerate(masks):
+        v = ui[key]
+        _require(key == f'rb{n}' and 0 <= v < 2048 and
+                 (not v & 2 or v & 1) and (not v & 248 or v & 4) and
+                 (not v & 1536 or v & 256) and (not v & 1024 or v & 512) and
+                 (n == 0 or v & 1), 'rebound flags')
+        if v & 256:
+            if v & 512:
+                live += 1
+            else:
+                frozen += 1
+    _require(live <= ui.get('m109', 0) and frozen <= ui.get('m110', 0), 'unwitnessed rebound read')
+
+
 def _verify(records):
     cursor = 0
 
     def take(key):
         nonlocal cursor
         _require(cursor < len(records) and next(iter(records[cursor]), None) == key, 'expected ' + key)
+        row = records[cursor]
+        _require(key == 'pf_version' or 'pf_rebind' not in row, 'misplaced rebound version')
+        _require(key == 'pm_i' or not any(k.startswith('rb') for k in row), 'misplaced rebound')
         cursor += 1
-        return records[cursor - 1]
+        return row
 
     def at(key):
         return cursor < len(records) and next(iter(records[cursor]), None) == key
@@ -139,6 +166,8 @@ def _verify(records):
     header = take('pf_version')
     _require(header['pf_version'] == 3 and header.get('pf_lost') == 0 and
              header.get('pf_compose_errors') == 0, 'span coverage')
+    rebind = header.get('pf_rebind', 0)
+    _require('pf_rebind' not in header or (rebind == 1 and path), 'rebound version')
     frames = slow = calls = 0
     last = -1
     previous = None
@@ -154,6 +183,7 @@ def _verify(records):
             _require(detail['pm_i'] == index and 'pm_overflow' not in detail, 'pre-input detail')
             detail = take('pm_i')
         _require(detail['pm_i'] == index and detail.get('pm_ui') == 1 and 'pm_overflow' not in detail, 'UI detail')
+        _rebinds(detail, pre, rebind)
         frame = take('pf_i')
         _require(frame['pf_i'] == index and frame.get('pf_status') == 0, 'frame index')
         start, end, total = (frame.get(k, -1) for k in ('pf_in', 'pf_en', 'pf_ttl'))
@@ -229,4 +259,105 @@ def slow_chains(wire, stats, echoes):
             bucket['slow'] += 1
             bucket['longest'] = max(length, bucket['longest'])
         previous, prior_detail = row, detail
+    return result
+
+
+def return_starts(wire, stats, echoes, windows):
+    """Handset only. Supply both ordered nav_phase=3 receipts from this visit
+    as {nav_index: (action_frames, slow_frames)}. Never infer commits from band 2.
+    """
+    verify_actions(stats, echoes)
+    records = transport(wire)
+    _verify(records)
+    _require(records[0].get('pc_path') == 1, 'need overlap path')
+    _require(isinstance(windows, dict) and len(windows) == 2, 'return windows')
+    for window, receipt in windows.items():
+        _require(type(window) is int and window >= 0 and isinstance(receipt, (tuple, list)) and
+                 len(receipt) == 2 and all(type(n) is int for n in receipt) and
+                 receipt[0] > 0 and 0 <= receipt[1] <= receipt[0], 'window receipt')
+    declared = records[2].get('pf_rebind') == 1
+    groups = {}
+    previous = None
+    for i, frame in enumerate(records):
+        if next(iter(frame)) != 'pf_i':
+            continue
+        window = frame.get('pf_w', -1)
+        _require(window >= 0, 'missing window')
+        if window in windows:
+            band = frame.get('pf_b', -1)
+            _require(1 <= band <= 6, 'return band')
+            if window in groups:
+                last = groups[window][-1][0]
+                # Long straddlers may interleave with shorter frames on the
+                # same side of UP. Do not sort or invent an absent predecessor.
+                _require(last is previous and last['pf_tn'] < frame['pf_tn'] and
+                         (last['pf_b'] < 3 or band >= 3) and
+                         (last['pf_b'] != 6 or band == 6), 'return order')
+            detail = records[i - 1]
+            pre = records[i - 2] if frame['pf_in'] else {}
+            overlap = previous_overlap(previous, frame, pre)
+            groups.setdefault(window, []).append((frame, detail, overlap))
+        previous = frame
+    _require(list(groups) == list(windows), 'missing or reordered return window')
+
+    def summary(items):
+        # The first two frames need not be slow. Include them either way.
+        costs = sorted(f['pf_ttl'] for f, _, _ in items)
+        n = len(costs)
+        slow = sum(cost > 32_000_000 for cost in costs)
+        p95 = costs[(95 * n - 1) // 100] if n else 0
+        paired = [v for _, _, v in items if v is not None]
+        out = dict(frames=n, slow=slow, budget=n // 20, duration_ns=sum(costs),
+                   p95_ns=p95, p95_missing=int(not n), p95_over_32ms=int(p95 > 32_000_000),
+                   ui_ns=sum(f['pf_en'] - f['pf_in'] for f, _, _ in items),
+                   wait_ns=sum(f['pf_in'] for f, _, _ in items),
+                   wait_evidence=sum(f['pf_in'] > 0 for f, _, _ in items),
+                   previous_overlap_ns=sum(paired), previous_overlap_missing=n - len(paired),
+                   previous_overlap_samples=len(paired))
+        # Empty buckets have zero counts, not evidence of an observed fast frame.
+        for column, keys in ((1, ('m71', 'm105', 'm106', 'm107', 'm108', 'm109', 'm110',
+                                 'qr', 'q0', 'q1', 'q2', 'q3', 'qo')),
+                             (0, ('u22', 'u23', 'u24', 'u31', 'u37', 'u72', 'u74', 'u76', 'u94', 'un122'))):
+            for key in keys:
+                values = [e[column].get(key, 0) for e in items]
+                _require(all(v >= 0 for v in values), 'negative bucket')
+                out[key] = sum(values)
+        if declared:
+            masks = [ui[f'rb{i}'] for _, ui, _ in items for i in range(ui.get('m108', 0))]
+            out['rebind_masks'] = len(masks)
+            out['rebind_bits'] = {bit: sum(bool(v & bit) for v in masks)
+                                  for bit in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)}
+            out['active_rises'] = sum(v & 28 == 20 for v in masks)
+            out['active_falls'] = sum(v & 28 == 12 for v in masks)
+        return out
+
+    result = {}
+    for window, entries in groups.items():
+        action = [e for e in entries if e[0]['pf_b'] != 1]
+        post = [e for e in action if e[0]['pf_b'] >= 3]
+        total = summary(action)
+        _require((total['frames'], total['slow']) == tuple(windows[window]), 'return receipt mismatch')
+        drag = [e for e in entries if e[0]['pf_b'] == 1]
+        # Kotlin truncates offsets towards zero. The older -100000 us bin
+        # is ambiguous; it cannot be treated as precisely -100000000 ns.
+        pre, uncertain = [], 0
+        for e in drag:
+            f = e[0]
+            if 'pf_lead' in f:
+                _require(f['pf_lead'] in (0, 1), 'drag boundary')
+                inside = f['pf_lead'] == 1
+            elif 'pf_rel' not in f or f['pf_rel'] == -100000:
+                uncertain += 1
+                continue
+            else:
+                inside = -100000 < f['pf_rel'] <= 0
+            if inside:
+                pre.append(e)
+        bands = {b: summary([e for e in action if e[0]['pf_b'] == b]) for b in range(2, 7)}
+        total.update(drag_frames=len(drag), drag_slow=sum(e[0]['pf_s'] for e in drag),
+                     drag_last100=summary(pre), drag_boundary_unknown=uncertain,
+                     cross_up=bands[2], post_release=summary(post),
+                     first_after_up=summary(post[:1]), second_after_up=summary(post[1:2]),
+                     motion_straddle=bands[5], after_motion=bands[6], bands=bands)
+        result[window] = total
     return result

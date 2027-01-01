@@ -22,6 +22,81 @@ class NavigationFrameBandTest {
         assertTrue(ReplayFrameProbe.Source.entries.size <= 32)
     }
 
+    @Test fun reboundUsesActualBoundPairAndFirstExactReadInHalfOpenUiSlice() {
+        val p = ReplayFrameProbe
+        assertEquals(108, 49 + ReplayFrameProbe.Work.CONTENT_REBOUND.ordinal)
+        val trail = ReplayRebindTrail(Thread.currentThread())
+        // Fail if any payload is read through value equality, hashing or printing.
+        class Opaque {
+            override fun equals(other: Any?): Boolean = error("value comparison")
+            override fun hashCode(): Int = error("hash")
+            override fun toString(): String = error("string")
+        }
+        val hold = Array(13) { Opaque() }
+        val visit = hold[0]
+        val a = hold[1]; val skipped = hold[2]; val b = hold[3]; val c = hold[4]
+        trail.created(a, false, hold[5], hold[6], hold[7], hold[8])
+        trail.created(skipped, true, hold[9], hold[10], hold[7], hold[11])
+        trail.publish(5, visit, null, a, p.binding(false, false))
+        trail.publish(6, visit, a, a, p.binding(true, true))
+        trail.created(b, true, hold[9], hold[10], hold[7], hold[11])
+        trail.publish(10, visit, a, b, p.binding(true, false))
+        trail.read(11, hold[12], b, true, true)
+        trail.read(12, visit, b, true, false)
+        trail.read(13, visit, b, true, true)
+        trail.created(c, true, hold[9], hold[10], hold[7], hold[11])
+        trail.publish(20, visit, b, c, p.binding(true, false))
+        trail.read(30, visit, c, true, true)
+        fun slice(from: Long, until: Long, n: Int) = StringBuilder().also { trail.appendTo(it, from, until, n) }.toString()
+        assertEquals("", slice(1, 10, 0))
+        val changed = 4 + 16 + 32 + 64 + 128
+        assertEquals(" rb0=$changed", slice(10, 12, 1))
+        assertEquals(" rb0=${changed + 256 + 512}", slice(10, 20, 1))
+        val continuous = 1 + 2 + 4 + 8 + 16
+        assertEquals(" rb0=$continuous", slice(20, 30, 1))
+        assertEquals(" rb0=${changed + 256 + 512} rb1=${continuous + 256 + 512 + 1024}", slice(10, 31, 2))
+        java.lang.ref.Reference.reachabilityFence(hold)
+    }
+
+    @Test fun reboundRejectsOverwritesAndNeverInventsAReaderAfterEviction() {
+        val p = ReplayFrameProbe
+        val trail = ReplayRebindTrail(Thread.currentThread(), 3)
+        val visit = Any(); val other = Any(); val a = Any(); val b = Any(); val c = Any()
+        trail.created(a, false, visit, visit, visit, visit)
+        repeat(16) { trail.created(Any(), true, visit, visit, visit, visit) }
+        trail.created(b, true, visit, visit, visit, visit)
+        trail.publish(5, visit, a, b, p.binding(true, false))
+        trail.publish(6, visit, b, c, p.binding(true, false))
+        trail.read(7, visit, b, true, true)
+        trail.read(8, visit, c, true, true)
+        trail.publish(9, other, c, b, p.binding(true, false))
+        trail.read(10, visit, b, true, true)
+        val out = StringBuilder()
+        trail.appendTo(out, 5, 11, 3)
+        assertEquals(" rb0=0 rb1=3 rb2=1", out.toString())
+        assertEquals(0, trail.lost)
+        trail.publish(12, other, b, a, p.binding(true, false))
+        assertEquals(1, trail.lost)
+        assertTrue(runCatching { trail.appendTo(StringBuilder(), 5, 11, 2) }.isFailure)
+    }
+
+    @Test fun anInterveningPublishBreaksAdjacencyAndInvalidatesTheReadWitness() {
+        val p = ReplayFrameProbe
+        val trail = ReplayRebindTrail(Thread.currentThread())
+        val v = Any(); val a = Any(); val b = Any()
+        trail.publish(1, v, a, b, p.binding(true, false))
+        trail.publish(2, v, b, b, p.binding(true, true))
+        trail.read(3, v, b, true, true)
+        trail.publish(4, v, b, a, p.binding(true, false))
+        trail.read(5, v, a, false, false)
+        trail.publish(6, v, a, b, p.binding(true, false))
+        trail.publish(7, Any(), null, a, p.binding(false, false))
+        trail.read(8, v, b, true, true)
+        val line = StringBuilder()
+        trail.appendTo(line, 1, 9, 3)
+        assertEquals(" rb0=0 rb1=257 rb2=3", line.toString())
+    }
+
     @Test fun coverageCountsEachNanosecondOnceAndExcludesPreInputAndNextFrame() {
         val s = ReplayFrameProbe.Source.VISIT_CONTENT.ordinal
         val t = ReplayFrameProbe.Source.ROW.ordinal

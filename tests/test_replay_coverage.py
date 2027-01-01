@@ -353,6 +353,33 @@ class PrivateLedgerTest(unittest.TestCase):
     def test_both_slice_shapes_and_inclusive_cutoff(self):
         self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(self.rows)))
 
+    def test_binding_witness_is_optional_for_old_wire_and_exact_for_new_ui_only(self):
+        rows = self.rows.copy()
+        rows[0] += ' pc_path=1'
+        for i in (3, 6):
+            rows[i] += ' cr=0 jn=0 jx=0 jt=0 jm=0 jo=0'
+        for i in (4, 8):
+            rows[i] += ' qr=0 qo=0 q0=0 q1=0 q2=0 q3=0'
+        rows[4] += ' m108=2 y108=0 m109=1'
+        rows[5] += ' pf_tn=1000 pf_c=-1 pf_prev=-1'
+        rows[7] += ' vc=1 vx=0 v12=1 m108=2'
+        rows[9] += ' pf_tn=13344 pf_c=0 pf_prev=32000 pf_gap=12'
+        self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(rows)))
+        rows[2] += ' pf_rebind=1'
+        # Unknown capture, then a witnessed live read of a new active binding.
+        rows[4] += ' rb0=0 rb1=1847'
+        self.assertEqual((13, 2, 1), self.ledger.verify(self.wire(rows)))
+        for i, old, new in [(2, ' pf_rebind=1', ''), (2, 'pf_rebind=1', 'pf_rebind=2'),
+                            (4, ' rb0=0', ''), (4, 'rb1=', 'rb2='), (4, 'm109=1', 'm110=1'),
+                            (4, 'rb0=0', 'rb0=2'), (4, 'rb0=0', 'rb0=32'), (4, 'rb0=0', 'rb0=512'),
+                            (4, 'rb0=0', 'rb0=2048'), (4, 'rb1=1847', 'rb1=0'), (4, ' y108=0', ''),
+                            (7, 'vx=0', 'vx=0 rb0=0'), (5, 'pf_tn=1000', 'pf_tn=1000 rb0=0'),
+                            (4, 'rb0=0', 'rb0=1280 m110=1'), (2, 'pf_rebind=1', 'pf_rebind=0')]:
+            changed = rows.copy()
+            changed[i] = rows[i].replace(old, new)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.ledger.verify(self.wire(changed))
+
     def test_path_does_not_count_nested_or_prior_work_twice(self):
         rows = self.rows.copy()
         rows[0] += ' pc_path=1'
@@ -455,6 +482,140 @@ class PrivateLedgerTest(unittest.TestCase):
                          ('pc_i=84', 'pc_i=84 text=private'), ('pf_en=14567', 'pf_en=0')]:
             with self.subTest(change=new), self.assertRaises(ValueError):
                 self.ledger.verify(self.wire([r.replace(old, new) for r in self.rows]))
+
+    def _return_rows(self, rebind=False):
+        header = 'pf_version=3 pf_lost=0 pf_compose_errors=0'
+        if rebind:
+            header += ' pf_rebind=1'
+        rows = [
+            'pc_version=1 pc_installed=1 pc_capacity=0 pc_boot_lost=0 pc_lost=0 pc_errors=0 pc_path=1',
+            'pf_synced=1 pf_malformed=0', header,
+        ]
+        frames = [
+            (31, 2, 40_000_000), (31, 3, 10_000_000), (31, 5, 50_000_000),
+            (47, 1, 15_000_000), (47, 2, 35_000_000),
+            (47, 3, 12_000_000), (47, 6, 60_000_000),
+        ]
+        previous_total = None
+        for index, (window, band, total) in enumerate(frames, 20):
+            scope = f'pc_i={index} cr=0 jn=0 jx=0 jt=0 jm=0 jo=0'
+            detail = (f'pm_i={index} pm_ui=1 qr=1 qo=0 q0=1 q1=0 q2=0 q3=0 '
+                      'm105=1 m106=1 m107=1 m108=1 y108=0')
+            if rebind:
+                mask = 2047 if index == 20 else 1
+                detail += f' rb0={mask}'
+                if mask & 512:
+                    detail += ' m109=1'
+            carry = -1 if previous_total is None else 0
+            predecessor = -1 if previous_total is None else previous_total // 1000
+            gap = '' if previous_total is None else ' pf_gap=33000'
+            input_delay = 1_000_000 if index == 22 else 0
+            draw_end = 10_000_000 + input_delay
+            frame = (f'pf_i={index} pf_w={window} pf_b={band} pf_rel=999999 '
+                     f'pf_status=0 pf_in={input_delay} pf_en={draw_end} pf_tn={1_000_000_000 + (index - 20) * 33_000_000} '
+                     f'pf_ttl={total} pf_s={int(total > 32_000_000)} pf_c={carry} '
+                     f'pf_prev={predecessor}{gap} un137=1')
+            if band == 1:
+                frame = frame.replace('pf_rel=999999', 'pf_rel=-100000')
+                if rebind:
+                    frame += ' pf_lead=1'
+            if index == 22:
+                rows.extend([scope, 'pm_i=22 pm_ui=0 vc=0 vx=0', detail, frame])
+            else:
+                rows.extend([scope, detail, frame])
+            previous_total = total
+        rows += ['pr_count=0', 'pf_count=7 pf_slow=4 pf_invalid=0 pf_missing=0']
+        return rows
+
+    @staticmethod
+    def _receipts():
+        actions = [f'iso_{kind}={i} iso_n=1'
+                   for i in range(1, 12) for kind in ('cost', 'step')]
+        return (['runner=1', *actions, 'runner=0', 'test_ok=1', 'runner=-1'],
+                [' '.join('echo_' + field for field in line.split()) for line in actions])
+
+    def test_return_starts_uses_dynamic_windows_and_excludes_drag(self):
+        stats, echoes = self._receipts()
+        result = self.ledger.return_starts(
+            self.wire(self._return_rows()), stats, echoes,
+            {31: (3, 2), 47: (3, 2)})
+        self.assertEqual([31, 47], list(result))
+        first, second = result[31], result[47]
+        for bucket, p95 in ((first, 50_000_000), (second, 60_000_000)):
+            self.assertEqual(3, bucket['frames'])
+            self.assertEqual(2, bucket['slow'])
+            self.assertEqual(3, bucket['m105'])
+            self.assertEqual(3, bucket['m106'])
+            self.assertEqual(3, bucket['m107'])
+            self.assertEqual(3, bucket['m108'])
+            self.assertEqual([3, 3, 0, 0, 0, 0],
+                             [bucket[key] for key in ('qr', 'q0', 'q1', 'q2', 'q3', 'qo')])
+            self.assertEqual(p95, bucket['p95_ns'])
+            self.assertEqual(1, bucket['p95_over_32ms'])
+            self.assertEqual(30_000_000, bucket['ui_ns'])
+        self.assertEqual(1_000_000, first['wait_ns'])
+        self.assertEqual(0, second['wait_ns'])
+        self.assertEqual(1, first['wait_evidence'])
+        self.assertEqual(0, first['drag_frames'])
+        self.assertEqual(1, second['drag_frames'])
+        self.assertEqual(1, second['drag_boundary_unknown'])
+        self.assertEqual(0, second['drag_last100']['frames'])
+        self.assertEqual(0, first['budget'])
+        self.assertEqual(10_000_000, first['first_after_up']['duration_ns'])
+        self.assertEqual(50_000_000, first['second_after_up']['duration_ns'])
+        self.assertEqual(1, first['cross_up']['frames'])
+        self.assertEqual(1, first['first_after_up']['frames'])
+        self.assertEqual(1, first['second_after_up']['frames'])
+        self.assertEqual(1, first['motion_straddle']['frames'])
+        self.assertEqual(1, second['after_motion']['frames'])
+        self.assertEqual(1, first['previous_overlap_missing'])
+        self.assertEqual(0, second['previous_overlap_missing'])
+        self.assertNotIn('rebind_bits', first)
+        self.assertNotIn('pf_i', str(result))
+        self.assertNotIn('pf_tn', str(result))
+
+    def test_return_starts_counts_declared_rebind_bits_without_inference(self):
+        stats, echoes = self._receipts()
+        result = self.ledger.return_starts(
+            self.wire(self._return_rows(rebind=True)), stats, echoes,
+            {31: (3, 2), 47: (3, 2)})
+        self.assertEqual(3, result[31]['rebind_bits'][1])
+        self.assertEqual(1, result[31]['cross_up']['m109'])
+        self.assertEqual(0, result[31]['first_after_up']['m109'])
+        self.assertEqual(1, result[47]['drag_last100']['frames'])
+        self.assertEqual(0, result[47]['drag_boundary_unknown'])
+        self.assertEqual(0, result[47]['rebind_bits'][4])
+        for bit in (2, 4, 8, 16, 32, 64, 128, 256, 512, 1024):
+            self.assertEqual(1, result[31]['rebind_bits'][bit])
+        self.assertNotIn('rebind_bits', self.ledger.return_starts(
+            self.wire(self._return_rows()), stats, echoes,
+            {31: (3, 2), 47: (3, 2)})[31])
+        changed = self._return_rows()
+        changed[5] = changed[5].replace('pf_rel=999999', 'pf_rel=1')
+        self.assertEqual(result[31]['p95_ns'], self.ledger.return_starts(
+            self.wire(changed), stats, echoes, {31: (3, 2), 47: (3, 2)})[31]['p95_ns'])
+
+    def test_return_starts_rejects_missing_reordered_and_mismatched_receipts(self):
+        stats, echoes = self._receipts()
+        wire = self.wire(self._return_rows())
+        analyze = self.ledger.return_starts
+        good = {31: (3, 2), 47: (3, 2)}
+        with self.assertRaisesRegex(ValueError, 'action disagreement'):
+            analyze(wire, stats, echoes[::-1], good)
+        with self.assertRaisesRegex(ValueError, 'wire integrity'):
+            analyze(wire.replace(b'pf_b=1', b'pf_b=2'), stats, echoes, good)
+        for old, new in [('pf_b=5', 'pf_b=2'), ('pf_w=31', 'wrong=31'), ('pf_b=6', 'pf_b=0'),
+                         ('pm_i=22 pm_ui=0', 'pm_i=22 pm_ui=1')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                analyze(self.wire([row.replace(old, new) for row in self._return_rows()]), stats, echoes, good)
+        for windows in (
+            {31: (3, 2)}, {31: (4, 2), 47: (3, 2)},
+            {47: (3, 2), 31: (3, 2)},
+            {31: (3, 2), 99: (1, 0)},
+            {31: (3, 1), 47: (3, 2)},
+        ):
+            with self.subTest(windows=windows), self.assertRaises(ValueError):
+                self.ledger.return_starts(wire, stats, echoes, windows)
 
 
 class LiveActionReceiptTest(unittest.TestCase):

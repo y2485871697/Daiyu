@@ -31,8 +31,11 @@ internal class ChatPageVisit(val owner: Any?) {
         ReplayFrameProbe.sink?.let { probe ->
             probe.source(ReplayFrameProbe.Source.VISIT_CONTENT, content)
             if (retained) ReplayFrameProbe.point(ReplayFrameProbe.Work.VISIT_RETAINED)
-            val unchanged = Snapshot.withoutReadObservation { content.value === next }
-            ReplayFrameProbe.point(ReplayFrameProbe.binding(retained, unchanged))
+            val previous = Snapshot.withoutReadObservation { content.value }
+            val kind = ReplayFrameProbe.binding(retained, previous === next)
+            val at = System.nanoTime()
+            probe.sample(kind, at, at)
+            probe.rebinds.publish(at, this, previous, next, kind)
         }
         // Same Compose snapshot as the reader. An abandoned composition publishes nothing.
         content.value = next

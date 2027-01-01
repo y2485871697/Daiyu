@@ -3444,6 +3444,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                                }.also { renderer ->
+                                    if (BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
+                                        ReplayFrameProbe.sink?.rebinds?.created(renderer, routeActive, pagePublication,
+                                            pageCompression, speechMessageId, speechPreparingMessageId)
+                                    }
                                 }
                                 },
                             )

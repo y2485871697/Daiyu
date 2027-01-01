@@ -69,6 +69,7 @@ internal object ReplayFrameProbe {
         bootLost
     }
     interface Sink {
+        val rebinds: ReplayRebindTrail
         fun region(area: Area, start: Long, end: Long, work: Work? = null)
         fun sample(work: Work, start: Long, end: Long)
         fun event(kind: Event)

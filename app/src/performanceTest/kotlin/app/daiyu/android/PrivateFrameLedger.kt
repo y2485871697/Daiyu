@@ -8,6 +8,7 @@ import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.ReplayBandRows
 import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ReplayFrameProbe.Work
+import app.daiyu.android.diagnostics.ReplayRebindTrail
 import app.daiyu.android.diagnostics.ScrollDrawTiming
 import app.daiyu.android.diagnostics.ScrollTextTiming
 import java.io.RandomAccessFile
@@ -27,6 +28,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
     private val durations = IntArray(CAP)
     private val kinds = ShortArray(CAP)
     private val details = ByteArray(CAP)
+    override val rebinds = ReplayRebindTrail(ui)
     private val scopes = PrivateScopeLedger(this)
     private val epoch = androidx.test.platform.app.InstrumentationRegistry.getArguments()
         .getString("privateClockSeconds")?.toLongOrNull()?.takeIf { it in 0..9_000_000_000L }?.times(1_000_000_000L)
@@ -200,6 +202,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         check(code(ReplayFrameProbe.Area.entries.last()) < EVENT && EVENT + ReplayFrameProbe.Event.entries.size <= GLOBAL_LAYOUT)
         check(measured.lastIndex <= Byte.MAX_VALUE && OBSERVATION in hits.indices)
         check(closedAt > 0)
+        check(rebinds.lost == 0 && BREAKDOWN + Work.CONTENT_REBOUND.ordinal == 108)
         edges = LongArray(count * 2)
         var n = 0
         for (i in 0 until count) {
@@ -228,7 +231,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             " pf_foreign=${foreignSpans.get()}")
         emit("pf_version=3 pf_spans=$count pf_lost=$lost pf_compose_errors=$compositionErrors" +
             " pf_sched=${dispatch.size} pf_sched_skipped=${dispatch.skipped} pf_gc=$gcCount pf_gc_lost=$gcLost" +
-            " pf_earlier=1 pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size}")
+            " pf_earlier=1 pf_rebind=1 pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size + rebinds.bytes}")
     }
     private fun at(i: Int): Long = (edges[i] ushr SHIFT) + base
     // Unattributed time is partitioned by FrameMetrics boundaries. These are *gaps*,
@@ -351,6 +354,9 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             line.append(" vc=$carry vx=$gap")
             for (k in previousUi.indices) if (previousUi[k] > 0L) line.append(" v$k=${previousUi[k]}")
         }
+        if (prefix == 'u') {
+            rebinds.appendTo(line, from, until, measured[BREAKDOWN + Work.CONTENT_REBOUND.ordinal])
+        }
         sites.appendTo(line, from, until, ::winnerAt)
         emit(if (line.length < 3400) line.toString() else "pm_i=$index pm_overflow=1")
     }
@@ -380,6 +386,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
         rows++
         if (total > 32_000_000L) slow++
         val line = StringBuilder(320).append("pf_i=$index pf_w=$window pf_b=$band pf_rel=${offset / 1000}")
+        if (band == 1) line.append(" pf_lead=${if (offset >= -100_000_000L) 1 else 0}")
         fun us(v: Long) = if (v < 0) -1L else v / 1000
         line.append(" pf_us=${us(total)} pf_s=${if (total > 32_000_000L) 1 else 0} pf_d=${us(delay)}")
         val status = when {

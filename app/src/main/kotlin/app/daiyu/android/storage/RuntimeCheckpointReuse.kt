@@ -346,6 +346,19 @@ internal class RuntimeCheckpointReuse(
         if (pending != null) insert(pending, index)
     }
 
+    // Keep the lease wrapper outside the inlined array probe. The Android
+    // verifier must see a ByteArray result on both restore paths, not a Buffer?.
+    private fun restoreBytes(size: Int, reuse: ByteArray?): ByteArray =
+        heapSite(if (reuse == null) HeapSite.NEW_RESTORE else HeapSite.REUSE_RESTORE, size) {
+            reuse ?: ByteArray(size)
+        }
+
+    private fun restoreBuffer(size: Int, recycled: Buffer?): Buffer? {
+        if (recycled == null) return buffer(size) { restoreBytes(size, null) }
+        restoreBytes(size, recycled.array)
+        return recycled
+    }
+
     fun expectedPayload(message: String): ByteArray {
         entries[message]?.let { return it.encoded }
         val candidate = packed[message] ?: return EMPTY
@@ -365,9 +378,7 @@ internal class RuntimeCheckpointReuse(
             }
             retired.clear()
             otherRestore = previous
-            scratch = heapSite(if (recycled == null) HeapSite.NEW_RESTORE else HeapSite.REUSE_RESTORE, size) {
-                recycled ?: buffer(size) { ByteArray(size) }
-            }
+            scratch = restoreBuffer(size, recycled)
             if (scratch == null) { dropRestore(); return EMPTY }
             if (recycled == null) pressure()?.freshScratchBytes?.addAndGet(size.toLong())
             else pressure()?.reusedScratchBytes?.addAndGet(size.toLong())

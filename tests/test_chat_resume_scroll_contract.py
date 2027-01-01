@@ -143,7 +143,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('if (!scrollResumed || !pageActive || currentRetainingRows) return@LaunchedEffect', request)
         self.assertIn('it.serial != consumedScrollSerial', request)
         self.assertIn('listState.animateScrollToItem(liveTarget)', request)
-        resume = self.chat.split('Lifecycle.Event.ON_RESUME -> {', 1)[1].split('else -> Unit', 1)[0]
+        resume = self.intent.split('Lifecycle.Event.ON_RESUME -> {', 1)[1].split('else -> Unit', 1)[0]
+        self.assertLess(resume.index('scrollResumed = true'), resume.index('resumed(page.value)'))
+        self.assertIn('fun resumed(active: Boolean) = updateGate(active)', self.intent)
         self.assertNotIn('ChatScrollRequest(', resume)
         self.assertNotIn('consumedScrollSerial =', resume)
 

@@ -67,12 +67,25 @@ class ModelNameAlignmentContract(unittest.TestCase):
             'ui/screens/settings/ModelSettingsScreen.kt',
             'ui/screens/settings/ModelPriorityPage.kt',
             'ui/screens/settings/ProviderBrandCards.kt',
+            'ui/screens/settings/FingerprintViews.kt',
+            'ui/screens/settings/FingerprintReports.kt',
             'ui/screens/settings/LocalCatalogModelsScreen.kt',
             'ui/screens/settings/ProviderModelSelectionDialog.kt',
         }, paths)
         for path in paths:
             self.assertIn('modelNameOpticalAlignment()', source(path), path)
 
+
+    def test_fingerprint_offsets_only_names_beside_brand_icons(self):
+        form = ' '.join(source('ui/screens/settings/FingerprintViews.kt').split())
+        report = ' '.join(source('ui/screens/settings/FingerprintReports.kt').split())
+        self.assertIn('Text(model?.selection?.record?.displayName ?: "选择模型", '
+                      'Modifier.weight(1f).then(if (model == null) Modifier else Modifier.modelNameOpticalAlignment())', form)
+        for name in ('best', 'name'):
+            self.assertIn(f'Text({name}, Modifier.modelNameOpticalAlignment(),', report)
+        self.assertIn('Text(request.label, if (request.choice == null) Modifier else Modifier.modelNameOpticalAlignment(),', report)
+        self.assertEqual(1, form.count('modelNameOpticalAlignment()'))
+        self.assertEqual(3, report.count('modelNameOpticalAlignment()'))
 
     def test_picker_geometry_is_sampled_in_one_ui_turn_after_entry_and_scroll(self):
         test = (ROOT / 'app/src/androidTest/kotlin/app/daiyu/android/ui/icons/ModelNameAlignmentTest.kt').read_text()

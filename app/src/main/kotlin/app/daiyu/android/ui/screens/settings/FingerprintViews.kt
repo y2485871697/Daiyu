@@ -45,6 +45,7 @@ import app.daiyu.android.ui.haptics.toggleable
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.icons.ModelBrandIcon
+import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import app.daiyu.android.ui.layout.appWindowSize
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Text
@@ -140,8 +141,10 @@ private fun AutoCard(ui: FingerprintUi) {
                 // Brand marks fill more of their viewBox than the outline icons below.
                 else ModelBrandIcon(model.selection.record.id, Modifier.size(optionIconSize).padding(1.dp),
                     model.selection.record.displayName, tint = colors.accent, providerName = model.providerName)
-                Text(model?.selection?.record?.displayName ?: "选择模型", Modifier.weight(1f), color = colors.text,
-                    fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(model?.selection?.record?.displayName ?: "选择模型",
+                    Modifier.weight(1f).then(if (model == null) Modifier else Modifier.modelNameOpticalAlignment()),
+                    color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (model != null) FingerprintChip(model.providerName, Modifier.widthIn(max = 102.dp))
                 DaiyuIcon(DaiyuIcons.ChevronDown, null, tint = colors.toolbar, size = 18.dp)
             }

@@ -1,7 +1,6 @@
 package app.daiyu.android.ui.screens.settings
 
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
@@ -18,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.daiyu.android.proxy.ProxyModelGroup
 import app.daiyu.android.proxy.ProxyModelRoute
+import app.daiyu.android.ui.haptics.toggleable
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet

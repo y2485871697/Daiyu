@@ -34,6 +34,7 @@ import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.icons.DaiyuIcon
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.icons.ModelBrandIcon
+import app.daiyu.android.ui.icons.modelNameOpticalAlignment
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -121,7 +122,8 @@ internal fun LazyListScope.fingerprintResult(report: FingerprintRecord) {
                 Row(Modifier.padding(top = 13.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ModelBrandIcon(best, Modifier.size(27.dp), tint = colors.accent)
-                    Text(best, color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(best, Modifier.modelNameOpticalAlignment(), color = colors.text,
+                        fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 }
                 FingerprintMosaic(best, rows = 5, modifier = Modifier.fillMaxWidth())
                 request.choice?.let { ResultValue("检测模型", it.label) }
@@ -181,7 +183,8 @@ internal fun FingerprintSheet(panel: FingerprintPanel, ui: FingerprintUi, dismis
                     Column(Modifier.fillMaxWidth().border(1.dp, colors.line, RoundedCornerShape(17.dp)).padding(15.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ModelBrandIcon(name, Modifier.size(23.dp), tint = colors.accent)
-                            Text(name, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            Text(name, Modifier.modelNameOpticalAlignment(), color = colors.text,
+                                fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         }
                         FingerprintMosaic(name, rows = 3, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
                     }
@@ -227,7 +230,9 @@ private fun HistorySheet(ui: FingerprintUi, dismiss: () -> Unit) {
                     if (request.choice == null) DaiyuIcon(DaiyuIcons.Edit, null, tint = colors.accent)
                     else ModelBrandIcon(request.choice.selection.record.id, Modifier.size(24.dp), tint = colors.accent)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(request.label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.text,
+                        Text(request.label,
+                            if (request.choice == null) Modifier else Modifier.modelNameOpticalAlignment(),
+                            fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.text,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${record.time}  ·  ${request.groups.size} 组采样", color = colors.toolbar, fontSize = 14.sp)
                     }

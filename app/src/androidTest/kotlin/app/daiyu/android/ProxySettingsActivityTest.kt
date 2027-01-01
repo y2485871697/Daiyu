@@ -8,8 +8,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.domain.haptics.HapticDelivery
+import app.daiyu.android.domain.haptics.HapticKind
+import app.daiyu.android.domain.haptics.HapticPort
+import app.daiyu.android.domain.haptics.HapticRequest
+import app.daiyu.android.haptics.HapticsRuntime
+import app.daiyu.android.haptics.LocalHapticSettingsStore
 import app.daiyu.android.proxy.*
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.haptics.TouchHaptics
 import app.daiyu.android.ui.screens.settings.DaiyuSettingsScreen
 import java.io.File
 
@@ -344,6 +351,59 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         check(bridge.terminalFrame("agent:1008") == "error:quota\n")
         check(bridge.terminalFrame("agent:http:503") == "error:upstream\n")
         check(bridge.terminalFrame(null) == "data: [DONE]\n\n")
+    }
+
+    fun testPowerSwitchesRespectTouchPreferenceAndBusyLock() {
+        val busy = mutableStateOf(false)
+        val commands = fixture(busy = { busy.value })
+        val context = instrumentation.targetContext
+        val name = "proxy-feedback-${System.nanoTime()}"
+        val store = LocalHapticSettingsStore(context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE))
+        val feedback = mutableListOf<HapticKind>()
+        val port = object : HapticPort {
+            override fun play(request: HapticRequest): HapticDelivery {
+                feedback.add(request.kind)
+                return HapticDelivery.PLAYED
+            }
+            override fun cancel() = Unit
+        }
+        var runtime: HapticsRuntime? = null
+        var registration: AutoCloseable? = null
+        fun checkSwitch(tag: String, op: String) {
+            val control = node(tag).assertIsDisplayed()
+            for ((touch, locked) in listOf(true to false, false to false, true to true)) {
+                ui.runOnIdle {
+                    busy.value = locked
+                    check(store.write(store.read().copy(touch = touch)))
+                    commands.clear()
+                    feedback.clear()
+                }
+                if (locked) control.assertIsNotEnabled() else control.assertIsEnabled()
+                control.performTouchInput { click() }
+                ui.runOnIdle {
+                    assertEquals(if (locked) emptyList<String>() else listOf(op), commands.map { it.first })
+                    assertEquals(if (touch && !locked) listOf(HapticKind.CLICK) else emptyList<HapticKind>(), feedback)
+                }
+            }
+            ui.runOnIdle { busy.value = false }
+        }
+        try {
+            mainThread {
+                runtime = HapticsRuntime(store) { port }
+                registration = TouchHaptics.install(checkNotNull(runtime))
+            }
+            checkSwitch("proxy-power", "toggle")
+            follow("模型管理")
+            checkSwitch("proxy-power:alpha", "model_power")
+            assertEquals(0, fixture.opens.get())
+        } finally {
+            mainThread {
+                registration?.close()
+                runtime?.close()
+                TouchHaptics.install((context.applicationContext as ChatApplication).hapticsRuntime)
+            }
+            context.deleteSharedPreferences(name)
+        }
     }
 
     fun testCopyKeyAndBusySwitchColors() {

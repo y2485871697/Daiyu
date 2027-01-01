@@ -43,10 +43,26 @@ class OrdinaryDialogLifecycleContract(unittest.TestCase):
  def test_terminal_workers_capture_atomic_lease_and_display_is_not_foreground_gated(self):
   surface=self.section('@Composable private fun TerminalTasksSurface()', 'private fun terminalTaskSummary')
   self.assertIn('takeIf { terminalJobsPresented(it) }',surface)
-  self.assertGreaterEqual(surface.count('dialogActionsCurrent(lease)'),4)
-  worker=self.section('private fun refreshTerminalJobs(', 'private fun prepareTerminal(')
-  self.assertGreaterEqual(worker.count('lease.isActive && !visit.revoked.get()'),4)
-  self.assertIn('terminalJobsPresented(visit)',worker)
+  self.assertNotIn('takeIf { terminalJobsCurrent(it) }',surface)
+  self.assertIn('LaunchedEffect(visit, lease)',surface)
+  self.assertIn('if (lease == null || !dialogActionsCurrent(lease)) return@LaunchedEffect',surface)
+  self.assertIn('if (terminalJobsCurrent(visit) && dialogActionsCurrent(lease)) visit.taskStatus',surface)
+  for action in ('terminalJobAction(visit, session, false)', 'terminalJobAction(visit, session, true)',
+                 'terminalHistoryPage(visit, record, 0)'):
+   self.assertIn('if (dialogActionsCurrent(lease) && terminalJobsCurrent(visit)) '+action,surface)
+  history=self.section('private fun terminalHistoryPage(', 'private fun terminalJobAction(')
+  live=self.section('private fun terminalJobAction(', 'private fun prepareTerminal(')
+  for worker in (history,live):
+   self.assertIn('if (!terminalJobsCurrent(visit) || visit.busy ||',worker)
+   self.assertLess(worker.index('val lease = ordinaryDialogLease ?: return'),worker.index('withContext(Dispatchers.IO)'))
+   self.assertIn('if (terminalJobsPresented(visit))',worker)
+  gate='lease.isActive && !visit.revoked.get()'
+  reads=history.split('controller.terminalJobHistoryPageOnWorker(')[1:]
+  self.assertEqual(2,len(reads))
+  for read in reads:
+   self.assertEqual(gate,read.partition('{')[2].partition('}')[0].strip())
+  self.assertIn('controller.stopTerminalJobOnWorker(conversation, session) { '+gate+' }',live)
+  self.assertIn('check('+gate+') controller.terminalJobLogOnWorker(conversation, session)',' '.join(live.split()))
  def test_models_reload_without_unmounting_the_searchable_picker(self):
   reload=self.section('private fun reloadChatModels(', 'private fun selectChatModel(')
   self.assertIn('if (!retainPresentation)',reload)

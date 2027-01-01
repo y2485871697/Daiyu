@@ -24,11 +24,27 @@ class SettingsSwitchBusyContractTest(unittest.TestCase):
     def test_compression_load_and_save_have_distinct_presentation(self):
         text = (SETTINGS / 'CompressionSettingsScreen.kt').read_text()
         self.assertIn('mutableStateOf(false)', text.split('var saving', 1)[1].split('\n', 1)[0])
-        self.assertIn('submit(it, save = false)', text)
-        self.assertEqual(text.count('save = true'), 2)
-        self.assertIn('saving = save', text)
-        self.assertIn('enabled = confirmed != null && !busy, saving = busy && saving', text)
-        self.assertEqual(text.count('saving = false'), 3)
+        flat = ' '.join(text.split())
+        self.assertIn('editor.prepareLoad()?.let { submit(it, save = false) }', flat)
+        self.assertIn('busy = true saving = save', flat)
+        self.assertIn('enabled = confirmed != null && !busy, saving = busy && saving', flat)
+        # Settings, new selections and effort changes all enter the same save lock.
+        self.assertIn('if (current()) editor.prepareSave(CompressionSettingsEditor.SaveRequest(settings))'
+                      '?.let { submit(it, save = true) }', flat)
+        selection = flat.split('else editor.prepareSelection(settings)', 1)[1].split('val target =', 1)[0]
+        self.assertIn('}?.let { submit(it, save = true) }', selection)
+        self.assertIn('if (!busy) { val next = confirmed?.let { prepareEffort(it) } '
+                      'if (next == null) requestedEffort = null else submit(next, save = true)', flat)
+        self.assertIn('if (outcome is CompressionSettingsEditor.Outcome.Saved && settings != null) { '
+                      'val next = prepareEffort(settings) if (next != null) { submit(next, save = true) return@onSuccess', flat)
+        # A failed/uncertain write must not resubmit the queued effort.
+        done = flat.split('is CompressionSettingsEditor.Outcome.Failed ->', 1)[1].split('DisposableEffect(editor)', 1)[0]
+        self.assertNotIn('submit(', done)
+        result, errors = done.split('}.onFailure {', 1)
+        failure, rejected = errors.split('catch (_: RejectedExecutionException)', 1)
+        for exit_path in (result, failure, rejected):
+            self.assertIn('requestedEffort = null', exit_path)
+            self.assertIn('busy = false saving = false', exit_path)
 
     def test_priority_page_passes_save_lock_to_both_switches_and_other_actions(self):
         text = (SETTINGS / 'ModelPriorityPage.kt').read_text()
@@ -43,7 +59,12 @@ class SettingsSwitchBusyContractTest(unittest.TestCase):
         self.assertIn('testTag("priority-add").clickable(enabled = available', text)
         self.assertIn('PriorityRow(entry, index, rows.size, editing != null, canAct,', text)
         self.assertIn('enabled = enabled, onClickLabel = "更换模型", onClick = change', text)
-        self.assertIn('enabled = enabled && !editing, role = Role.Button, onClick = protocol', text)
+        row = ' '.join(text.split('private fun PriorityRow(', 1)[1].split())
+        self.assertIn('Modifier.combinedClickable(enabled = enabled, onClickLabel = "更换模型", '
+                      'onClick = change, onLongClickLabel = "调整思考深度", onLongClick = longClick)', row)
+        self.assertIn('testTag("priority-protocol:$index").combinedClickable(enabled = enabled && !editing, '
+                      'role = Role.Button, onClick = protocol, onLongClick = longClick', row)
+        self.assertIn('if (canAct && !drag.active && picker == null && apiIndex == null) open(entry)', text)
         self.assertIn('selected = protocol == entry.endpoint, enabled = canAct', text)
 
     def test_compression_confirmation_owner_and_failure_guards_stay(self):

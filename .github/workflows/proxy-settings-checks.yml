@@ -167,7 +167,7 @@ jobs:
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-detail.png > proxy-trae-detail.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-accounts.png > proxy-trae-accounts.png
             adb exec-out run-as app.daiyu.android cat files/proxy-trae-usage.png > proxy-trae-usage.png
-            grep -F 'OK (14 tests)' proxy-test.txt
+            grep -F 'OK (15 tests)' proxy-test.txt
             python3 -c "import pathlib; images=list(pathlib.Path('.').glob('proxy-*.png')); assert len(images)==53 and all(i.read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a')) for i in images)"
             bash -c 'set -euo pipefail; for method in testSeedPreviousEnabledState testColdStartKeepsEnabledPreferenceAndReportsFailureThenTurnsOff testColdStartAfterManualOffDoesNotStartGateway; do adb shell am force-stop app.daiyu.android; timeout 90 adb shell am instrument -w -e class "app.daiyu.android.ProxyRestartActivityTest#$method" app.daiyu.android.test/androidx.test.runner.AndroidJUnitRunner | tee "restart-$method.txt"; grep -F "OK (1 test)" "restart-$method.txt"; done'
             adb exec-out run-as app.daiyu.android cat files/restart-setting.png > restart-setting.png

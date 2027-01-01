@@ -2,8 +2,11 @@ package app.daiyu.android
 
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.lifecycle.lifecycleScope
 import androidx.test.espresso.Espresso
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
@@ -24,13 +27,18 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         }
     }
 
-    fun testNativeSelectionKeepsSheetsOpen() {
+    private fun modelFixture(): Pair<SettingsModelSource, SettingsModelChoice> {
         val catalog = fixture.settings.modelCatalogSnapshot()
         val other = CatalogModelParameters.newModel(RemoteModel("gpt-5.4"))
         assertEquals(CatalogCommitResult.COMMITTED, fixture.settings.modelCatalog.compareAndAppend(
             catalog.providerIdentity, catalog.revision, listOf(other)) { false })
         val source = SettingsModelSource(fixture.application, fixture.controller.providers)
         val item = source.choices(SettingsModelProtocols).single { it.selection.record.id == "gpt-5.4" }
+        return source to item
+    }
+
+    fun testNativeSelectionKeepsSheetsOpen() {
+        val (source, item) = modelFixture()
         mainThread {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
@@ -90,6 +98,46 @@ class FingerprintActivityTest : WiredActivityTestCase() {
         ui.onNodeWithText("采纳 1 / 1 组").assertIsDisplayed()
         capture("result")
         assertEquals(0, fixture.opens.get())
+    }
+
+    fun testLibraryAndHistoryShowRealModelAndManualLabels() {
+        val (source, item) = modelFixture()
+        val panel = mutableStateOf(FingerprintPanel.LIBRARY)
+        val engine = FingerprintEngine(activity, update = false)
+        try {
+            val state = runBlocking {
+                withContext(Dispatchers.Main) {
+                    val page = FingerprintUi(engine, source, activity.lifecycleScope)
+                    page.initialize()
+                    check(page.library.isNotEmpty())
+                    // Rendering fixtures only: use one offline result and never start a provider call.
+                    val entries = mapOf(2 to reference[2])
+                    val result = engine.detect(entries, null)
+                    for (choice in listOf(item, null)) {
+                        val request = FingerprintRequest(choice, page.effort, false, false, listOf(2),
+                            if (choice == null) entries else emptyMap())
+                        page.history.add(FingerprintRecord(request, result))
+                    }
+                    page
+                }
+            }
+            mainThread {
+                activity.setContent {
+                    AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
+                        key(panel.value) { FingerprintSheet(panel.value, state) {} }
+                    }
+                }
+            }
+            awaitDialogEnter(node("chat-selection-sheet"))
+            ui.onNodeWithText(state.library.first(), useUnmergedTree = true).assertIsDisplayed()
+            capture("library")
+            mainThread { panel.value = FingerprintPanel.HISTORY }
+            awaitDialogEnter(node("chat-selection-sheet"))
+            ui.onNodeWithText(item.selection.record.displayName, useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("手动输入", useUnmergedTree = true).assertIsDisplayed()
+            capture("history")
+            assertEquals(0, fixture.opens.get())
+        } finally { mainThread { engine.close() } }
     }
 
     fun testBundledEngine() {

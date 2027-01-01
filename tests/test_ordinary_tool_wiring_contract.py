@@ -89,19 +89,44 @@ class OrdinaryToolWiringContract(unittest.TestCase):
         catalog = (K / 'integration/tools/RunCatalogTools.kt').read_text()
         self.assertRegex(catalog, r'ordinary = createResource\(TraceCode\.CLEANUP_ORDINARY\) \{\s*ordinaryFactory\?\.invoke\(')
 
-    def test_image_edit_uses_only_current_message_verified_snapshot(self):
+    def test_image_edit_uses_only_verified_message_or_same_run_registered_sources(self):
         generation = (K / 'integration/tools/RunOrdinaryGenerationTools.kt').read_text()
         host = (K / 'ControllerImageSending.kt').read_text()
         self.assertIn('profile.protocol.isVideo == video && (profile.protocol !in setOf(', generation)
         self.assertIn('GenerationProtocol.OPENAI_IMAGE_EDIT_MULTIPART, GenerationProtocol.OPENAI_IMAGE_EDIT_JSON,', generation)
         self.assertIn('GenerationProtocol.OPENAI_IMAGE_REFERENCE_JSON) || sources.isNotEmpty())', generation)
-        self.assertIn('listOf(sources.getValue(arguments.text("source_asset_id")))', generation)
-        self.assertIn('arguments.array("source_asset_ids").map { sources.getValue(it as String) }', generation)
-        self.assertIn('references = references, mask = mask', generation)
+        controller = (K / 'ChatController.kt').read_text()
+        self.assertIn('val generationInputs by lazy { messageImages.generationInputs(user) }', controller)
+        self.assertIn('currentInputs = { generationInputs }', controller)
+        message = host.split('fun generationInputs(', 1)[1].split('fun freeze(', 1)[0]
+        self.assertIn('require(message.role == Message.USER_ROLE)', message)
+        self.assertIn('app.daiyu.android.domain.MessageImages.validate(message)', message)
+        self.assertIn('MessageImageOwner(message.conversationId.value, message.id.value)', message)
+        self.assertIn('GenerationInput(assets.resolver.read(expected, stored), ref.mime)', message)
         self.assertIn('private val inputs = inputAssets.toMap()', generation)
-        self.assertIn('app.daiyu.android.domain.MessageImages.validate(message)', host)
-        self.assertIn('GenerationInput(assets.resolver.read(expected, stored), ref.mime)', host)
-        self.assertIn('messageImages.generationInputs(user)', (K / 'ChatController.kt').read_text())
+        self.assertIn('currentInputs?.invoke() ?: this.inputs', generation)
+
+        generated = ' '.join(generation.split('private fun generatedSources(', 1)[1].split('private fun controlTools(', 1)[0].split())
+        self.assertIn('calls.values.toList() }.flatMap { it.runtime.outcomes() }', generated)
+        self.assertIn('if (ref.kind != GenerationKind.IMAGE || ref.accountScope != scope || ref.runId != owner.runId.value || '
+                      'ref.conversationId != owner.conversationId.value || ref.assistantMessageId != owner.assistantMessageId.value || '
+                      'ref.bytes !in 1L..GenerationRequestPlan.MAX_INPUT_BYTES.toLong()) continue', generated)
+        self.assertIn('put(ref.receipt.assetId) { check(live() && current()) '
+                      'val assetOwner = GenerationAssetOwner(scope, outcome.binding) '
+                      'resourcesFor(scope).openOutputs(assetOwner).use { reader -> '
+                      'GenerationInput(reader.readBackup(ref), ref.mimeType)', generated)
+        self.assertIn('val generated = generatedSources(settings.accountScope)', generation)
+        self.assertIn('val sources = inputs.keys + generated.keys', generation)
+        self.assertIn('fun source(id: String) = inputs[id] ?: generated.getValue(id).invoke()', generation)
+        for key, kind in (('source_asset_id', ''), ('source_asset_ids', 'ArgumentType.ArrayValue('), ('mask_asset_id', '')):
+            self.assertIn(f'ArgumentField("{key}", {kind}ArgumentType.Text(128, sources)', generation)
+        self.assertIn('require(!(arguments.contains("source_asset_id") && arguments.contains("source_asset_ids")))', generation)
+        self.assertIn('arguments.array("source_asset_ids").map { it as String }', generation)
+        self.assertIn('listOf(arguments.text("source_asset_id"))', generation)
+        self.assertIn('require(settings.accountScope == selected.settings.accountScope)', generation)
+        self.assertIn('val references = ids.map { source(it) }', generation)
+        self.assertIn('val mask = if (arguments.contains("mask_asset_id")) source(arguments.text("mask_asset_id")) else null', generation)
+        self.assertIn('references = references, mask = mask', generation)
         for forbidden in ('ArgumentField("path"', 'ArgumentField("url"', 'ArgumentField("base64"'):
             self.assertNotIn(forbidden, generation)
 

@@ -3,6 +3,7 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -38,9 +39,11 @@ internal fun ReconnectedAssistantTurn(
     onContentReady: (Boolean) -> Unit = {},
     onResumeSectionsLaidOut: (Boolean) -> Unit = {},
     preparing: Boolean = false,
+    listImages: State<MessageImageLoader?>? = null,
     onTerminalDrawn: (Boolean) -> Unit = {},
 ) = ReconnectedAssistantTurnContent(
-    ReplySnapshotKey(turn), NavigationInput(parts), actions, imageLoader, dedicatedTool,
+    ReplySnapshotKey(turn), NavigationInput(parts), actions,
+    listImages ?: rememberListImages(NavigationInput(imageLoader)), dedicatedTool,
     toolContent, speaking, revealResetEpoch, onVisibleAdvance, onRevealSettled,
     onContentDisplayed, onContentReady, onResumeSectionsLaidOut, preparing, onTerminalDrawn,
 )
@@ -50,7 +53,7 @@ private fun ReconnectedAssistantTurnContent(
     snapshot: ReplySnapshotKey,
     publication: NavigationInput<ReconnectParts>,
     actions: ChatScreenActions,
-    imageLoader: MessageImageLoader?,
+    images: State<MessageImageLoader?>,
     dedicatedTool: @Composable (WorkStepUi) -> Boolean,
     toolContent: @Composable (WorkStepUi) -> Unit,
     speaking: Boolean,
@@ -87,7 +90,7 @@ private fun ReconnectedAssistantTurnContent(
     if (mount != null && !waiting) SideEffect { mount.committed = MountedReply(snapshot, publication, hints) }
     val bindings = rememberReplySectionBindings(SectionReplies(turn, turn), actions, onVisibleAdvance,
         dedicatedTool, toolContent)
-    bindings.bindImages(imageLoader)
+    BindReplyImages(bindings, images)
     // Keep the applied subtree in its original slot. Its old callbacks must not grant
     // any of the new partition's five receipts, even if the previous turn was settled.
     val bodies = if (hints.isEmpty()) LocalSealedBodies.current else hints

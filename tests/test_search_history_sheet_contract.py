@@ -15,7 +15,7 @@ class SearchHistorySheetContract(unittest.TestCase):
         self.assertEqual({key.strip() for key in keys.split(',') if key.strip()}, {
             'chatPageState', 'pagePublication', 'draftAvailable', 'pageCompression', 'pageActions', 'pageGeneration', 'mediaParameters',
             'pageImageLoader', 'pageAssistant', 'pageUserMessageEntrance',
-            'mediaGallery', 'pendingMediaGalleries', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
+            'mediaLease', 'mediaGallery', 'pendingMediaGalleries', 'speechMessageId', 'speechPreparingMessageId', 'routeActive',
         })
         self.assertIn('pendingGalleries = pendingMediaGalleries', body)
         self.assertIn('suppliedUserMessageEntrance = pageUserMessageEntrance', body)

@@ -1,7 +1,10 @@
 package app.daiyu.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
 import app.daiyu.android.ui.screens.chat.conversation.ChatTurnUi
+import app.daiyu.android.ui.screens.chat.conversation.TurnSnapshotKey
 import app.daiyu.android.ui.screens.chat.conversation.StreamingTurns
 import app.daiyu.android.ui.screens.chat.conversation.MessageContentUi
 import app.daiyu.android.ui.screens.chat.conversation.messageImagePreviewKey
@@ -55,13 +58,36 @@ internal class MessageMediaOriginals : Closeable {
 /** Display order, not physical row order or image-only offsets, defines viewer navigation. */
 internal fun messageMediaSequence(turns: List<ChatTurnUi>): List<MessageContentUi> = StreamingTurns.media(turns)
 
+// Classify each immutable publication. A full remap may change every text object
+// without changing a single candidate. Only the ordered Image/Video values (including
+// duplicate entries and expected owners) cross this boundary, never a lease or pixels.
+@Composable
+internal fun rememberGalleryCandidates(publishedTurns: List<ChatTurnUi>, galleryOpen: Boolean): List<MessageContentUi> {
+    val publication = when {
+        !galleryOpen -> null
+        publishedTurns is StreamingTurns -> publishedTurns.galleryBasis
+        else -> TurnSnapshotKey(publishedTurns)
+    }
+    return remember(publication) {
+        if (galleryOpen) messageMediaSequence(publishedTurns) else emptyList()
+    }
+}
+
 internal fun chatMediaPreviewGallery(turns: List<ChatTurnUi>, lease: PreviewLease?,
     snapshot: ControllerMessageMediaSnapshot?,
     displayLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader? = null,
     archived: List<ChatTurnUi> = emptyList()): List<ChatMediaPreviewItem> {
     if (lease == null || !lease.isOpen()) return emptyList()
     val current = messageMediaSequence(turns)
-    val visible = if (archived.isEmpty()) current else messageMediaSequence(archived) + current
+    return bindChatMediaGallery(current, lease, snapshot, displayLoader, messageMediaSequence(archived))
+}
+
+internal fun bindChatMediaGallery(current: List<MessageContentUi>, lease: PreviewLease?,
+    snapshot: ControllerMessageMediaSnapshot?,
+    displayLoader: app.daiyu.android.ui.screens.chat.conversation.MessageImageLoader?,
+    archived: List<MessageContentUi>): List<ChatMediaPreviewItem> {
+    if (lease == null || !lease.isOpen() || current.isEmpty() && archived.isEmpty()) return emptyList()
+    val visible = if (archived.isEmpty()) current else archived + current
     return visible.mapNotNull { item ->
         when (item) {
             is MessageContentUi.Image -> {

@@ -62,6 +62,21 @@ internal fun rememberSectionDispatchers(
     }
 }
 
+// Local to one installed list, not the requested page or an Activity. A lease
+// change invalidates the tiny binding scope, not the reconnect partition or
+// the entire row. Null is revocation, not a fallback to the previous loader.
+@Composable
+internal fun rememberListImages(input: NavigationInput<MessageImageLoader?>): State<MessageImageLoader?> {
+    val current = remember { mutableStateOf(input.value, referentialEqualityPolicy()) }
+    current.value = input.value
+    return current
+}
+
+@Composable
+internal fun BindReplyImages(bindings: ReplySectionBindings, source: State<MessageImageLoader?>) {
+    bindings.bindImages(source.value)
+}
+
 // Classify the actual rendered list once per immutable publication. A folded card
 // has no detail to inspect. A new list, even under the same reply ID, is checked
 // again. Only mixed-media renderers subscribe to the actual capability.

@@ -896,6 +896,9 @@ private fun ChatMessageListContent(
     val inputFlags = if (listWork == null) 0 else listInputs.changes(listWork.capture, publication.turns, actions, turnExtras)
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
     val actions = rememberStableChatActions(actions, rowsOnly = true)
+    val speechMessageId = rememberListSpeechSource(speechMessageId)
+    val speechPreparingMessageId = rememberListSpeechSource(speechPreparingMessageId)
+    val listImages = rememberListImages(NavigationInput(imageLoader))
     val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
     val feed = rememberChatFeed(publication, physicalHistory, physicalPrefix, retainUnconfirmedRows)
     val incomingTurns = feed.incoming
@@ -3457,7 +3460,8 @@ private fun ChatMessageListContent(
                         onDispose { compressionBounds.remove(boundary) }
                     }
                     when (turn) {
-                        is ChatTurnUi.User -> UserTurn(turn, actions, imageLoader,
+                        is ChatTurnUi.User -> UserTurn(turn, actions,
+                            if (turn.pending) listImages.value else listImages.forInlineMedia(turn.content),
                             userMessageEntrance.takeUnless { revisionExit != null && turn.listKey in revisionExit.suffix })
                         is ChatTurnUi.Assistant -> {
                             val visualScope = if (turn.workflowPrefixSealed) remember(turn.listKey) { WorkflowVisualScope(baseline = true) }
@@ -3520,7 +3524,8 @@ private fun ChatMessageListContent(
                             }) { Column {
                             val speech = rowSpeech(speechMessageId, speechPreparingMessageId,
                                 turn.listKey, turn.id, actionKey = turn.actionKey)
-                            ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey] ?: noReconnect, actions, imageLoader,
+                            ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey] ?: noReconnect, actions,
+                                listImages = listImages,
                                 dedicatedTool = dedicatedTool, toolContent = toolContent,
                                 speaking = speech.speaking, preparing = speech.preparing,
                                 revealResetEpoch = revealResetEpoch,
@@ -3720,43 +3725,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
     }
     Column(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
         horizontalAlignment = Alignment.End) {
-        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
-            val bubbleWidth = maxWidth * 0.9f
-            Box {
-            Column(Modifier.widthIn(max = bubbleWidth)
-                .then(if (entering == null) Modifier else Modifier.graphicsLayer {
-                    val progress = entering.progress.value
-                    if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
-                        entering.request.trace("bubble_layer", "progress_bucket" to (progress * 10).toInt(),
-                            "preview_row" to turn.pending)
-                    alpha = (progress * 2f).coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(1f, 0f)
-                    scaleX = userMessageEntranceScale(progress)
-                    scaleY = scaleX
-                })
-                .testTag("message-user-bubble:${turn.listKey}")
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 5.dp, bottomStart = 16.dp))
-                .background(conversationColors().bubble)
-                .padding(horizontal = 12.dp, vertical = 9.dp)) {
-                val receiptKey = turn.listKey.takeUnless {
-                    turn.pending || turn.status == RunStatus.FAILED || actions.editingMessageKey == it
-                }
-                CompositionLocalProvider(LocalDirectMediaMessageKey provides receiptKey) {
-                    if (turn.pending && turn.editMedia != null) {
-                        PendingEditMedia(turn.text, turn.editMedia, imageLoader)
-                    } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
-                        PendingDraftMedia(turn.text, turn.draftMedia)
-                    } else if (turn.content.isNotEmpty()) {
-                        MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,
-                            textBody = { text, modifier -> UserMessageText(text.text, modifier) })
-                    } else {
-                        if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
-                        turn.attachmentLabel?.let { UserMessageText(it) }
-                    }
-                }
-            }
-            }
-        }
+        UserMessageBubble(NavigationInput(turn), actions.editingMessageKey == turn.listKey, imageLoader, entering)
         if (actions.editingMessageKey != turn.listKey) MessageActionBar(
             id = turn.listKey,
             actions = actions,
@@ -3774,6 +3743,52 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
             showRegenerateAction = false,
             endAligned = true,
         )
+    }
+}
+
+// Only the edit receipt, not a covered/live action bundle, affects the bubble.
+// Keep the original constraints, entrance, selection and media branches in this slot.
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UserMessageBubble(snapshot: NavigationInput<ChatTurnUi.User>, editing: Boolean,
+    imageLoader: MessageImageLoader?, entering: UserMessageEntranceMotion?) {
+    val turn = snapshot.value
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+        val bubbleWidth = maxWidth * 0.9f
+        Box {
+        Column(Modifier.widthIn(max = bubbleWidth)
+            .then(if (entering == null) Modifier else Modifier.graphicsLayer {
+                val progress = entering.progress.value
+                if (app.daiyu.android.diagnostics.ChatGeometryTrace.active)
+                    entering.request.trace("bubble_layer", "progress_bucket" to (progress * 10).toInt(),
+                        "preview_row" to turn.pending)
+                alpha = (progress * 2f).coerceIn(0f, 1f)
+                transformOrigin = TransformOrigin(1f, 0f)
+                scaleX = userMessageEntranceScale(progress)
+                scaleY = scaleX
+            })
+            .testTag("message-user-bubble:${turn.listKey}")
+            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 5.dp, bottomStart = 16.dp))
+            .background(conversationColors().bubble)
+            .padding(horizontal = 12.dp, vertical = 9.dp)) {
+            val receiptKey = turn.listKey.takeUnless {
+                turn.pending || turn.status == RunStatus.FAILED || editing
+            }
+            CompositionLocalProvider(LocalDirectMediaMessageKey provides receiptKey) {
+                if (turn.pending && turn.editMedia != null) {
+                    PendingEditMedia(turn.text, turn.editMedia, imageLoader)
+                } else if (turn.pending && turn.draftMedia.isNotEmpty()) {
+                    PendingDraftMedia(turn.text, turn.draftMedia)
+                } else if (turn.content.isNotEmpty()) {
+                    MessageContent(turn.content, imageLoader, markdown = false, fillWidth = false,
+                        textBody = { text, modifier -> UserMessageText(text.text, modifier) })
+                } else {
+                    if (turn.text.isNotEmpty() || turn.attachmentLabel == null) UserMessageText(turn.text)
+                    turn.attachmentLabel?.let { UserMessageText(it) }
+                }
+            }
+        }
+        }
     }
 }
 

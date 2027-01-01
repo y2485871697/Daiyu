@@ -1281,6 +1281,94 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { writes.add(flags) }
     }
 
+    @Test fun selectedListOnlyInvalidatesChangedSpeechAndInlineMediaReaders() = runBlocking {
+        val host = Host(this)
+        val owner = app.daiyu.android.domain.MessageImageOwner("chat", "user")
+        val item = MessageContentUi.Image(MessageImageUi(owner, app.daiyu.android.domain.MessageImageReference(owner,
+            "00000000-0000-0000-0000-000000000001", "image/png", 1, "a".repeat(64), 1, 1)))
+        val media = listOf(item)
+        val text = listOf(MessageContentUi.Text("a", "same"))
+        val first = MessageImageLoader { _, _, _ -> null }
+        val other = MessageImageLoader { _, _, _ -> null }
+        val loader = mutableStateOf<MessageImageLoader?>(first)
+        val request = mutableStateOf(ChatPageRequest(null))
+        val id = mutableStateOf<String?>(null)
+        val active = mutableStateOf(true)
+        val spoken = mutableListOf<ChatRowSpeech>()
+        val inline = mutableListOf<MessageImageLoader?>()
+        val prose = mutableListOf<MessageImageLoader?>()
+        val actions = ChatScreenActions()
+        val seen = mutableListOf<State<String?>>()
+        try {
+            host.composition.setContent {
+                val original = rememberChatSpeechKey(request.value, active.value, id.value)
+                val speech = rememberListSpeechSource(original)
+                val images = rememberListImages(NavigationInput(loader.value))
+                val bindings = rememberSectionDispatchers(actions, {}, { false }, {})
+                BindReplyImages(bindings, images)
+                SpeechReader("a", speech, speech, spoken)
+                ReadInlineMedia(bindings, media, inline)
+                ReadInlineMedia(bindings, text, prose)
+                SideEffect { seen.add(original) }
+            }
+            host.settle()
+            val live = seen.single()
+            active.value = false; loader.value = null; host.settle()
+            val frozen = seen.last()
+            assertNotSame(live, frozen)
+            assertNull(inline.last())
+            active.value = true; request.value = ChatPageRequest(null); loader.value = other; host.settle()
+            assertEquals(ChatRowSpeech(false, false), spoken.single())
+            assertEquals(listOf(first, null, other), inline)
+            assertNull(prose.single())
+            id.value = "key:a"; host.settle()
+            assertEquals(ChatRowSpeech(true, true), spoken.last())
+            assertNull(live.value); assertNull(frozen.value)
+            assertEquals(3, inline.size)
+        } finally { host.close() }
+    }
+
+    @Composable private fun ReadInlineMedia(bindings: ReplySectionBindings, items: List<MessageContentUi>,
+        seen: MutableList<MessageImageLoader?>) {
+        val image = bindings.images.forInlineMedia(items)
+        SideEffect { seen.add(image) }
+    }
+
+    @Test fun galleryReusesOnlyTheExactMediaSequenceWithinAnOpenLease() = runBlocking {
+        val host = Host(this)
+        val owner = app.daiyu.android.domain.MessageImageOwner("chat", "user")
+        val image = MessageImageUi(owner, app.daiyu.android.domain.MessageImageReference(owner,
+            "00000000-0000-0000-0000-000000000001", "image/png", 1, "a".repeat(64), 1, 1))
+        val item = MessageContentUi.Image(image)
+        fun row(text: String, vararg media: MessageContentUi): List<ChatTurnUi> = listOf(
+            ChatTurnUi.User("user", text, content = listOf(MessageContentUi.Text("a", text)) + media.toList()))
+        val rows = mutableStateOf(row("first", item))
+        val open = mutableStateOf(true)
+        val lease = mutableStateOf(Any())
+        val readers = mutableListOf<Any>()
+        var count = -1
+        try {
+            host.composition.setContent {
+                val candidates = app.daiyu.android.rememberGalleryCandidates(rows.value, open.value)
+                val reader = remember(candidates, lease.value, open.value) { Any() }
+                SideEffect { readers.add(reader); count = candidates.size }
+            }
+            host.settle()
+            val first = readers.single()
+            rows.value = row("new text", item.copy()); host.settle()
+            assertSame(first, readers.last())
+            lease.value = Any(); host.settle()
+            val second = readers.last(); assertNotSame(first, second)
+            rows.value = row("new text", item, item); host.settle()
+            val pair = readers.last(); assertNotSame(second, pair); assertEquals(2, count)
+            rows.value = row("new text", item, item.copy(image = image.copy(expectedOwner = owner.copy(messageId = "other"))))
+            host.settle(); assertNotSame(pair, readers.last())
+            open.value = false; host.settle(); assertEquals(0, count)
+            rows.value = row("covered", item); host.settle(); assertEquals(0, count)
+            open.value = true; host.settle(); assertEquals(1, count); assertNotSame(first, readers.last())
+        } finally { host.close() }
+    }
+
     @Test fun speechChangesInvalidateMatchingRowsNotTheVisitOrTheNextRequest() = runBlocking {
         val host = Host(this)
         val owner = mutableStateOf(ChatPageRequest(null))

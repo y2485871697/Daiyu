@@ -3234,15 +3234,16 @@ class MainActivity : ComponentActivity() {
                             // preview window, loader and archive range still invalidate separately.
                             val publishedTurns = chatState.turns
                             val galleryOpen = mediaLease?.isOpen() == true
-                            val galleryKey = when {
-                                !galleryOpen -> null
-                                publishedTurns is StreamingTurns -> publishedTurns.galleryBasis
-                                else -> TurnSnapshotKey(publishedTurns)
-                            }
+                            val galleryKey = rememberGalleryCandidates(publishedTurns, galleryOpen)
                             val tailMedia = if (galleryOpen && displayWindow == null) messageMediaSnapshot else null
-                            // Group physical bindings once per source window, even when the run
-                            // contains an attachment and its displayed turns change on every delta.
-                            // No gallery items, original streams or authorization decisions here.
+                            val archivedMedia = remember(archive, prefix, galleryOpen) {
+                                if (!galleryOpen) emptyList() else {
+                                    val archived = archive?.mediaTurns(prefix).orEmpty()
+                                    messageMediaSequence(archived)
+                                }
+                            }
+                            // Group physical bindings once per source window. Never infer authorization
+                            // from a matching sequence. A new snapshot/lease/loader still gets new readers.
                             val bindings = if (!galleryOpen) null else remember(mediaLease, tailMedia, displayWindow,
                                 pageImageLoader, archive, prefix) {
                                 val indexedBindings = archive?.mediaBindings(prefix).orEmpty()
@@ -3251,13 +3252,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val mediaGallery = remember(galleryKey, mediaLease, tailMedia, displayWindow, pageImageLoader,
-                                archive, prefix, galleryOpen) {
-                                if (!galleryOpen) emptyList() else {
-                                    val archived = archive?.mediaTurns(prefix).orEmpty()
-                                    // A miss still reads the whole current publication, including
-                                    // the streaming prefix's own raw media index.
-                                    chatMediaPreviewGallery(publishedTurns, mediaLease, bindings, pageImageLoader, archived)
-                                }
+                                archive, prefix, galleryOpen, archivedMedia, bindings) {
+                                if (!galleryOpen) emptyList() else
+                                    bindChatMediaGallery(galleryKey, mediaLease, bindings, pageImageLoader, archivedMedia)
                             }
                             val pendingMediaGalleries = remember(pageState.submissionPreview, pageState.acceptedMediaPreviews,
                                 images, videos, mediaLease) {
@@ -3292,7 +3289,7 @@ class MainActivity : ComponentActivity() {
                                 content = remember(
                                     chatPageState, pagePublication, draftAvailable, pageCompression, pageActions, pageGeneration, mediaParameters,
                                     pageImageLoader, pageAssistant, pageUserMessageEntrance,
-                                    mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
+                                    mediaLease, mediaGallery, pendingMediaGalleries, speechMessageId, speechPreparingMessageId, routeActive,
                                 ) {
                                 ReplayFrameProbe.point(ReplayFrameProbe.Work.NEW_CONTENT);
                                 app.daiyu.android.ui.screens.chat.conversation.ChatPageContent { presented, onReady ->

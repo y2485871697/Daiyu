@@ -28,6 +28,16 @@ internal fun rememberChatSpeechKey(request: ChatPageRequest, live: Boolean, id: 
     return remember(request) { mutableStateOf(id) }.apply { value = id }
 }
 
+// Only the selected list owns these readers. Keep the page's original cells
+// disjoint: a covered or replaced request cannot write through a previous one.
+// Changing the source with the same scalar need not invalidate the lazy provider.
+@Composable
+internal fun rememberListSpeechSource(input: State<String?>?): State<String?> {
+    val current = remember { mutableStateOf(input, referentialEqualityPolicy()) }
+    current.value = input
+    return remember { derivedStateOf(structuralEqualityPolicy()) { current.value?.value } }
+}
+
 internal data class ChatRowSpeech(val speaking: Boolean, val preparing: Boolean)
 
 // No message or screen capture: a speech transition only invalidates rows whose

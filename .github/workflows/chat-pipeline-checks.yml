@@ -137,6 +137,7 @@ jobs:
             --tests app.daiyu.android.ui.screens.settings.SettingsPresentationTest.productSettingsHideRemovedEntriesInAllModes \
             --tests app.daiyu.android.ui.navigation.PageBackMotionTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ChatRowPrefetchStrategyTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.ChatDmrCacheTest \
             --tests app.daiyu.android.storage.ChatIsolationTest \
             --tests app.daiyu.android.storage.RuntimeCheckpointReuseTest \
             --tests app.daiyu.android.storage.CommitMessageDecodeReuseTest \
@@ -192,7 +193,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
-          expected = set('RunCheckpointCodecTest MessageTimeTest RunnerHistorySegmentsTimeTest TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
+          expected = set('RunCheckpointCodecTest MessageTimeTest RunnerHistorySegmentsTimeTest TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest ChatDmrCacheTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
           expected.update('ScrollTextTimingTest WorkflowDisclosureMotionTest MarkdownTableGridTest ChatMenuIsolationCompositionTest'.split())
           expected.update('MarkdownSourceWindowTest GenerationAttemptInlineEncodingTest GenerationAttemptCodecTest ShizukuCommandEngineTest'.split())
           from collections import Counter
@@ -275,7 +276,17 @@ jobs:
                   'retainedWindowSkipsInvalidOlderRowsBeforeHydrationAndUsesExclusiveUpperEdge',
                   'streamedTerminalOwnerRequiresBothFullColumnsAndKeepsDisplayIndependent',
               ),
+              'ChatDmrCacheTest': (
+                  'deniedArchiveGrowthRetiresLateTicketsAndReleasesPartialGrants',
+                  'hotWindowReusesCapacityReturnsUnusedChunksAndClosesExactlyOnce',
+              ),
               'ChatRowPrefetchStrategyTest': (
+                  'pressureBlocksTheSameArchiveBandBeforeTicketCreation',
+                  'overlappingWindowKeepsWorkButRetiredTicketCannotRepopulateSameIndex',
+                  'movingFrontierReusesOnlyFinishedPlansAndYieldsToNewDemand',
+                  'completedPlanCrossesViewportWithoutRebuildButPendingVisibleWorkExpires',
+                  'crossingUsesOnlySpareSlotsAndBytesAndNeverExtendsPublishedPrefix',
+                  'speculativeWeightNeverChargesSkippedRowsOrAllowsAnOverBudgetPlan',
                   'coldGroupsTrackWidthsWithoutPromotingOrSharingParagraphHints',
                   'staticHintsNeverAuthorizeACollidingStepOrAnEvictedTableRow',
               ),

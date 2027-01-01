@@ -113,3 +113,10 @@ cover a subset of remember keys, not value changes or the sole cause of a miss.
 layout, draw or cost. m71 counts creations, m105..108 retained/other/kept/rebound,
 m109/110 requested/frozen body reads. `previous_overlap_ns` is only a verified
 intersection with prior UI, not a cost to add to input wait or proof of causality.
+
+`ui_samples` and `wait_samples` count validated intervals, including measured
+zero input waits. `wait_evidence` counts only positive waits. Both missing
+counts are zero for accepted data: invalid/missing app intervals reject the
+visit, never shrink its denominator. Missing OS completion and unproven
+previous overlap remain independent. Band numbers are not a sort key: a long
+motion straddler can precede a shorter frame ending during motion.

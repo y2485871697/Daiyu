@@ -277,6 +277,7 @@ def return_starts(wire, stats, echoes, windows):
                  receipt[0] > 0 and 0 <= receipt[1] <= receipt[0], 'window receipt')
     declared = records[2].get('pf_rebind') == 1
     groups = {}
+    past_early = set()
     previous = None
     for i, frame in enumerate(records):
         if next(iter(frame)) != 'pf_i':
@@ -293,6 +294,11 @@ def return_starts(wire, stats, echoes, windows):
                 _require(last is previous and last['pf_tn'] < frame['pf_tn'] and
                          (last['pf_b'] < 3 or band >= 3) and
                          (last['pf_b'] != 6 or band == 6), 'return order')
+            # Band 5 can precede a shorter band 3/4, but a frame that starts
+            # after the first 100 ms cannot be followed by an early start.
+            if band == 4:
+                past_early.add(window)
+            _require(band != 3 or window not in past_early, 'return order')
             detail = records[i - 1]
             pre = records[i - 2] if frame['pf_in'] else {}
             overlap = previous_overlap(previous, frame, pre)
@@ -307,10 +313,14 @@ def return_starts(wire, stats, echoes, windows):
         slow = sum(cost > 32_000_000 for cost in costs)
         p95 = costs[(95 * n - 1) // 100] if n else 0
         paired = [v for _, _, v in items if v is not None]
+        # _verify requires 0 <= pf_in < pf_en <= pf_ttl for every app
+        # frame. A measured zero wait is a sample, not absent evidence.
         out = dict(frames=n, slow=slow, budget=n // 20, duration_ns=sum(costs),
                    p95_ns=p95, p95_missing=int(not n), p95_over_32ms=int(p95 > 32_000_000),
                    ui_ns=sum(f['pf_en'] - f['pf_in'] for f, _, _ in items),
+                   ui_samples=n, ui_missing=0,
                    wait_ns=sum(f['pf_in'] for f, _, _ in items),
+                   wait_samples=n, wait_missing=0,
                    wait_evidence=sum(f['pf_in'] > 0 for f, _, _ in items),
                    previous_overlap_ns=sum(paired), previous_overlap_missing=n - len(paired),
                    previous_overlap_samples=len(paired))

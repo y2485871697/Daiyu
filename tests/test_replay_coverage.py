@@ -595,6 +595,69 @@ class PrivateLedgerTest(unittest.TestCase):
         self.assertEqual(result[31]['p95_ns'], self.ledger.return_starts(
             self.wire(changed), stats, echoes, {31: (3, 2), 47: (3, 2)})[31]['p95_ns'])
 
+    def test_read_counts_are_local_to_their_own_return_not_the_rebound_count(self):
+        stats, echoes = self._receipts()
+        rows = self._return_rows(rebind=True)
+        # A requested but denied read, an unrequested read during drag,
+        # then two frozen reads (only the first witnesses a rebound).
+        changes = {21: 'rb0=769 m109=1', 23: 'rb0=257 m110=1',
+                   25: 'rb0=257 m110=2', 26: 'rb0=1 m109=1'}
+        for i, row in enumerate(rows):
+            for index, fields in changes.items():
+                if row.startswith(f'pm_i={index} pm_ui=1 '):
+                    rows[i] = row.replace('rb0=1', fields)
+        def analyze(data):
+            return self.ledger.return_starts(self.wire(data), stats, echoes, {31: (3, 2), 47: (3, 2)})
+        first, second = analyze(rows).values()
+        for bucket, reads in ((first, (2, 0)), (second, (1, 2)),
+                              (first['first_after_up'], (1, 0)), (first['second_after_up'], (0, 0)),
+                              (second['first_after_up'], (0, 2)), (second['second_after_up'], (1, 0)),
+                              (second['drag_last100'], (0, 1))):
+            self.assertEqual(reads, (bucket['m109'], bucket['m110']))
+            self.assertEqual((bucket['frames'], 0, bucket['frames'], 0),
+                             (bucket['ui_samples'], bucket['ui_missing'],
+                              bucket['wait_samples'], bucket['wait_missing']))
+        self.assertEqual(0, second['wait_ns'])
+        self.assertEqual(0, second['wait_evidence'])
+        for bucket, witness in ((first['cross_up'], (1, 1, 1)),
+                                (first['first_after_up'], (1, 1, 0)),
+                                (second['first_after_up'], (1, 0, 0)),
+                                (second['second_after_up'], (0, 0, 0))):
+            self.assertEqual(witness, tuple(bucket['rebind_bits'][b] for b in (256, 512, 1024)))
+        empty = first['after_motion']
+        self.assertEqual((0, 0, 1), (empty['ui_samples'], empty['wait_samples'], empty['p95_missing']))
+        for bad in ('rb0=257 m109=2', 'rb0=1281 m110=2'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                analyze([r.replace(changes[25], bad) for r in rows])
+
+    def test_return_order_follows_starts_not_straddler_completion_times(self):
+        stats, echoes = self._receipts()
+        def classify(first, second):
+            rows = self._return_rows()
+            for i, row in enumerate(rows):
+                if row.startswith('pf_i=21 '):
+                    rows[i] = row.replace('pf_b=3', f'pf_b={first}')
+                if row.startswith('pf_i=22 '):
+                    rows[i] = row.replace('pf_b=5', f'pf_b={second}')
+            return self.ledger.return_starts(self.wire(rows), stats, echoes, {31: (3, 2), 47: (3, 2)})
+        # A long motion straddler may be emitted before a shorter in-motion
+        # frame. Swap their durations as well, keeping previous evidence exact.
+        rows = self._return_rows()
+        for i, row in enumerate(rows):
+            if row.startswith('pf_i=21 '):
+                rows[i] = row.replace('pf_b=3', 'pf_b=5').replace('pf_ttl=10000000 pf_s=0', 'pf_ttl=50000000 pf_s=1')
+            elif row.startswith('pf_i=22 '):
+                rows[i] = row.replace('pf_b=5', 'pf_b=3').replace('pf_prev=10000 ', 'pf_prev=50000 ').replace(
+                    'pf_ttl=50000000 pf_s=1', 'pf_ttl=12000000 pf_s=0')
+            elif row.startswith('pf_i=23 '):
+                rows[i] = row.replace('pf_prev=50000 ', 'pf_prev=12000 ')
+        result = self.ledger.return_starts(self.wire(rows), stats, echoes, {31: (3, 2), 47: (3, 2)})
+        self.assertEqual(50_000_000, result[31]['first_after_up']['duration_ns'])
+        self.assertEqual(12_000_000, result[31]['second_after_up']['duration_ns'])
+        for bands in ((4, 3), (6, 5), (3, 2)):
+            with self.subTest(bands=bands), self.assertRaisesRegex(ValueError, 'return order'):
+                classify(*bands)
+
     def test_return_starts_rejects_missing_reordered_and_mismatched_receipts(self):
         stats, echoes = self._receipts()
         wire = self.wire(self._return_rows())

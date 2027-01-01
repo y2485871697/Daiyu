@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutPrefetchState
 import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.memory.DmrBook
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
@@ -337,8 +339,27 @@ class ChatRowPrefetchStrategyTest {
         assertEquals(500, sample.shortRow())
     }
 
+    // Exercise the real optional reservation ledger with a 2 MiB cap. The shared
+    // test worker's heap/trim history is not an input to ticket ordering.
+    private fun archiveDemand(pressure: Boolean = false): ArchiveDemand {
+        val book = DmrBook(12L * 2 * 1024 * 1024)
+        if (pressure) book.trim()
+        return ArchiveDemand(ChatCacheWindow(DmrArea.PAGE, admit = book::cache, pressure = { book.level }))
+    }
+
+    @Test fun pressureBlocksTheSameArchiveBandBeforeTicketCreation() {
+        val band = ArchiveBand(5, 7, 2, 2, true)
+        val blocked = archiveDemand(pressure = true)
+        blocked.update(band, 16, 10L) { error("blocked demand must not even weigh rows") }
+        assertNull(blocked.next())
+        val admitted = archiveDemand()
+        admitted.update(band, 16, 10L) { 0L }
+        assertEquals(8, admitted.next()?.index)
+        admitted.clear()
+    }
+
     @Test fun overlappingWindowKeepsWorkButRetiredTicketCannotRepopulateSameIndex() {
-        val demand = ArchiveDemand()
+        val demand = archiveDemand()
         val start = ArchiveBand(5, 7, 2, 2, true)
         demand.update(start, 16, 10L) { 0L }
         val first = checkNotNull(demand.next())
@@ -360,7 +381,7 @@ class ChatRowPrefetchStrategyTest {
     }
 
     @Test fun movingFrontierReusesOnlyFinishedPlansAndYieldsToNewDemand() {
-        val demand = ArchiveDemand()
+        val demand = archiveDemand()
         val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
         val wide = ArchiveBand(10, 11, 0, 6, true, moving = true)
         val narrow = wide.copy(after = 1)
@@ -385,7 +406,7 @@ class ChatRowPrefetchStrategyTest {
     }
 
     @Test fun completedPlanCrossesViewportWithoutRebuildButPendingVisibleWorkExpires() {
-        val demand = ArchiveDemand()
+        val demand = archiveDemand()
         val band = ArchiveBand(5, 7, 0, 2, true)
         val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
         demand.update(band, 20, 1L) { 0L }
@@ -408,7 +429,7 @@ class ChatRowPrefetchStrategyTest {
 
     @Test fun crossingUsesOnlySpareSlotsAndBytesAndNeverExtendsPublishedPrefix() {
         val plan = ArchiveRenderPlan(IndexedChatHistory.Content(emptyList(), emptyList(), emptyMap(), emptyList(), 0L), null)
-        val demand = ArchiveDemand()
+        val demand = archiveDemand()
         fun prime() {
             demand.clear()
             demand.update(ArchiveBand(38, 39, 0, 1, true), 100, 1L) { 4096L }
@@ -428,7 +449,7 @@ class ChatRowPrefetchStrategyTest {
     }
 
     @Test fun speculativeWeightNeverChargesSkippedRowsOrAllowsAnOverBudgetPlan() {
-        val demand = ArchiveDemand()
+        val demand = archiveDemand()
         val band = ArchiveBand(5, 7, 3, 3, true)
         demand.update(band, 13, 1L) { i -> when (i) {
             8 -> Long.MAX_VALUE

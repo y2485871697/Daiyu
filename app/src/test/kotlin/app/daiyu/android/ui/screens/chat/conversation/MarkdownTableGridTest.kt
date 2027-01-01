@@ -154,6 +154,37 @@ class MarkdownTableGridTest {
         }
     }
 
+    @Test fun changingBandsReuseOnlyPrivateVectorsAndNeverRewritePublishedSlots() {
+        for ((count, separate) in listOf(128 to false, 4 to false, 12 to true)) {
+            var fullVectors = 0
+            val exposed = mutableListOf<Pair<Array<out Slot?>, List<Slot?>>>()
+            val window = ShortRowWindow(count, null, false, separate, object : ShortRowSlots<Slot> {
+                override fun allocate(count: Int): Array<Slot?> {
+                    if (count == 128) fullVectors++
+                    return arrayOfNulls(count)
+                }
+                override fun row(index: Int, mask: Int, seat: ShortRowSeat?) = Slot(listOf(index, mask))
+                override fun band(start: Int, slots: Array<out Slot?>): Slot {
+                    exposed.add(slots to slots.toList())
+                    return Slot(slots.filterNotNull().flatMap { it.rows })
+                }
+            })
+            repeat(32) { pass ->
+                val rows = listOf(pass % count, (pass + 2) % count).sorted()
+                window.begin()
+                for (index in rows) window.admit(index, pass)
+                val result = checkNotNull(window.window())
+                exposed.add(result to result.toList())
+                assertEquals(rows.flatMap { listOf(it, pass) }, result.filterNotNull().flatMap { it.rows })
+                assertEquals(listOf(0, 1), rows.map(window::position))
+            }
+            if (count == 128) assertEquals(3, fullVectors) // slots + two comparison vectors
+            window.begin()
+            assertNull(window.window())
+            for ((slots, original) in exposed) assertEquals(original, slots.toList())
+        }
+    }
+
     @Test fun sparseWindowKeepsNativeOrderButOnlyPlacesAdmissionsAndRearmsBeforeReturn() {
         val grid = WindowFixture(8)
         val w = grid.window

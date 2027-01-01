@@ -50,7 +50,10 @@ internal class ShortRowWindow<S : Any>(
         return render
     }
 
-    private val wanted = content.allocate(count)
+    // Multi-band children only see immutable copies of their own four slots. The
+    // full comparison vector never escapes in that mode. Rotate the two private
+    // vectors instead of allocating count references on every window change.
+    private var scratch: Array<S?>? = null
     private val positions = IntArray(count)
     private val active = IntArray(count)
     private var picked = 0
@@ -111,7 +114,6 @@ internal class ShortRowWindow<S : Any>(
     private fun pick(index: Int, render: S, wide: Boolean) {
         if (sameSlots && current(index) !== render) sameSlots = false
         active[picked++] = index
-        wanted[index] = render
         full[index] = wide
     }
 
@@ -234,12 +236,17 @@ internal class ShortRowWindow<S : Any>(
             incomingKinds = -1
             return checkNotNull(bands)
         }
-        val frozen = content.allocate(wanted.size)
-        firstRow = wanted.size
+        val frozen = scratch ?: content.allocate(count)
+        scratch = null
+        val oldFirst = firstRow
+        val oldLast = lastRow
+        firstRow = count
         lastRow = -1
         repeat(picked) {
             val index = active[it]
-            frozen[index] = wanted[index]
+            // Admissions are picked before parked rows. The latter must always
+            // come from the mounted window, never an uncommitted mask wrapper.
+            frozen[index] = if (it < admittedCount) slots[index] else checkNotNull(prior)[index]
             firstRow = minOf(firstRow, index)
             lastRow = maxOf(lastRow, index)
         }
@@ -275,6 +282,12 @@ internal class ShortRowWindow<S : Any>(
             nextBands[band] = if (unchanged) checkNotNull(bands)[band]
                 else if (keys.size == 1) content.band(start, frozen)
                 else content.band(start, frozen.copyOfRange(start, stop))
+        }
+        // Single-band content may retain the whole vector. Separate rows return
+        // it directly above. Neither vector may ever be cleared or recycled.
+        if (keys.size > 1 && prior != null) {
+            prior.fill(null, oldFirst, oldLast + 1)
+            scratch = prior
         }
         windowSize = n
         bands = nextBands

@@ -25,6 +25,19 @@ def transcript(cls, method, fields):
 
 
 class PerformanceInstrumentationTests(unittest.TestCase):
+    def test_rejected_visual_only_names_recognized_source_locations(self):
+        from scripts.diagnostics.markdown_failure import failure_site
+        text = ("INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: private detail\n"
+                "\tat app.daiyu.android.Secret.x(UnlistedPersonal.kt:90)\n"
+                "\tat app.daiyu.android.Test.syntheticMain(SyntheticFrameCollector.kt:748)\n"
+                "\tat app.daiyu.android.Test.action(MarkdownAdmissionVisualTest.kt:101)\n"
+                "\tat app.daiyu.android.Test.next(MarkdownAdmissionVisualTest.kt:99)\n")
+        self.assertEqual(failure_site(text), {'kinds': ['IllegalStateException'], 'sites': {
+            'app_or_helper': ('SyntheticFrameCollector.kt', 748),
+            'fixture': ('MarkdownAdmissionVisualTest.kt', 101)}})
+        with self.assertRaisesRegex(ResultError, '^negative_report_signal$'):
+            instrumentation(text.encode(), 1, MARKDOWN_VISUAL_TARGET)
+
     def cold(self):
         return transcript(p.COLD, 'testCollectOneColdStart',
                           {'cold_start_sample': f'{p.EXTERNAL}/cold-start-{OWNER}/sample-0.json'})

@@ -94,10 +94,14 @@ def shape(text):
         if len(lines) == 8:
             break
     return lines
+sys.path.insert(0, 'scripts/diagnostics')
+from markdown_failure import failure_site
+
 text = bounded(root)
 transport = bounded(stderr)
 print('markdown_admission_receipt_shape', json.dumps({'adb_exit': int(status), 'validator_exit': int(proof),
     'stdout': shape(text), 'stderr': shape(transport), 'stderr_present': bool(transport),
+    'diagnostic': failure_site(text),
     'known_failure': next((key for key in known_reason if key in text), None)}, separators=(',', ':')))
 PY
 echo 'markdown_admission_visual=failed'

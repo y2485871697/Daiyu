@@ -58,7 +58,9 @@ private class MarkdownDrawReceipts {
     fun paintPositionForWrap(offset: Int): Double = paintedEnds[offset] ?: 0.0
     fun paintedLength(offset: Int): Int = (paintedEnds[offset] ?: 0.0).toInt()
 
-    inline fun recordGlyph(offset: Int, whole: Int, lastAdvanceRoute: String?, crossinline position: () -> Double) {
+    inline fun recordGlyph(offset: Int, whole: Int, lastAdvanceRoute: String?,
+        crossinline position: @DisallowComposableCalls () -> Double,
+    ) {
         val end = offset + whole
         if (whole > 0 && firstGlyphCursor == null) {
             firstGlyphCursor = Snapshot.withoutReadObservation { position() }

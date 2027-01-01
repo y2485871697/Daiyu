@@ -38,6 +38,17 @@ class PerformanceInstrumentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ResultError, '^negative_report_signal$'):
             instrumentation(text.encode(), 1, MARKDOWN_VISUAL_TARGET)
 
+    def test_emulator_verifier_distinguishes_rejected_method_without_its_message(self):
+        from scripts.diagnostics.markdown_failure import failure_site
+        owner = 'app.daiyu.android.storage.RuntimeCheckpointReuse'
+        detail = (f'java.lang.VerifyError: Verifier rejected class {owner}: '
+                  f'boolean {owner}.expectedPayload(java.lang.String): [0x000c] '
+                  'register v9 expected long, private value')
+        self.assertEqual(failure_site(detail)['verifier'], {
+            'file': 'RuntimeCheckpointReuse.kt', 'method': 'expectedPayload', 'pc': [12],
+            'flags': ['register', 'expected', 'long']})
+        self.assertEqual(failure_site(detail.replace(owner, 'unrelated.Type'))['verifier'], {})
+
     def cold(self):
         return transcript(p.COLD, 'testCollectOneColdStart',
                           {'cold_start_sample': f'{p.EXTERNAL}/cold-start-{OWNER}/sample-0.json'})

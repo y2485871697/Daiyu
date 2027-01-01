@@ -23,4 +23,30 @@ def failure_site(report):
             continue
         role = 'fixture' if name == 'MarkdownAdmissionVisualTest.kt' else 'app_or_helper'
         sites.setdefault(role, (name, int(line)))
-    return {'kinds': kinds[:4], 'sites': sites}
+    result = {'kinds': kinds[:4], 'sites': sites}
+    if 'VerifyError' in kinds:
+        result['verifier'] = verifier_detail(report, root)
+    return result
+
+
+def verifier_detail(report, root):
+    # ART rejects a whole class at first use. The runner's first location can
+    # therefore be the caller, not the method containing the failing instruction.
+    match = re.search(r'Verifier rejected class (app\.daiyu\.android\.[\w.$]+):', report)
+    if not match:
+        return {}
+    owner = match[1]
+    path = root / 'main/kotlin' / Path(*owner.partition('$')[0].split('.')).with_suffix('.kt')
+    if not path.is_file():
+        return {}
+    source = path.read_text(encoding='utf-8')
+    detail = report[match.end():match.end() + 4096].split('\n', 1)[0]
+    known = set(re.findall(r'\bfun\s+(?:<[^>]+>\s+)?(\w+)\(', source))
+    methods = re.findall(re.escape(owner) + r'\.([\w<>]+)(?:\$[\w$]+)?\(', detail)
+    codes = ('register', 'expected', 'conflict', 'undefined', 'precise reference', 'uninitialized',
+             'long', 'integer', 'float', 'wide', 'zero', 'array', 'monitor', 'lock', 'return',
+             'access', 'assignable', 'argument', 'branch', 'handler', 'invoke', 'move-result')
+    return {'file': path.name,
+            'method': next((m for m in methods if m in known or m == '<init>'), None),
+            'pc': [int(n, 16) for n in re.findall(r'\[0x([0-9a-fA-F]{1,6})\]', detail)[:3]],
+            'flags': [v for v in codes if re.search(r'\b' + v + r'\b', detail.lower())]}

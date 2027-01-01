@@ -1,6 +1,7 @@
 package app.daiyu.android
 
 import app.daiyu.android.diagnostics.ReplayFrameProbe
+import app.daiyu.android.diagnostics.ReplayRebindTrail
 import app.daiyu.android.diagnostics.NavigationWork.Stage as NavigationStage
 import app.daiyu.android.diagnostics.NavigationFrameWork
 import app.daiyu.android.diagnostics.NavigationFrameWork.Phase as NavigationPhase
@@ -3447,7 +3448,11 @@ class MainActivity : ComponentActivity() {
                                 }.also { renderer ->
                                     if (BuildConfig.APPLICATION_ID == "app.daiyu.android.synthetic") {
                                         ReplayFrameProbe.sink?.rebinds?.created(renderer, routeActive, pagePublication,
-                                            pageCompression, speechMessageId, speechPreparingMessageId)
+                                            pageCompression, speechMessageId, speechPreparingMessageId,
+                                            ReplayRebindTrail.Inputs(chatPageState, pageActions, mediaParameters,
+                                                pageImageLoader, pageAssistant, pageUserMessageEntrance, mediaGallery,
+                                                pendingMediaGalleries, display.window.request, draftAvailable,
+                                                pageGeneration, liveSpeech))
                                     }
                                 }
                                 },

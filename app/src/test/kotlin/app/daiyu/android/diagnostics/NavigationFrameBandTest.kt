@@ -58,6 +58,38 @@ class NavigationFrameBandTest {
         java.lang.ref.Reference.reachabilityFence(hold)
     }
 
+    @Test fun selectedRendererKeysDistinguishNullEvictionAndCreationInAnotherSlice() {
+        class Opaque {
+            override fun equals(other: Any?): Boolean = error("key equality")
+            override fun hashCode(): Int = error("key hash")
+            override fun toString(): String = error("key text")
+        }
+        val h = Array(14) { Opaque() }
+        val trail = ReplayRebindTrail(Thread.currentThread())
+        val before = ReplayRebindTrail.Inputs(h[5], h[6], null, h[7], null, h[8], h[9], h[10], h[11], false, 7L, false)
+        val after = ReplayRebindTrail.Inputs(h[5], h[7], h[8], h[7], null, null, h[9], h[10], h[12], true, 8L, true)
+        val v = h[0]; val a = h[1]; val unused = h[2]; val b = h[3]; val c = h[4]
+        val work = ReplayFrameProbe.Work.CONTENT_REBOUND
+        trail.created(a, false, v, v, h[9], h[10], before, 1L)
+        trail.created(unused, true, v, v, h[13], h[10], after, 5L)
+        trail.created(b, true, v, v, h[13], h[10], after, 10L)
+        trail.publish(12L, v, a, b, work)
+        trail.created(c, true, v, v, h[13], h[10], after, 13L)
+        trail.publish(20L, v, b, c, work)
+        fun slice(start: Long, end: Long) = StringBuilder().also {
+            trail.appendTo(it, start, end, 1, includeKeys = true)
+        }.toString()
+        val full = (1 shl 28) or (0x3fff shl 14)
+        val changed = 2 + 4 + 32 + 256 + 512 + 2048 + 4096 + 8192
+        assertEquals(" rb0=148 rk0=${full + changed + (1 shl 29)}", slice(10, 20))
+        assertEquals(" rb0=148 rk0=${full + changed}", slice(11, 20))
+        assertEquals(" rb0=31 rk0=$full", slice(20, 21))
+        repeat(16) { trail.created(Any(), true, v, v, v, v, before, 25L) }
+        trail.publish(26L, v, c, a, work)
+        assertEquals(" rb0=3 rk0=0", slice(25, 27))
+        java.lang.ref.Reference.reachabilityFence(h)
+    }
+
     @Test fun reboundRejectsOverwritesAndNeverInventsAReaderAfterEviction() {
         val p = ReplayFrameProbe
         val trail = ReplayRebindTrail(Thread.currentThread(), 3)

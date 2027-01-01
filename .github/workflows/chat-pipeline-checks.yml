@@ -365,6 +365,7 @@ jobs:
                   if name == 'NavigationFrameBandTest':
                       assert methods['reboundUsesActualBoundPairAndFirstExactReadInHalfOpenUiSlice'] == 1, methods
                       assert methods['reboundRejectsOverwritesAndNeverInventsAReaderAfterEviction'] == 1, methods
+                      assert methods['selectedRendererKeysDistinguishNullEvictionAndCreationInAnotherSlice'] == 1, methods
                       assert methods['anInterveningPublishBreaksAdjacencyAndInvalidatesTheReadWitness'] == 1, methods
                       assert methods['longFramesCrossingUpAreNotLostOrCountedAsDrag'] == 1
                       assert methods['entryHasNoDragAndIncludesStraddlingFrames'] == 1

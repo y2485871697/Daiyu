@@ -117,11 +117,19 @@ def verify(wire):
     return _verify(transport(wire))
 
 
-def _rebinds(ui, pre, version):
+# rkN is local to the actual selected renderer pair, never a list of object IDs.
+_INPUTS = ('page_state', 'actions', 'media', 'loader', 'assistant', 'entrance',
+           'gallery', 'pending_galleries', 'request', 'playing', 'preparing',
+           'draft', 'generation', 'live')
+
+
+def _rebinds(ui, pre, version, keys):
     # No reattribution from the overlapping wait interval. rbN is ordered like
     # m108, not keyed by page, conversation, frame or object identity.
     masks = [k for k in ui if k.startswith('rb')]
-    _require(not any(k.startswith('rb') for k in pre), 'pre-input rebound')
+    _require(not any(k.startswith(('rb', 'rk')) for k in pre), 'pre-input rebound')
+    extended = [k for k in ui if k.startswith('rk')]
+    _require(extended == ([f'rk{n}' for n in range(len(masks))] if keys else []), 'rebound input count')
     if not version:
         _require(not masks, 'undeclared rebound')
         return
@@ -133,6 +141,14 @@ def _rebinds(ui, pre, version):
                  (not v & 2 or v & 1) and (not v & 248 or v & 4) and
                  (not v & 1536 or v & 256) and (not v & 1024 or v & 512) and
                  (n == 0 or v & 1), 'rebound flags')
+        if keys:
+            value = ui[f'rk{n}']
+            changed, known = value & 0x3fff, (value >> 14) & 0x3fff
+            _require(0 <= value < 1 << 30 and not changed & ~known and
+                     (not value or value & (1 << 28)) and
+                     (not known or known & 0x3800 == 0x3800) and
+                     (not v & 4 or (known & 0x600 == 0x600 and
+                                    bool(v & 128) == bool(changed & 0x600))), 'rebound input flags')
         if v & 256:
             if v & 512:
                 live += 1
@@ -149,7 +165,9 @@ def _verify(records):
         _require(cursor < len(records) and next(iter(records[cursor]), None) == key, 'expected ' + key)
         row = records[cursor]
         _require(key == 'pf_version' or 'pf_rebind' not in row, 'misplaced rebound version')
-        _require(key == 'pm_i' or not any(k.startswith('rb') for k in row), 'misplaced rebound')
+        _require(key == 'pf_version' or 'pf_keys' not in row, 'misplaced input version')
+        _require(key == 'pf_i' or 'pf_lead' not in row, 'misplaced drag boundary')
+        _require(key == 'pm_i' or not any(k.startswith(('rb', 'rk')) for k in row), 'misplaced rebound')
         cursor += 1
         return row
 
@@ -168,6 +186,8 @@ def _verify(records):
              header.get('pf_compose_errors') == 0, 'span coverage')
     rebind = header.get('pf_rebind', 0)
     _require('pf_rebind' not in header or (rebind == 1 and path), 'rebound version')
+    keys = header.get('pf_keys', 0)
+    _require('pf_keys' not in header or (keys == 1 and rebind), 'input version')
     frames = slow = calls = 0
     last = -1
     previous = None
@@ -183,9 +203,13 @@ def _verify(records):
             _require(detail['pm_i'] == index and 'pm_overflow' not in detail, 'pre-input detail')
             detail = take('pm_i')
         _require(detail['pm_i'] == index and detail.get('pm_ui') == 1 and 'pm_overflow' not in detail, 'UI detail')
-        _rebinds(detail, pre, rebind)
+        _rebinds(detail, pre, rebind, keys)
         frame = take('pf_i')
         _require(frame['pf_i'] == index and frame.get('pf_status') == 0, 'frame index')
+        if 'pf_lead' in frame or (rebind and frame.get('pf_b') == 1):
+            rel = frame.get('pf_rel', 1)
+            _require(frame.get('pf_b') == 1 and frame.get('pf_lead') in (0, 1) and rel <= 0 and
+                     (rel == -100000 or frame['pf_lead'] == int(rel > -100000)), 'drag boundary')
         start, end, total = (frame.get(k, -1) for k in ('pf_in', 'pf_en', 'pf_ttl'))
         _require(0 <= start < end <= total and before == (start > 0), 'frame bounds')
         _require(frame.get('pf_s') == int(total > 32_000_000), 'slow flag')
@@ -276,6 +300,7 @@ def return_starts(wire, stats, echoes, windows):
                  len(receipt) == 2 and all(type(n) is int for n in receipt) and
                  receipt[0] > 0 and 0 <= receipt[1] <= receipt[0], 'window receipt')
     declared = records[2].get('pf_rebind') == 1
+    extended = records[2].get('pf_keys') == 1
     groups = {}
     past_early = set()
     previous = None
@@ -339,6 +364,15 @@ def return_starts(wire, stats, echoes, windows):
                                   for bit in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)}
             out['active_rises'] = sum(v & 28 == 20 for v in masks)
             out['active_falls'] = sum(v & 28 == 12 for v in masks)
+        if extended:
+            values = [ui[f'rk{i}'] for _, ui, _ in items for i in range(ui.get('m108', 0))]
+            out['created_here'] = sum(bool(x & (1 << 29)) for x in values)
+            out['creation_missing'] = sum(not x & (1 << 28) for x in values)
+            out['inputs'] = {
+                name: dict(changed=sum(bool(x & (1 << bit)) for x in values),
+                           missing=sum(not x & (1 << (bit + 14)) for x in values))
+                for bit, name in enumerate(_INPUTS)
+            }
         return out
 
     result = {}
@@ -367,6 +401,8 @@ def return_starts(wire, stats, echoes, windows):
         total.update(drag_frames=len(drag), drag_slow=sum(e[0]['pf_s'] for e in drag),
                      drag_last100=summary(pre), drag_boundary_unknown=uncertain,
                      cross_up=bands[2], post_release=summary(post),
+                     first_action=summary(action[:1]), second_action=summary(action[1:2]),
+                     after_first_action=summary(action[1:]),
                      first_after_up=summary(post[:1]), second_after_up=summary(post[1:2]),
                      motion_straddle=bands[5], after_motion=bands[6], bands=bands)
         result[window] = total

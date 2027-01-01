@@ -231,7 +231,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             " pf_foreign=${foreignSpans.get()}")
         emit("pf_version=3 pf_spans=$count pf_lost=$lost pf_compose_errors=$compositionErrors" +
             " pf_sched=${dispatch.size} pf_sched_skipped=${dispatch.skipped} pf_gc=$gcCount pf_gc_lost=$gcLost" +
-            " pf_earlier=1 pf_rebind=1 pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size + rebinds.bytes}")
+            " pf_earlier=1 pf_rebind=1 pf_keys=1 pf_storage=${15L * CAP + dispatch.bytes + 8L * gcTimes.size + rebinds.bytes}")
     }
     private fun at(i: Int): Long = (edges[i] ushr SHIFT) + base
     // Unattributed time is partitioned by FrameMetrics boundaries. These are *gaps*,
@@ -355,7 +355,7 @@ internal class PrivateFrameLedger : ReplayFrameProbe.Sink, ScrollTextTiming.Fram
             for (k in previousUi.indices) if (previousUi[k] > 0L) line.append(" v$k=${previousUi[k]}")
         }
         if (prefix == 'u') {
-            rebinds.appendTo(line, from, until, measured[BREAKDOWN + Work.CONTENT_REBOUND.ordinal])
+            rebinds.appendTo(line, from, until, measured[BREAKDOWN + Work.CONTENT_REBOUND.ordinal], includeKeys = true)
         }
         sites.appendTo(line, from, until, ::winnerAt)
         emit(if (line.length < 3400) line.toString() else "pm_i=$index pm_overflow=1")

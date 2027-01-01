@@ -595,6 +595,48 @@ class PrivateLedgerTest(unittest.TestCase):
         self.assertEqual(result[31]['p95_ns'], self.ledger.return_starts(
             self.wire(changed), stats, echoes, {31: (3, 2), 47: (3, 2)})[31]['p95_ns'])
 
+    def test_only_selected_rebound_pairs_supply_key_changes_and_creation(self):
+        stats, echoes = self._receipts()
+        def analyze(data):
+            return self.ledger.return_starts(self.wire(data), stats, echoes, {31: (3, 2), 47: (3, 2)})
+        rows = self._return_rows(rebind=True)
+        self.assertNotIn('inputs', analyze(rows)[31])
+        rows[2] += ' pf_keys=1'
+        full = (1 << 28) | (0x3fff << 14)
+        first = full | (1 << 29) | 2 | 512 | 8192
+        partial = full & ~(4 << 14)  # cleared non-null media; all other comparisons known
+        for pos, row in enumerate(rows):
+            if ' rb0=' in row:
+                i = int(row.split()[0].split('=')[1])
+                rows[pos] += ' rk0=' + str({20: first, 21: partial, 23: full | 4, 25: full | 8}.get(i, 0))
+        a, b = analyze(rows).values()
+        self.assertEqual((1, 1), (a['created_here'], a['creation_missing']))
+        self.assertEqual(1, a['first_action']['inputs']['actions']['changed'])
+        self.assertEqual(1, a['cross_up']['inputs']['playing']['changed'])
+        self.assertEqual(0, a['first_after_up']['inputs']['playing']['changed'])
+        self.assertEqual(0, a['first_action']['inputs']['preparing']['changed'])
+        self.assertEqual(1, a['first_action']['inputs']['live']['changed'])
+        self.assertEqual(1, a['second_action']['inputs']['media']['missing'])
+        self.assertEqual(0, a['second_action']['inputs']['request']['missing'])
+        self.assertEqual(2, a['after_first_action']['frames'])
+        self.assertEqual({'changed': 0, 'missing': 2}, b['inputs']['media'])
+        self.assertEqual(1, b['drag_last100']['inputs']['media']['changed'])
+        self.assertEqual(1, b['first_after_up']['inputs']['loader']['changed'])
+        self.assertEqual(0, b['first_action']['created_here'])
+        self.assertEqual(1, b['first_action']['creation_missing'])
+        self.assertNotIn('rk0', str(a))
+        for old, new in [(' pf_keys=1', ''), ('pf_keys=1', 'pf_keys=2'), ('pf_keys=1', 'pf_keys=0'),
+                         ('rk0=', 'rk1='), ('pm_ui=0', 'pm_ui=0 rk0=0'), ('pf_i=20 ', 'pf_i=20 rk0=0 '),
+                         ('pf_i=20 ', 'pf_i=20 pf_keys=1 '), ('pf_lead=1', ''),
+                         ('pm_ui=0', 'pm_ui=0 pf_lead=1'), ('pf_rel=-100000', 'pf_rel=-100001'),
+                         ('pf_b=3 ', 'pf_b=3 pf_lead=1 '), (f' rk0={first}', '')]:
+            with self.subTest(field=new), self.assertRaises(ValueError):
+                analyze([r.replace(old, new) for r in rows])
+        for invalid in (-1, 1 << 30, 1 << 29, full, (1 << 28) | 1,
+                        first & ~(512 << 14), first & ~(1 << 27)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                analyze([r.replace(f'rk0={first}', f'rk0={invalid}') for r in rows])
+
     def test_read_counts_are_local_to_their_own_return_not_the_rebound_count(self):
         stats, echoes = self._receipts()
         rows = self._return_rows(rebind=True)

@@ -99,6 +99,8 @@ ending on or crossing UP; the first two **post**-UP frames are taken in order
 from bands 3..6, not by sorting durations. Band 5 crosses motion end, 6 starts
 after it. Subsets overlap: never add their totals. `pf_lead` uses exact drag
 starts in [UP-100 ms, UP); on old wire the ambiguous -100000 us bin is unknown.
+`first_action` and `second_action` select the first two non-drag frames (including
+band 2), while `after_first_action` excludes only the first such frame.
 `pf_ttl` supplies the 32 ms decision and nearest-rank P95; an empty bucket has
 `p95_missing=1`. The ledger is diagnostic, not a presentation or acceptance gate.
 
@@ -120,3 +122,17 @@ counts are zero for accepted data: invalid/missing app intervals reject the
 visit, never shrink its denominator. Missing OS completion and unproven
 previous overlap remain independent. Band numbers are not a sort key: a long
 motion straddler can precede a shorter frame ending during motion.
+
+With `pf_keys=1` (requires `pf_rebind=1`), `rkN` follows each `rbN` in the
+same UI detail. The low 14 bits mean changed, and bits 14..27 independently
+indicate a known comparison. In order: saveable state holder, page actions,
+media parameters, image loader, assistant, user entrance, gallery, pending
+galleries, display request, playing state, preparing state, draft available,
+editor generation and live speech. The last three are compared by scalar
+value, the others by identity. Request and live speech are context for the
+speech keys, not extra content keys. A captured null differs from a cleared
+weak reference: the latter gives missing evidence. Never infer Compose equality,
+key miss order or time saved from identity. Bits 28 and 29 mean the selected
+renderer creation was witnessed and was witnessed in this UI interval,
+respectively. Neither `m71` alone nor creation of an ignored renderer suffices.
+The raw keys, identities, generation and clock stay off the wire.

@@ -759,6 +759,23 @@ private class ArchiveRowFloor(val index: Int, private var height: Int) {
     }
 }
 
+// Bound the floor to the publication, not the lifetime of an individual
+// lazy slot. A later scroll into the same key must never replay an old floor.
+@Composable
+private fun transientBodies(heights: Map<String, Int>, bottomKey: String?): Map<String, Modifier> {
+    if (heights.isEmpty()) return emptyMap()
+    val bodies = remember(heights) {
+        mutableStateOf(heights.mapValues { (key, height) ->
+            ArchiveRowFloor(-1, height).applyTo(Modifier, alignBottom = key == bottomKey)
+        })
+    }
+    LaunchedEffect(bodies) {
+        repeat(2) { withFrameNanos { } }
+        bodies.value = emptyMap()
+    }
+    return bodies.value
+}
+
 @Composable
 private fun ArchiveMotionWindow.hiddenPrefix(history: IndexedChatHistory?, count: Int): Int {
     val state = list
@@ -1221,7 +1238,13 @@ private fun ChatMessageListContent(
             initialPositionPending, currentRetainingRows, currentScrollSerial, consumedScrollSerial,
             ArchiveKeyStep, movingArchive = { archiveMotion != null && listState.isScrollInProgress },
             firstVisibleIndex = { listState.firstVisibleItemIndex }, layoutInfo = { listState.layoutInfo },
-            firstVisibleOffset = { listState.firstVisibleItemScrollOffset }) { firstIndex, target ->
+            firstVisibleOffset = { listState.firstVisibleItemScrollOffset },
+            alignedEnd = {
+                archiveMotion != null && followBottom && touchEpoch == requestTouchEpoch && !exactNavigationOwnsScroll &&
+                    pageActive && presentationActive && scrollResumed && !handoffPointer.pressed && !listState.isScrollInProgress &&
+                    !currentDragging && !holdingReplacement && revisionExit == null && !nestedTail.migrating &&
+                    currentTailKey == turns.lastOrNull()?.listKey && tailCompressions.isEmpty() && localSendFailureKey == null
+            }) { firstIndex, target ->
             if (sendScroll.active()) sendScroll.emit("history_attach", "gesture" to touchEpoch,
                 "first_index" to firstIndex, "target_index" to target,
                 "first_offset_px" to listState.firstVisibleItemScrollOffset, "follow" to followBottom)
@@ -1776,6 +1799,36 @@ private fun ChatMessageListContent(
         }
     } else Modifier
 
+    // Both a held reader and a follower can see the same live rows remounted
+    // after a distant prepend. Keep the body (not the clipped lazy slot) stable.
+    val sectionCount = tailAssistant?.workProcess?.segments?.size ?: 0
+    val bodyHeights: Map<String, Int> = remember(archiveMotion, indexedPrefixSize, density, listState, tailOwner, sectionCount) {
+        Snapshot.withoutReadObservation {
+            val prepending = archiveMotion != null && indexedPrefixSize > archiveMotion.shown
+            val rebinding = sectionCount > 0 && tailAssistant?.status == RunStatus.RUNNING && followBottom &&
+                !handoffPointer.pressed && !listState.isScrollInProgress && canFollowBottom()
+            if ((!prepending && !rebinding) ||
+                initialPositionPending || currentRetainingRows || exactNavigationOwnsScroll ||
+                holdingReplacement || revisionExit != null) emptyMap() else {
+                val layout = listState.layoutInfo
+                val oldPrefix = if (prepending) checkNotNull(archiveMotion).shown else indexedPrefixSize
+                if (layout.totalItemsCount != oldPrefix + turns.size) emptyMap() else buildMap {
+                    for (item in layout.visibleItemsInfo) {
+                        val row = turns.getOrNull(item.index - oldPrefix) as? ChatTurnUi.Assistant ?: continue
+                        if (item.key != row.listKey) continue
+                        if (!prepending && (row.listKey != tailOwner || !layout.flushWith(row.listKey))) continue
+                        val height = rowViewports[row.listKey]?.paintHeight ?: continue
+                        if (height > 0) put(row.listKey, height)
+                    }
+                }
+            }
+        }
+    }
+
+    val remountBodies = androidx.compose.runtime.key(indexedPrefixSize, tailOwner, sectionCount) {
+        transientBodies(bodyHeights, tailOwner.takeIf { followBottom })
+    }
+
     // Expanding the recent window can split a single indexed item into several live rows.
     // Its first key may survive, but its old pixel offset is no longer a stable anchor. Use
     // the already aligned last row for this measure, not a correction after the next draw.
@@ -2010,6 +2063,21 @@ private fun ChatMessageListContent(
             override val serial get() = currentScrollSerial
             override val tailIndex get() = currentTailIndex
             override val tailKey get() = currentTailKey
+        }
+    }
+    // A newly admitted user row must be at its final edge BEFORE the entrance
+    // animator can claim it. Do not turn an append into a new follow request.
+    val appendRequest = userMessageEntrance?.request
+    if (lastUser != null && appendRequest != null && !appendRequest.editReplacement &&
+        (lastUser.matchesKey(appendRequest.key) || lastUser.matchesKey(appendRequest.messageId))) {
+        val append = remember(listState, appendRequest) { AppendedBubblePlacement() }
+        val previous = turns.getOrNull(turns.lastIndex - 1)?.listKey
+        if (previous != null) SideEffect {
+            append.place(listMotion, tailIndex, previous, eligible = {
+                !appendRequest.claimed && sendWindow.available() && canFollowBottom() &&
+                    !exactNavigationOwnsScroll && !handoffPointer.pressed && !listState.isScrollInProgress &&
+                    currentTailKey == lastUser.listKey && composedOrigin.matches(scrollIntent, currentScrollSerial)
+            }, layoutInfo = { listState.layoutInfo })
         }
     }
     if (editKey != null && editPlacement != null && editPlacement.requested.value == null) {
@@ -3541,7 +3609,8 @@ private fun ChatMessageListContent(
                     }
                     StreamingTailContainer(viewportState, { clearanceLayout.coordinates }, turn.listKey,
                         switchMeasure = if (isTailRow) landingWork?.tailMeasure else landingWork?.earlierMeasure,
-                        bodyModifier = if (isTailRow) liveBodyModifier else Modifier,
+                        bodyModifier = if (isTailRow && liveBodyModifier !== Modifier) liveBodyModifier
+                            else remountBodies[turn.listKey] ?: Modifier,
                         userScrollEnabled = pageActive && !initialPositionPending && !retainingRows && presentationActive,
                         follows = { turn.listKey == assistantOwnerKey && followBottom && (initialPositionPending || canFollowBottom()) },
                         clearance = { currentOcclusionPx + currentFollowClearancePx },

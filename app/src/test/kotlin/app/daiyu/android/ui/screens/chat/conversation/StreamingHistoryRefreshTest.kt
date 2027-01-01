@@ -95,6 +95,36 @@ class StreamingHistoryRefreshTest {
         assertTrue(motion.events.isEmpty())
     }
 
+    @Test fun sidebarPromotionFollowsOnlyTheSameFlushPhysicalEnd() {
+        fun attach(enabled: Boolean, key: String = "end", end: Int = 100): List<String> {
+            val motion = HistoryMeasure()
+            ArchivePrefixPlacement(25).attach(motion, 340, null,
+                List(4) { ChatTurnUi.User("r$it", "") } + ChatTurnUi.User("end", ""),
+                false, false, null, null, 64, { false }, { 29 }, { historyLayout(29, key, 30, end) },
+                { 478 }, { enabled }) { _, _ -> }
+            return motion.events
+        }
+        assertEquals(listOf("measure:344:${Int.MAX_VALUE / 4}"), attach(true))
+        assertEquals(listOf("measure:344:478"), attach(false))
+        assertEquals(listOf("measure:344:478"), attach(true, end = 101))
+        assertTrue(attach(true, key = "other").isEmpty())
+    }
+
+    @Test fun bubbleAppendUsesOnlyTheAlreadyAlignedPriorRowOnce() {
+        fun append(allowed: Boolean, index: Int = 8, key: String = "prior", end: Int = 100): List<String> {
+            val motion = HistoryMeasure()
+            val placement = AppendedBubblePlacement()
+            placement.place(motion, index, "prior", { allowed }) { historyLayout(7, key, 8, end) }
+            placement.place(motion, 8, "prior", { true }) { error("spent append") }
+            return motion.events
+        }
+        assertEquals(listOf("measure:8:${Int.MAX_VALUE / 4}"), append(true))
+        assertTrue(append(false).isEmpty())
+        assertTrue(append(true, index = 9).isEmpty())
+        assertTrue(append(true, key = "different").isEmpty())
+        assertTrue(append(true, end = 101).isEmpty())
+    }
+
     private class HistoryMeasure : MeasureTrack {
         val events = mutableListOf<String>()
         override fun requestScrollToItem(index: Int, offset: Int) { events += "measure:$index:$offset" }

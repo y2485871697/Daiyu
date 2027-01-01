@@ -10,12 +10,25 @@ internal class ArchivePrefixPlacement(private var appliedArchivePrefix: Int) {
         initialPositionPending: Boolean, currentRetainingRows: Boolean, currentScrollSerial: Long?, consumedScrollSerial: Long?,
         archiveKeyStep: Int, movingArchive: () -> Boolean, firstVisibleIndex: () -> Int,
         layoutInfo: () -> LazyListLayoutInfo, firstVisibleOffset: () -> Int,
+        alignedEnd: () -> Boolean = { false },
         trace: (firstIndex: Int, target: Int) -> Unit,
     ) {
         val previousPrefix = appliedArchivePrefix
         appliedArchivePrefix = indexedPrefixSize
         if (indexedPrefixSize > previousPrefix && !initialPositionPending && !currentRetainingRows &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial)) {
+            // A distant prepend can remount multiple visible rows. Their first measures
+            // need not be final, so carrying the leading pixel can expose a false bottom.
+            if (alignedEnd()) {
+                val tail = turns.lastOrNull()?.listKey
+                val old = layoutInfo()
+                if (tail != null && old.totalItemsCount == previousPrefix + turns.size && old.flushWith(tail)) {
+                    val end = indexedPrefixSize + turns.lastIndex
+                    trace(old.totalItemsCount - 1, end)
+                    listMotion.requestScrollToItem(end, Int.MAX_VALUE / 4)
+                    return
+                }
+            }
             val firstIndex = firstVisibleIndex()
             val anchor = layoutInfo().visibleItemsInfo.firstOrNull { it.index == firstIndex }
             val archived = relocatedArchiveIndex(previousPrefix, indexedPrefixSize, firstIndex, anchor?.key, indexedHistory)
@@ -54,6 +67,27 @@ internal class RecentWindowPlacement(private var appliedTurnCount: Int) {
                 trace()
                 listMotion.requestScrollToItem(tailIndex, Int.MAX_VALUE / 4)
             }
+        }
+    }
+}
+
+internal fun LazyListLayoutInfo.flushWith(owner: String): Boolean {
+    val row = visibleItemsInfo.lastOrNull() ?: return false
+    return row.index == totalItemsCount - 1 && row.key == owner && row.size > 0 &&
+        row.offset + row.size == viewportEndOffset - afterContentPadding
+}
+
+/** One chance at the append commit. Never seek a later revision or a detached reader. */
+internal class AppendedBubblePlacement {
+    private var spent = false
+    inline fun place(track: MeasureTrack, index: Int, previous: String, eligible: () -> Boolean,
+        layoutInfo: () -> LazyListLayoutInfo) {
+        if (spent) return
+        spent = true
+        if (!eligible()) return
+        val old = layoutInfo()
+        if (old.totalItemsCount == index && old.flushWith(previous)) {
+            track.requestScrollToItem(index, Int.MAX_VALUE / 4)
         }
     }
 }

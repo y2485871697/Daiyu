@@ -58,6 +58,18 @@ class TextSendActivityTest private constructor(
         super.tearDown()
     }
 
+    // The new fixture opens its guide in a separate window. Semantics can
+    // edit the draft behind it, but real touch and IME need the chat window.
+    private fun focusChatBeforeSend() {
+        awaitUniqueTag("first-guide")
+        val skip = node("guide-skip").assertIsDisplayed()
+        awaitNodeWindowFocus(skip)
+        skip.performClick()
+        awaitVisualIdle()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft").assertIsDisplayed())
+    }
+
     private fun awaitPreparing() {
         assertTrue("send must reach the worker preparation gate", preparing.await(5, TimeUnit.SECONDS))
         assertFalse("model preparation must not run on main", preparationOnMain.get())
@@ -117,6 +129,7 @@ class TextSendActivityTest private constructor(
     }
 
     fun testDelayedSendReceiptKeepsScrolledHistoryAndOriginalNavigation() {
+        focusChatBeforeSend()
         val conversation = fixture.database.create("default")
         repeat(20) { index ->
             val user = Message(MessageId("read-user-$index"), conversation.id, RunId("read-run-$index"),
@@ -1032,6 +1045,7 @@ class TextSendActivityTest private constructor(
     }
 
     fun testRealTouchSendPaintsBubbleAndActionIntermediateFramesBeforeReceipt() {
+        focusChatBeforeSend()
         mainThread { motionScale.scaleFactor = 1f }
         setDraft("真实发送动画回归")
         dismissIme()
@@ -1061,6 +1075,7 @@ class TextSendActivityTest private constructor(
     }
 
     fun testFastRealReceiptKeepsTheSamePaintedEntranceAcrossNewConversationPage() {
+        focusChatBeforeSend()
         mainThread { motionScale.scaleFactor = 1f }
         val session = fixture.session(holdSeconds = 120)
         setDraft("新会话快速回执入场")
@@ -1096,6 +1111,7 @@ class TextSendActivityTest private constructor(
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun testRealSendAutomaticallyClosesImeWithoutRebuildingOrJumpingTheActionButton() {
+        focusChatBeforeSend()
         mainThread { motionScale.scaleFactor = 1f }
         val keys = listOf("animator_duration_scale", "window_animation_scale", "transition_animation_scale")
         val previous = keys.associateWith { android.provider.Settings.Global.getString(activity.contentResolver, it) }

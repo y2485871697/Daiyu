@@ -177,7 +177,7 @@ class ResponsesModel internal constructor(
                 }
                 trace.phase = ModelTransportPhase.READING_STREAM
                 val items = trace.reader(conn.inputStream).useProviderResponse {
-                    decoder.read(it, cancelled::get, prefix = transcript.protocolItems(), acknowledgedSink = deliver)
+                    decoder.readAcknowledged(it, cancelled::get, transcript::protocolItems, deliver)
                 }
                 trace.completionReceived()
                 voiceSearch?.completed()
@@ -206,11 +206,19 @@ class ResponsesModel internal constructor(
                     classified.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)
                 throw classified
             } finally {
+                releaseFinishedRead()
                 trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
                 voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
                 synchronized(postLock) { if (connection === conn) { connection = null; connectionTrace = null } }
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
+        }
+        // A cursor GET still needs both the accepted decoder and the exact redactions.
+        // New POST retries instead rebuild them from the retained request boundary.
+        private fun releaseFinishedRead() {
+            if (cursorAvailable && !cancelled.get()) return
+            requestRedactions = emptyList()
+            if (backgroundResume != null) decoder = ResponsesStream.State(bufferDeltas = true)
         }
         private fun acceptItems(items: List<String>) {
             val calls = mutableSetOf<String>()
@@ -469,7 +477,7 @@ class ResponsesModel internal constructor(
             // Resolve on a small copy: never mutate the session's marker history between rounds.
             val projectedRequest = ResponsesEncryptedReasoningRecovery.omit(
                 TerminalToolResultProjection.request(request, settings.protocol), excludedReasoning)
-            val wireRequest = JSONObject(projectedRequest.toString())
+            val wireRequest = RequestBodyMerge.wireCopy(projectedRequest)
             // Some relays emit synthetic on output items but reject it on input. Strip only
             // the item-level marker on the detached wire copy, never text or tool payloads.
             wireRequest.optJSONArray("input")?.let { rows ->
@@ -501,216 +509,218 @@ class ResponsesModel internal constructor(
                 }
                 throw failure
             }
-            if (firstMedia && originals != null && originals.responseVideos.isNotEmpty())
-                originals.record(DiagnosticEvent.RESPONSES_VIDEO_REQUEST_READY)
-            VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, wireRequest)
-            var deliveryFailure: Exception? = null
-            var voiceSearch: VoiceSearchRequestTrace? = null
-            val eventBuffer = StreamEventBuffer({ event ->
-                checkCancelled()
-                try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-            }, immediateReasoning = summaryRequest)
-            var trace = ProviderRequestTrace()
-            val deliver: (ModelEvent) -> Unit = { event ->
-                if (!cancelled.get()) direct?.observe(event)
-                trace.videoChat?.decoded(event)
-                voiceSearch?.received(event); eventBuffer.accept(event)
-            }
-            val deliverAcknowledged = acknowledgedSink?.let { target ->
-                { batch: ModelEventBatch ->
-                    batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
-                    if (!cancelled.get()) batch.events.forEach { direct?.observe(it) }
-                    try { target(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
-                }
-            }
-            var ownedConnection: ModelHttpConnection? = null
-            var configuringRequest = false
-            var transportStarted = false
-            var post: VideoPostRequest? = null
-            var completedPost = false
-            try {
-                checkCancelled()
-                // The payload and all budgets/allowlists are final before asking the UI. Never
-                // acquire a connection merely to prepare an approval dialog. No default approval.
-                val approval = if (videoPlan != null) {
-                    val provider = requireNotNull(videoPostApprovalProvider) {
-                        "Original video requires fresh approval for each POST"
-                    }
-                    val request = VideoPostRequest(settings, videoPlan, checkNotNull(videoHistory),
-                        historyIdentity, ++postNumber, requestBytes)
-                    post = request
-                    val wait = Job()
-                    synchronized(postLock) {
-                        checkCancelled()
-                        pendingVideoPost = request
-                        approvalWait = wait
-                    }
-                    try {
-                        // ModelSession is deliberately blocking. This child can suspend while the
-                        // parent UI obtains a permit; cancel() also cancels that suspension.
-                        runBlocking(wait) { provider.approve(request) }
-                    } finally {
-                        synchronized(postLock) { if (approvalWait === wait) approvalWait = null }
-                        wait.cancel()
-                    }
-                } else null
-                val pendingPost = post
-                if (pendingPost != null) {
-                    synchronized(postLock) {
-                        checkCancelled()
-                        check(pendingVideoPost === pendingPost) { "Video POST request expired" }
-                    }
-                    // Revalidate after the suspension; the host consume operation must also fence
-                    // its current run/config/history before spending its one-shot permit.
-                    // Neither that external operation nor the connection factory may hold the
-                    // control lock: cancel must return even if either waits on DB/another gate.
-                    videoPlan?.validate(settings, videoCapability, checkNotNull(videoHistory))
-                    videoPlan?.validateRequest(settings, request, videoWireInput)
+            requestBytes.use {
+                if (firstMedia && originals != null && originals.responseVideos.isNotEmpty())
+                    originals.record(DiagnosticEvent.RESPONSES_VIDEO_REQUEST_READY)
+                VoiceSearchRequestTrace.policy(settings.protocol, settings.requestOptions, wireRequest)
+                var deliveryFailure: Exception? = null
+                var voiceSearch: VoiceSearchRequestTrace? = null
+                val eventBuffer = StreamEventBuffer({ event ->
                     checkCancelled()
-                    pendingPost.consume(approval)
+                    try { sink(event) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
+                }, immediateReasoning = summaryRequest)
+                var trace = ProviderRequestTrace()
+                val deliver: (ModelEvent) -> Unit = { event ->
+                    if (!cancelled.get()) direct?.observe(event)
+                    trace.videoChat?.decoded(event)
+                    voiceSearch?.received(event); eventBuffer.accept(event)
                 }
-                checkCancelled()
-                transportStarted = true
-                trace = ProviderRequestTrace()
-                trace.observeVideo(sessionContext?.videoChatTrace)
-                configuringRequest = true
-                val authentication = authHeaders()
-                val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.endpoint)
-                // Own the result before checking cancellation so a late factory return is always
-                // disconnected by finally, even when it must never be published or write a body.
-                ownedConnection = conn
-                synchronized(postLock) {
+                val deliverAcknowledged = acknowledgedSink?.let { target ->
+                    { batch: ModelEventBatch ->
+                        batch.events.forEach { trace.videoChat?.decoded(it); voiceSearch?.received(it) }
+                        if (!cancelled.get()) batch.events.forEach { direct?.observe(it) }
+                        try { target(batch) } catch (failure: Exception) { deliveryFailure = failure; throw failure }
+                    }
+                }
+                var ownedConnection: ModelHttpConnection? = null
+                var configuringRequest = false
+                var transportStarted = false
+                var post: VideoPostRequest? = null
+                var completedPost = false
+                try {
                     checkCancelled()
+                    // The payload and all budgets/allowlists are final before asking the UI. Never
+                    // acquire a connection merely to prepare an approval dialog. No default approval.
+                    val approval = if (videoPlan != null) {
+                        val provider = requireNotNull(videoPostApprovalProvider) {
+                            "Original video requires fresh approval for each POST"
+                        }
+                        val request = VideoPostRequest(settings, videoPlan, checkNotNull(videoHistory),
+                            historyIdentity, ++postNumber, requestBytes)
+                        post = request
+                        val wait = Job()
+                        synchronized(postLock) {
+                            checkCancelled()
+                            pendingVideoPost = request
+                            approvalWait = wait
+                        }
+                        try {
+                            // ModelSession is deliberately blocking. This child can suspend while the
+                            // parent UI obtains a permit; cancel() also cancels that suspension.
+                            runBlocking(wait) { provider.approve(request) }
+                        } finally {
+                            synchronized(postLock) { if (approvalWait === wait) approvalWait = null }
+                            wait.cancel()
+                        }
+                    } else null
+                    val pendingPost = post
                     if (pendingPost != null) {
-                        check(pendingVideoPost === pendingPost) { "Video POST request expired" }
+                        synchronized(postLock) {
+                            checkCancelled()
+                            check(pendingVideoPost === pendingPost) { "Video POST request expired" }
+                        }
+                        // Revalidate after the suspension; the host consume operation must also fence
+                        // its current run/config/history before spending its one-shot permit.
+                        // Neither that external operation nor the connection factory may hold the
+                        // control lock: cancel must return even if either waits on DB/another gate.
+                        videoPlan?.validate(settings, videoCapability, checkNotNull(videoHistory))
+                        videoPlan?.validateRequest(settings, request, videoWireInput)
+                        checkCancelled()
+                        pendingPost.consume(approval)
                     }
-                    connectionTrace = conn to trace
-                    connection = conn
-                }
-                checkCancelled()
-                conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
-                settings.customHeaders.applyTo(conn)
-                authentication.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-                if (settings.oauth != null) app.daiyu.android.model.oauth.CodexRequestPolicy.routingHint(wireRequest)?.let {
-                    conn.setRequestProperty("x-codex-routing-hint", it)
-                }
-                conn.setRequestProperty("Content-Type", "application/json"); conn.setRequestProperty("Accept", "text/event-stream")
-                sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-                checkCancelled()
-                configuringRequest = false
-                trace.lookupTrace = settings.requestOptions.lookupTrace?.also { it.wire(wireRequest) }
-                trace.redactRequest(wireRequest)
-                trace.inheritRedactions(conn.diagnosticRedactions)
-                requestRedactions = trace.diagnosticRedactions
-                trace.phase = ModelTransportPhase.SENDING
-                if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
-                trace.videoChat?.inspect(wireRequest)
-                trace.postBodyBytes = requestBytes.size
-                val firstPost = sessionContext?.textSendWire?.claim()
-                conn.send(requestBytes.size.toLong()) { requestBytes.writeTo(it, cancelled::get) }
-                checkCancelled()
-                val status = conn.responseCode {
-                    screenInput.bodySent()
-                    if (firstMedia && originals != null) {
-                        if (originals.hasAudio) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
-                        if (originals.responseVideos.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_VIDEO_REFERENCED)
-                    }
-                    firstPost?.sent()
-                    ChildModelPostObservation.sent()
-                    trace.phase = ModelTransportPhase.WAITING_HEADERS
-                    voiceSearch?.sent()
-                }
-                firstPost?.headers()
-                screenInput.response(status)
-                trace.headersReceived(status); trace.responseHeaders(conn)
-                checkCancelled()
-                if (status !in 200..299) {
-                    retryAuthentication(status, authentication)
-                    val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, wireRequest,
-                        if (firstMedia) originals else null, requestRedactions)
-                    if (rejection.unsupportedMedia) throw UseFileReferences(DiagnosticEvent.RESPONSES_MEDIA_REJECTED)
-                    val failure = rejection.exception
-                    // A pre-stream POST rejection is the only eligible entry point. A capped-output
-                    // follow-up is not the retained boundary, and a video POST is bound to exact history.
-                    if (excludedReasoning.isEmpty() && outputLimit == null && videoPlan == null && !summaryRequest) {
-                        excludedReasoning = ResponsesEncryptedReasoningRecovery.rejected(wireRequest, failure)
-                    }
-                    throw failure
-                }
-                if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
-                    trace.streamStage = ModelStreamStage.HTTP_HEADERS
-                    trace.streamIssue = ModelStreamIssue.CONTENT_TYPE
-                    throw ModelRequestException(ModelFailure.PROTOCOL)
-                }
-                trace.phase = ModelTransportPhase.READING_STREAM
-                trace.reader(conn.inputStream).useProviderResponse { reader ->
-                    resumeAllowed = backgroundResume != null
-                    if (imageOutput != null && backgroundResume != null)
-                        decoder = ResponsesStream.State(bufferDeltas = true, imageOutput = imageOutput)
-                    val items = if (backgroundResume != null) decoder.read(reader, cancelled::get,
-                        prefix = transcript.protocolItems(), acknowledgedSink = requireNotNull(deliverAcknowledged))
-                    else try {
-                        ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput,
-                            lookupSources = settings.requestOptions.lookupSources)
-                    }
-                    catch (limit: ResponsesStream.OutputLimitReached) {
-                        eventBuffer.flush()
-                        if (hostedImage) throw limit
-                        continueAfterOutputLimit(limit)
-                        null
-                    }
-                    if (items == null) { resumeAllowed = false; return@useProviderResponse }
-                    trace.completionReceived()
-                    voiceSearch?.completed()
                     checkCancelled()
-                    acceptItems(items)
-                    originals?.confirm()
-                    if (videoPlan != null) sessionContext?.approvedVideoAccepted?.invoke()
-                    completedPost = true
-                    if (backgroundResume == null) deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
-                    resumeAllowed = false
-                    checkCancelled()
-                }
-                checkCancelled()
-            } catch (fallback: UseFileReferences) {
-                eventBuffer.discard()
-                throw fallback
-            } catch (original: Exception) {
-                var failure = original
-                if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
-                    try { eventBuffer.flush() } catch (delivery: Exception) {
-                        failure = delivery
+                    transportStarted = true
+                    trace = ProviderRequestTrace()
+                    trace.observeVideo(sessionContext?.videoChatTrace)
+                    configuringRequest = true
+                    val authentication = authHeaders()
+                    val conn = ModelHttpTransport.open(URL(finalUrl), connect, beforeConnect, settings.endpoint)
+                    // Own the result before checking cancellation so a late factory return is always
+                    // disconnected by finally, even when it must never be published or write a body.
+                    ownedConnection = conn
+                    synchronized(postLock) {
+                        checkCancelled()
+                        if (pendingPost != null) {
+                            check(pendingVideoPost === pendingPost) { "Video POST request expired" }
+                        }
+                        connectionTrace = conn to trace
+                        connection = conn
                     }
-                } else eventBuffer.discard()
-                if (failure === deliveryFailure) {
-                    if (failure !is ModelDeliveryRejectedException) {
-                        consumerFailure = true
+                    checkCancelled()
+                    conn.requestMethod = "POST"; conn.doOutput = true; conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20_000; conn.readTimeout = if (summaryRequest) 0 else 600_000
+                    settings.customHeaders.applyTo(conn)
+                    authentication.forEach { (name, value) -> conn.setRequestProperty(name, value) }
+                    if (settings.oauth != null) app.daiyu.android.model.oauth.CodexRequestPolicy.routingHint(wireRequest)?.let {
+                        conn.setRequestProperty("x-codex-routing-hint", it)
+                    }
+                    conn.setRequestProperty("Content-Type", "application/json"); conn.setRequestProperty("Accept", "text/event-stream")
+                    sessionHeaders.forEach { (name, value) -> conn.setRequestProperty(name, value) }
+                    checkCancelled()
+                    configuringRequest = false
+                    trace.lookupTrace = settings.requestOptions.lookupTrace?.also { it.wire(wireRequest) }
+                    trace.redactRequest(wireRequest)
+                    trace.inheritRedactions(conn.diagnosticRedactions)
+                    requestRedactions = trace.diagnosticRedactions
+                    trace.phase = ModelTransportPhase.SENDING
+                    if (settings.requestOptions.voiceTextOnly || settings.requestOptions.nativeSearchEnabled(ProviderProtocol.RESPONSES, settings.model, settings.endpoint, tools)) voiceSearch = VoiceSearchRequestTrace(ProviderProtocol.RESPONSES, wireRequest)
+                    trace.videoChat?.inspect(wireRequest)
+                    trace.postBodyBytes = requestBytes.size
+                    val firstPost = sessionContext?.textSendWire?.claim()
+                    conn.send(requestBytes, cancelled::get)
+                    checkCancelled()
+                    val status = conn.responseCode {
+                        screenInput.bodySent()
+                        if (firstMedia && originals != null) {
+                            if (originals.hasAudio) originals.record(DiagnosticEvent.RESPONSES_AUDIO_POSTED)
+                            if (originals.responseVideos.isNotEmpty()) originals.record(DiagnosticEvent.RESPONSES_VIDEO_REFERENCED)
+                        }
+                        firstPost?.sent()
+                        ChildModelPostObservation.sent()
+                        trace.phase = ModelTransportPhase.WAITING_HEADERS
+                        voiceSearch?.sent()
+                    }
+                    firstPost?.headers()
+                    screenInput.response(status)
+                    trace.headersReceived(status); trace.responseHeaders(conn)
+                    checkCancelled()
+                    if (status !in 200..299) {
+                        retryAuthentication(status, authentication)
+                        val rejection = ProviderHttpFailure.nativeInput(conn, status, cancelled::get, wireRequest,
+                            if (firstMedia) originals else null, requestRedactions)
+                        if (rejection.unsupportedMedia) throw UseFileReferences(DiagnosticEvent.RESPONSES_MEDIA_REJECTED)
+                        val failure = rejection.exception
+                        // A pre-stream POST rejection is the only eligible entry point. A capped-output
+                        // follow-up is not the retained boundary, and a video POST is bound to exact history.
+                        if (excludedReasoning.isEmpty() && outputLimit == null && videoPlan == null && !summaryRequest) {
+                            excludedReasoning = ResponsesEncryptedReasoningRecovery.rejected(wireRequest, failure)
+                        }
+                        throw failure
+                    }
+                    if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/event-stream", ignoreCase = true) != true) {
+                        trace.streamStage = ModelStreamStage.HTTP_HEADERS
+                        trace.streamIssue = ModelStreamIssue.CONTENT_TYPE
+                        throw ModelRequestException(ModelFailure.PROTOCOL)
+                    }
+                    trace.phase = ModelTransportPhase.READING_STREAM
+                    trace.reader(conn.inputStream).useProviderResponse { reader ->
+                        resumeAllowed = backgroundResume != null
+                        if (imageOutput != null && backgroundResume != null)
+                            decoder = ResponsesStream.State(bufferDeltas = true, imageOutput = imageOutput)
+                        val items = if (backgroundResume != null) decoder.readAcknowledged(reader, cancelled::get,
+                            transcript::protocolItems, requireNotNull(deliverAcknowledged))
+                        else try {
+                            ResponsesStream.readBuffered(reader, cancelled::get, deliver, summaryRequest, imageOutput,
+                                lookupSources = settings.requestOptions.lookupSources)
+                        }
+                        catch (limit: ResponsesStream.OutputLimitReached) {
+                            eventBuffer.flush()
+                            if (hostedImage) throw limit
+                            continueAfterOutputLimit(limit)
+                            null
+                        }
+                        if (items == null) { resumeAllowed = false; return@useProviderResponse }
+                        trace.completionReceived()
+                        voiceSearch?.completed()
+                        checkCancelled()
+                        acceptItems(items)
+                        originals?.confirm()
+                        if (videoPlan != null) sessionContext?.approvedVideoAccepted?.invoke()
+                        completedPost = true
+                        if (backgroundResume == null) deliver(ModelEvent.ProtocolOutput(transcript.protocolItems()))
                         resumeAllowed = false
-                        retry.completed()
+                        checkCancelled()
                     }
-                    throw failure
+                    checkCancelled()
+                } catch (fallback: UseFileReferences) {
+                    eventBuffer.discard()
+                    throw fallback
+                } catch (original: Exception) {
+                    var failure = original
+                    if (failure !== deliveryFailure && failure !is ModelDeliveryRejectedException && !cancelled.get()) {
+                        try { eventBuffer.flush() } catch (delivery: Exception) {
+                            failure = delivery
+                        }
+                    } else eventBuffer.discard()
+                    if (failure === deliveryFailure) {
+                        if (failure !is ModelDeliveryRejectedException) {
+                            consumerFailure = true
+                            resumeAllowed = false
+                            retry.completed()
+                        }
+                        throw failure
+                    }
+                    checkCancelled()
+                    if (!transportStarted) throw failure
+                    val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection, codex = settings.oauth != null)
+                    trace.videoChat?.failure(classified)
+                    if (classified !is ModelDeliveryRejectedException &&
+                        (classified as? ModelRequestException)?.isHttpForbidden != true &&
+                        (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
+                        !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
+                    throw classified
+                } finally {
+                    releaseFinishedRead()
+                    trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
+                    voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
+                    if (completedPost && pending.isEmpty()) releaseFiles()
+                    post?.invalidate()
+                    synchronized(postLock) {
+                        if (pendingVideoPost === post) pendingVideoPost = null
+                        if (connection === ownedConnection) { connection = null; connectionTrace = null }
+                    }
+                    try { ownedConnection?.disconnect() } catch (_: Exception) {}
                 }
-                checkCancelled()
-                if (!transportStarted) throw failure
-                val classified = providerTransportFailure(failure, configuringRequest, trace, ownedConnection, codex = settings.oauth != null)
-                trace.videoChat?.failure(classified)
-                if (classified !is ModelDeliveryRejectedException &&
-                    (classified as? ModelRequestException)?.isHttpForbidden != true &&
-                    (classified as? ModelRequestException)?.failure !in setOf(ModelFailure.NETWORK, ModelFailure.TIMEOUT, ModelFailure.SERVER, ModelFailure.RATE_LIMIT) &&
-                    !((classified as? ModelRequestException)?.failure == ModelFailure.AUTHENTICATION && rejectedAuthorization != null)) resumeAllowed = false
-                throw classified
-            } finally {
-                trace.videoChat?.closed(cancelled.get() || Thread.currentThread().isInterrupted, deliveryFailure != null)
-                voiceSearch?.close(cancelled.get() || Thread.currentThread().isInterrupted)
-                requestBytes.close()
-                if (completedPost && pending.isEmpty()) releaseFiles()
-                post?.invalidate()
-                synchronized(postLock) {
-                    if (pendingVideoPost === post) pendingVideoPost = null
-                    if (connection === ownedConnection) { connection = null; connectionTrace = null }
-                }
-                try { ownedConnection?.disconnect() } catch (_: Exception) {}
             }
             checkCancelled()
             usable = true

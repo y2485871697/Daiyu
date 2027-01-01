@@ -6,26 +6,29 @@ import app.daiyu.android.domain.*
 import app.daiyu.android.domain.HistoryLeafList.PackedText
 import app.daiyu.android.domain.HistoryLeafList.PackedTool
 import app.daiyu.android.domain.context.ContextRevision
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
 import java.lang.ref.WeakReference
-import java.util.concurrent.CancellationException
 
 /** Private to one traversal, never retained by an immutable list or its getters. */
-internal class ColdTextScratch {
+internal class ColdTextScratch(val active: () -> Unit = SendHistoryRead::checkInterrupted) {
     // At most one traversal's previous row. A weak source can only nominate
     // immutable, already verified pages; no owner, row or SQL verdict is shared.
-    private val previous = ArrayList<Pair<WeakReference<String>, ColdText>>(4)
+    private val previous = ArrayList<Pair<WeakReference<String>, WeakReference<ColdText>>>(4)
     fun prior(value: String): ColdText? {
-        for ((source, packed) in previous) if (source.get() == value) return packed
+        for ((source, packed) in previous) if (source.get() == value) return packed.get()
         return null
     }
     fun rotate(folded: Map<String, ColdText?>) {
         previous.clear()
         for ((source, packed) in folded) {
-            if (packed != null) previous.add(WeakReference(source) to packed)
+            if (packed != null) previous.add(WeakReference(source) to WeakReference(packed))
             if (previous.size == 4) break
         }
     }
-    val slab by lazy(LazyThreadSafetyMode.NONE) { ByteArray(2 * (ColdText.CHUNK + ColdText.MIN)) }
+    private var pool: DmrHistoryPage.Pool? = null
+    fun pages() = pool ?: DmrHistoryPage.Pool(active).also { pool = it }
+    fun release() { pool?.release() }
 }
 
 /** Immutable, transaction-independent leaves. No closures over the source row, SQL
@@ -38,7 +41,7 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
     // One scratch per SQL traversal. Neither a hit nor any row, call, string or
     // SQL verdict survives a comparison. The SQL side is always decoded first.
     internal class Comparison {
-        private val buffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(2 * (ColdText.CHUNK + ColdText.MIN)) }
+        private val buffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(DmrHistoryPage.MAX_BYTES) }
 
         private fun equal(packed: (() -> String)?, original: String?, actual: String?): Boolean = when (packed) {
             null -> original == actual
@@ -76,35 +79,63 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
         }
     }
 
-    // These are exact lengths of individual immutable fields, not bodyUnits,
-    // compressed charges, or evidence that two strings or two SQL rows match.
-    internal fun shortBlockFields(limit: Int): Boolean {
-        fun fits(cold: (() -> String)?, plain: String?) = when (cold) {
-            null -> (plain?.length ?: 0) <= limit
-            is ColdText -> cold.units <= limit
-            else -> false
-        }
-        return indices.all { i -> when (val leaf = slot(i)) {
-            is PackedText -> fits(leaf.body, null)
-            is PackedTool -> fits(leaf.args, leaf.base.invocation.arguments) && fits(leaf.output, leaf.base.result)
-            else -> when (val block = leaf()) {
-                is MessageBlock.Text -> block.text.length <= limit
-                is MessageBlock.Tool -> block.invocation.arguments.length <= limit && (block.result?.length ?: 0) <= limit
-                is MessageBlock.Video, is MessageBlock.Image -> true
-                else -> false
+    // Only the final private slot types can supply premeasured fields. A
+    // caller-defined list or callback must still go through the ordinary checks.
+    internal fun validateBlocks(field: (String) -> Unit) {
+        fun validate(cold: (() -> String)?, plain: String?) {
+            when (cold) {
+                null -> plain?.let(field)
+                is ColdText -> MessageHistoryCodec.checkFieldBytes(cold.fieldBytes)
+                else -> field(cold())
             }
-        } }
+        }
+        for (i in indices) when (val leaf = slot(i)) {
+            is PackedText -> validate(leaf.body, null)
+            is PackedTool -> {
+                validate(leaf.args, leaf.base.invocation.arguments)
+                validate(leaf.output, leaf.base.result)
+            }
+            else -> when (val block = leaf() as MessageBlock) {
+                is MessageBlock.Text -> field(block.text)
+                is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(field) }
+                is MessageBlock.Video, is MessageBlock.Image -> Unit
+            }
+        }
     }
 
-    internal fun shortProtocolFields(limit: Int) = indices.all { i -> when (val leaf = slot(i)) {
-        is ColdText -> leaf.units <= limit
-        is ColdReceiptWire -> leaf.units <= limit
-        else -> (leaf() as String).length <= limit
-    } }
+    internal fun protocolUnits(i: Int): Int = when (val leaf = slot(i)) {
+        is ColdText -> leaf.units
+        is ColdReceiptWire -> leaf.units
+        else -> (leaf() as String).length
+    }
+
+    internal fun validateProtocol(field: (String) -> Unit) {
+        for (i in indices) when (val leaf = slot(i)) {
+            is ColdText -> MessageHistoryCodec.checkFieldBytes(leaf.fieldBytes)
+            is ColdReceiptWire -> MessageHistoryCodec.checkFieldBytes(leaf.fieldBytes)
+            else -> field(leaf() as String)
+        }
+    }
+
+    internal fun sameSlot(index: Int, other: ColdHistoryList<*>) = slot(index) === other.slot(index)
+
+    internal fun toolCharacters(): Long = indices.sumOf { index ->
+        val leaf = slot(index)
+        val packed = leaf as? PackedTool
+        val tool = packed?.base ?: (leaf() as MessageBlock.Tool)
+        fun units(cold: (() -> String)?, plain: String?) = when (cold) {
+            null -> plain?.length ?: 0
+            is ColdText -> cold.units
+            else -> cold().length
+        }
+        tool.invocation.id.value.length.toLong() + tool.invocation.name.length +
+            units(packed?.args, tool.invocation.arguments) + units(packed?.output, tool.result)
+    }
 
     companion object {
         private fun <T> fixed(value: T): () -> T = { value }
         private fun <T> replace(values: List<T>, transform: (T) -> (() -> T)?): List<T> {
+            if (values is ColdHistoryList<*>) return values
             var result: ArrayList<() -> T>? = null
             var units = 0L
             values.forEachIndexed { index, value ->
@@ -120,6 +151,26 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
                 result?.add(getter ?: fixed(value))
             }
             return result?.let { ColdHistoryList(it, units) } ?: values
+        }
+
+        // Receipt proofs depend on the ordered tools, never text blocks.
+        // Snapshot the immutable slots, not their restored values or a caller list.
+        fun toolKeys(blocks: List<MessageBlock>): List<MessageBlock.Tool> {
+            val cold = blocks as? ColdHistoryList<*> ?: return blocks.filterIsInstance<MessageBlock.Tool>()
+            val tools = ArrayList<() -> MessageBlock.Tool>()
+            var units = 0L
+            for (index in cold.indices) when (val leaf = cold.slot(index)) {
+                is PackedText -> Unit
+                is PackedTool -> {
+                    tools.add(leaf)
+                    units += (leaf.output as? ColdText)?.units ?: leaf.base.result?.length ?: 0
+                }
+                else -> (leaf() as? MessageBlock.Tool)?.let { tool ->
+                    tools.add(fixed(tool))
+                    units += tool.result?.length ?: 0
+                }
+            }
+            return ColdHistoryList(tools, units)
         }
 
         // A position is only for the reference index, never a validation or send row.
@@ -159,13 +210,18 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
         private fun reason(base: ReportedReasoning, body: ColdText): () -> ReportedReasoning = { base.copy(text = body()) }
 
         fun pack(row: Message, encoder: PackedSqlBytes.Encoder, scratch: ColdTextScratch): Message {
+            return try { packRow(row, encoder, scratch) } finally { scratch.release() }
+        }
+
+        private fun packRow(row: Message, encoder: PackedSqlBytes.Encoder, scratch: ColdTextScratch): Message {
             // Only after validating the complete row. Equal independent spellings share
             // one compressed representation. The lookup itself never escapes.
             val folded = HashMap<String, ColdText?>()
             fun leaf(value: String): ColdText? {
                 if (value.length < ColdText.MIN) return null
+                scratch.active()
                 if (!folded.containsKey(value)) {
-                    folded[value] = scratch.prior(value) ?: ColdText.make(value, encoder, scratch.slab)
+                    folded[value] = scratch.prior(value) ?: ColdText.make(value, encoder, scratch.pages())
                 }
                 return folded[value]
             }
@@ -191,7 +247,8 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
             }
             fun protocol(values: List<String>) = replace(values) { raw ->
                 if (results.isEmpty() || raw.length < ColdReceiptWire.MIN) leaf(raw)
-                else wires[raw] ?: ColdReceiptWire.match(raw, results, ::leaf)?.also { wires[raw] = it } ?: leaf(raw)
+                else wires[raw] ?: ColdReceiptWire.match(raw, results, scratch.active, ::leaf)
+                    ?.also { wires[raw] = it } ?: leaf(raw)
             }
             fun reasons(values: List<ReportedReasoning>) = replace(values) { item ->
                 leaf(item.text)?.let { reason(item.copy(text = ""), it) }
@@ -206,6 +263,7 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
                 if (b === segment.blocks && p === segment.protocolItems && r === segment.reportedReasoning) segment
                 else segment.copy(blocks = b, protocolItems = p, reportedReasoning = r)
             }
+            scratch.active()
             scratch.rotate(folded)
             return if (wires.isEmpty() && folded.values.none { it != null }) row else row.copy(blocks = body,
                 protocolItems = wire, reportedReasoning = reported, historySegments = segments)
@@ -215,15 +273,18 @@ internal class ColdHistoryList<T> private constructor(entries: List<() -> T>,
 
 /** Exact UTF-16 units, including NUL and unpaired surrogates. Never normalize text,
  * parse protocol JSON or treat a compressed size as a SQL revision witness. */
-internal class ColdText private constructor(internal val units: Int, private val pages: List<PackedSqlBytes>,
-    original: String, private val ascii: Boolean) : ContextRevision.PagedText(original) {
+internal class ColdText private constructor(internal val units: Int, private val pages: List<DmrHistoryPage>,
+    original: String) : ContextRevision.PagedText(original) {
+    private val ascii = pages.all { it.ascii }
     internal val pageCapacity = pages.maxOf { it.size }
+    internal val fieldBytes = MessageHistoryCodec.longFieldBytes(original)
+
     override fun emitRevision(sink: ContextRevision.PageSink) {
         val buffer = sink.scratch(pageCapacity)
         if (ascii) {
             for (page in pages) {
                 SendHistoryRead.checkInterrupted()
-                page.restorePrefix(buffer)
+                page.restoreAt(buffer, 0)
                 sink.ascii(buffer, page.size)
             }
         } else visitUnits(buffer, comparing = false) { sink.put(it) }
@@ -240,8 +301,8 @@ internal class ColdText private constructor(internal val units: Int, private val
         var count = 0
         for (page in pages) {
             SendHistoryRead.checkInterrupted()
-            page.restorePrefix(buffer)
-            if (ascii) {
+            page.restoreAt(buffer, 0)
+            if (page.ascii) {
                 for (i in 0 until page.size) visit((buffer[i].toInt() and 255).toChar())
                 count += page.size
             } else {
@@ -262,68 +323,47 @@ internal class ColdText private constructor(internal val units: Int, private val
         return offset == units
     }
 
-    private fun restore(): String {
+    internal fun restore(): String {
+        SendHistoryRead.checkInterrupted()
         app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.sendWindow?.restoration(units, wire = false)
-        if (ascii) {
-            val bytes = heapSite(HeapSite.NEW_COLD_BYTES, units) { ByteArray(units) }
-            var offset = 0
-            for (page in pages) {
-                page.restoreAt(bytes, offset)
-                offset += page.size
+        val work = if (ascii) units.toLong() else units * 2L + pageCapacity
+        val owner = Dmr.owner()
+        return Dmr.track(DmrArea.HISTORY, work, owner).use {
+            val text = if (ascii) {
+                val bytes = heapSite(HeapSite.NEW_COLD_BYTES, units) { ByteArray(units) }
+                var offset = 0
+                for (page in pages) {
+                    SendHistoryRead.checkInterrupted()
+                    page.restoreAt(bytes, offset)
+                    offset += page.size
+                }
+                check(offset == units)
+                SendHistoryRead.checkInterrupted()
+                heapSite(HeapSite.WORK_COLD_STRING, units) { String(bytes, Charsets.US_ASCII) }
+            } else {
+                val size = (units * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val chars = heapSite(HeapSite.NEW_COLD_CHARS, size) { CharArray(units) }
+                val buffer = heapSite(HeapSite.NEW_COLD_BYTES, pageCapacity) { ByteArray(pageCapacity) }
+                var at = 0
+                visitUnits(buffer, comparing = false) { chars[at++] = it }
+                check(at == units)
+                SendHistoryRead.checkInterrupted()
+                heapSite(HeapSite.WORK_COLD_STRING, size) { String(chars) }
             }
-            check(offset == units)
-            return heapSite(HeapSite.WORK_COLD_STRING, units) { String(bytes, Charsets.US_ASCII) }
+            Dmr.observe(DmrArea.HISTORY, if (ascii) units.toLong() else units * 2L, owner)
+            SendHistoryRead.checkInterrupted()
+            text
         }
-        val chars = heapSite(HeapSite.NEW_COLD_CHARS, units * 2) { CharArray(units) }
-        val size = pageCapacity
-        val buffer = heapSite(HeapSite.NEW_COLD_BYTES, size) { ByteArray(size) }
-        var at = 0
-        for (page in pages) {
-            page.restorePrefix(buffer)
-            for (i in 0 until page.size step 2) {
-                chars[at++] = ((buffer[i].toInt() and 255) or (buffer[i + 1].toInt() shl 8)).toChar()
-            }
-        }
-        check(at == units)
-        return heapSite(HeapSite.WORK_COLD_STRING, units * 2) { String(chars) }
     }
 
     companion object {
         const val MIN = 16 * 1024
+        // Historical revision-probe span. Actual pages are smaller divisors
+        // so the fixture still crosses a page with the same workload.
         const val CHUNK = 128 * 1024
-        fun make(value: String, encoder: PackedSqlBytes.Encoder, bytes: ByteArray): ColdText? {
-            // Only exact ASCII (including NUL) can use one byte per unit. All
-            // other inputs keep the original UTF-16 path, including lone surrogates.
-            val ascii = value.all { it.code < 128 }
-            val width = if (ascii) 1 else 2
-            val pages = ArrayList<PackedSqlBytes>()
-            var total = 160L
-            var pos = 0
-            while (pos < value.length) {
-                if (Thread.currentThread().isInterrupted) throw CancellationException()
-                val left = value.length - pos
-                val count = if (left < CHUNK + MIN) left else CHUNK
-                if (ascii) {
-                    for (i in 0 until count) bytes[i] = value[pos + i].code.toByte()
-                } else for (i in 0 until count) {
-                    val code = value[pos + i].code
-                    bytes[2 * i] = code.toByte()
-                    bytes[2 * i + 1] = (code ushr 8).toByte()
-                }
-                val packed = encoder.packColdPrefix(bytes, count * width, count * width * 7 / 8) ?: return null
-                total += packed.charge + 64L
-                if (total >= value.length.toLong() * width) return null
-                // Verify one chunk at a time; never require another whole string to verify it.
-                packed.restorePrefix(bytes)
-                for (i in 0 until count) {
-                    val code = if (ascii) (bytes[i].toInt() and 255).toChar()
-                        else ((bytes[2 * i].toInt() and 255) or (bytes[2 * i + 1].toInt() shl 8)).toChar()
-                    check(code == value[pos + i]) { "历史文本压缩回读不一致" }
-                }
-                pages.add(packed)
-                pos += count
-            }
-            return ColdText(value.length, pages, value, ascii)
+        fun make(value: String, encoder: PackedSqlBytes.Encoder, pool: DmrHistoryPage.Pool): ColdText? {
+            if (value.length < MIN) return null
+            return ColdText(value.length, pool.pages(value, encoder) ?: return null, value)
         }
     }
 }

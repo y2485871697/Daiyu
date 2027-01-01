@@ -5,7 +5,10 @@ import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
-import app.daiyu.android.diagnostics.CheckpointPressure
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.memory.DmrLease
+import app.daiyu.android.storage.ReceiptScratchPool
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.domain.*
 import app.daiyu.android.storage.CommitMessageDecodeReuse
@@ -17,9 +20,12 @@ import app.daiyu.android.storage.ScreenHistoryReceiptReuse
 /** Pure, already-validated single-tool receipts and frozen single-text rows. No media handles, videos,
  * commands or runtime checkpoints. Every reuse proves all three independent SQL
  * columns from this transaction. No database access under the cache monitor. */
-internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private val signal: CancellationSignal?) {
+internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private val signal: CancellationSignal?) : java.io.Closeable {
     private class Entry(val row: Message, val proofs: ScreenHistoryReceiptReuse,
-        val columns: List<PackedSqlBytes>, val cost: Int)
+        val columns: List<PackedSqlBytes>, val cost: Int, val lease: DmrLease)
+    // A clear retires the store, not just its keys. A late WAL reader must
+    // not publish its old pending entries into a newly attached generation.
+    private val generation = synchronized(lock) { stores.getOrPut(db) { Store() } }
     private val pending = ArrayList<Entry>()
     private var pendingCost = 0
     private val codec by lazy(LazyThreadSafetyMode.NONE) { PackedSqlBytes.Encoder() }
@@ -31,7 +37,16 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         if (role != Message.ASSISTANT_ROLE || !db.inTransaction()) return null
         if (status == RunStatus.RUNNING) return running(owner, id, run, time)
         if (status != RunStatus.COMPLETED) return null
-        val entry = synchronized(lock) { stores[db]?.rows?.get(id) } ?: return null
+        val entry: Entry
+        val pin = synchronized(lock) {
+            entry = stores[db]?.rows?.get(id) ?: return null
+            entry.lease.share()
+        }
+        return pin.use { verified(entry, owner, id, run, role, status, time) }
+    }
+
+    private fun verified(entry: Entry, owner: ConversationId, id: MessageId, run: RunId, role: String,
+        status: RunStatus, time: Long?): Message? {
         val row = entry.row
         if (row.id != id || row.conversationId != owner || row.runId != run || row.role != role ||
             row.status != status || row.createdAt != time) return null
@@ -131,7 +146,13 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
     // No access to the writer's scratch, mutable validation memo or checkpoint.
     private fun running(owner: ConversationId, id: MessageId, run: RunId, time: Long?): Message? {
         val writer = synchronized(lock) { stores[db]?.writer?.get() } ?: return null
-        val pair = writer.publishedRow(id.value) ?: return null
+        // Keep the exact immutable generation charged until the last SQL read and
+        // validation finish, even if the writer replaces it in the meantime.
+        return writer.withPublishedRow(id.value) { pair -> verifyRunning(owner, id, run, time, pair) }
+    }
+
+    private fun verifyRunning(owner: ConversationId, id: MessageId, run: RunId, time: Long?,
+        pair: CommitMessageDecodeReuse.PackedRow): Message? {
         val row = pair.message
         val c = pair.fields
         if (row.id != id || row.conversationId != owner || row.runId != run || row.createdAt != time ||
@@ -260,7 +281,8 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         val columns = collectColumns(row, lengths, capture) ?: return value
         val cost = columns.sumOf { it.charge } + (value.protocolItems as SharedReceiptProtocol).charge + 16384
         if (pendingCost + cost <= 4 * 1024 * 1024 && pending.size < 48) {
-            pending.add(Entry(value, receipts, columns, cost))
+            val lease = Dmr.cache(DmrArea.RECEIPT, cost.toLong()) ?: return value
+            pending.add(Entry(value, receipts, columns, cost, lease))
             pendingCost += cost
         }
         return value
@@ -332,24 +354,38 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
     fun publish() {
         if (pending.isEmpty()) return
         check(!db.inTransaction())
+        if (Dmr.pressure() != 0) return close()
         synchronized(lock) {
+            if (stores[db] !== generation) return close()
+            val store = generation
             for (entry in pending) {
-                val row = entry.row
-                val cost = entry.cost
-                val store = stores.getOrPut(db) { Store() }
-                store.rows.remove(row.id)?.let { store.size -= it.cost }
-                while (store.rows.size >= 192 || store.size + cost > 16 * 1024 * 1024) {
-                    store.size -= checkNotNull(store.rows.remove(store.rows.keys.first())).cost
+                store.remove(entry.row.id)
+                while (store.rows.size >= 192 || store.size + entry.cost > 16 * 1024 * 1024) {
+                    store.remove(store.rows.keys.first())
                 }
-                store.rows[row.id] = entry
-                store.size += cost
+                store.rows[entry.row.id] = entry
+                store.size += entry.cost
             }
+            pending.clear() // ownership transferred to store
+            pendingCost = 0
         }
     }
+
+    override fun close() {
+        for (entry in pending) entry.lease.close()
+        pending.clear()
+        pendingCost = 0
+    }
+
     private class Store {
         var writer: java.lang.ref.WeakReference<CommitMessageDecodeReuse>? = null
         val rows = LinkedHashMap<MessageId, Entry>()
         var size = 0
+        fun remove(id: MessageId) {
+            val old = rows.remove(id) ?: return
+            size -= old.cost
+            old.lease.close()
+        }
     }
     companion object {
         // Only the immutable, single assistant tool produced by packed() has no
@@ -403,29 +439,57 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
         private val stores = java.util.WeakHashMap<SQLiteDatabase, Store>()
         private const val BUFFER_LIMIT = 12 * 1024 * 1024
         private val combined = java.util.concurrent.Semaphore(BUFFER_LIMIT)
-        private val scratch = ArrayList<ByteArray>()
+        private val scratch = ReceiptScratchPool(BUFFER_LIMIT)
         fun attach(db: SQLiteDatabase, writer: CommitMessageDecodeReuse) {
             synchronized(lock) {
                 val store = stores.getOrPut(db) { Store() }
                 if (store.writer?.get() !== writer) store.writer = java.lang.ref.WeakReference(writer)
             }
         }
-        fun clear(db: SQLiteDatabase) { synchronized(lock) { stores.remove(db); scratch.clear() } }
+        fun clear(db: SQLiteDatabase) {
+            synchronized(lock) {
+                val store = stores.remove(db)
+                if (store != null) {
+                    for (entry in store.rows.values) entry.lease.close()
+                    store.rows.clear()
+                    store.size = 0
+                }
+            }
+            scratch.clear()
+        }
         // Every ASCII code unit is its own UTF-8 byte, including embedded NUL.
         // A non-ASCII unit (even an unpaired surrogate) requires the full round trip.
         internal fun packBody(text: String, encoder: PackedSqlBytes.Encoder): PackedSqlBytes? {
             require(text.length in 524288..2097152)
-            buffer(text.length, allowLarger = true) { bytes ->
-                for (i in text.indices) {
-                    val c = text[i].code
-                    if (c > 127) return@buffer
-                    bytes[i] = c.toByte()
+            val size = Utf8Payload.byteCount(text, Long.MAX_VALUE).toInt()
+            return buffer(size, allowLarger = true) { bytes ->
+                if (size == text.length) {
+                    for (i in text.indices) {
+                        val c = text[i].code
+                        if (c > 127) return@buffer null // e.g. unpaired surrogate
+                        bytes[i] = c.toByte()
+                    }
+                } else {
+                    // No replacement and no second full-length round-trip String.
+                    val encoderUtf8 = Charsets.UTF_8.newEncoder()
+                    val out = java.nio.ByteBuffer.wrap(bytes, 0, size)
+                    if (!encoderUtf8.encode(java.nio.CharBuffer.wrap(text), out, true).isUnderflow ||
+                        !encoderUtf8.flush(out).isUnderflow || out.position() != size) return@buffer null
+                    val chars = CharArray(4096)
+                    java.io.InputStreamReader(java.io.ByteArrayInputStream(bytes, 0, size),
+                        Charsets.UTF_8.newDecoder()).use { input ->
+                        var at = 0
+                        while (true) {
+                            val count = input.read(chars)
+                            if (count < 0) break
+                            if (count > text.length - at) return@buffer null
+                            for (i in 0 until count) if (chars[i] != text[at++]) return@buffer null
+                        }
+                        if (at != text.length) return@buffer null
+                    }
                 }
-                return encoder.packPrefix(bytes, text.length, 128 * 1024)
+                encoder.packPrefix(bytes, size, 128 * 1024)
             }
-            val raw = text.toByteArray(Charsets.UTF_8)
-            val packed = encoder.pack(raw, 128 * 1024) ?: return null
-            return packed.takeIf { String(raw, Charsets.UTF_8) == text }
         }
         // Only the temporary byte array is shared. The returned immutable
         // String never aliases the buffer, which is wiped on every exit.
@@ -466,40 +530,7 @@ internal class HistoryReceiptEvidence(private val db: SQLiteDatabase, private va
             for (i in tail.indices) bytes[length - tail.length + i] = tail[i].code.toByte()
             heapSite(HeapSite.WORK_RECEIPT_STRING, length) { String(bytes, 0, length, Charsets.ISO_8859_1) }
         }
-        private inline fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T {
-            val observation = RuntimeDiagnostics.checkpointPressure?.historyWindow
-            val raw = borrow(size, allowLarger, observation)
-            try { return work(raw) } finally { recycle(raw, observation) }
-        }
-        private fun borrow(size: Int, allowLarger: Boolean, observation: CheckpointPressure.HistoryWindow?): ByteArray {
-            observation?.requested?.addAndGet(size.toLong())
-            val recycled = synchronized(lock) {
-                var i = scratch.indexOfLast { it.size == size }
-                if (i < 0 && allowLarger) {
-                    // Only length-bounded consumers may see a larger wiped slab.
-                    // Accept a nearby larger receipt for a live row, not an entire
-                    // multi-column history. Keep small-loan slack and the pool cap.
-                    val slack = (size / 4).coerceIn(65536, 256 * 1024)
-                    for (k in scratch.indices) if (scratch[k].size in size..(size + slack) &&
-                        (i < 0 || scratch[k].size < scratch[i].size)) i = k
-                }
-                if (i < 0) null else scratch.removeAt(i)
-            }
-            val raw = if (recycled != null) heapSite(HeapSite.REUSE_RECEIPT_SCRATCH, recycled.size) { recycled }
-                else heapSite(HeapSite.NEW_RECEIPT_SCRATCH, size) { ByteArray(size) }
-                    .also { observation?.allocated?.addAndGet(size.toLong()) }
-            if (raw.size > size) observation?.larger?.addAndGet(size.toLong())
-            return raw
-        }
-        private fun recycle(raw: ByteArray, observation: CheckpointPressure.HistoryWindow?) {
-            raw.fill(0)
-            if (raw.size <= BUFFER_LIMIT) synchronized(lock) {
-                while (scratch.isNotEmpty() && scratch.sumOf { it.size } + raw.size > BUFFER_LIMIT) {
-                    val evicted = scratch.removeAt(0)
-                    observation?.evicted?.addAndGet(evicted.size.toLong())
-                }
-                if (scratch.size < 24) scratch.add(raw)
-            }
-        }
+        private fun <T> buffer(size: Int, allowLarger: Boolean = false, work: (ByteArray) -> T): T =
+            scratch.use(size, allowLarger, RuntimeDiagnostics.checkpointPressure?.historyWindow, work)
     }
 }

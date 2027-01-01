@@ -11,18 +11,34 @@ internal object MessagesStream {
     private fun protocol(valid: Boolean) {
         if (!valid) throw ModelRequestException(ModelFailure.PROTOCOL)
     }
-    private class Block(val wire: JSONObject) {
+    private class Fragments {
         val text = StringBuilder()
         val json = StringBuilder()
         val signature = StringBuilder()
-        var stopped = false
     }
+    private class Block(val wire: JSONObject) {
+        private var active: Fragments? = Fragments()
+        val text get() = checkNotNull(active).text
+        val json get() = checkNotNull(active).json
+        val signature get() = checkNotNull(active).signature
+        val stopped get() = active == null
+        fun stop() { active = null }
+    }
+    class Envelope(val item: JSONObject, val raw: String)
 
     fun read(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit): String =
         readWithStopReason(reader, cancelled, sink, null)
 
     fun readWithStopReason(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
-                           stopReason: ((String) -> Unit)?, summaryRequest: Boolean = false): String {
+                           stopReason: ((String) -> Unit)?, summaryRequest: Boolean = false): String =
+        readEnvelope(reader, cancelled, sink, stopReason, summaryRequest).raw
+
+    fun readEnvelope(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
+                     stopReason: ((String) -> Unit)?, summaryRequest: Boolean): Envelope =
+        StreamWorkingSet().use { decode(reader, cancelled, sink, stopReason, summaryRequest, it) }
+
+    private fun decode(reader: BufferedReader, cancelled: () -> Boolean, sink: (ModelEvent) -> Unit,
+                       stopReason: ((String) -> Unit)?, summaryRequest: Boolean, memory: StreamWorkingSet): Envelope {
         val trace = (reader as? ProviderRequestTrace.Reader)?.trace
         var deliveryFailure: Exception? = null
         fun deliver(event: ModelEvent) {
@@ -119,13 +135,14 @@ internal object MessagesStream {
                                 protocol(callId.isNotBlank() && callIds.add(callId) && wire.getString("name").isNotBlank())
                                 val initialInput = MessagesRequest.validateObject(wire.getJSONObject("input"),
                                     MessagesRequest.MAX_TOOL_INPUT_CONTAINER_DEPTH)
-                                chars += initialInput.toString().length
+                                val arguments = initialInput.toString()
+                                chars += arguments.length
                                 protocol(chars <= 2_000_000)
                                 val toolId = "$id:$index"
                                 wire.optString("name").takeIf { it.isNotEmpty() }?.let {
                                     deliver(ModelEvent.OutputDelta("$toolId:name", it))
                                 }
-                                if (initialInput.length() > 0) deliver(ModelEvent.OutputDelta("$toolId:arguments", initialInput.toString()))
+                                if (initialInput.length() > 0) deliver(ModelEvent.OutputDelta("$toolId:arguments", arguments))
                             }
                             else -> {
                                 if (MessagesRequest.isServerToolUse(wire.optString("type")) && !wire.has("input"))
@@ -134,7 +151,7 @@ internal object MessagesStream {
                                 if (MessagesRequest.isServerToolUse(wire.optString("type")) &&
                                     wire.optString("name") in setOf("web_search", "deepseek_web_search"))
                                     deliver(ModelEvent.NativeSearch(wire.getString("id"), NativeSearchPhase.RUNNING))
-                                chars += wire.toString().length
+                                chars += ProtocolJson.length(wire)
                                 protocol(chars <= 2_000_000)
                             }
                         }
@@ -167,7 +184,7 @@ internal object MessagesStream {
                             "citations_delta" -> {
                                 protocol(block.wire.getString("type") == "text")
                                 val citation = delta.getJSONObject("citation")
-                                chars += citation.toString().length
+                                chars += ProtocolJson.length(citation)
                                 protocol(chars <= 2_000_000)
                                 val list = block.wire.optJSONArray("citations") ?: JSONArray().also { block.wire.put("citations", it) }
                                 list.put(citation)
@@ -205,7 +222,6 @@ internal object MessagesStream {
                         protocol(id != null && reason == null)
                         val block = blocks[event.getInt("index")] ?: throw ModelRequestException(ModelFailure.PROTOCOL)
                         protocol(!block.stopped)
-                        block.stopped = true
                         when (block.wire.getString("type")) {
                             "text" -> block.wire.put("text", block.text.toString())
                             // Relays that strip signatures still show the text; the unsigned block is never replayed.
@@ -213,6 +229,9 @@ internal object MessagesStream {
                             else -> if ((block.wire.getString("type") == "tool_use" || MessagesRequest.isServerToolUse(block.wire.getString("type"))) && block.json.isNotEmpty())
                                 block.wire.put("input", MessagesRequest.jsonObject(block.json.toString(), MessagesRequest.MAX_TOOL_INPUT_CONTAINER_DEPTH))
                         }
+                        // Wire strings now own the finished block. Never retain its large
+                        // delta builders until the end of the whole response.
+                        block.stop()
                     }
                     "message_delta" -> {
                         protocol(id != null && blocks.values.all { it.stopped })
@@ -232,7 +251,7 @@ internal object MessagesStream {
                         // still needs explicit authorization and complete replayable input.
                         if (reason == null && id != null && blocks.values.all { it.stopped } &&
                             blocks.values.all { it.wire.getString("type") in setOf("text", "thinking", "redacted_thinking") } &&
-                            blocks.values.any { it.wire.getString("type") == "text" && it.text.isNotBlank() }) reason = "end_turn"
+                            blocks.values.any { it.wire.getString("type") == "text" && it.wire.getString("text").isNotBlank() }) reason = "end_turn"
                         trace?.streamIssue = when {
                             blocks.values.any { !it.stopped } -> ModelStreamIssue.UNCLOSED_BLOCK
                             reason == null -> ModelStreamIssue.MISSING_STOP_REASON
@@ -253,17 +272,19 @@ internal object MessagesStream {
                     }
                     else -> throw ModelRequestException(ModelFailure.PROTOCOL)
                 }
+                memory.update(chars)
                 true
             }
             if (cancelled()) throw InterruptedException()
             if (!terminal) throw ModelRequestException(ModelFailure.INCOMPLETE, transportInterrupted = true)
             trace?.streamStage = ModelStreamStage.SAVED_ENVELOPE
             val content = JSONArray()
-            blocks.values.filterNot { it.wire.optString("type") == "thinking" && it.signature.isBlank() }
+            blocks.values.filterNot { it.wire.optString("type") == "thinking" && it.wire.getString("signature").isBlank() }
                 .forEach { content.put(it.wire) }
             // Validate the complete saved envelope (including unknown retained wire fields)
             // before confirming any tool; it must fit both history replay and the next POST.
-            val saved = MessagesRequest.message("assistant", content).toString()
+            val item = MessagesRequest.message("assistant", content)
+            val saved = ProtocolJson.encode(item)
             val confirmedUsage = ProviderUsage.messages(input, output, cached, creation)
             val sourceBlocks = blocks.values.filter { it.wire.optString("type") == "text" }
             val sources = NativeSearchSources()
@@ -281,10 +302,11 @@ internal object MessagesStream {
             blocks.forEach { (index, block) ->
                 when (block.wire.getString("type")) {
                     "text" -> {
+                        val text = block.wire.getString("text")
                         deliver(ModelEvent.TextFinal("$id:$index", if (block === sourceBlocks.lastOrNull())
-                            sources.display(block.text.toString()) else block.text.toString()))
+                            sources.display(text) else text))
                     }
-                    "thinking" -> deliver(ModelEvent.ReasoningFinal("$id:$index", block.text.toString()))
+                    "thinking" -> deliver(ModelEvent.ReasoningFinal("$id:$index", block.wire.getString("thinking")))
                     "tool_use" -> deliver(ModelEvent.ToolReady(ToolInvocation(ToolCallId(block.wire.getString("id")),
                         block.wire.getString("name"), block.wire.getJSONObject("input").toString())))
                 }
@@ -298,7 +320,7 @@ internal object MessagesStream {
             // Anthropic input_tokens excludes both cache categories; expose total input and cache reads.
             confirmedUsage?.let(::deliver)
             if (cancelled()) throw InterruptedException()
-            return saved
+            return Envelope(item, saved)
         } catch (failure: JSONException) {
             if (failure === deliveryFailure) throw failure
             trace?.streamIssue = ModelStreamIssue.JSON_SHAPE

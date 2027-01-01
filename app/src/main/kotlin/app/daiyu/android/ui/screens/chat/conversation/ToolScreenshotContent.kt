@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,14 +32,14 @@ internal fun ToolScreenshotContent(controller: ChatController, step: WorkStepUi,
     val owner = step.owner ?: return
     val dataRevision = controller.dataRevision
     val screenshotRevision = controller.screenScreenshotRevision
-    val initial = remember(controller, owner, step.toolCallId, step.hasScreenScreenshot, step.hasBrowserScreenshot, screenshotRevision) {
-        controller.cachedToolScreenshot(owner, step.toolCallId)
+    // Seed once but do not keep a second, stale bitmap after image is replaced.
+    val states = remember(controller, owner, step.toolCallId, step.hasScreenScreenshot, step.hasBrowserScreenshot, dataRevision, screenshotRevision) {
+        val initial = controller.cachedToolScreenshot(owner, step.toolCallId)
+        Triple(mutableStateOf(initial?.image), mutableStateOf(initial?.cleared == true), mutableStateOf(initial == null))
     }
-    var image by remember(controller, owner, step.toolCallId, step.hasScreenScreenshot, step.hasBrowserScreenshot, screenshotRevision) {
-        mutableStateOf(initial?.image)
-    }
-    var cleared by remember(controller, owner, step.toolCallId, step.hasScreenScreenshot, step.hasBrowserScreenshot, screenshotRevision) { mutableStateOf(initial?.cleared == true) }
-    var loading by remember(controller, owner, step.toolCallId, step.hasScreenScreenshot, step.hasBrowserScreenshot, screenshotRevision) { mutableStateOf(initial == null) }
+    var image by states.first
+    var cleared by states.second
+    var loading by states.third
     var revision by remember(owner, step.toolCallId) { mutableStateOf(0) }
     DisposableEffect(controller, owner, step.toolCallId, step.state, controller.ready, controller.dataBusy,
         dataRevision, screenshotRevision, revision, active) {
@@ -57,6 +58,9 @@ internal fun ToolScreenshotContent(controller: ChatController, step: WorkStepUi,
         if (!loading && !cleared) TextButton(text = "重新读取", modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp), onClick = { if (active) revision++ })
     }
     image?.let { bitmap ->
+        HoldPreviewPixels(bitmap) {
+            controller.cachedToolScreenshot(owner, step.toolCallId)?.takeIf { it.image === bitmap }?.borrow()
+        }
         val preview = remember(controller, owner, step.toolCallId, dataRevision, screenshotRevision, bitmap) {
             ToolScreenshotMediaPreview(
                 key = "tool-screenshot:$owner:${step.toolCallId}:$dataRevision:$screenshotRevision",

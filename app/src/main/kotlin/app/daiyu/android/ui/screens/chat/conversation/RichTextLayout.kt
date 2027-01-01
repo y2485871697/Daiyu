@@ -21,24 +21,46 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import app.daiyu.android.diagnostics.ScrollTextTiming
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.ui.ChatCacheTrims
+import app.daiyu.android.ui.ChatTrimTarget
 import kotlin.math.roundToInt
 
 // A bounded working set, not a message cache. A key contains no View, LinkInteractionListener,
 // coordinates, presentation controller, selection id or ink cursor. Entries can survive lazy
 // disposal. Only the current viewport owns the working set, not a global or saved state holder.
-internal class LayoutWindow<K : Any, V : Any>(private val capacity: Int, private val budget: Int) {
+internal class LayoutWindow<K : Any, V : Any>(
+    private val capacity: Int,
+    private val budget: Int,
+    // Only paragraph windows are byte weighted. Outline masks use counts and
+    // hold live State objects; don't charge 16 KiB or discard those per cell.
+    private val memory: ChatCacheWindow? = null,
+) : ChatTrimTarget {
     private class Entry<V>(val value: V, val cost: Int)
     private val entries = LinkedHashMap<K, Entry<V>>(32, .75f, true)
     private var used = 0
-    fun clear() { entries.clear(); used = 0 }
+    private var watching = false
+    override fun trimOptional() = clear()
+    fun clear() { entries.clear(); used = 0; memory?.clear() }
     operator fun get(key: K): V? = entries[key]?.value
     fun put(key: K, value: V, cost: Int) {
         used -= entries.remove(key)?.cost ?: 0
-        if (capacity <= 0 || cost !in 1..budget) return
+        if (capacity <= 0 || cost !in 1..budget) {
+            if (memory?.cover(used.toLong()) == false) clear()
+            return
+        }
         while (entries.size >= capacity || used > budget - cost) {
             val it = entries.values.iterator()
             used -= it.next().cost
             it.remove()
+        }
+        if (memory?.cover(used.toLong() + cost) == false) {
+            clear()
+            return
+        }
+        if (memory != null && !watching) {
+            ChatCacheTrims.watch(this)
+            watching = true
         }
         entries[key] = Entry(value, cost)
         used += cost
@@ -52,7 +74,8 @@ internal class MovingParagraphs {
     // Allow a couple of nearby grids plus prose, not the history. Charge a minimum per
     // paragraph, UTF-16 source + shaping buffers, span runs and per-line geometry. This
     // bounds logical payload; actual native font/graphics allocations belong to Compose.
-    private val window = LayoutWindow<ParagraphKey, TextLayoutResult>(256, 1024 * 1024)
+    private val window = LayoutWindow<ParagraphKey, TextLayoutResult>(256, 1024 * 1024,
+        ChatCacheWindow(DmrArea.MARKDOWN))
     private var bound: TableEnvironment? = null
     fun bind(environment: TableEnvironment): MovingParagraphs {
         if (bound?.matches(environment) != true) {

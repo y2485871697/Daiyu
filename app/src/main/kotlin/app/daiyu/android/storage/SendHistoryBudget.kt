@@ -7,7 +7,7 @@ import java.util.concurrent.CancellationException
  * probe supplies a fixed sample; never infer send eligibility from ART usage. */
 internal class SendHistoryBudget(private val cancelled: () -> Boolean,
     private val budget: HistoryMemoryBudget? = null) {
-    private val retained = RetainedHistory()
+    private val retained = RetainedHistory(::checkSpace)
 
     fun checkSpace() {
         if (Thread.currentThread().isInterrupted || cancelled()) throw CancellationException()

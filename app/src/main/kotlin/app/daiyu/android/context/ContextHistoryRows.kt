@@ -54,7 +54,7 @@ internal class ContextHistoryRows(
         send?.sample()
         sendBudget?.checkSpace()
         val columns = ContextMessageColumns(db, id, signal, segments, proof, capture,
-            sendStrings = if (sendBudget != null && segments.size > 1) scratch else null)
+            sendStrings = scratch)
         val protocol = columns.protocol()
         send?.sample()
         sendBudget?.checkSpace()

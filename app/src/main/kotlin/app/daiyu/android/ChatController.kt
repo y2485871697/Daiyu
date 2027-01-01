@@ -1,5 +1,7 @@
 package app.daiyu.android
 
+import app.daiyu.android.memory.DmrRun
+import app.daiyu.android.memory.DmrReason
 import app.daiyu.android.diagnostics.TextSendTiming
 import app.daiyu.android.diagnostics.TextSendTiming.Point as TextPoint
 import app.daiyu.android.diagnostics.VideoChatTrace
@@ -123,6 +125,7 @@ class ChatApplication:Application() {
     private var touchHaptics: AutoCloseable? = null
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        app.daiyu.android.memory.Dmr.trim()
         app.daiyu.android.ui.screens.chat.conversation.trimMarkdownCaches()
         if (::controller.isInitialized) {
             controller.trimScreenshotPreviews()
@@ -2005,7 +2008,7 @@ class ChatController internal constructor(private val application:Application,
         val provider: ProviderSnapshot, val modelBinding: Pair<String, String>? = null,
         val supplementImageProvider: ProviderSnapshot = provider, val parallelText: Boolean = false,
         val parallelToolRun: Boolean = false, val outputRate: MainOutputRate,
-        val ordinaryWorkspace: java.nio.file.Path?, val videoTrace: VideoChatTrace? = null) {
+        val ordinaryWorkspace: java.nio.file.Path?, val memory: DmrRun, val videoTrace: VideoChatTrace? = null) {
         val allowsParallelConversations get() = parallelText || parallelToolRun
         var presented = initial
         var balanceRefreshRequested = false
@@ -2993,6 +2996,7 @@ class ChatController internal constructor(private val application:Application,
     private fun fenceRun(lifetime:RunResources) {
         if(lifetime.fenced) return
         lifetime.fenced=true
+        lifetime.memory.mark(DmrReason.FENCED)
         if (nativeSearchOwner?.runId == lifetime.initial.runId.value && lifetime.presented.status != RunStatus.COMPLETED) {
             nativeSearchOwner = null
             nativeSearchActivity = app.daiyu.android.voice.control.VoiceNativeSearchActivity()
@@ -5237,10 +5241,12 @@ class ChatController internal constructor(private val application:Application,
         // The observer must be OUTSIDE the fully assembled video/image/auxiliary port. It is
         // diagnostic only: no open/resume/repost or tool replay; only approved background sessions resume.
         // Both assignment and callback reads of this original lifetime are under our monitor.
-        var reconnectResources: RunResources? = null
+        // Only the installed/draining registries own this generation. A late callback
+        // retained by an old provider must not pin the entire retired runner and tools.
+        var reconnectResources: java.lang.ref.WeakReference<RunResources>? = null
         fun postReconnectNotice(message: String?) {
             handler.post { synchronized(this) {
-                val original = reconnectResources
+                val original = reconnectResources?.get()
                 if (original != null && installed(original) && !original.fenced && !closed &&
                     runFor(assistant) === original) {
                     if (message != null || problem == original.reconnectNotice) problem = message
@@ -5270,6 +5276,7 @@ class ChatController internal constructor(private val application:Application,
             shizukuPreparation == null && shizukuAuthorization == null && gui == null
         // Only this sender can relinquish the bindings. Cancellation/close can race either
         // bind, and even a durable send receipt does not guarantee a run will be installed.
+        val runMemory = DmrRun()
         var pendingBindingStore: SQLiteRuntimeStore? = null
         try {
         val prepared = try {
@@ -5619,7 +5626,7 @@ class ChatController internal constructor(private val application:Application,
                     conversationId, bindingStore.contextUsageModel(conversationId))
             val owned = ChatRunner(observedModel, database, tools,
                 RunnerOptions(replyAdmission = replyAdmission,
-                    freezeHistory = { app.daiyu.android.context.freezeContextMessages(it) },
+                    freezeHistory = { app.daiyu.android.context.freezeContextMessages(it).also { rows -> runMemory.index(rows.size) } },
                     logicalArchiveTail = preparedContext.history.logicalTail,
                     onStreamOutput = outputRate::accept,
                     onRequestCompletedBoundary = { outputRate.complete(); synchronized(this) { notifyChanged() } },
@@ -5627,7 +5634,7 @@ class ChatController internal constructor(private val application:Application,
                     diagnostics = app.daiyu.android.diagnostics.RuntimeDiagnosticBridge, reconnect=frozenReconnect.runnerPolicyWithDiagnostics { event ->
                     // Capture before enqueueing UI work so a later fence cannot erase an emitted terminal.
                     synchronized(this) {
-                        val original = reconnectResources
+                        val original = reconnectResources?.get()
                         val current = original?.presented
                         if (original == null || !installed(original) || original.fenced || closed ||
                             current?.id != assistant.id || current.runId != run ||
@@ -5673,7 +5680,7 @@ class ChatController internal constructor(private val application:Application,
                             initialMeter = contextStart?.meter,
                             videoInputs = videoPlan?.inputs ?: modelVideoInputs) { activity ->
                             synchronized(this) {
-                                val original = reconnectResources
+                                val original = reconnectResources?.get()
                                 if (original != null && installed(original) && !original.fenced) {
                                     if (activity.running && !activity.waiting) runtimeStore?.bindCompressionModel(assistant, activity.model, activity)
                                     postCompressionActivity(activity)
@@ -5687,12 +5694,12 @@ class ChatController internal constructor(private val application:Application,
                         if (!closed && runFor(assistant) != null) notifyChanged()
                     } },
                     onToolBatchActivity = { owner -> synchronized(this) {
-                        val original = reconnectResources
+                        val original = reconnectResources?.get()
                         if (original != null && installed(original) && !original.fenced && !closed &&
                             owner.owns(original.initial)) enqueueChange(owner.conversationId, batchEdge = true)
                     } },
                     onToolPresentationChanged = { owner -> synchronized(this) {
-                        val original = reconnectResources
+                        val original = reconnectResources?.get()
                         if (original != null && installed(original) && !original.fenced && !closed &&
                             owner.owns(original.initial)) notifyChanged()
                     } },
@@ -5922,7 +5929,7 @@ class ChatController internal constructor(private val application:Application,
         mainSessionContext.videoChatTrace?.run(VideoStep.ACCEPTED)
         val lifetime=RunResources(assistant,owned,tools,auxiliaryPort,token.summaryPreparation, requestProvider,
             frozenProvider.localModelIdentity?.let { frozenProvider.editor.slotId to it }, auxiliaryFrozen?.provider ?: provider, token.parallelText,
-            outputRate = outputRate, videoTrace = mainSessionContext.videoChatTrace,
+            outputRate = outputRate, memory = runMemory, videoTrace = mainSessionContext.videoChatTrace,
             ordinaryWorkspace = if (ordinaryRun) workspace.resolved.hostDirectory.toPath() else null,
             parallelToolRun = gui != null || browserPreparation != null || mcpPreparation != null ||
                 imageAttempt != null || videoAttempt != null || token.video != null || voiceConversation)
@@ -5970,9 +5977,10 @@ class ChatController internal constructor(private val application:Application,
                     control.installedOwner = assistant
                 }
                 token.summaryTransferred = true
-                reconnectResources=lifetime
+                reconnectResources = java.lang.ref.WeakReference(lifetime)
                 generation?.let { it.runner=owned; it.catalog=tools }
                 val firstHistory = app.daiyu.android.media.ScreenHistoryProjection.Pending(runHistory)
+                lifetime.memory.install(runHistory.size)
                 enqueueSlice(lifetime,allowStopped=true,firstAfterCommit=true) {
                     val interruption = synchronized(this) {
                         when {
@@ -6018,11 +6026,15 @@ class ChatController internal constructor(private val application:Application,
         check(!lifetime.busy)
         lifetime.busy=true
         val task = Runnable {
-            val allowed=synchronized(this) {installed(lifetime) && (allowStopped || !lifetime.fenced)}
+            val allowed=synchronized(this) {
+                val start = installed(lifetime) && (allowStopped || !lifetime.fenced)
+                if (start && !lifetime.fenced) lifetime.memory.mark(DmrReason.SLICE)
+                start
+            }
             lifetime.videoTrace?.run(if (allowed) VideoStep.RUN_START else VideoStep.NOT_STARTED)
             if (allowed) diagnostics?.recordAsync(app.daiyu.android.diagnostics.DiagnosticEvent.RUN_SLICE_STARTED)
             val result=if(allowed) runCatching {
-                RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.RUN, work = work)
+                lifetime.memory.slice { RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.RUN, work = work) }
             } else null
             result?.fold(onSuccess = { slice ->
                 lifetime.videoTrace?.let { video -> when (slice) {
@@ -6093,7 +6105,10 @@ class ChatController internal constructor(private val application:Application,
                     }
                 })
             if(lifetime.result!=null || lifetime.fenced) cleanupRun(lifetime)
-            else if(lifetime.waiting) beginQuestion(lifetime,checkNotNull(lifetime.offer))
+            else if(lifetime.waiting) {
+                lifetime.memory.mark(DmrReason.QUESTION)
+                beginQuestion(lifetime,checkNotNull(lifetime.offer))
+            }
         }}
     }
     private fun beginQuestion(lifetime:RunResources,offer:BarrierOffer) {
@@ -6203,6 +6218,7 @@ class ChatController internal constructor(private val application:Application,
         if(lifetime.result==null) return
         if(!lifetime.devicesClosing) {
             lifetime.devicesClosing=true
+            lifetime.memory.mark(DmrReason.DEVICES)
             // Only a committed ordinary turn can hand off. Suspensions, failed commits and
             // exclusive device sessions still require their own acknowledgement protocol.
             val terminal = checkNotNull(lifetime.result)
@@ -6220,6 +6236,7 @@ class ChatController internal constructor(private val application:Application,
                     handler.post {synchronized(this) {
                         if(ownsCleanup(lifetime)) {
                             lifetime.deviceCleanup.observe(result)
+                            if (!lifetime.deviceCleanup.drained) lifetime.memory.mark(DmrReason.UNCONFIRMED)
                             if(lifetime.deviceCleanup.drained) cleanupRun(lifetime)
                             // Catalog records the failure. Do not publish an old error into a new turn.
                             else if (installed(lifetime)) {
@@ -6250,6 +6267,7 @@ class ChatController internal constructor(private val application:Application,
         if (!lifetime.screenImagesCleaned) {
             if (!lifetime.screenImagesCleaning) {
                 lifetime.screenImagesCleaning = true
+                lifetime.memory.mark(DmrReason.IMAGES)
                 lifetime.screenImagesCleanupFailed = false
                 screenshotExecutor.execute {
                     val cleaned = runCatching { screenToolImages.finishRun(
@@ -6264,6 +6282,7 @@ class ChatController internal constructor(private val application:Application,
                             cleanupRun(lifetime)
                         }, onFailure = {
                             lifetime.screenImagesCleanupFailed = true
+                            lifetime.memory.mark(DmrReason.UNCONFIRMED)
                             android.util.Log.e("DaiyuMedia", "temporary_screen_capture_cleanup_failed", it)
                             if (draining(lifetime)) return@synchronized
                             problem = "操作临时截图清理失败；请重试停止"
@@ -6285,6 +6304,7 @@ class ChatController internal constructor(private val application:Application,
             conversationMarkersChanged()
         }
         runtimeStore?.releaseRunBindings(lifetime.initial)
+        lifetime.memory.close()
         pruneExecutionLeases()
         if (lifetime.modelBinding?.let(::unavailable) == true) modelDeletionRevision++
         scheduleDeletedModelCleanup()

@@ -5,6 +5,8 @@ import app.daiyu.android.diagnostics.heapSite
 import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
 
 /** Avoid the API26 CursorWindow row limit without truncating a persisted JSON field. */
 internal object SQLiteText {
@@ -371,6 +373,7 @@ internal object SQLiteText {
         checkCancelled()
         val witness = if (length.toLong() <= witnessLimit)
             heapSite(HeapSite.NEW_HISTORY_WITNESS, length, 3) { ByteArray(length) } else null
+        if (witness != null) Dmr.observe(DmrArea.SQL, witness.size.toLong())
         val slab = heapSite(HeapSite.NEW_HISTORY_SLAB, 64 * 1024, 3) { ByteArray(64 * 1024) }
         RuntimeDiagnostics.checkpointPressure?.let { counters ->
             counters.measuredHistorySlabBytes.addAndGet(slab.size.toLong())
@@ -415,7 +418,7 @@ internal object SQLiteText {
             val field = diagnosticField("messages", column)
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = newSlab(minOf(size, 64 * 1024), field)
+                val slab = readerSlab(size, field)
                 return readSlabs(size, slab, ::active, { offset, count ->
                     query.readColumnBlob(0, slab, 0, count, offset)
                 }, read = read)
@@ -449,7 +452,7 @@ internal object SQLiteText {
                 val field = diagnosticField(table, column)
                 RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
                 RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ, revision = field, size = size.toLong()) {
-                    val slab = newSlab(64 * 1024, field)
+                    val slab = readerSlab(size, field)
                     // A nullable decode result is distinct from an unavailable mapping.
                     Streamed(withSlabReader(size, slab, ::active, { offset, count ->
                         load(slab, offset, count)
@@ -467,7 +470,7 @@ internal object SQLiteText {
             val field = diagnosticField(table, column)
             RuntimeDiagnostics.checkpointPressure?.visitProbe?.field(field.toInt(), size.toLong())
             fun decode(): T {
-                val slab = newSlab(minOf(size, 64 * 1024), field)
+                val slab = readerSlab(size, field)
                 // Like the chunk reader, comparisons may reject a prefix early.
                 // Only the caller's strict parser can establish an exact match.
                 return withSlabReader(size, slab, ::active, { offset, count ->
@@ -477,6 +480,13 @@ internal object SQLiteText {
             if (size < CHUNK_BYTES) decode() else RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.SQL_TEXT_LARGE_READ,
                 revision = field, size = size.toLong(), work = ::decode)
         }
+    }
+
+    // Ordinary owner/context readers have no page-alignment requirement.
+    // Measured witnesses and matched-column folds retain their fixed widths.
+    private fun readerSlab(bytes: Int, field: Long): ByteArray {
+        val limit = if (bytes <= 8192) bytes else Dmr.chunkBytes(minOf(bytes, 64 * 1024))
+        return newSlab(limit, field)
     }
 
     /** Same transactional snapshot, UTF-8 size budget and chunk boundary as withReader. */
@@ -516,7 +526,7 @@ internal object SQLiteText {
         } ?: return null
         val witness = if (length in 1..witnessLimit)
             heapSite(HeapSite.NEW_SQL_WITNESS, length.toInt(), diagnosticField(table, column)) { ByteArray(length.toInt()) } else null
-        witness?.let { first.copyInto(it) }
+        witness?.let { Dmr.observe(DmrArea.SQL, it.size.toLong()); first.copyInto(it) }
         // Keep the exact SQL spelling, not a re-encoding of the parsed row. Only
         // the original strict reader can finish this read, including its EOF.
         val fold = if (length in CHUNK_BYTES.toLong()..(4L * CHUNK_BYTES)) beginHistory?.invoke() else null
@@ -535,6 +545,8 @@ internal object SQLiteText {
                 }
             }.use { source -> parse(source).also {
                 if (witness != null || fold != null || onBudget != null) check(source.read() == -1)
+                cancellationSignal?.throwIfCanceled()
+                SendHistoryRead.checkInterrupted()
             } }
         }
         fun decode(): T = try { pass(displayProjection, read) }
@@ -599,11 +611,15 @@ internal object SQLiteText {
                 return n
             }
         }
+        val loan = if (slab.size >= 8192) Dmr.track(DmrArea.SQL, slab.size.toLong()) else null
         return try {
             java.io.InputStreamReader(if (displayProjection) HistoryRange.displayInput(input) else input, strictDecoder()).use { source ->
                 read(source).also { checkCancelled() }
             }
-        } finally { slab.fill(0) }
+        } finally {
+            slab.fill(0)
+            loan?.close()
+        }
     }
 
     // The native statement stays on a single row. A sizing pass over its bytes
@@ -613,38 +629,58 @@ internal object SQLiteText {
         load: (ByteArray, Int, Int) -> Int): String {
         require(length in (CHUNK_BYTES + 1)..(64 * CHUNK_BYTES) && first.size == CHUNK_BYTES)
         val slab = newSlab(64 * 1024, 0)
-        val chars = try {
-            var units = length - utf16Savings(first, first.size, checkCancelled)
+        var ascii = true
+        fun savings(bytes: ByteArray, n: Int): Int {
+            val saved = utf16Savings(bytes, n, checkCancelled, signalAscii = true)
+            if (saved < 0) return 0
+            ascii = false
+            return saved
+        }
+        val units = try {
+            var count = length - savings(first, first.size)
             var offset = first.size
             while (offset < length) {
                 checkCancelled()
                 val n = minOf(slab.size, length - offset)
                 check(load(slab, offset, n) == n)
-                units -= utf16Savings(slab, n, checkCancelled)
+                count -= savings(slab, n)
                 offset += n
             }
             checkCancelled()
-            if (units < 0) throw java.nio.charset.MalformedInputException(1)
-            heapSite(HeapSite.NEW_SQL_CHARS, units * 2) { CharArray(units) }
+            if (count < 0) throw java.nio.charset.MalformedInputException(1)
+            count
         } finally { slab.fill(0) }
-        readSlabs(length, slab, checkCancelled, { offset, count ->
-            if (offset < first.size) {
-                first.copyInto(slab, 0, offset, offset + count)
-                count
-            } else load(slab, offset, count)
-        }) { reader ->
-            var at = 0
-            while (at < chars.size) {
-                checkCancelled()
-                val n = reader.read(chars, at, minOf(8192, chars.size - at))
-                if (n <= 0) throw java.nio.charset.MalformedInputException(1)
-                at += n
+        val work = if (ascii) units else 2 * units
+        val owner = Dmr.owner()
+        return Dmr.track(DmrArea.SQL, work.toLong(), owner).use {
+            // The second pass is still mandatory, including strict UTF-8
+            // and exact EOF. A sizing scan grants no authority over input.
+            val output = DmrHistoryOutput(units, ascii)
+            val chars = CharArray(8192)
+            readSlabs(length, slab, checkCancelled, { offset, count ->
+                if (offset < first.size) {
+                    first.copyInto(slab, 0, offset, offset + count)
+                    count
+                } else load(slab, offset, count)
+            }) { reader ->
+                var at = 0
+                while (at < units) {
+                    checkCancelled()
+                    val n = reader.read(chars, 0, minOf(chars.size, units - at))
+                    if (n <= 0) throw java.nio.charset.MalformedInputException(1)
+                    if (ascii) for (i in 0 until n) {
+                        if (chars[i].code >= 128) throw java.nio.charset.MalformedInputException(1)
+                    }
+                    output.append(chars, n)
+                    at += n
+                }
+                if (reader.read() != -1) throw java.nio.charset.MalformedInputException(1)
             }
-            // Force the decoder through EOF even if the estimate ended on a
-            // complete glyph immediately before an invalid or incomplete suffix.
-            if (reader.read() != -1) throw java.nio.charset.MalformedInputException(1)
+            heapSite(HeapSite.WORK_SQL_STRING, work) { output.string() }.also {
+                Dmr.observe(DmrArea.SQL, work.toLong(), owner)
+                checkCancelled()
+            }
         }
-        return heapSite(HeapSite.WORK_SQL_STRING, chars.size * 2) { String(chars) }.also { checkCancelled() }
     }
 
     private fun firstChunk(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
@@ -812,18 +848,20 @@ internal object SQLiteText {
             checkCancelled()
             return text
         }
+        // With a cursor there is no pinned statement for a sizing pass.
+        // Each continuation is read once. Stage decoded runs instead of
+        // reserving one UTF-16 unit per remaining UTF-8 BYTE for the builder.
         return chunkReader(length, first, checkCancelled, load = load).use { reader ->
-            val capacity = chunkCapacity(length.toInt(), first, checkCancelled)
-            val result = heapSite(HeapSite.WORK_SQL_BUILDER, capacity) { StringBuilder(capacity) }
             val chars = CharArray(8192)
-            while (true) {
-                checkCancelled()
-                val count = reader.read(chars)
-                if (count == -1) break
-                result.append(chars, 0, count)
+            DmrHistoryText(DmrArea.SQL, Dmr.owner(), checkCancelled).use { result ->
+                while (true) {
+                    checkCancelled()
+                    val count = reader.read(chars)
+                    if (count == -1) break
+                    result.append(chars, 0, count)
+                }
+                result.finish(chars, 0)
             }
-            checkCancelled()
-            heapSite(HeapSite.WORK_SQL_STRING, result.length * 2) { result.toString() }
         }
     }
 
@@ -849,6 +887,8 @@ internal object SQLiteText {
         .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
         .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
 
+    private val EMPTY = ByteArray(0)
+
     private fun chunkInput(length: Long, first: ByteArray, checkCancelled: () -> Unit,
         load: (Long) -> ByteArray): java.io.InputStream {
         check(first.size.toLong() == minOf(length, CHUNK_BYTES.toLong()))
@@ -856,8 +896,13 @@ internal object SQLiteText {
             private var consumed = 0L
             private var part = first
             private var offset = 0
+            private val one = ByteArray(1)
+            private val loan = if (first.size >= 8192) Dmr.track(DmrArea.SQL, first.size.toLong()) else null
+            override fun close() {
+                loan?.close()
+                part = EMPTY
+            }
             override fun read(): Int {
-                val one = ByteArray(1)
                 return if (read(one, 0, 1) == -1) -1 else one[0].toInt() and 255
             }
             override fun read(target: ByteArray, off: Int, len: Int): Int {
@@ -866,6 +911,9 @@ internal object SQLiteText {
                 checkCancelled()
                 if (consumed == length) return -1
                 if (offset == part.size) {
+                    // Do not pin the previous getBlob array during a cursor refill.
+                    part = EMPTY
+                    loan?.resize(minOf(length - consumed, CHUNK_BYTES.toLong()))
                     part = load(consumed)
                     check(part.size.toLong() == minOf(length - consumed, CHUNK_BYTES.toLong()))
                     offset = 0

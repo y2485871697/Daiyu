@@ -172,15 +172,16 @@ internal class ContextMessageColumns(
 
     private fun <T : Any> read(column: String, decode: (JsonReader, ((String) -> String)?) -> T): T = requireNotNull(
         SQLiteText.withReader(db, "messages", column, "id", id, signal) { source ->
-            // Only a send-owned multi-segment read can borrow the decoder scratch.
-            // The two independent columns still supply every key and every value.
-            val input = sendStrings?.let { HistoryStringReader(source, it) }
-            val reader = JsonReader(input ?: source).apply { strictness = Strictness.STRICT }
-            val value = decode(reader, input?.let { it::restore })
-            require(reader.peek() == JsonToken.END_DOCUMENT)
-            input?.finish()
-            cancelled()
-            value
+            // All traversals, including single-segment and manual reads, may
+            // borrow the same bounded scratch. Never borrow a validation result.
+            HistoryStringReader(source, sendStrings ?: HistoryStringReader.Scratch()).use { input ->
+                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+                val value = decode(reader, input::restore)
+                require(reader.peek() == JsonToken.END_DOCUMENT)
+                input.finish()
+                cancelled()
+                value
+            }
         })
 
     fun protocol(): List<String> {

@@ -152,6 +152,20 @@ class RestoredMarkdownTest {
         assertNotNull(cache.getPrepared(listOf("aa", "bb"), parser))
     }
 
+    @Test fun newestDistinctSelectionStopsBeforeReadingAnUnneededPrefix() {
+        val cache = MarkdownProjectionCache(maxEntries = 2, maxSourceChars = 5)
+        val candidates = sequence {
+            yield("aa")
+            yield("oversized")
+            yield("aa")
+            yield("bbb")
+            error("warm-up traversed the older prefix after filling its slots")
+        }
+        assertEquals(listOf("bbb", "aa"), cache.preparationSources(candidates))
+        val disabled = MarkdownProjectionCache(constrained = { true })
+        assertTrue(disabled.preparationSources(sequence<String> { error("read under pressure") }).isEmpty())
+    }
+
     @Test fun cancellationDoesNotPublishTheInFlightRestorationSource() {
         val cache = MarkdownProjectionCache()
         val parser: (String) -> List<MarkdownBlock> = { MarkdownParser.parse(it) }

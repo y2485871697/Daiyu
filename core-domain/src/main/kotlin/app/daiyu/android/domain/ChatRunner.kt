@@ -951,12 +951,8 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         text.isEmpty() -> previous
                         else -> previous + text
                     }
-                    fun uncounted(id: String, value: String): String {
-                        val baseline = if (reasoning) reasoningBaseline[id].orEmpty() else ""
-                        if (baseline.isEmpty()) return value
-                        if (value === baseline) return ""
-                        return value.substring(value.commonPrefixWith(baseline).length)
-                    }
+                    fun uncountedStart(id: String, value: String): Int =
+                        if (!reasoning) 0 else value.streamPrefixLength(reasoningBaseline[id].orEmpty())
                     val guard = if (reasoning) reasoningRepetition else repetition
                     // With no excluded baseline an append contributes exactly its delta,
                     // even when item ids interleave. A corrected snapshot, or reasoning
@@ -964,14 +960,16 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                     val repetitive = if (!final && (!reasoning || reasoningBaseline[itemId].isNullOrEmpty())) {
                         guard.append(text)
                     } else {
-                        val before = uncounted(itemId, previous)
-                        val after = uncounted(itemId, next)
-                        if (after.startsWith(before)) guard.append(after.substring(before.length))
+                        val before = uncountedStart(itemId, previous)
+                        val after = uncountedStart(itemId, next)
+                        val count = previous.length - before
+                        if (count <= next.length - after && next.regionMatches(after, previous, before, count))
+                            guard.appendFrom(next, after + count)
                         else {
                             guard.reset()
                             val corrected = LinkedHashMap(texts)
                             corrected[itemId] = next
-                            corrected.any { (id, value) -> guard.append(uncounted(id, value)) }
+                            corrected.any { (id, value) -> guard.appendFrom(value, uncountedStart(id, value)) }
                         }
                     }
                     if (repetitive) {
@@ -981,7 +979,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         throw RepetitiveOutputException(surface)
                     }
                     texts[itemId] = next
-                    return if (final) next.substring(next.commonPrefixWith(previous).length).isNotBlank()
+                    return if (final) next.streamProgressSince(previous)
                         else text.isNotBlank()
                 }
                 fun bodyProgress(changed: Boolean) {
@@ -1011,7 +1009,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                         (blocks[it] as MessageBlock.Text).itemId == itemId } ?: -1
                     val previous = if (at < 0) "" else (blocks[at] as MessageBlock.Text).text
                     if (text != previous) {
-                        val changed = text.substring(text.commonPrefixWith(previous).length).isNotBlank()
+                        val changed = text.streamProgressSince(previous)
                         bodyProgress(changed)
                         if (at < 0) { if (text.isNotEmpty()) blocks.add(MessageBlock.Text(itemId, text)) }
                         else blocks[at] = MessageBlock.Text(itemId, text)
@@ -1148,7 +1146,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             // Both endpoints must be the exact raw strings. On overlap,
                             // withheld prefixes and tool boundaries only visible progress counts.
                             val changed = if (previous === before && text === raw) advanced
-                                else text.substring(text.commonPrefixWith(previous).length).isNotBlank()
+                                else text.streamProgressSince(previous)
                             bodyProgress(changed)
                             if (at < 0) { if (text.isNotEmpty()) blocks.add(MessageBlock.Text(event.itemId, text)) }
                             else blocks[at] = MessageBlock.Text(event.itemId, text)
@@ -1165,7 +1163,7 @@ class ChatRunner private constructor(private val model: ModelPort, private val s
                             val blocks = current.blocks.toMutableList()
                             val at = (textFloor until blocks.size).firstOrNull { blocks[it] is MessageBlock.Text && (blocks[it] as MessageBlock.Text).itemId == event.itemId } ?: -1
                             val previous = if (at < 0) "" else (blocks[at] as MessageBlock.Text).text
-                            val changed = suffix.substring(suffix.commonPrefixWith(previous).length).isNotBlank()
+                            val changed = suffix.streamProgressSince(previous)
                             bodyProgress(changed)
                             val text = MessageBlock.Text(event.itemId, suffix)
                             if (at < 0) { if (suffix.isNotEmpty()) blocks.add(text) } else blocks[at] = text

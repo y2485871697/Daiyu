@@ -2,8 +2,12 @@ package app.daiyu.android.model
 
 import app.daiyu.android.media.ImageAttachmentException
 import app.daiyu.android.media.ImageAttachmentFailure
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedWriter
+import java.io.OutputStreamWriter
 import java.io.Closeable
 import java.io.File
 import java.nio.channels.Channels
@@ -19,7 +23,14 @@ import java.util.UUID
 /** A typed, run-local placeholder. Only the exact plan may resolve it; it is never persisted. */
 internal class StreamingMedia(val bytes: Long, val sha256: String, val open: () -> InputStream) {
     val token = "daiyu-media-${UUID.randomUUID()}"
-    fun writeBase64(output: OutputStream, cancelled: () -> Boolean) {
+    fun writeBase64(output: OutputStream, cancelled: () -> Boolean) = writeBase64(output, Dmr.owner(), cancelled)
+
+    internal fun writeBase64(output: OutputStream, owner: Long, cancelled: () -> Boolean) {
+        val size = Dmr.chunkBytes(48 * 1024)
+        Dmr.track(DmrArea.REQUEST, size.toLong(), owner).use { encode(output, size, cancelled) }
+    }
+
+    private fun encode(output: OutputStream, size: Int, cancelled: () -> Boolean) {
         val digest = MessageDigest.getInstance("SHA-256")
         var copied = 0L
         val encoder = Base64.getEncoder().wrap(object : FilterOutputStream(output) {
@@ -27,7 +38,7 @@ internal class StreamingMedia(val bytes: Long, val sha256: String, val open: () 
             override fun close() { flush() }
         })
         encoder.use { encoded -> open().use { input ->
-            val buffer = ByteArray(48 * 1024)
+            val buffer = ByteArray(size)
             while (true) {
                 checkRequestCancellation(cancelled)
                 var count = input.read(buffer)
@@ -55,19 +66,23 @@ internal class PreparedRequestBody private constructor(
     private val source: FileChannel,
     val size: Int,
     val sha256: String,
+    private val owner: Long,
 ) : Closeable {
     @Synchronized fun writeTo(output: OutputStream, cancelled: () -> Boolean) {
         source.position(0)
         val input = Channels.newInputStream(source)
-        val buffer = ByteArray(64 * 1024)
-        var copied = 0
-        while (true) {
-            checkRequestCancellation(cancelled)
-            val count = input.read(buffer)
-            if (count < 0) break
-            output.write(buffer, 0, count); copied += count
+        val chunk = Dmr.chunkBytes(minOf(64 * 1024, size))
+        Dmr.track(DmrArea.REQUEST, chunk.toLong(), owner).use {
+            val buffer = ByteArray(chunk)
+            var copied = 0
+            while (true) {
+                checkRequestCancellation(cancelled)
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count); copied += count
+            }
+            check(copied == size)
         }
-        check(copied == size)
     }
     override fun close() = source.close()
     override fun toString() = "PreparedRequestBody(<payload redacted>)"
@@ -106,61 +121,55 @@ internal class PreparedRequestBody private constructor(
                             destination.write(buffer, offset, length)
                         }
                     }
-                    fun text(value: String) = output.write(value.toByteArray(Charsets.UTF_8))
-                    fun value(node: Any?, mediaField: Boolean = false) {
-                        checkRequestCancellation(cancelled)
-                        when (node) {
-                            is JSONObject -> {
-                                text("{")
-                                node.keys().asSequence().forEachIndexed { index, key ->
-                                    if (index > 0) text(",")
-                                    writeQuotedField(key, output); text(":")
-                                    val typed = when (node.optString("type")) {
-                                        "input_image" -> key == "image_url"
-                                        "input_audio" -> key == "audio_url"
-                                        "input_video" -> key == "video_url"
-                                        "base64" -> key == "data" && node.optString("media_type").startsWith("image/")
-                                        else -> (key == "url" && node.length() == 1) ||
-                                            (key == "data" && node.length() == 2 &&
-                                                (node.optString("format") in DirectMediaRoute.audioFormats.values ||
-                                                    node.optString("mimeType").let { it.startsWith("video/") || it.startsWith("audio/") }))
-                                    }
-                                    value(node.get(key), typed || (arkImage && node === request && key == "image"))
-                                }
-                                text("}")
+                    val owner = Dmr.owner()
+                    val budget = Dmr.chunkBytes(32 * 1024)
+                    // The request lives on disk, not on the heap. Charge the live writer and
+                    // bounded quoting workspace only; neither survives into an approval wait.
+                    Dmr.track(DmrArea.REQUEST, 8192L + budget + budget / 2, owner).use {
+                        val writer = BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), (budget / 4).coerceAtLeast(2))
+                        object : ModelJson(budget / 4) {
+                            override fun checkActive() = checkRequestCancellation(cancelled)
+                            override fun append(text: String, start: Int, end: Int) {
+                                writer.write(text, start, end - start)
                             }
-                            is JSONArray -> {
-                                text("[")
-                                for (index in 0 until node.length()) {
-                                    if (index > 0) text(",")
-                                    value(node.get(index), arkImage && mediaField && node === request.optJSONArray("image"))
-                                }
-                                text("]")
-                            }
-                            is String -> {
-                                // Data URLs contain a MIME prefix; the marker itself is opaque.
-                                val token = if (mediaField && tokens.isNotEmpty()) node.substringAfter("base64,", node) else node
-                                val attachment = if (mediaField) tokens[token] else null
-                                if (attachment == null) writeQuotedField(node, output)
-                                else {
-                                    require(used.add(token)) { "Duplicate attachment placeholder" }
-                                    text("\"")
-                                    if (token != node) text(node.substringBefore(token))
-                                    attachment.writeBase64(output, cancelled)
-                                    text("\"")
+                            override fun mediaField(parent: Any, key: String?, inherited: Boolean): Boolean {
+                                if (tokens.isEmpty()) return false
+                                if (parent is JSONArray) return arkImage && inherited && parent === request.optJSONArray("image")
+                                if (arkImage && parent === request && key == "image") return true
+                                val node = parent as JSONObject
+                                return when (node.optString("type")) {
+                                    "input_image" -> key == "image_url"
+                                    "input_audio" -> key == "audio_url"
+                                    "input_video" -> key == "video_url"
+                                    "base64" -> key == "data" && node.optString("media_type").startsWith("image/")
+                                    else -> (key == "url" && node.length() == 1) ||
+                                        (key == "data" && node.length() == 2 &&
+                                            (node.optString("format") in DirectMediaRoute.audioFormats.values ||
+                                                node.optString("mimeType").let { it.startsWith("video/") || it.startsWith("audio/") }))
                                 }
                             }
-                            null, JSONObject.NULL -> text("null")
-                            is Number -> text(JSONObject.numberToString(node))
-                            is Boolean -> text(node.toString())
-                            else -> error("Unsupported JSON value")
-                        }
+                            override fun media(value: String): Boolean {
+                                // An inline data URL can itself be very large. Only slice a
+                                // suffix the size of an opaque token, never a base64 payload.
+                                val at = value.indexOf("base64,").let { if (it < 0) 0 else it + 7 }
+                                if (value.length - at != tokens.keys.first().length) return false
+                                val token = value.substring(at)
+                                val source = tokens[token] ?: return false
+                                require(used.add(token)) { "Duplicate attachment placeholder" }
+                                writer.write("\"")
+                                if (at != 0) writer.write(value, 0, at)
+                                writer.flush()
+                                source.writeBase64(output, owner, cancelled)
+                                writer.write("\"")
+                                return true
+                            }
+                        }.write(request)
+                        writer.flush()
                     }
-                    value(request)
                     require(used == tokens.keys) { "Frozen attachments were removed from the request" }
                     input.force(true)
                     checkRequestCancellation(cancelled)
-                    return PreparedRequestBody(input, count.toInt(), requestHex(digest.digest())).also { transferred = true }
+                    return PreparedRequestBody(input, count.toInt(), requestHex(digest.digest()), owner).also { transferred = true }
                 }
             } finally {
                 if (!transferred) {
@@ -169,28 +178,6 @@ internal class PreparedRequestBody private constructor(
                 }
             }
         }
-    }
-}
-
-// Bound scratch space per field even when many runners are freezing long histories.
-// Keep the platform encoder (including its slash policy); omit only interior quote
-// bytes. Never split a UTF-16 pair or the context-sensitive </ escape.
-private const val QUOTE_CHARS = 8192
-private fun writeQuotedField(value: String, output: OutputStream) {
-    if (value.length <= QUOTE_CHARS) {
-        output.write(JSONObject.quote(value).toByteArray(Charsets.UTF_8))
-        return
-    }
-    var start = 0
-    while (start < value.length) {
-        var end = start + minOf(QUOTE_CHARS, value.length - start)
-        if (end < value.length && (Character.isSurrogatePair(value[end - 1], value[end]) ||
-                value[end - 1] == '<' && value[end] == '/')) end--
-        val bytes = JSONObject.quote(value.substring(start, end)).toByteArray(Charsets.UTF_8)
-        val offset = if (start == 0) 0 else 1
-        val limit = if (end == value.length) bytes.size else bytes.size - 1
-        output.write(bytes, offset, limit - offset)
-        start = end
     }
 }
 

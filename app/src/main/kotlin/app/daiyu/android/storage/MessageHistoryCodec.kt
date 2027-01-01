@@ -18,6 +18,16 @@ import org.json.JSONObject
  */
 object MessageHistoryCodec {
     internal const val MAX_BLOCKS = 10_000
+    internal const val FIELD_LIMIT = 4 * 1024 * 1024
+
+    // Only measured against the original, exact String. Shorter inputs fit
+    // even at three bytes/unit. Preserve Utf8Payload's lone-surrogate policy.
+    internal fun longFieldBytes(value: String): Long? = if (value.length <= FIELD_LIMIT / 3) null
+        else app.daiyu.android.context.Utf8Payload.byteCount(value, Long.MAX_VALUE)
+
+    internal fun checkFieldBytes(bytes: Long?) {
+        require(bytes == null || bytes <= FIELD_LIMIT) { "备份超过字节上限" }
+    }
 
     fun encode(segments: List<MessageHistorySegment>): JSONArray = encode(segments, null)
 
@@ -68,7 +78,16 @@ object MessageHistoryCodec {
 
     internal fun read(source: java.io.Reader, reuse: ScreenHistoryReceiptReuse?,
         scratch: HistoryStringReader.Scratch = HistoryStringReader.Scratch()): List<MessageHistorySegment> {
-        val input = HistoryStringReader(source, scratch)
+        // Each allowed history string is either an identity/metadata field,
+        // reported text (<= 2M units) or subject to the 4 MiB UTF-8 limit.
+        // One UTF-16 unit costs at least one byte. Reject impossible fields
+        // before joining, without imposing this bound on checkpoint/SQL text.
+        return HistoryStringReader(source, scratch, FIELD_LIMIT).use { input ->
+            readSegments(input, reuse)
+        }
+    }
+
+    private fun readSegments(input: HistoryStringReader, reuse: ScreenHistoryReceiptReuse?): List<MessageHistorySegment> {
         val restore = input::restore
         val reader = com.google.gson.stream.JsonReader(input).apply { strictness = com.google.gson.Strictness.STRICT }
         reader.beginArray()
@@ -126,29 +145,28 @@ object MessageHistoryCodec {
         MessageHistory.validateSegment(segment)
         require(segment.blocks.size <= MAX_BLOCKS && segment.protocolItems.size <= 10_000)
         fun field(value: String) {
-            val limit = 4L * 1024 * 1024
-            // No UTF-16 code unit can require more than three bytes on average.
-            if (value.length > limit / 3) app.daiyu.android.context.Utf8Payload.byteCount(value, limit)
+            if (value.length > FIELD_LIMIT / 3) app.daiyu.android.context.Utf8Payload.byteCount(value, FIELD_LIMIT.toLong())
         }
-        // A field with <= floor(limit/3) UTF-16 units always fits. For a
-        // longer value the original exact UTF-8 check still runs.
-        if ((segment.blocks as? ColdHistoryList<*>)?.shortBlockFields(4 * 1024 * 1024 / 3) != true) {
-            segment.blocks.forEach { block -> when (block) {
-                is MessageBlock.Text -> field(block.text)
-                is MessageBlock.Video, is MessageBlock.Image -> Unit // Immutable metadata was validated by core-domain.
-                is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
-            } }
-        }
-        // Above one million, never skip boundedHistoryReceipt or the byte check.
-        if ((segment.protocolItems as? ColdHistoryList<*>)?.shortProtocolFields(1_000_000) == true) return
+        val blocks = segment.blocks
+        if (blocks is ColdHistoryList<*>) blocks.validateBlocks(::field)
+        else blocks.forEach { block -> when (block) {
+            is MessageBlock.Text -> field(block.text)
+            is MessageBlock.Video, is MessageBlock.Image -> Unit
+            is MessageBlock.Tool -> { field(block.invocation.arguments); block.result?.let(::field) }
+        } }
         // Both immutable item sizes already fit even at three bytes per unit;
         // don't materialize an escaped copy just to look up the identical proof.
         if (reuse?.provesSecond(segment) == true) return
-        segment.protocolItems.forEach(::field)
-        segment.protocolItems.forEachIndexed { index, item ->
-            if (item.length > 1_000_000) {
+        val items = segment.protocolItems
+        val cold = items as? ColdHistoryList<*>
+        if (cold == null) items.forEach(::field) else cold.validateProtocol(::field)
+        for (index in items.indices) {
+            // Avoid evaluating *any* unrelated long getters just to find a
+            // receipt. The full protocol/tool predicate is still mandatory.
+            if ((cold?.protocolUnits(index) ?: items[index].length) > 1_000_000) {
+                SendHistoryRead.checkInterrupted()
                 fun proof() = app.daiyu.android.model.ScreenToolImageInput.boundedHistoryReceipt(
-                    segment.protocolItems, segment.blocks, index)
+                    segment.protocolItems, segment.blocks, index).also { SendHistoryRead.checkInterrupted() }
                 require(reuse?.validate(segment.protocolItems, segment.blocks, index, ::proof) ?: proof()) {
                     "历史协议项超过大小上限"
                 }

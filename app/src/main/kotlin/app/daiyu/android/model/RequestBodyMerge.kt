@@ -39,28 +39,36 @@ object RequestBodyMerge {
         return result
     }
 
-    internal fun copyObject(source: JSONObject): JSONObject {
+    // Match the old serialize/reparse boundary (notably Android's -0 and
+    // integral doubles) without materializing the document or copying its strings.
+    internal fun wireCopy(source: JSONObject): JSONObject = copyObject(source, true)
+
+    internal fun copyObject(source: JSONObject): JSONObject = copyObject(source, false)
+    private fun copyObject(source: JSONObject, wire: Boolean): JSONObject {
         val copy = JSONObject()
         val keys = source.keys()
         while (keys.hasNext()) {
             val key = keys.next()
-            copy.put(key, copyValue(source.get(key)))
+            copy.put(key, copyValue(source.get(key), wire))
         }
         return copy
     }
 
-    internal fun copyArray(source: JSONArray): JSONArray {
+    internal fun copyArray(source: JSONArray): JSONArray = copyArray(source, false)
+    private fun copyArray(source: JSONArray, wire: Boolean): JSONArray {
         val copy = JSONArray()
         for (index in 0 until source.length()) {
-            copy.put(copyValue(source.get(index)))
+            copy.put(copyValue(source.get(index), wire))
         }
         return copy
     }
 
-    private fun copyValue(value: Any?): Any {
+    private fun copyValue(value: Any?, wire: Boolean = false): Any {
         return when (value) {
-            is JSONObject -> copyObject(value)
-            is JSONArray -> copyArray(value)
+            is JSONObject -> copyObject(value, wire)
+            is JSONArray -> copyArray(value, wire)
+            is Number -> if (wire && value !is Int && value !is Long)
+                checkNotNull(org.json.JSONTokener(JSONObject.numberToString(value)).nextValue()) else value
             // JSONObject.NULL is intentional JSON null, not a Kotlin null.
             null -> JSONObject.NULL
             else -> value

@@ -4,6 +4,7 @@ import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownParser
 import app.daiyu.android.MarkdownSourceDocument
 import app.daiyu.android.MarkdownSourceWindow
+import app.daiyu.android.memory.DmrArea
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -11,14 +12,20 @@ import kotlinx.coroutines.ensureActive
 internal val MarkdownDocuments = MarkdownDocumentCache()
 
 internal class MarkdownDocumentCache(
-    private val constrained: () -> Boolean = app.daiyu.android.storage.ChatCacheBudget::constrained,
+    // An additional, immediate owner veto. DMR pressure is sampled by the pool.
+    private val constrained: () -> Boolean = { false },
 ) {
     private data class Key(val source: String, val parser: MarkdownParserIdentity, val streaming: Boolean)
     private val entries = LinkedHashMap<Key, MarkdownSourceDocument>(16, .75f, true)
     private companion object { const val MAX_UNITS = 2_097_152L }
+    private val memory = ChatCacheWindow(DmrArea.MARKDOWN)
     private var units = 0L
 
-    @Synchronized fun clear() { entries.clear(); units = 0L }
+    @Synchronized fun clear() {
+        entries.clear()
+        units = 0L
+        memory.clear()
+    }
 
     @Synchronized
     fun get(source: String, parser: (String) -> List<MarkdownBlock>, streaming: Boolean): MarkdownSourceDocument? =
@@ -26,7 +33,7 @@ internal class MarkdownDocumentCache(
 
     @Synchronized
     fun put(source: String, parser: (String) -> List<MarkdownBlock>, streaming: Boolean, document: MarkdownSourceDocument) {
-        if (constrained()) {
+        if (constrained() || memory.blocked()) {
             clear()
             return
         }
@@ -41,6 +48,9 @@ internal class MarkdownDocumentCache(
             units -= iterator.next().value.source.length.toLong() * 8 + 1
             iterator.remove()
         }
+        // Source + AST text + origin offsets. A returned document remains usable
+        // even when the optional index cannot be retained.
+        if (!memory.cover(units + entries.size * 512L)) clear()
     }
 }
 
@@ -54,6 +64,7 @@ internal suspend fun windowMarkdownBlocks(window: MarkdownSourceWindow,
         if (parser !== defaultMarkdownParser && parser !== streamingMarkdownParser) {
             check(parser(window.source) == parsed.blocks) { "A window parser must preserve mapped Markdown syntax" }
         }
+        context.ensureActive()
         MarkdownDocuments.put(window.source, parser, streaming, parsed)
         parsed
     }
@@ -63,9 +74,16 @@ internal suspend fun windowMarkdownBlocks(window: MarkdownSourceWindow,
 
 /** Drop only opportunistic references, never an open archive, a pending
  * scroll request or a document already borrowed by a reader. */
+internal fun trimMarkdownCaches() {
+    // Existing main-thread Application trim entry point. Clear the other page
+    // caches outside both parser monitors. No mounted state is invalidated.
+    trimMarkdownCaches(markdownProjectionCache, MarkdownDocuments)
+    app.daiyu.android.ui.ChatCacheTrims.trim()
+}
+
 internal fun trimMarkdownCaches(
-    projections: MarkdownProjectionCache = markdownProjectionCache,
-    documents: MarkdownDocumentCache = MarkdownDocuments,
+    projections: MarkdownProjectionCache,
+    documents: MarkdownDocumentCache,
 ) {
     projections.clear()
     documents.clear()

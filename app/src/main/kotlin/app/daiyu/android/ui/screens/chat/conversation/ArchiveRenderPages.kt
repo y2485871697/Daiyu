@@ -2,12 +2,18 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.ui.ChatCacheTrims
+import app.daiyu.android.ui.ChatTrimTarget
+import app.daiyu.android.memory.DmrLease
 import app.daiyu.android.timeline.ChatTimelineEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -191,7 +197,8 @@ internal class ArchiveRenderPlan(content: IndexedChatHistory.Content, private va
 
 /** Main-confined. A retained ticket survives overlapping bands. Leaving the budget or
  * disabling speculation retires it permanently, even if the same index comes back. */
-internal class ArchiveDemand {
+internal class ArchiveDemand(private val memory: ChatCacheWindow = ChatCacheWindow(DmrArea.PAGE)) : ChatTrimTarget {
+    override fun trimOptional() = clear()
     class Ticket(val index: Int, val requestedNs: Long) {
         var plan: ArchiveRenderPlan? = null
         var generation = 0L
@@ -205,9 +212,15 @@ internal class ArchiveDemand {
         slots.clear()
         order.fill(null)
         size = 0
+        memory.clear()
     }
     fun update(band: ArchiveBand, prefix: Int, now: Long, weight: (Int) -> Long) {
-        var budget = 2L * 1024 * 1024
+        if (memory.blocked()) {
+            clear()
+            return
+        }
+        val limit = 2L * 1024 * 1024
+        var budget = limit
         val oldSize = size
         size = 0
         generation++
@@ -246,6 +259,10 @@ internal class ArchiveDemand {
         }
         val iterator = slots.values.iterator()
         while (iterator.hasNext()) if (iterator.next().generation != generation) iterator.remove()
+        // Reserve only the speculative band (including pending builds). Never the
+        // published archive, a mounted plan or a lazy-list pin. Clearing also makes
+        // all outstanding build tickets stale before the worker can publish.
+        if (!memory.cover(limit - budget)) clear()
     }
     fun next(): Ticket? {
         for (i in 0 until size) {
@@ -333,6 +350,7 @@ internal class ArchiveRenderPages {
                 }
             }
         }
+        ChatCacheTrims.watch(demand)
         try {
             snapshotFlow {
                 if (!enabled()) return@snapshotFlow null
@@ -367,6 +385,7 @@ internal class ArchiveRenderPages {
                 }
             }
         } finally {
+            ChatCacheTrims.forget(demand)
             builder.cancel()
             wake.close()
             demand.clear()
@@ -374,10 +393,44 @@ internal class ArchiveRenderPages {
     }
 }
 
+/** Main-confined mounted readers, independent of the speculative ticket window.
+ * Never release on a scrolling/disabled edge or charge again for a slot view. */
+internal class ArchiveFootprint(private val pageBytes: Long, private val markdownBytes: Long) {
+    private var readers = 0
+    private var page: DmrLease? = null
+    private var markdown: DmrLease? = null
+
+    fun mount() {
+        if (readers++ != 0) return
+        val owner = Dmr.owner()
+        if (pageBytes > 0L) page = Dmr.track(DmrArea.PAGE, pageBytes, owner)
+        if (markdownBytes > 0L) markdown = Dmr.track(DmrArea.MARKDOWN, markdownBytes, owner)
+    }
+
+    fun unmount() {
+        if (--readers != 0) return
+        markdown?.close()
+        page?.close()
+        markdown = null
+        page = null
+    }
+}
+
 @Composable
 internal fun rememberArchivePages(history: IndexedChatHistory?, prefix: Int, list: LazyListState,
     motion: ArchiveMotionSample, enabled: () -> Boolean): ArchiveRenderPages? {
-    if (history == null || prefix == 0) return null
+    if (history == null) return null
+    val footprint = history.footprint
+    DisposableEffect(footprint) {
+        footprint.mount()
+        onDispose { footprint.unmount() }
+    }
+    val thumbnails = history.thumbnails
+    if (thumbnails != null) DisposableEffect(thumbnails) {
+        thumbnails.mount()
+        onDispose { thumbnails.unmount() }
+    }
+    if (prefix == 0) return null
     val pages = remember(history, prefix) { ArchiveRenderPages() }
     val gate = rememberUpdatedState(enabled)
     LaunchedEffect(pages, list) { pages.follow(history, prefix, list, motion) { gate.value() } }

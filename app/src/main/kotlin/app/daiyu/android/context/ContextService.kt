@@ -966,19 +966,20 @@ class ContextService internal constructor(private val store: ConversationDatabas
             // Do not take the WAL writer connection for a standalone history read.
             // A caller already in a transaction keeps the original nested semantics.
             if (db.inTransaction()) return DatabaseTransactions { db }.run { readHistory(db, id, null) }
-            val evidence = HistoryReceiptEvidence(db, null)
-            fun snapshot() = ContextHistoryRows(db, id, evidence = evidence).all()
-            val rows = if (android.os.Build.VERSION.SDK_INT < 35 || !db.isWriteAheadLoggingEnabled) {
-                DatabaseTransactions { db }.run { snapshot() }
-            } else {
-                val leases = synchronized(historyLeases) { historyLeases.getOrPut(db) { HistoryLeases() } }
-                leases.snapshot {
-                    db.beginTransactionReadOnly()
-                    try { snapshot().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+            return HistoryReceiptEvidence(db, null).use { evidence ->
+                fun snapshot() = ContextHistoryRows(db, id, evidence = evidence).all()
+                val rows = if (android.os.Build.VERSION.SDK_INT < 35 || !db.isWriteAheadLoggingEnabled) {
+                    DatabaseTransactions { db }.run { snapshot() }
+                } else {
+                    val leases = synchronized(historyLeases) { historyLeases.getOrPut(db) { HistoryLeases() } }
+                    leases.snapshot {
+                        db.beginTransactionReadOnly()
+                        try { snapshot().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+                    }
                 }
+                evidence.publish()
+                rows
             }
-            evidence.publish()
-            return rows
         }
         private fun readHistory(db: SQLiteDatabase, id: ConversationId, signal: CancellationSignal?): List<Message> {
             signal?.throwIfCanceled()

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -113,6 +114,7 @@ private fun PdfPreviewPager(document: PdfPreviewDocument, modifier: Modifier) {
 @Composable
 private fun PdfPreviewPage(document: PdfPreviewDocument, index: Int) {
     var image by remember(document, index) { mutableStateOf<Bitmap?>(null) }
+    HoldPreviewPixels(image)
     var failed by remember(document, index) { mutableStateOf(false) }
     LaunchedEffect(document, index) {
         try {

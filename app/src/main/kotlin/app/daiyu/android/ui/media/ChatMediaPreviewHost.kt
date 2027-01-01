@@ -274,6 +274,7 @@ private fun ChatMediaPreviewPage(
     }
     Box(Modifier.fillMaxSize().clipToBounds().testTag("chat-media-page:${item.key}")) {
         val image = bitmap
+        HoldPreviewPixels(image)
         when {
             video -> ChatMediaPreviewVideo(item, active, Modifier.fillMaxSize(), landscape, onToggleOrientation)
             image != null -> Image(

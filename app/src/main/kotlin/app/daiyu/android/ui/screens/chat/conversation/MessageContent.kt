@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import app.daiyu.android.diagnostics.ChatGeometryTrace
 import app.daiyu.android.ui.haptics.clickable
 import app.daiyu.android.ui.media.LocalChatMediaPreviewKeys
+import app.daiyu.android.ui.media.HoldPreviewPixels
+import app.daiyu.android.ui.media.ThumbnailPins
 import app.daiyu.android.ui.media.LocalOpenChatMediaPreview
 import app.daiyu.android.ui.navigation.LocalPageInputOwned
 import kotlinx.coroutines.CancellationException
@@ -261,6 +263,13 @@ private class InlineThumbnailFrame {
 }
 
 @Composable
+internal fun HoldMessagePixels(media: Any, loader: MessageImageLoader?, display: MessageImageLoadResult) {
+    if (display is MessageImageLoadResult.Ready) {
+        HoldPreviewPixels(display.bitmap) { (loader as? ThumbnailPins)?.borrow(media, display.bitmap) }
+    }
+}
+
+@Composable
 private fun inlineThumbnailFrame(media: Any, loader: MessageImageLoader?, result: MessageImageLoadResult): MessageImageLoadResult {
     val frame = remember(media) { InlineThumbnailFrame() }
     // Input can come back one lazy layout before the row receives its loader.
@@ -272,6 +281,8 @@ private fun inlineThumbnailFrame(media: Any, loader: MessageImageLoader?, result
     // A real resolution, including Unavailable, always wins. Borrowed pixels
     // never enable a click (the caller requires display === result).
     val display = if (paused || returning && result === MessageImageLoadResult.Loading) frame.ready ?: result else result
+    // The tile can outlive the loader's cache while a covered page is retained.
+    HoldMessagePixels(media, loader, display)
     SideEffect {
         frame.ready = display as? MessageImageLoadResult.Ready
         frame.paused = paused
@@ -463,6 +474,7 @@ internal fun PendingDraftMedia(text: String, media: List<ChatDraftMediaTile>) {
                 catch (_: Exception) { null }
             }.value
         }
+        HoldPreviewPixels(bitmap)
         val previewKey = tile.preview?.item?.key
         val openPreview = LocalOpenChatMediaPreview.current
         val available = previewKey != null && previewKey in LocalChatMediaPreviewKeys.current

@@ -469,6 +469,7 @@ internal object RuntimeDiagnostics {
                 active.clear()
                 modelStreamProgress.setEnabled(value)
                 replyBodyDrawTrace.setEnabled(value)
+                DmrRecorder.reset(directory, processStartedNs, generation.get(), value)
                 HeapPeaks.reset(directory, generation.get(), processStartedNs, value)
                 field = value
             }
@@ -481,6 +482,7 @@ internal object RuntimeDiagnostics {
     fun install(root: File) = lock.withLock {
         if (directory != null) return@withLock
         directory = root
+        if (enabled) DmrRecorder.reset(root, processStartedNs, generation.get(), true)
         if (enabled) HeapPeaks.reset(root, generation.get(), processStartedNs, true)
         reserve = ByteArray(64 * 1024)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -488,7 +490,15 @@ internal object RuntimeDiagnostics {
             try { fatal(failure, thread) } finally { previous.uncaughtException(thread, failure) }
         }
         Executors.newSingleThreadScheduledExecutor { work -> Thread(work, "daiyu-runtime-watchdog").apply { isDaemon = true } }
-            .scheduleWithFixedDelay({ try { checkStalls() } catch (_: Throwable) { } }, 5, 5, TimeUnit.SECONDS)
+            .scheduleWithFixedDelay({
+                try { checkStalls() } catch (_: Throwable) { }
+                try {
+                    val gc = try { android.os.Debug.getRuntimeStat("art.gc.blocking-gc-count")?.toLongOrNull() }
+                        catch (_: RuntimeException) { null }
+                    app.daiyu.android.memory.Dmr.heartbeat(gc ?: -1L)
+                    DmrRecorder.checkpoint()
+                } catch (_: Throwable) { /* Optional accounting must not stop the watchdog. */ }
+            }, 5, 5, TimeUnit.SECONDS)
     }
 
     enum class ImageSendMilestone {
@@ -1267,6 +1277,7 @@ internal object RuntimeDiagnostics {
                 span.elapsed(), span.revision, span.size, null, span.thread, false)) }
             append(row(Stage.RUN, if (failure is OutOfMemoryError) Code.OOM else Code.FAILURE,
                 0, 0, -1, -1, failure, thread, true))
+            DmrRecorder.checkpoint(force = true)
         } catch (_: Throwable) { } finally { lock.unlock() }
     }
 
@@ -1479,6 +1490,7 @@ internal object RuntimeDiagnostics {
         return exportLocked(childOnly = true)
     }
 
+    internal fun exportDmr(): JSONArray = lock.withLock { DmrRecorder.export(directory) }
     internal fun exportHeapPeaks(): JSONArray = lock.withLock { HeapPeaks.export(directory) }
 
     fun export(): JSONArray {
@@ -1539,6 +1551,7 @@ internal object RuntimeDiagnostics {
         active.clear()
         modelStreamProgress.clear()
         replyBodyDrawTrace.clear()
+        DmrRecorder.reset(directory, processStartedNs, generation.get(), enabled, clear = true)
         HeapPeaks.reset(directory, generation.get(), processStartedNs, enabled, clear = true)
         synchronized(regenerationEvents) { regenerationEvents.clear() }
         synchronized(messageDeletes) { messageDeletes.clear() }

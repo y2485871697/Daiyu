@@ -12,6 +12,10 @@ internal val LocalPreparedHistoryMarkdown = staticCompositionLocalOf<PreparedHis
 /** Owned by the open archive, not the evictable streaming parser cache. */
 internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, sharing: ArchiveSources?, checkActive: () -> Unit) {
     constructor(turns: List<ChatTurnUi>, checkActive: () -> Unit) : this(turns, null, checkActive)
+    // Extra AST and origin storage only. Source strings belong to the physical
+    // row. Charge shared parses once in the worker, never by walking a live AST.
+    internal var retainedBytes = 256L
+        private set
     private val blocks: Map<String, List<MarkdownBlock>>
     private val documents: Map<String, MarkdownSourceDocument>
     init {
@@ -32,8 +36,11 @@ internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, sharing: Archive
             val source = window.source
             val target = mapped ?: linkedMapOf<String, MarkdownSourceDocument>().also { mapped = it }
             target.getOrPut(source) {
-                fun parse() = MarkdownDocuments.get(source, defaultMarkdownParser, false)
-                    ?: MarkdownParser.parseDocument(source, false, checkActive)
+                fun parse(): MarkdownSourceDocument {
+                    retainedBytes += 256L + source.length * 6L
+                    return MarkdownDocuments.get(source, defaultMarkdownParser, false)
+                        ?: MarkdownParser.parseDocument(source, false, checkActive)
+                }
                 sharing?.document(source, ::parse) ?: parse()
             }
         }
@@ -64,8 +71,11 @@ internal class PreparedHistoryMarkdown(turns: List<ChatTurnUi>, sharing: Archive
         fun resolve(text: String): List<MarkdownBlock> {
             checkActive()
             documents[text]?.let { return it.blocks }
-            fun parse() = markdownProjectionCache.getBlocks(text, defaultMarkdownParser)
-                ?: MarkdownParser.parse(text, checkActive)
+            fun parse(): List<MarkdownBlock> {
+                retainedBytes += 128L + text.length * 2L
+                return markdownProjectionCache.getBlocks(text, defaultMarkdownParser)
+                    ?: MarkdownParser.parse(text, checkActive)
+            }
             return sharing?.blocks(text, ::parse) ?: parse()
         }
         blocks = multiple?.associateWith(::resolve) ?: first?.let { mapOf(it to resolve(it)) }.orEmpty()

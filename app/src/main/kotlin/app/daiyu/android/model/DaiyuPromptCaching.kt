@@ -35,7 +35,7 @@ internal object DaiyuPromptCaching {
     }
 
     fun apply(request: JSONObject, retention: DaiyuPromptCacheRetention): JSONObject {
-        val result = JSONObject(request.toString())
+        val result = RequestBodyMerge.wireCopy(request)
         result.remove(DaiyuPromptCacheRetention.STORAGE_KEY)
         if (retention == DaiyuPromptCacheRetention.NONE || result.has("cache_control")) return result
 

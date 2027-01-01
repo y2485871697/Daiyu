@@ -1977,23 +1977,26 @@ class ConversationDatabase internal constructor(context: Context, private val af
     internal fun galleryMessage(db: SQLiteDatabase, id: ConversationId, key: String): Message? {
         check(db.inTransaction())
         val empty = if (db === openPool) chatRows.emptyMediaRevision(id, key) else null
-        val cached = if (db === openPool && empty == null) chatRows.snapshot(id)[key]?.takeIf {
-            it.message.id.value == key && it.message.conversationId == id
-        } else null
-        val revision = empty ?: cached?.revision
-        if (revision != null && revision > 0L) {
-            val same = db.rawQuery("SELECT r.revision FROM messages m JOIN chat_row_revision r ON r.message_id=m.id " +
-                "WHERE m.id=? AND m.conversation_id=?", arrayOf(key, id.value)).use { cursor ->
-                cursor.moveToFirst() && cursor.getLong(0) == revision && !cursor.moveToNext()
+        val borrow = if (db === openPool && empty == null) chatRows.borrow(id, key) else null
+        borrow.use { borrowed ->
+            val cached = borrowed?.rows?.get(key)?.takeIf {
+                it.message.id.value == key && it.message.conversationId == id
             }
-            if (same) {
-                val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
-                if (probe != null) {
-                    val kind = if (empty != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_EMPTY
-                        else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_REUSE
-                    return probe.during(kind) { cached?.message }
+            val revision = empty ?: cached?.revision
+            if (revision != null && revision > 0L) {
+                val same = db.rawQuery("SELECT r.revision FROM messages m JOIN chat_row_revision r ON r.message_id=m.id " +
+                    "WHERE m.id=? AND m.conversation_id=?", arrayOf(key, id.value)).use { cursor ->
+                    cursor.moveToFirst() && cursor.getLong(0) == revision && !cursor.moveToNext()
                 }
-                return cached?.message
+                if (same) {
+                    val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
+                    if (probe != null) {
+                        val kind = if (empty != null) app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_EMPTY
+                            else app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Work.GALLERY_REUSE
+                        return probe.during(kind) { cached?.message }
+                    }
+                    return cached?.message
+                }
             }
         }
         val probe = RuntimeDiagnostics.checkpointPressure?.visitProbe
@@ -2029,64 +2032,68 @@ class ConversationDatabase internal constructor(context: Context, private val af
         require(limit in 1..200) {"分页数量须为1至200"}
         val db=readableDatabase
         val cacheable = bounded && !db.inTransaction()
-        val previous = if (cacheable) chatRows.snapshot(id) else emptyMap()
-        val next = linkedMapOf<String, ChatRowRevision.Entry>()
-        // Bounded display hydration only: pin ids, byte admission, original columns
-        // and supplement order together, without serializing unrelated live saves.
-        if (cacheable && Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled)
-            db.beginTransactionReadOnly()
-        else db.beginTransaction()
-        val result = try {
-            val sizeColumn = if (bounded) ",coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
-            val comparison = if (newer) ">" else "<"
-            val order = if (newer) "ASC" else "DESC"
-            // The retained window has an inclusive lower edge. Apply it before sizing or
-            // decoding: an unrelated older receipt must not consume this refresh's budget.
-            val floor = if (first == null) "" else " AND seq>=?"
-            val args = if (first == null) arrayOf(id.value, before.toString(), limit.toString())
-                else arrayOf(id.value, before.toString(), first.toString(), limit.toString())
-            val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq$comparison?$floor ORDER BY seq $order LIMIT ?",
-                args).use { c ->
-                buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), if (bounded) c.getLong(2) else -1L)) }
-            }
-            val uncached = if (bounded) ids.filter { (_, key, revision) -> previous[key]?.revision != revision }.map { it.second }
-                else emptyList()
-            val bytes = if (uncached.isEmpty()) emptyMap() else db.rawQuery(
-                "SELECT id,${ChatHistoryPayload.windowBytesSql(db)} FROM messages WHERE id IN (${uncached.joinToString(",") { "?" }})",
-                uncached.toTypedArray()).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
-            fun cost(key: String, revision: Long) = previous[key]?.takeIf { it.revision == revision }?.wireBytes
-                ?: bytes.getValue(key)
-            val page = if (!bounded) ids else ChatHistoryPayload.page(db, ids, { it.second }, { cost(it.second, it.third) })
-            check(page.isNotEmpty() || ids.isEmpty()) { "单条消息超出历史页面读取上限" }
-            val result = buildList {
-                for ((seq, key, revision) in page) {
-                    if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-                    val cached = previous[key]?.takeIf { it.revision == revision }
-                    val wireBytes = if (bounded) cost(key, revision) else 0L
-                    val entry = cached ?: run {
-                        val decoded = if (bounded && wireBytes >= SQLiteText.CHUNK_BYTES) {
-                            // Candidate strings only, never a cached row. Keep the page
-                            // and its revision/byte admission entirely SQL-owned.
-                            val hint = displayed.takeIf { it.size <= ChatHistoryPayload.MAX_ROWS }?.singleOrNull { (position, row) ->
-                                position == seq && row.id.value == key && row.conversationId == id
-                            }?.second
-                            readMessageRow(db, id, key, decodeReuse = null, strictBlocks = false,
-                                compactRead = false, boundHistory = null, window = WindowMessageColumns(hint))
-                        } else storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
-                        val stored = if (newer) decoded else shareTerminalHistoryLeaves(decoded)
-                        val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
-                        app.daiyu.android.model.LegacySearchDisplay.prepare(message)
-                        ChatRowRevision.Entry(revision, message, wireBytes)
-                    }
-                    if (cacheable) next[key] = entry
-                    add(seq to entry.message)
+        val borrow = if (cacheable) chatRows.borrow(id) else null
+        val result = borrow.use { borrowed ->
+            val previous = borrowed?.rows.orEmpty()
+            val next = linkedMapOf<String, ChatRowRevision.Entry>()
+            // Bounded display hydration only: pin ids, byte admission, original columns
+            // and supplement order together, without serializing unrelated live saves.
+            if (cacheable && Build.VERSION.SDK_INT >= 35 && db.isWriteAheadLoggingEnabled)
+                db.beginTransactionReadOnly()
+            else db.beginTransaction()
+            val result = try {
+                val sizeColumn = if (bounded) ",coalesce((SELECT revision FROM chat_row_revision WHERE message_id=messages.id),0)" else ""
+                val comparison = if (newer) ">" else "<"
+                val order = if (newer) "ASC" else "DESC"
+                // The retained window has an inclusive lower edge. Apply it before sizing or
+                // decoding: an unrelated older receipt must not consume this refresh's budget.
+                val floor = if (first == null) "" else " AND seq>=?"
+                val args = if (first == null) arrayOf(id.value, before.toString(), limit.toString())
+                    else arrayOf(id.value, before.toString(), first.toString(), limit.toString())
+                val ids = db.rawQuery("SELECT seq,id$sizeColumn FROM messages WHERE conversation_id=? AND seq$comparison?$floor ORDER BY seq $order LIMIT ?",
+                    args).use { c ->
+                    buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), if (bounded) c.getLong(2) else -1L)) }
                 }
-            }.let { if (newer) it else it.asReversed() }
-            val ordered = if (bounded && !newer) RecentSupplementOrder.hydrated(db, id, result) else result
-            db.setTransactionSuccessful()
-            ordered
-        } finally { db.endTransaction() }
-        if (cacheable) chatRows.put(id, next + previous.filterKeys { it !in next })
+                val uncached = if (bounded) ids.filter { (_, key, revision) -> previous[key]?.revision != revision }.map { it.second }
+                    else emptyList()
+                val bytes = if (uncached.isEmpty()) emptyMap() else db.rawQuery(
+                    "SELECT id,${ChatHistoryPayload.windowBytesSql(db)} FROM messages WHERE id IN (${uncached.joinToString(",") { "?" }})",
+                    uncached.toTypedArray()).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) } }
+                fun cost(key: String, revision: Long) = previous[key]?.takeIf { it.revision == revision }?.wireBytes
+                    ?: bytes.getValue(key)
+                val page = if (!bounded) ids else ChatHistoryPayload.page(db, ids, { it.second }, { cost(it.second, it.third) })
+                check(page.isNotEmpty() || ids.isEmpty()) { "单条消息超出历史页面读取上限" }
+                val result = buildList {
+                    for ((seq, key, revision) in page) {
+                        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                        val cached = previous[key]?.takeIf { it.revision == revision }
+                        val wireBytes = if (bounded) cost(key, revision) else 0L
+                        val entry = cached ?: run {
+                            val decoded = if (bounded && wireBytes >= SQLiteText.CHUNK_BYTES) {
+                                // Candidate strings only, never a cached row. Keep the page
+                                // and its revision/byte admission entirely SQL-owned.
+                                val hint = displayed.takeIf { it.size <= ChatHistoryPayload.MAX_ROWS }?.singleOrNull { (position, row) ->
+                                    position == seq && row.id.value == key && row.conversationId == id
+                                }?.second
+                                readMessageRow(db, id, key, decodeReuse = null, strictBlocks = false,
+                                    compactRead = false, boundHistory = null, window = WindowMessageColumns(hint))
+                            } else storedMessage(db, id, key, compactRead = bounded && wireBytes < SQLiteText.CHUNK_BYTES / 2)
+                            val stored = if (newer) decoded else shareTerminalHistoryLeaves(decoded)
+                            val message = if (cacheable) app.daiyu.android.context.freezeContextMessages(listOf(stored)).single() else stored
+                            app.daiyu.android.model.LegacySearchDisplay.prepare(message)
+                            ChatRowRevision.Entry(revision, message, wireBytes)
+                        }
+                        if (cacheable) next[key] = entry
+                        add(seq to entry.message)
+                    }
+                }.let { if (newer) it else it.asReversed() }
+                val ordered = if (bounded && !newer) RecentSupplementOrder.hydrated(db, id, result) else result
+                db.setTransactionSuccessful()
+                ordered
+            } finally { db.endTransaction() }
+            if (borrowed != null) chatRows.put(id, next + previous.filterKeys { it !in next }, borrowed.generation)
+            result
+        }
         if (result.isNotEmpty()) app.daiyu.android.diagnostics.RuntimeDiagnostics.checkpointPressure?.visitProbe?.prepared(
                 app.daiyu.android.diagnostics.CheckpointPressure.VisitProbe.Kind.RECENT, result, result.size.toLong())
         return result

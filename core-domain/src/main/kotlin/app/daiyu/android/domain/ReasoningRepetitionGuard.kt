@@ -45,9 +45,12 @@ internal class ReasoningRepetitionGuard {
         savedPrefix = null
     }
 
-    fun append(delta: String): Boolean {
+    fun append(delta: String): Boolean = appendFrom(delta, 0)
+
+    fun appendFrom(delta: String, start: Int): Boolean {
+        require(start in 0..delta.length)
         if (rejected) return true
-        var offset = 0
+        var offset = start
         while (offset < delta.length) {
             val count = minOf(untilCheck, delta.length - offset)
             if (window.length + count > WINDOW_CHARS) {

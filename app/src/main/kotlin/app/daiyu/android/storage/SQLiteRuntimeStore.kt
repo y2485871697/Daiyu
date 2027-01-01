@@ -18,6 +18,8 @@ import app.daiyu.android.domain.usage.ChildUsageRecorder
 import app.daiyu.android.model.usage.SQLiteChildUsageStore
 import app.daiyu.android.domain.question.ASK_USER_TOOL_NAME
 import app.daiyu.android.domain.question.QuestionIdentity
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
@@ -65,9 +67,14 @@ internal class SQLiteRuntimeStore private constructor(
     // Leave the primary connection page cache at its configured size. With
     // rotating long answers, retaining more pages slowed full write waves in
     // the paired probe even when a repeated single-row read looked faster.
-    private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }.apply { enablePacking() }
+    private val checkpointMemory = DmrCheckpoint()
+    private val checkpointReuse = RuntimeCheckpointReuse { RuntimeDiagnostics.checkpointPressure }.apply {
+        enablePacking(checkpointMemory)
+    }
     private val checkpointJsonWriter = CheckpointJsonWriter(checkpointBuffers = checkpointReuse)
-    private val messageDecodeReuse = CommitMessageDecodeReuse().apply { enablePacking(rotatingRows = true) }
+    private val messageDecodeReuse = CommitMessageDecodeReuse().apply {
+        enablePacking(rotatingRows = true, memory = checkpointMemory)
+    }
     // Terminal cleanup can run on the UI thread. It must not queue behind unrelated
     // checkpoint I/O. Only touch the in-memory maps under this lock, never call back
     // into the runtime, the controller, or SQLite while holding it.
@@ -212,18 +219,20 @@ internal class SQLiteRuntimeStore private constructor(
         val gate = visibleReplies
         val queue = gate != null && !Thread.holdsLock(this) && checkpoint.replyTurnEligible()
         var admitted = false
+        // A prepared frame can wait for the monitor; never charge a queued
+        // plan to another commit's live bindings or touch the shared writer here.
+        val frameMemory = if (checkpoint.revision == 1L) DmrCheckpoint() else null
         try {
             withCheckpointMonitor(this, pressure, beforeLock = {
                 // Only read a published immutable spelling from the synchronized map.
                 // No access to working buffers, DB, transaction or lease state here.
                 // Re-read the candidate and message under the original store monitor.
-                plan = prepareCommit(checkpoint)
+                plan = prepareCommit(checkpoint, frameMemory = frameMemory)
                 val m = plan.value.message
                 if (overlapPrefix && checkpoint.revision > 1L && m.status == RunStatus.RUNNING) {
-                    val spelling = messageDecodeReuse.publishedRow(m.id.value)?.spelling
-                    if (spelling != null) {
-                        val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text
-                        if (block != null) checked = CheckpointJsonWriter.PrefixCheck.inspect(spelling, block.text)
+                    val block = m.blocks.singleOrNull() as? app.daiyu.android.domain.MessageBlock.Text
+                    if (block != null) checked = messageDecodeReuse.withPublishedRow(m.id.value) { row ->
+                        row.spelling?.let { CheckpointJsonWriter.PrefixCheck.inspect(it, block.text) }
                     }
                 }
                 // Charge queue time to the same event, before acquiring the store monitor.
@@ -236,7 +245,9 @@ internal class SQLiteRuntimeStore private constructor(
                 if (probe == null) commit(plan, null, pressure, checked, streamLarge)
                 else probe.during(CheckpointPressure.VisitProbe.Work.CHECKPOINT) { commit(plan, null, pressure, checked, streamLarge) }
             } }
-        } finally { if (admitted) turns.leave() }
+        } finally {
+            try { frameMemory?.close() } finally { if (admitted) turns.leave() }
+        }
     }
     override fun commitSupplement(checkpoint: RunCheckpoint, supplement: Message) = ordered(checkpoint, replyTurn = false) {
         val pressure = RuntimeDiagnostics.checkpointPressure
@@ -256,7 +267,8 @@ internal class SQLiteRuntimeStore private constructor(
     // Pure work only. Freeze every container supplying the evidence, so a queued
     // writer cannot publish hashes for different tools. Initial history encoding
     // uses a private writer, never a loan from the shared CAS/reuse buffers.
-    private fun prepareCommit(input: RunCheckpoint, allowFrame: Boolean = true): PreparedCommit {
+    private fun prepareCommit(input: RunCheckpoint, allowFrame: Boolean = true,
+        frameMemory: DmrCheckpoint? = null): PreparedCommit {
         val checkpoint = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_FREEZE, input.revision) {
             val frozen = CheckpointPreservation.freeze(input)
             val messages = app.daiyu.android.context.freezeContextMessages(listOf(input.message))
@@ -270,9 +282,10 @@ internal class SQLiteRuntimeStore private constructor(
             checkpoint.context == null) CheckpointInterrupt.protect {
             RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 RunningHistoryFrame.prepare(checkpoint, processOwner, null,
-                    CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false))
+                    CheckpointJsonWriter(maxEntries = 0, retainUtf8Fragments = false, bindings = frameMemory))
             }
         } else null
+        if (frame == null) frameMemory?.close()
         return PreparedCommit(checkpoint, CheckpointDisplayEvidence.prepare(checkpoint, displayHashes), frame)
     }
 
@@ -283,6 +296,9 @@ internal class SQLiteRuntimeStore private constructor(
         val first = if (checkpoint.revision == 1L) pressure?.sendWindow else null
         first?.start(Startup.FIRST_ENCODE)
         checkpointJsonWriter.trimBeforeCheckpoint()
+        val level = checkpointMemory.pressure()
+        checkpointReuse.trimForPressure(level, checkpoint.message.id.value)
+        messageDecodeReuse.trimForPressure(level, checkpoint.message.id.value)
         var contextChanged = false
         try {
             val encodeStart = pressure?.mark() ?: 0L
@@ -306,6 +322,7 @@ internal class SQLiteRuntimeStore private constructor(
             val output = RuntimeDiagnostics.measure(RuntimeDiagnostics.Stage.CHECKPOINT_ENCODE, checkpoint.revision) {
                 terminalFrame?.terminal(checkpoint, processOwner, checkpointJsonWriter, messageDecodeReuse.historyReceipts)?.let {
                     seal = it
+                    checkpointMemory.hold(it.payload.size)
                     return@measure it.payload
                 }
                 if (frameWrite != null) return@measure CheckpointPayload(frameWrite.hot)
@@ -387,7 +404,11 @@ internal class SQLiteRuntimeStore private constructor(
                     val expected = wide.recipe.resolve()
                     if (expected != null) checkedWide = expected.size
                     if (expected != null && heapSite(HeapSite.WORK_PRIOR_COMPARE, expected.size, 5) {
-                            expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))
+                            val chunk = Dmr.chunkBytes(LargeSqlJson.SLAB)
+                            Dmr.track(DmrArea.CHECKPOINT, 2L * chunk).use {
+                                if (chunk == LargeSqlJson.SLAB) expected.matches(db, m.id.value, ByteArray(LargeSqlJson.SLAB))
+                                else expected.matches(db, m.id.value, ByteArray(chunk))
+                            }
                         }) {
                         // This hint is never returned; runtimeMessage must still prove the current row.
                         decodedPrior = wide.hint.get() ?: expected.rowHint()?.also {
@@ -485,6 +506,9 @@ internal class SQLiteRuntimeStore private constructor(
             pressure?.replayEvent?.get()?.returned()
             pressure?.transactionFinished(finishStart)
             val publishStart = pressure?.mark() ?: 0L
+            // All SQLite bindings and cursors are closed. Retention now needs
+            // independent, revocable grants, never a required-work ticket.
+            checkpointMemory.finishBindings()
             if (frameWrite != null) pressure?.linkedWrites?.incrementAndGet()
             if (frameWrite != null) runningFrames[messageKey] = frameWrite.frame else runningFrames.remove(messageKey)
             if (oversized) {
@@ -498,9 +522,8 @@ internal class SQLiteRuntimeStore private constructor(
             if (projection?.reused == true) pressure?.projectedHits?.incrementAndGet()
             messageDecodeReuse.limitPacking(checkpointReuse.availableForRows())
             checkpointJsonWriter.releaseColumns()
-            val runtime = Runtime.getRuntime()
-            val indexCharge = messageDecodeReuse.trimSecondaryIndexes(checkpointJsonWriter,
-                runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
+            val gate = checkpointMemory.gate
+            val indexCharge = messageDecodeReuse.trimSecondaryIndexes(checkpointJsonWriter, gate.sampledUsage(), gate.heap)
             pressure?.let { if (indexCharge > it.indexChargeHigh.get()) it.indexChargeHigh.set(indexCharge) }
             if (checkpoint.phase != ExecutionPhase.TERMINAL) {
                 messageDecodeReuse.committed(checkpoint.message.id.value)
@@ -523,9 +546,17 @@ internal class SQLiteRuntimeStore private constructor(
                 checkpointJsonWriter.clear()
                 messageDecodeReuse.retire(checkpoint.message)
             }
+            val after = checkpointMemory.pressure()
+            if (after > 0) {
+                checkpointJsonWriter.trimOptionalText(0)
+                checkpointReuse.trimForPressure(after, messageKey)
+                messageDecodeReuse.trimForPressure(after, messageKey)
+            }
         } catch (failure: Throwable) {
             discardRun(checkpoint.message, checkpoint.owner)
             throw failure
+        } finally {
+            checkpointMemory.close()
         }
         if (contextChanged) contextUsageRevision++
     }
@@ -609,7 +640,7 @@ internal class SQLiteRuntimeStore private constructor(
                     // First checkpoint never committed. Do not infer that from a missing later row.
                     check(stop.revision == 0L)
                     val interrupted = initial.copy(status = RunStatus.INTERRUPTED, error = reason)
-                    if (actual == initial) database.writeRuntimeMessage(db, interrupted)
+                    if (actual == initial) database.writeRuntimeMessage(db, interrupted, writer = checkpointJsonWriter)
                     else check(actual == interrupted)
                     interrupted
                 } else {
@@ -633,6 +664,7 @@ internal class SQLiteRuntimeStore private constructor(
             }
         } finally {
             checkpointJsonWriter.clear()
+            checkpointMemory.close()
         }
     }
 
@@ -650,11 +682,16 @@ internal class SQLiteRuntimeStore private constructor(
             tools = saved.tools.map {
                 if (it.disposition == ToolDisposition.IN_FLIGHT) it.copy(disposition = ToolDisposition.UNKNOWN) else it
             })
-        val encoded = RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)
-        if (actual.status == RunStatus.RUNNING) database.writeRuntimeMessage(db, result.message)
-        contextService?.publishRunArchive(db, result)
-        writeCheckpoint(db, result, encoded, RuntimeCheckpointStamp.of(saved, prior.processOwner), saved.owner)
-        return result
+        try {
+            val encoded = RunCheckpointCodec.encodeUtf8(result, checkpointJsonWriter, saved.owner)
+            if (actual.status == RunStatus.RUNNING) database.writeRuntimeMessage(db, result.message, writer = checkpointJsonWriter)
+            contextService?.publishRunArchive(db, result)
+            writeCheckpoint(db, result, encoded, RuntimeCheckpointStamp.of(saved, prior.processOwner), saved.owner)
+            return result
+        } finally {
+            checkpointJsonWriter.clear()
+            checkpointMemory.close()
+        }
     }
     private fun sameIdentity(a: Message, b: Message) {
         require(a.id == b.id && a.conversationId == b.conversationId && a.runId == b.runId)
@@ -698,6 +735,7 @@ internal class SQLiteRuntimeStore private constructor(
             checkpointJsonWriter.clear()
             displayHashes.clear()
             messageDecodeReuse.close()
+            checkpointMemory.close()
             synchronized(bindingsLock) {
                 contextUsageBindings.clear()
                 compressionModels.clear()

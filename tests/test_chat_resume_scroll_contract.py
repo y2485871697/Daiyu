@@ -338,9 +338,9 @@ class ChatResumeScrollContract(unittest.TestCase):
             'pending && tail != null && !tail.isStreaming && '
             'layout.visibleItemsInfo.any { it.key == tail.listKey } && '
         )
-        normalized_chat = ' '.join(self.correction.split())
-        self.assertEqual(0, normalized_chat.count(resume_prefix + '!projected(tail)'))
-        self.assertEqual(1, normalized_chat.count(resume_prefix +
+        normalized_correction = ' '.join(self.correction.split())
+        self.assertEqual(0, normalized_correction.count(resume_prefix + '!projected(tail)'))
+        self.assertEqual(1, normalized_correction.count(resume_prefix +
             '(!projected(tail) || !settled(tail))'))
         resume = self.follow.split('val resumeReady =', 1)[1].split('Triple(canFollow()', 1)[0]
         self.assertIn('ready(tail)', resume)
@@ -355,7 +355,9 @@ class ChatResumeScrollContract(unittest.TestCase):
         self.assertIn('testResumeRunningWorkflowBetweenTextStreamsNeedsNoTouch() = checkSecondCardOnResume(streaming = false)', DEVICE.read_text())
         # A receipt for the same index from an older publication cannot satisfy resume.
         self.assertIn('allBackgroundSectionsLaidOut = (0 until backgroundSections).all { '
-                      'it in receiptSources.indices && laidOutSections[it] == receiptSources[it] }', normalized_chat)
+                      'it in receiptSources.indices && laidOutSections[it] == receiptSources[it] } && '
+                      '(backgroundSections until minOf(reopenedSections, receiptSources.size)).all { '
+                      'laidOutSections[it] == receiptSources[it] }', ' '.join(self.chat.split()))
         self.assertIn('val source = receiptSources[index]', self.chat)
         self.assertIn('if (coordinates.isAttached && laidOutSections[index] !== source) laidOutSections[index] = source', self.chat)
         self.assertIn('onDispose { laidOutSections.remove(index) }', self.chat)

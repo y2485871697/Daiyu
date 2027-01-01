@@ -3,6 +3,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
@@ -19,7 +24,8 @@ import app.daiyu.android.ui.app.AgentAppTheme
 
 class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
     protected override val requiresWindowDraw: Boolean
-        get() = name == "testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix"
+        get() = name == "testStoppingReconnectKeepsAcceptedBodyPaintAndDoesNotReleaseTheUndisplayedSuffix" ||
+            name == "testReconnectingAtTheEndKeepsTheTallAcceptedTableInTheFirstDraw"
     private val anchor = TimelineAnchor("c", "r", "a", 0)
     private fun message(text: String) = Message(MessageId("a"), ConversationId("c"), RunId("r"),
         Message.ASSISTANT_ROLE, listOf(MessageBlock.Text("body", text)), RunStatus.COMPLETED)
@@ -219,6 +225,91 @@ class ReconnectBoundaryPlacementTest : WiredActivityTestCase() {
         ui.onAllNodesWithContentDescription("复制回答").assertCountEquals(1)
         ui.onNodeWithContentDescription("复制回答").performClick()
         assertEquals(anchor.listKey, copied)
+    }
+
+    fun testReconnectingAtTheEndKeepsTheTallAcceptedTableInTheFirstDraw() {
+        val text = buildString {
+            append("已核对记录：\n\n| 序号 | 核对结果 |\n| --- | --- |\n")
+            for (i in 1..40) append("| $i | 第 $i 条记录已完成 |\n")
+        }
+        fun pair(i: Int) = listOf(MessageContentUi.Reasoning(ReportedReasoning("thought-$i", "已核对第 $i 组。")),
+            MessageContentUi.Tool(WorkStepUi("tool-$i", "读取记录 $i", "", WorkStepState.OK)))
+        val content = pair(1) + MessageContentUi.Text("table", text) + (2..13).flatMap(::pair) +
+            MessageContentUi.Tool(WorkStepUi("extra", "核对汇总", "", WorkStepState.OK))
+        val offset = content.sumOf { when (it) {
+            is MessageContentUi.Text -> it.text.length.toLong()
+            is MessageContentUi.Reasoning -> it.reported.text.length.toLong()
+            else -> 1L
+        } }
+        val initial = ChatTurnUi.Assistant("a", listKey = anchor.listKey, status = RunStatus.RUNNING,
+            isStreaming = true, content = content)
+        val cut = initial.copy(isStreaming = false, reconnectSource = ReconnectSourceUi(anchor, 0L, content))
+        val history = List(32) { ChatTurnUi.User("earlier-$it", "旧记录 $it") }
+        val control = ReplyPresentationControl(initial.listKey, initiallyLive = true)
+        var reconnect by mutableStateOf(false)
+        val rows = CopyOnWriteArrayList<JSONObject>()
+        val watched = setOf("reply_text_draw", "reconnect_parts_draw", "timeline_notice_draw", "follow",
+            "chat_tail_follow_draw", "workflow_node_animation_start", "reply_reveal_source", "tail")
+        val folder = File(activity.getExternalFilesDir(null), "visual-diagnostics/reconnect-table")
+        check(folder.isDirectory || folder.mkdirs())
+        fun capture(file: String) {
+            val image = ui.onNodeWithTag("chat-messages", useUnmergedTree = true).captureToImage()
+            File(folder, "$file.png").outputStream().use {
+                check(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        fun tableDraw(it: JSONObject) = it.optString("event") == "reply_text_draw" && it.optInt("source_chars") == text.length
+        fun frame() { ui.mainClock.advanceTimeByFrame(); awaitNativeWindowDraw(activity.window.decorView) }
+        val lease = ChatGeometryTrace.observe { if (it.optString("event") in watched) rows += it }
+        ui.mainClock.autoAdvance = false
+        try {
+            mainThread { activity.setMarkdownClockContent({ (ui.mainClock.currentTime + 1) * 1_000_000L }) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                    ChatMessageList(history + if (reconnect) cut else initial, ChatScreenActions(),
+                        timeline = if (reconnect) listOf(event(offset)) else emptyList(),
+                        scrollRequest = ChatScrollRequest(1), replyPlayback = ReplyPlayback(control, false),
+                        reopenedRunningReply = initial)
+                }
+            } }
+            for (i in 1..100) {
+                frame()
+                if (rows.any { tableDraw(it) && it.optInt("table_count") == 1 } &&
+                    rows.any { it.optString("event") == "chat_tail_follow_draw" && it.optBoolean("follow") &&
+                        !it.optBoolean("outer_can_scroll") && it.optBoolean("visible") }) break
+            }
+            repeat(6) { frame() }
+            val original = rows.last { tableDraw(it) && it.optInt("table_count") == 1 }
+            val before = rows.last { it.optString("event") == "chat_tail_follow_draw" }
+            assertTrue(before.toString(), before.optBoolean("follow") && !before.optBoolean("outer_can_scroll") &&
+                before.optBoolean("visible") && !before.optBoolean("tail_clipped_below"))
+            capture("01-running")
+            mainThread { markdownProjectionCache.clear(); rows.clear(); reconnect = true }
+            for (i in 1..90) {
+                frame()
+                if (rows.any { it.optString("event") == "reconnect_parts_draw" }) break
+            }
+            capture("02-cut")
+            repeat(16) { frame() }
+            capture("03-settled")
+            val split = rows.filter { it.optString("event") == "reconnect_parts_draw" }
+            val first = split.first()
+            assertEquals(2, first.getInt("parts"))
+            assertEquals(1, first.getInt("cuts"))
+            val ink = rows.first { tableDraw(it) && it.optLong("owner") != original.optLong("owner") }
+            assertTrue(ink.toString(), ink.getLong("seq") < first.getLong("seq") && ink.optInt("table_count") == 1 &&
+                ink.optInt("visible_chars") > 0 && ink.optInt("visible_chars") == original.optInt("visible_chars"))
+            assertEquals("First cut must include all old prose", split.last().getInt("height_px"), first.getInt("height_px"))
+            val divider = rows.first { it.optString("event") == "timeline_notice_draw" }
+            assertTrue(divider.toString(), divider.getInt("visible_bottom_px") > divider.getInt("visible_top_px"))
+            assertFalse("Old content must not start a paced chase", rows.any { it.optString("event") == "follow" &&
+                !it.optBoolean("alignment") && it.optDouble("consumed") > 0.0 })
+            assertFalse("No old node may replay", rows.any { it.optString("event") == "workflow_node_animation_start" })
+            ui.onNodeWithTag("timeline:one").assertIsDisplayed()
+        } finally {
+            lease.close()
+            ui.mainClock.autoAdvance = true
+            File(folder, "frames.jsonl").bufferedWriter().use { out -> rows.forEach { out.appendLine(it.toString()) } }
+        }
     }
 
     fun testLiveReconnectDoesNotReplayAcceptedReasoning() {

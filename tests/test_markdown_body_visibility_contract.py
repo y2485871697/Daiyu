@@ -80,6 +80,27 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('Snapshot.withoutReadObservation { placed(coordinates) }', global_callback)
         self.assertNotIn('frame.drawn =', global_callback)
 
+    def test_only_observer_admission_reuses_its_own_publication_sample(self):
+        ui = (BASE / 'MessageMarkdown.kt').read_text()
+        refresh = ui.split('private fun refresh() {', 1)[1].split('private val plainWrapStyle', 1)[0]
+        self.assertEqual(1, refresh.count('inputs.read()'))
+        self.assertEqual(1, refresh.count('inputs.report('))
+        self.assertIn('inputs.admit(sample.available) else null', refresh)
+        self.assertIn('if (admitted != null || previous?.published != sample.published) inputs.report(sample.published)', refresh)
+        leaf = ui.split('fun admitAt(', 1)[1].split('fun placed(', 1)[0]
+        self.assertIn('if (sampled == null) publication?.setPending(owner, !published(available))', leaf)
+        row = ui.split('private class SpentRow(', 1)[1].split('override fun bind(column:', 1)[0]
+        admit = row.split('admit = { space ->', 1)[1].split('report =', 1)[0]
+        self.assertIn('!parked && coordinates?.isAttached == true', admit)
+        self.assertIn('placedSpace = space', admit)
+        self.assertNotIn('published(', admit)
+        self.assertNotIn('setPending(', admit)
+        self.assertIn('publication?.setPending(this, !published(space))', row)
+        self.assertIn('if (!parked) publication?.setPending(this, !it)', row)
+        self.assertIn('publication?.setPending(this@SpentRow, !published(drawingSpace))', row)
+        prefix = ui.split('internal fun TextLayoutResult.canPaintPrefixOf(', 1)[1].split('@Composable', 1)[0]
+        self.assertLess(prefix.index('return previous.text == current.text'), prefix.index('current.text.text.startsWith('))
+
     def test_draw_observes_render_inputs_but_not_post_draw_feedback(self):
         ui = (BASE / 'MessageMarkdown.kt').read_text()
         leaf = ui.split('internal fun ClearanceText(', 1)[1].split('internal fun markdownLineSpace', 1)[0]

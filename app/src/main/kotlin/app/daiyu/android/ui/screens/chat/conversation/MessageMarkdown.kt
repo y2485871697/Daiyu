@@ -477,7 +477,8 @@ private data class MarkdownAdmissionSample(
 
 private class MarkdownAdmissionInputs(
     val read: () -> MarkdownAdmissionSample,
-    val admit: (Float) -> Unit,
+    // A detached leaf or parked row has no placement to refresh and returns null.
+    val admit: (Float) -> Unit?,
     val report: (Boolean) -> Unit,
 )
 
@@ -537,9 +538,11 @@ private class MarkdownAdmissionNode(private var observation: MarkdownAdmissionOb
         val previous = last
         last = sample
         Snapshot.withoutReadObservation {
-            if (previous?.inkHeight != sample.inkHeight || previous?.available != sample.available ||
-                previous?.paused != sample.paused) inputs.admit(sample.available)
-            if (previous?.published != sample.published) inputs.report(sample.published)
+            // Admission changes committed input/reservation or placed space, not native
+            // draw receipts. Reassert this sample once even on a geometry-only refresh.
+            val admitted = if (previous?.inkHeight != sample.inkHeight || previous?.available != sample.available ||
+                previous?.paused != sample.paused) inputs.admit(sample.available) else null
+            if (admitted != null || previous?.published != sample.published) inputs.report(sample.published)
         }
     }
 }
@@ -761,7 +764,8 @@ internal fun ClearanceText(text: AnnotatedString, paintOffset: Int?, modifier: M
                     frame.committed = accepted
             }
             prepareNextLine()
-            publication?.setPending(owner, !published(available))
+            // Only direct placement lacks an observer sample. Draw also rechecks independently.
+            if (sampled == null) publication?.setPending(owner, !published(available))
         }
         fun placed(coordinates: LayoutCoordinates) = admitAt(coordinates, null)
         // The observer reads live layout, text and playback state itself. Don't invalidate
@@ -927,12 +931,13 @@ internal fun TextLayoutResult.canPaintPrefixOf(candidate: TextLayoutResult): Boo
     if (this === candidate) return true
     val previous = layoutInput
     val current = candidate.layoutInput
-    if (!current.text.text.startsWith(previous.text.text) ||
+    if (previous.text.length > current.text.length ||
         previous.constraints.maxWidth != current.constraints.maxWidth || previous.style != current.style ||
         previous.softWrap != current.softWrap ||
         previous.density.density != current.density.density ||
         previous.density.fontScale != current.density.fontScale || previous.layoutDirection != current.layoutDirection) return false
     if (previous.text.length == current.text.length) return previous.text == current.text
+    if (!current.text.text.startsWith(previous.text.text)) return false
     val prefix = current.text.subSequence(0, previous.text.length)
     return previous.text == prefix
 }
@@ -1689,24 +1694,23 @@ private class SpentRow(
         Snapshot.withoutReadObservation {
             if (parked) return@withoutReadObservation
             coordinates = here
-            updateSpace(available())
+            val space = available()
+            placedSpace = space
+            publication?.setPending(this, !published(space))
         }
-    }
-
-    private fun updateSpace(space: Float) {
-        placedSpace = space
-        publication?.setPending(this, !published(space))
     }
 
     @Composable override fun admission(): Modifier {
         val inputs = remember(this) { mutableStateOf(MarkdownAdmissionInputs(
             read = {
                 val space = available()
-                MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true, published(space))
+                MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true,
+                    publication == null || published(space))
             },
             admit = { space ->
                 if (!parked && coordinates?.isAttached == true)
-                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_POSITION) { updateSpace(space) }
+                    ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.ROW_POSITION) { placedSpace = space }
+                else null
             },
             report = { if (!parked) publication?.setPending(this, !it) },
         )) }

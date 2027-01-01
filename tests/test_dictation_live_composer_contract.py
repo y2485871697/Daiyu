@@ -30,6 +30,19 @@ class DictationLiveComposerContractTest(unittest.TestCase):
         self.assertIn('applyPartialDraft(target, result.text)', remote)
         self.assertGreaterEqual(remote.count('mutablePreview.value = null'), 2)
 
+    def test_idle_voice_projection_keeps_the_current_slot_but_not_stale_preview_or_listening(self):
+        main = (SRC / 'MainActivity.kt').read_text()
+        render = main.split('@Composable private fun projectedVoiceComposer()', 1)[1].split('private fun composerListening(', 1)[0]
+        reuse = render.index('if (projection == null && !base.dictationPreview && base.listening == listening) base')
+        self.assertLess(render.index('val base = chatState.composer'), reuse)
+        self.assertLess(render.index('val listening = composerListening(system, offline, remote, universal)'), reuse)
+        self.assertLess(reuse, render.index('else base.copy('))
+        for field in ('text = projection?.text ?: base.text', 'selectionStart = projection?.cursor ?: base.selectionStart',
+                      'selectionEnd = projection?.cursor ?: base.selectionEnd', 'listening = listening'):
+            self.assertIn(field, render)
+        self.assertLess(render.index('ReplayFrameProbe.finishSample('), render.index('return projected'))
+        self.assertNotIn('remember(', render)
+
     def test_real_edits_and_stale_preview_callbacks_are_fenced(self):
         main = (SRC / 'MainActivity.kt').read_text()
         self.assertIn('currentDictationProjection() != dictationProjection', main)

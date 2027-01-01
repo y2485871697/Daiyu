@@ -5240,14 +5240,17 @@ class MainActivity : ComponentActivity() {
         val remotePreview by remoteVoice.preview.collectAsStateWithLifecycle()
         val universal by universalVoice.state.collectAsStateWithLifecycle()
         val projection = currentDictationProjection(offline, system, remotePreview)
-        return chatState.composer.copy(
-            text = projection?.text ?: chatState.composer.text,
-            selectionStart = projection?.cursor ?: chatState.composer.selectionStart,
-            selectionEnd = projection?.cursor ?: chatState.composer.selectionEnd,
+        val base = chatState.composer
+        val listening = composerListening(system, offline, remote, universal)
+        val projected = if (projection == null && !base.dictationPreview && base.listening == listening) base
+        else base.copy(
+            text = projection?.text ?: base.text,
+            selectionStart = projection?.cursor ?: base.selectionStart,
+            selectionEnd = projection?.cursor ?: base.selectionEnd,
             dictationPreview = projection != null,
-            listening = composerListening(system, offline, remote, universal)).also {
-                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.VOICE, voiceStart)
-            }
+            listening = listening)
+        ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.VOICE, voiceStart)
+        return projected
     }
 
     private fun composerListening(

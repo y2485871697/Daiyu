@@ -2,6 +2,8 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownSourceWindow
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
 
 internal class MarkdownParserIdentity(private val parser: (String) -> List<MarkdownBlock>) {
     override fun equals(other: Any?): Boolean = other is MarkdownParserIdentity && parser === other.parser
@@ -12,14 +14,28 @@ internal class MarkdownParserIdentity(private val parser: (String) -> List<Markd
 internal class MarkdownProjectionCache(
     private val maxEntries: Int = 64,
     private val maxSourceChars: Int = app.daiyu.android.storage.ChatCacheBudget.MARKDOWN_CHARS,
-    private val constrained: () -> Boolean = app.daiyu.android.storage.ChatCacheBudget::constrained,
+    // An additional, immediate owner veto. DMR pressure is sampled by the pool.
+    private val constrained: () -> Boolean = { false },
 ) {
     private data class Key(val sources: List<String>, val parser: MarkdownParserIdentity, val windows: List<MarkdownSourceWindow?> = emptyList())
 
     private data class Entry(val projection: MarkdownProjection, val sourceChars: Long)
     private val entries = LinkedHashMap<Key, Entry>(16, .75f, true)
+    private val memory = ChatCacheWindow(DmrArea.MARKDOWN)
     private var sourceChars = 0L
-    @Synchronized internal fun clear() { entries.clear(); sourceChars = 0L }
+    private var slots = 0L
+
+    private fun release(entry: Entry) {
+        sourceChars -= entry.sourceChars
+        slots -= entry.projection.sources.size
+    }
+
+    @Synchronized internal fun clear() {
+        entries.clear()
+        sourceChars = 0L
+        slots = 0L
+        memory.clear()
+    }
     @Synchronized internal fun sourceCharge(): Long = sourceChars
 
     @Synchronized
@@ -68,21 +84,32 @@ internal class MarkdownProjectionCache(
             windowDisplayText = whole.associateWith { prepared.displayText.getValue(it.source) })
     }
 
-    fun preparationSources(sources: List<String>): List<String> {
+    fun preparationSources(sources: List<String>): List<String> =
+        preparationSources(sources.asReversed().asSequence())
+
+    // Consume only as far as the newest candidates require. Deduplicating the
+    // entire history first would retain even oversized, never-admitted strings.
+    fun preparationSources(newestFirst: Sequence<String>): List<String> {
+        if (maxEntries <= 0 || constrained() || Dmr.pressure() != 0) {
+            clear()
+            return emptyList()
+        }
         val selected = mutableListOf<String>()
+        val seen = HashSet<String>()
         var chars = 0L
-        for (source in sources.asReversed().distinct()) {
-            if (selected.size >= maxEntries) break
+        for (source in newestFirst) {
             if (source.length.toLong() + chars > maxSourceChars) continue
+            if (!seen.add(source)) continue
             selected += source
             chars += source.length
+            if (selected.size >= maxEntries) break
         }
         return selected.asReversed()
     }
 
     @Synchronized
     fun put(projection: MarkdownProjection) {
-        if (constrained()) {
+        if (constrained() || memory.blocked()) {
             clear()
             return
         }
@@ -91,14 +118,18 @@ internal class MarkdownProjectionCache(
         if (chars > maxSourceChars) return
         val snapshot = MarkdownProjection(projection.sources.toList(), projection.blocks, projection.parser, projection.displayText, projection.windows.toList(), projection.windowBlocks, projection.windowDisplayText)
         val key = Key(snapshot.sources, MarkdownParserIdentity(snapshot.parser), snapshot.windows)
-        entries.remove(key)?.let { sourceChars -= it.sourceChars }
+        entries.remove(key)?.let(::release)
         entries[key] = Entry(snapshot, chars)
         sourceChars += chars
+        slots += snapshot.sources.size
         val iterator = entries.entries.iterator()
         while (entries.size > maxEntries || sourceChars > maxSourceChars) {
-            sourceChars -= iterator.next().value.sourceChars
+            release(iterator.next().value)
             iterator.remove()
         }
+        // Source, parser text and display copy (UTF-16); the local weight above
+        // also includes window backing text and raw coordinates. Never walk ASTs.
+        if (!memory.cover(sourceChars * 6 + slots * 128 + entries.size * 512L)) clear()
     }
 }
 

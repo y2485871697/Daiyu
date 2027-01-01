@@ -8,7 +8,14 @@ import android.os.CancellationSignal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import app.daiyu.android.memory.DmrLease
+import app.daiyu.android.ui.media.DraftThumbnailCache
+import app.daiyu.android.ui.media.ThumbnailCache
+import app.daiyu.android.ui.media.ThumbnailPins
+import app.daiyu.android.ui.screens.chat.conversation.MessageImageUi
+import app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi
 import androidx.compose.ui.graphics.asImageBitmap
 import app.daiyu.android.domain.Conversation
 import app.daiyu.android.domain.ConversationId
@@ -616,21 +623,25 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         open.set(false); originals.close()
         draftThumbnails.evictAll(); messageThumbnails.evictAll(); videoThumbnails.evictAll()
     }
-    private val draftThumbnails = android.util.LruCache<ImageAttachment, androidx.compose.ui.graphics.ImageBitmap>(8)
-    private data class ImageThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int,
-        val verifiedDataRevision: Long? = null)
-    private val messageThumbnails = object : android.util.LruCache<app.daiyu.android.domain.MessageImageReference,
+    private val draftThumbnails = DraftThumbnailCache<ImageAttachment>(8)
+    private fun current(revision: Long) = open.get() && controller.ready && !controller.dataBusy &&
+        controller.dataRevision == revision
+    private data class ImageThumbnail(val bitmap: ImageBitmap, val requestedEdge: Int,
+        val revision: Long, val verified: Boolean = true)
+    private val messageThumbnails = object : ThumbnailCache<app.daiyu.android.domain.MessageImageReference,
         ImageThumbnail>(24 * 1024 * 1024) {
+        override fun pixels(value: ImageThumbnail) = value.bitmap
         override fun sizeOf(key: app.daiyu.android.domain.MessageImageReference,
             value: ImageThumbnail) = value.bitmap.asAndroidBitmap().allocationByteCount
     }
     // Prefetch and a newly composed row can request the same reference at once.
     private val messageThumbnailLocks = Array(16) { Mutex() }
 
-    private data class VideoThumbnail(val bitmap: androidx.compose.ui.graphics.ImageBitmap, val requestedEdge: Int,
-        val acceptedDraftCover: Boolean = false, val verifiedDataRevision: Long? = null)
-    private val videoThumbnails = object : android.util.LruCache<app.daiyu.android.media.video.MessageVideoReference,
+    private data class VideoThumbnail(val bitmap: ImageBitmap, val requestedEdge: Int,
+        val revision: Long, val acceptedDraftCover: Boolean = false, val verified: Boolean = true)
+    private val videoThumbnails = object : ThumbnailCache<app.daiyu.android.media.video.MessageVideoReference,
         VideoThumbnail>(16 * 1024 * 1024) {
+        override fun pixels(value: VideoThumbnail) = value.bitmap
         override fun sizeOf(key: app.daiyu.android.media.video.MessageVideoReference,
             value: VideoThumbnail) = value.bitmap.asAndroidBitmap().allocationByteCount
     }
@@ -654,7 +665,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         Map<app.daiyu.android.domain.MessageImageReference, androidx.compose.ui.graphics.ImageBitmap>) {
         if (!open.get()) return
         thumbnails.forEach { (reference, bitmap) ->
-            if (reference.owner.conversationId == conversation) messageThumbnails.put(reference, ImageThumbnail(bitmap, 0))
+            if (reference.owner.conversationId == conversation) messageThumbnails.put(reference, ImageThumbnail(bitmap, 0, controller.dataRevision, verified = false))
         }
     }
 
@@ -663,18 +674,19 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         val revision = controller.dataRevision
         prepared.images.forEach { (reference, bitmap) ->
             if (reference.owner.conversationId == conversation)
-                messageThumbnails.put(reference, ImageThumbnail(bitmap, CHAT_INLINE_IMAGE_EDGE, verifiedDataRevision = revision))
+                messageThumbnails.put(reference, ImageThumbnail(bitmap, CHAT_INLINE_IMAGE_EDGE, revision))
         }
         prepared.videos.forEach { (reference, bitmap) ->
             if (reference.owner.conversationId == conversation)
-                videoThumbnails.put(reference, VideoThumbnail(bitmap, CHAT_INLINE_VIDEO_EDGE, verifiedDataRevision = revision))
+                videoThumbnails.put(reference, VideoThumbnail(bitmap, CHAT_INLINE_VIDEO_EDGE, revision))
         }
     }
 
     @Synchronized fun installAcceptedVideoCover(reference: app.daiyu.android.media.video.MessageVideoReference,
         bitmap: androidx.compose.ui.graphics.ImageBitmap) {
-        if (open.get() && reference.owner.conversationId == conversation && videoThumbnails.get(reference) == null)
-            videoThumbnails.put(reference, VideoThumbnail(bitmap, 256, acceptedDraftCover = true))
+        val revision = controller.dataRevision
+        if (open.get() && reference.owner.conversationId == conversation && videoThumbnails.get(reference)?.revision != revision)
+            videoThumbnails.put(reference, VideoThumbnail(bitmap, 256, revision, acceptedDraftCover = true, verified = false))
     }
 
     private fun imageAuthority(image: app.daiyu.android.ui.screens.chat.conversation.MessageImageUi):
@@ -782,7 +794,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             draftThumbnails.put(image, bitmap)
     }
 
-    val draftLoader: ImageAttachmentPreviewLoader = { image, edge ->
+    val draftLoader: ImageAttachmentPreviewLoader = DraftImageLoader(draftThumbnails) { image, edge ->
         // The inline draft and the pending bubble share an already decoded, owner-keyed bitmap.
         // Larger original-preview requests still take the full read path.
         val cached = cachedDraftThumbnail(image)?.takeIf { edge <= 384 && it.width <= edge && it.height <= edge &&
@@ -795,7 +807,27 @@ internal class PreviewLease(private val controller: ChatController, val conversa
         }
     }
     val thumbnailCover = MessageImageLoader.ThumbnailCover()
-    val historyLoader = object : MessageImageLoader {
+    private val openedRevision = controller.dataRevision
+    val historyLoader: MessageImageLoader = object : MessageImageLoader, ThumbnailPins {
+        override fun acceptsArchive(owner: String) = conversation == owner && current(openedRevision)
+
+        override fun borrow(media: Any, image: ImageBitmap): DmrLease? = synchronized(this@PreviewLease) {
+            // A covered frame can outlive its loader or have been replaced while
+            // Compose applied the effect. Acquiring a pin must never start a load.
+            if (!open.get() || !controller.ready || controller.dataBusy || conversation == null) return@synchronized null
+            when (media) {
+                is MessageImageUi -> if (media.expectedOwner == media.reference.owner &&
+                    media.expectedOwner.conversationId == conversation &&
+                    messageThumbnails.get(media.reference)?.revision == controller.dataRevision)
+                    messageThumbnails.borrow(media.reference, image) else null
+                is MessageVideoUi -> if (media.expectedOwner == media.reference.owner &&
+                    media.expectedOwner.conversationId == conversation &&
+                    videoThumbnails.get(media.reference)?.revision == controller.dataRevision)
+                    videoThumbnails.borrow(media.reference, image) else null
+                else -> null
+            }
+        }
+
         override val thumbnailCover = this@PreviewLease.thumbnailCover
         override fun verifiedInlineImage(expectedOwner: app.daiyu.android.domain.MessageImageOwner,
             reference: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
@@ -803,7 +835,8 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                 if (!open.get() || controller.dataBusy || !controller.ready || conversation == null ||
                     expectedOwner != reference.owner || expectedOwner.conversationId != conversation) null
                 else messageThumbnails.get(reference)?.takeIf {
-                    it.requestedEdge == maxEdge && it.verifiedDataRevision == controller.dataRevision
+                    it.requestedEdge == maxEdge && it.verified && it.revision == controller.dataRevision &&
+                        it.bitmap.width <= maxEdge && it.bitmap.height <= maxEdge
                 }?.bitmap
             }
 
@@ -814,7 +847,7 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                     expectedOwner != reference.owner || expectedOwner.conversationId != conversation) null
                 else videoThumbnails.get(reference)?.takeIf {
                     (it.requestedEdge >= maxEdge || it.acceptedDraftCover && maxEdge == CHAT_INLINE_VIDEO_EDGE) &&
-                        it.verifiedDataRevision == controller.dataRevision &&
+                        it.verified && it.revision == controller.dataRevision &&
                         it.bitmap.width <= maxEdge && it.bitmap.height <= maxEdge
                 }?.bitmap
             }
@@ -823,12 +856,14 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
             synchronized(this@PreviewLease) {
                 if (!open.get() || maxEdge <= 0 || conversation == null || owner.conversationId != conversation || owner != ref.owner)
-                    null else videoThumbnails.get(ref)?.bitmap?.takeIf { it.width <= maxEdge && it.height <= maxEdge }
+                    null else videoThumbnails.get(ref)?.takeIf { current(it.revision) }?.bitmap?.takeIf {
+                        it.width <= maxEdge && it.height <= maxEdge
+                    }
             }
 
         override suspend fun loadVideo(owner: app.daiyu.android.media.video.MessageVideoOwner,
             ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? {
-            if (conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
+            if (maxEdge <= 0 || conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
             val lock = videoThumbnailLocks[ref.hashCode() and (videoThumbnailLocks.size - 1)]
             return lock.withLock {
                 val context = currentCoroutineContext()
@@ -838,23 +873,28 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                 try {
                     val retained = synchronized(this@PreviewLease) {
                         videoThumbnails.get(ref)?.takeIf {
-                            it.requestedEdge >= maxEdge || it.acceptedDraftCover && maxEdge == CHAT_INLINE_VIDEO_EDGE
+                            it.revision == dataRevision && current(dataRevision) &&
+                                it.bitmap.width <= maxEdge && it.bitmap.height <= maxEdge &&
+                                (it.requestedEdge >= maxEdge || it.acceptedDraftCover && maxEdge == CHAT_INLINE_VIDEO_EDGE)
                         }
                     }
                     if (retained != null) {
                         context.ensureActive()
                         if (!open.get()) throw CancellationException("Media page left")
                         synchronized(this@PreviewLease) {
-                            if (open.get() && controller.dataRevision == dataRevision && videoThumbnails.get(ref) === retained)
-                                videoThumbnails.put(ref, retained.copy(verifiedDataRevision = dataRevision))
+                            if (!current(dataRevision)) return@withLock null
+                            if (!retained.verified && videoThumbnails.get(ref) === retained)
+                                videoThumbnails.put(ref, retained.copy(verified = true))
                         }
                         retained.bitmap
                     } else decode { controller.messageVideoThumbnail(ConversationId(conversation),
                         app.daiyu.android.ui.screens.chat.conversation.MessageVideoUi(owner, ref), maxEdge) {
                         !open.get() || !context.isActive
                     } }.also { bitmap -> synchronized(this@PreviewLease) {
-                        if (open.get() && (videoThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                            videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge, verifiedDataRevision = dataRevision))
+                        if (!current(dataRevision)) return@withLock null
+                        val prior = videoThumbnails.get(ref)?.takeIf { it.revision == dataRevision }
+                        if ((prior?.requestedEdge ?: 0) <= maxEdge)
+                            videoThumbnails.put(ref, VideoThumbnail(bitmap, maxEdge, dataRevision))
                     } }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {
@@ -868,14 +908,14 @@ internal class PreviewLease(private val controller: ChatController, val conversa
             ref: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? =
             synchronized(this@PreviewLease) {
                 if (!open.get() || maxEdge <= 0 || conversation == null || owner.conversationId != conversation ||
-                    owner != ref.owner) null else messageThumbnails.get(ref)?.bitmap?.takeIf {
+                    owner != ref.owner) null else messageThumbnails.get(ref)?.takeIf { current(it.revision) }?.bitmap?.takeIf {
                     it.width <= maxEdge && it.height <= maxEdge
                 }
             }
 
         override suspend fun load(owner: app.daiyu.android.domain.MessageImageOwner,
             ref: app.daiyu.android.domain.MessageImageReference, maxEdge: Int): androidx.compose.ui.graphics.ImageBitmap? {
-            if (conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
+            if (maxEdge <= 0 || conversation == null || owner.conversationId != conversation || owner != ref.owner) return null
             val lock = messageThumbnailLocks[ref.hashCode() and (messageThumbnailLocks.size - 1)]
             return lock.withLock {
                 currentCoroutineContext().ensureActive()
@@ -888,15 +928,19 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                     val reference = app.daiyu.android.media.MessageImageReference(mediaOwner, ref.id, ref.mime,
                         ref.bytes, ref.sha256, ref.width, ref.height)
                     val retained = synchronized(this@PreviewLease) {
-                        messageThumbnails.get(ref)?.takeIf { it.requestedEdge == maxEdge }
+                        messageThumbnails.get(ref)?.takeIf {
+                            it.revision == dataRevision && current(dataRevision) && it.requestedEdge == maxEdge &&
+                                it.bitmap.width <= maxEdge && it.bitmap.height <= maxEdge
+                        }
                     }
                     if (retained != null) {
-                        if (retained.verifiedDataRevision != dataRevision) resolver.read(mediaOwner, reference)
+                        if (!retained.verified) resolver.read(mediaOwner, reference)
                         currentCoroutineContext().ensureActive()
                         if (!open.get()) throw CancellationException("Image page left")
                         synchronized(this@PreviewLease) {
-                            if (open.get() && controller.dataRevision == dataRevision && messageThumbnails.get(ref) === retained)
-                                messageThumbnails.put(ref, retained.copy(verifiedDataRevision = dataRevision))
+                            if (!current(dataRevision)) return@withLock null
+                            if (!retained.verified && messageThumbnails.get(ref) === retained)
+                                messageThumbnails.put(ref, retained.copy(verified = true))
                         }
                         retained.bitmap
                     } else {
@@ -908,8 +952,10 @@ internal class PreviewLease(private val controller: ChatController, val conversa
                         }
                     }
                         .also { bitmap -> synchronized(this@PreviewLease) {
-                            if (open.get() && (messageThumbnails.get(ref)?.requestedEdge ?: 0) <= maxEdge)
-                                messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge, verifiedDataRevision = dataRevision))
+                            if (!current(dataRevision)) return@withLock null
+                            val prior = messageThumbnails.get(ref)?.takeIf { it.revision == dataRevision }
+                            if ((prior?.requestedEdge ?: 0) <= maxEdge)
+                                messageThumbnails.put(ref, ImageThumbnail(bitmap, maxEdge, dataRevision))
                         } }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

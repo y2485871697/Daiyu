@@ -41,6 +41,7 @@ import app.daiyu.android.ui.haptics.material.Slider
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.icons.DaiyuIcons
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentItem
+import app.daiyu.android.ui.screens.chat.attachments.HoldDraftImage
 import app.daiyu.android.ui.screens.chat.attachments.ImageAttachmentPreviewLoader
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -133,6 +134,7 @@ private fun ReferenceImage(reference: MediaReference?, modifier: Modifier) {
                 catch (_: Exception) { null }
             }
             val bitmap = thumbnail
+            if (bitmap != null && reference != null) HoldDraftImage(reference.load, reference.item.attachment, bitmap)
             if (bitmap != null) Image(bitmap, "参考图", Modifier.fillMaxSize().testTag("media-reference-photo"), contentScale = ContentScale.Crop)
             else Icon(DaiyuIcons.Image, null, Modifier.size(24.dp), tint = accent)
         }

@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import androidx.compose.foundation.Image
@@ -73,6 +74,7 @@ internal fun GeneratedImageCard(owner: MessageImageOwner, id: String, interactiv
     if (result == null) Text(if (failed) "图片缓存已不可用" else "正在加载图片…")
     else {
         val (item, bitmap, warning) = result
+        HoldPreviewPixels(bitmap)
         Image(bitmap, "生成的图片，点按查看或保存", Modifier.padding(top = 6.dp)
             .widthIn(max = 360.dp).heightIn(max = 460.dp).aspectRatio(bitmap.width.toFloat() / bitmap.height)
             .clip(RoundedCornerShape(16.dp)).conversationClickable(enabled = active) { opened = true })

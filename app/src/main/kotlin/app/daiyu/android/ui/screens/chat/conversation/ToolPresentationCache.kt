@@ -2,6 +2,11 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.domain.Message
 import app.daiyu.android.domain.MessageBlock
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.memory.DmrLease
+import app.daiyu.android.ui.ChatCacheTrims
+import app.daiyu.android.ui.ChatTrimTarget
 import app.daiyu.android.timeline.ChatTimelineRows
 import app.daiyu.android.timeline.TimelinePrefix
 import java.lang.ref.WeakReference
@@ -21,6 +26,9 @@ class ToolPresentationCache internal constructor(
     private var refreshSeed = false
 
     private class Key(val name: String, val arguments: String, val result: String?, val large: Boolean) {
+        // Only installed LRU keys own a lease. Lookup and mounted identity slots
+        // never keep a discarded key alive.
+        var lease: DmrLease? = null
         val sourceChars: Long get() = name.length.toLong() + arguments.length + (result?.length ?: 0)
         override fun hashCode(): Int = if (large) 31 * (31 * name.hashCode() +
             System.identityHashCode(arguments)) + System.identityHashCode(result)
@@ -36,6 +44,13 @@ class ToolPresentationCache internal constructor(
             else arguments == args && result == output
     }
 
+    // Trims may cross a worker's preparation. Lock only the small source
+    // index, never the mounted slots, source scan or presentation builder.
+    private val trimTarget: ChatTrimTarget = object : ChatTrimTarget {
+        override fun trimOptional() = clearEntries()
+    }
+    private var generation = 0L
+    private val owner = Dmr.owner()
     private val entries = LinkedHashMap<Key, ToolCardPresentations.Presentation>(16, 0.75f, true)
     // The active window owns the blocks. Keep its pure projections available even when
     // the LRU is full, but don't pin the source JSON of a discarded window or IO seed.
@@ -114,32 +129,53 @@ class ToolPresentationCache internal constructor(
     private var conversation: String? = null
 
     // Main-thread diagnostic only. Mounted sources may overlap the LRU.
-    internal fun sourceCharge(): Long = entries.keys.sumOf { it.sourceChars }
+    internal fun sourceCharge(): Long = synchronized(entries) { entries.keys.sumOf { it.sourceChars } }
+    private fun hasEntries() = synchronized(entries) { entries.isNotEmpty() }
     internal fun mountedCount(): Int = mounted.count()
 
     internal fun present(block: MessageBlock.Tool): ToolCardPresentations.Presentation {
         val slot = mounted[block]
         slot?.presentation?.let { return it }
         val key = key(block)
-        entries[key]?.let {
-            slot?.presentation = it
-            return it
+        val stamp = synchronized(entries) {
+            entries[key]?.let {
+                slot?.presentation = it
+                return it
+            }
+            generation
         }
         val presentation = build(key.name, key.arguments, key.result)
         slot?.presentation = presentation
         if (maxEntries <= 0 || (key.large && (maxLargeEntries <= 0 ||
                 key.sourceChars > app.daiyu.android.media.NativeScreenImage.MAX_RESULT_CHARS))) return presentation
-        entries[key] = presentation
-        if (key.large) largeEntries++ else sourceChars += key.sourceChars
-        val oldest = entries.entries.iterator()
-        while (entries.size > maxEntries || sourceChars > maxSourceChars || largeEntries > maxLargeEntries) {
-            release(oldest.next().key)
-            oldest.remove()
+        // The mounted slot above is independent of optional source retention.
+        // Charge large identity keys too, not just the ordinary source budget.
+        key.lease = Dmr.cache(DmrArea.PAGE, 512L + key.sourceChars * 2, owner)
+        if (key.lease == null) {
+            if (Dmr.pressure() != 0) clearEntries()
+            return presentation
+        }
+        synchronized(entries) {
+            // A trim or owner switch may have happened during the build. The
+            // caller still gets its result, but no stale source can refill the LRU.
+            if (stamp != generation || entries.containsKey(key)) {
+                key.lease?.close()
+                return presentation
+            }
+            if (entries.isEmpty()) ChatCacheTrims.watch(trimTarget)
+            entries[key] = presentation
+            if (key.large) largeEntries++ else sourceChars += key.sourceChars
+            val oldest = entries.entries.iterator()
+            while (entries.size > maxEntries || sourceChars > maxSourceChars || largeEntries > maxLargeEntries) {
+                release(oldest.next().key)
+                oldest.remove()
+            }
         }
         return presentation
     }
 
     private fun release(key: Key) {
+        key.lease?.close()
         if (key.large) largeEntries-- else sourceChars -= key.sourceChars
     }
 
@@ -170,7 +206,7 @@ class ToolPresentationCache internal constructor(
             previous.fixed
         }
         val suffix = live.keys.map { mounted.mount(it) }
-        if (entries.isNotEmpty()) {
+        if (hasEntries()) {
             val liveKeys = live.keys.mapTo(HashSet(), ::key)
             retainEntries { candidate ->
                 candidate in liveKeys || fixed[candidate.hashCode()]?.any { slot ->
@@ -209,13 +245,13 @@ class ToolPresentationCache internal constructor(
         blocks.forEach { block -> if (block is MessageBlock.Tool) sources[block] = true }
         mounted.retain { sources.containsKey(it) }
         for (block in sources.keys) mounted.mount(block)
-        if (entries.isNotEmpty()) {
+        if (hasEntries()) {
             val retained = sources.keys.mapTo(HashSet(), ::key)
             retainEntries { it in retained }
         }
     }
 
-    private inline fun retainEntries(keep: (Key) -> Boolean) {
+    private inline fun retainEntries(keep: (Key) -> Boolean) = synchronized(entries) {
         val existing = entries.entries.iterator()
         while (existing.hasNext()) {
             val entry = existing.next()
@@ -265,8 +301,15 @@ class ToolPresentationCache internal constructor(
     fun clear() {
         refreshSeed = false
         stream = null
-        entries.clear()
+        clearEntries()
         mounted.clear()
+    }
+
+    private fun clearEntries(): Unit = synchronized(entries) {
+        generation++
+        ChatCacheTrims.forget(trimTarget)
+        for (key in entries.keys) key.lease?.close()
+        entries.clear()
         sourceChars = 0L
         largeEntries = 0
     }

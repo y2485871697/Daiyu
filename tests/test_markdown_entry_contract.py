@@ -78,16 +78,24 @@ class MarkdownEntryContract(unittest.TestCase):
 
     def test_restoration_preserves_source_syntax_history_and_original_cache_budget(self):
         source = (BASE / 'RestoredMarkdown.kt').read_text()
-        for token in ['MessageHistory.expand(messages)', 'it.role == Message.ASSISTANT_ROLE',
-                      'it.status != RunStatus.RUNNING', 'filterIsInstance<MessageBlock.Text>()',
-                      'summaries + texts', 'prepareRestoredMarkdownSources(restoredMarkdownSources(messages), cache, parser, checkActive)',
+        for token in ['val expanded = MessageHistory.expand(messages)', 'message.role != Message.ASSISTANT_ROLE',
+                      'message.status == RunStatus.RUNNING', 'block is MessageBlock.Text',
+                      'expanded.asReversed()', 'window.rows.asReversed()', 'row.segments.asReversed()',
+                      'blocks.asReversed()', 'summaries.asReversed()',
+                      'prepareRestoredMarkdownSources(restoredMarkdownSources(messages), cache, parser, checkActive)',
                       'MarkdownParser.parse(source, checkActive)', 'checkActive()\n    synchronized(cache) { prepared.forEach(cache::put) }']:
             self.assertIn(token, source)
-        self.assertNotIn('texts.joinToString', source)
-        cache = (BASE / 'MarkdownProjectionCache.kt').read_text()
-        for token in ['sources.asReversed().distinct()', 'selected.size >= maxEntries',
+        self.assertLess(source.index('MessageHistory.expand(messages)'), source.index('return sequence'))
+        self.assertLess(source.index('yield(block.text)'), source.index('yield(summary.text)'))
+        self.assertNotIn('joinToString', source)
+        self.assertNotIn('window.rows.flatMap', source)
+        cache = (BASE / 'MarkdownProjectionCache.kt').read_text().split('fun preparationSources(', 1)[1].split('fun put(', 1)[0]
+        for token in ['sources.asReversed().asSequence()', 'for (source in newestFirst)',
+                      'if (!seen.add(source)) continue', 'if (selected.size >= maxEntries) break',
                       'source.length.toLong() + chars > maxSourceChars', 'return selected.asReversed()']:
             self.assertIn(token, cache)
+        self.assertNotIn('.distinct()', cache)
+        self.assertLess(cache.index('> maxSourceChars'), cache.index('seen.add(source)'))
 
     def test_first_composition_composes_only_exact_ready_source_and_parser(self):
         cache = (BASE / 'MarkdownProjectionCache.kt').read_text().split('fun getPrepared(', 1)[1].split('fun preparationSources', 1)[0]

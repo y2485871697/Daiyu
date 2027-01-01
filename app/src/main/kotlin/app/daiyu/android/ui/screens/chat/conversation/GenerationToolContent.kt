@@ -1,5 +1,6 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +93,7 @@ internal fun GenerationToolContent(controller: ChatController, step: WorkStepUi,
 @Composable
 private fun TrustedMediaItem(item: TrustedToolMediaUi, step: WorkStepUi, onAction: (ToolCardActionRequest) -> Unit, active: Boolean) {
     var expanded by remember(item.key) { mutableStateOf(false) }
+    HoldPreviewPixels(item.thumbnail)
     val meta = item.metadata
     val video = meta.kind == GenerationKind.VIDEO
     Text("${meta.mimeType} · ${meta.width}×${meta.height} · ${meta.bytes} B", style = MiuixTheme.textStyles.footnote1)

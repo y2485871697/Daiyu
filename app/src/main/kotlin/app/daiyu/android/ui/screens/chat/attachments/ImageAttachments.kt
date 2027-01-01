@@ -53,6 +53,8 @@ import app.daiyu.android.ui.components.DaiyuDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.daiyu.android.R
 import app.daiyu.android.media.ImageAttachment
+import app.daiyu.android.ui.media.DraftThumbnailCache
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import app.daiyu.android.media.ImageAttachmentFailure
 import app.daiyu.android.ui.media.ChatMediaPreviewDialog
 import app.daiyu.android.ui.media.ChatMediaPreviewItem
@@ -80,6 +82,21 @@ data class ImageAttachmentsActions(
  * and must not recycle it while displayed. No destructive bitmap disposal is done by this UI.
  */
 typealias ImageAttachmentPreviewLoader = suspend (ImageAttachment, Int) -> ImageBitmap
+
+// Keep the public loader type and all custom loaders unchanged. Pinning a
+// displayed result is a synchronous identity check, never a second decode.
+internal class DraftImageLoader(
+    private val cache: DraftThumbnailCache<ImageAttachment>,
+    private val load: ImageAttachmentPreviewLoader,
+) : ImageAttachmentPreviewLoader {
+    override suspend fun invoke(image: ImageAttachment, edge: Int) = load(image, edge)
+    fun borrow(image: ImageAttachment, bitmap: ImageBitmap) = cache.borrow(image, bitmap)
+}
+
+@Composable
+internal fun HoldDraftImage(load: ImageAttachmentPreviewLoader, image: ImageAttachment, bitmap: ImageBitmap) {
+    HoldPreviewPixels(bitmap) { (load as? DraftImageLoader)?.borrow(image, bitmap) }
+}
 
 /**
  * Displays image attachment status, thumbnails and previews, delegating actions to the host.
@@ -289,8 +306,11 @@ private fun AttachmentImage(
             TextButton(text = stringResource(R.string.image_attachments_retry_preview),
                 onClick = { attempt++ }, modifier = Modifier.heightIn(min = 48.dp))
         }
-        is PreviewResult.Loaded -> Image(current.bitmap, contentDescription = description,
-            modifier = modifier.fillMaxSize().testTag("image_attachments_preview_loaded:${item.key.id}"), contentScale = contentScale)
+        is PreviewResult.Loaded -> {
+            HoldDraftImage(loadPreview, item.attachment, current.bitmap)
+            Image(current.bitmap, contentDescription = description,
+                modifier = modifier.fillMaxSize().testTag("image_attachments_preview_loaded:${item.key.id}"), contentScale = contentScale)
+        }
     }
 }
 

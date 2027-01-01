@@ -79,6 +79,7 @@ internal fun ComposerEditImageThumbnail(image: MessageImageUi, number: Int, load
         value = MessageImageLoadResult.Loading
         value = withContext(Dispatchers.IO) { loadMessageImage(image, loader, 256) }
     }
+    HoldMessagePixels(image, loader, result)
     when (val current = result) {
         is MessageImageLoadResult.Ready -> Image(current.bitmap, "消息图片 $number",
             Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -100,6 +101,7 @@ private fun ComposerEditVideoThumbnail(video: MessageVideoUi, number: Int, loade
             ?: withContext(Dispatchers.IO) { loadMessageVideo(video, loader, CHAT_INLINE_VIDEO_EDGE) }
     }
     ObserveComposerAttachmentVisual(result)
+    HoldMessagePixels(video, loader, result)
     when (val current = result) {
         is MessageImageLoadResult.Ready -> Image(current.bitmap, "第 $number 个视频的封面",
             Modifier.fillMaxSize(), contentScale = ContentScale.Fit)

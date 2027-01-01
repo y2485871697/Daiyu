@@ -49,6 +49,24 @@ class ToolPresentationCacheTest {
         }
     }
 
+    @Test fun retiringDuringBuildDoesNotInstallTheLateSourceOrSuppressTheResult() {
+        var builds = 0
+        val block = tool("late", 2048)
+        val shown = ToolCardPresentations.presentForChat(block.invocation.name, block.invocation.arguments, block.result)
+        lateinit var cache: ToolPresentationCache
+        cache = ToolPresentationCache({ _, _, _ ->
+            if (++builds == 1) cache.clear()
+            shown
+        })
+        try {
+            assertSame(shown, cache.present(block))
+            assertEquals(0L, cache.sourceCharge())
+            assertSame(shown, cache.present(block))
+            assertEquals(2, builds)
+            assertTrue(cache.sourceCharge() > 0L)
+        } finally { cache.clear() }
+    }
+
     @Test fun streamingUpdatesReuseHistoricalLargeToolsButReceiptsStayLive() {
         var builds = 0
         val cache = ToolPresentationCache({ name, args, result -> builds++; ToolCardPresentations.presentForChat(name, args, result) })

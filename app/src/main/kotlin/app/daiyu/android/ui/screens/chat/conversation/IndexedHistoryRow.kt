@@ -97,18 +97,8 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     val bindings = key(history, index) {
         rememberSectionDispatchers(actions, {}, { false }, toolContent)
     }
-    val preparedLoader = remember(NavigationInput(imageLoader), NavigationInput(history.media)) {
-        val source = imageLoader
-        val previews = history.media
-        if (source == null || previews == null) source else object : MessageImageLoader by source {
-            override val keepPreparedPreviewOnUnavailable = true
-            override fun cached(owner: app.daiyu.android.domain.MessageImageOwner,
-                ref: app.daiyu.android.domain.MessageImageReference, maxEdge: Int) =
-                source.cached(owner, ref, maxEdge) ?: previews.images[ref].takeIf { owner == ref.owner }
-            override fun cachedVideo(owner: app.daiyu.android.media.video.MessageVideoOwner,
-                ref: app.daiyu.android.media.video.MessageVideoReference, maxEdge: Int) =
-                source.cachedVideo(owner, ref, maxEdge) ?: previews.videos[ref].takeIf { owner == ref.owner }
-        }
+    val preparedLoader = remember(NavigationInput(imageLoader), NavigationInput(history.thumbnails)) {
+        if (imageLoader == null) null else history.thumbnails?.loader(history.index.conversation.value, imageLoader) ?: imageLoader
     }
     bindings.bindImages(preparedLoader)
     val extras = rememberUpdatedState(turnExtras)

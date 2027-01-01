@@ -39,6 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import app.daiyu.android.media.video.VideoAttachment
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.memory.DmrLease
+import app.daiyu.android.ui.media.previewBytes
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -165,9 +170,6 @@ private fun VideoAttachmentsContent(
     composerStrip: (@Composable ((@Composable () -> Unit)?) -> Unit)?,
 ) {
     var cover by remember { mutableStateOf<VideoChatHost.Item.Ready?>(null) }
-    val coverImages = remember(host, state.owner, state.visit, state.revision) {
-        mutableMapOf<app.daiyu.android.media.video.VideoAttachment, ImageBitmap>()
-    }
     val canEdit = enabled && state.visible && !state.fenced && !state.storageFailed && !state.recovering
     val controls by rememberUpdatedState(onControls)
     val releaseControls by rememberUpdatedState(onControlsDisposed)
@@ -197,6 +199,8 @@ private fun VideoAttachmentsContent(
         }
     }
     if (hideDraft) return
+    val coverImages = remember(host, state.owner, state.visit, state.revision) { DraftCoverFrames(host) }
+    DisposableEffect(coverImages) { onDispose { coverImages.clear() } }
     val colors = MiuixTheme.colorScheme
     val chips: @Composable () -> Unit = {
         val view = androidx.compose.ui.platform.LocalView.current
@@ -352,6 +356,27 @@ internal fun ComposerVideoAttachmentChip(
 
 private fun sameVideoVisit(a: VideoChatHost.Snapshot, b: VideoChatHost.Snapshot): Boolean =
     a.owner == b.owner && a.conversation == b.conversation && a.visit == b.visit && a.revision == b.revision && b.visible
+
+// The strip and its viewer use the same map even when a chip is temporarily
+// unplaced. The host may trim its optional handoff cache independently.
+private class DraftCoverFrames(private val host: VideoChatHost) {
+    private class Frame(val image: ImageBitmap, val pin: DmrLease)
+    private val owner = Dmr.owner()
+    private val frames = HashMap<VideoAttachment, Frame>()
+
+    @Synchronized operator fun get(video: VideoAttachment) = frames[video]?.image
+
+    @Synchronized operator fun set(video: VideoAttachment, image: ImageBitmap) {
+        if (frames[video]?.image === image) return
+        val pin = host.borrowDraftCover(video, image) ?: Dmr.track(DmrArea.IMAGE, image.previewBytes(), owner)
+        frames.put(video, Frame(image, pin))?.pin?.close()
+    }
+
+    @Synchronized fun clear() {
+        for (frame in frames.values) frame.pin.close()
+        frames.clear()
+    }
+}
 
 private sealed interface VideoCoverResult {
     data object Loading : VideoCoverResult

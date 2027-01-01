@@ -6,6 +6,12 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.text.format.Formatter
 import android.util.LruCache
+import app.daiyu.android.memory.Dmr
+import app.daiyu.android.memory.DmrArea
+import app.daiyu.android.ui.ChatCacheTrims
+import app.daiyu.android.ui.ChatTrimTarget
+import app.daiyu.android.memory.DmrLease
+import app.daiyu.android.ui.media.HoldPreviewPixels
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -73,12 +79,37 @@ private val NamedFile.isAudio: Boolean get() = deliveryFormat(extension) == Deli
 private val NamedFile.previewable: Boolean get() = textual || extension == "pdf" || structuredPreview ||
     isAudio || galleryMime != null
 private data class Sample(val image: Bitmap? = null, val text: String? = null, val appInfo: String? = null,
-    val document: FileContentPreview? = null)
+    val document: FileContentPreview? = null) {
+    // Cache membership and the card's held thumbnails change on the main thread.
+    // Do not include the accounting handle in Sample equality or saved state.
+    var cached: DmrLease? = null
+}
 
 // Display only. A previously parsed icon and label may paint during a new workspace
 // check, but must never supply availability, a staged file, or permission to act.
 private data class ApkDisplayKey(val owner: String, val fingerprint: String, val languageTags: String)
-private val apkDisplays = LruCache<ApkDisplayKey, Sample>(16)
+private val apkDisplays = object : LruCache<ApkDisplayKey, Sample>(16), ChatTrimTarget {
+    init { ChatCacheTrims.watch(this) }
+    override fun trimOptional() = evictAll()
+    override fun entryRemoved(evicted: Boolean, key: ApkDisplayKey, oldValue: Sample, newValue: Sample?) {
+        oldValue.cached?.close()
+        oldValue.cached = null
+    }
+}
+
+@Composable
+private fun HoldFileThumbnails(samples: Map<DeliveryFile, Sample>?) {
+    if (samples.isNullOrEmpty()) return
+    // Collapsing the list doesn't drop the prepared extra thumbnails.
+    DisposableEffect(samples) {
+        val owner = Dmr.owner()
+        val pins = samples.values.mapNotNull { sample ->
+            val image = sample.image ?: return@mapNotNull null
+            sample.cached?.share() ?: Dmr.track(DmrArea.IMAGE, image.allocationByteCount.toLong(), owner)
+        }
+        onDispose { for (pin in pins) pin.close() }
+    }
+}
 
 private fun apkDisplayKey(context: Context, owner: String, file: DeliveryFile) =
     ApkDisplayKey(owner, file.fingerprint, context.resources.configuration.locales.toLanguageTags())
@@ -153,7 +184,11 @@ private suspend fun DeliveryActions.cardThumbnails(context: Context, owner: Stri
             val result = preview(context, owner, file, true)
             samples[file] = result
             if (file.extension == "apk" && result.appInfo != null) {
-                apkDisplays.put(apkDisplayKey(context, owner, file), result)
+                val key = apkDisplayKey(context, owner, file)
+                apkDisplays.remove(key)
+                result.cached = Dmr.cache(DmrArea.IMAGE, 512L + (result.image?.allocationByteCount ?: 0))
+                if (result.cached != null) apkDisplays.put(key, result)
+                else if (Dmr.pressure() != 0) apkDisplays.evictAll()
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep type glyph */ }
     }
@@ -254,6 +289,8 @@ private fun DeliveryCardContent(
     val displayCount = prepared?.available?.size ?: priorCount ?: files.size
     val shown = if (expanded) files else initialFiles
     var extraThumbnails by remember(ready) { mutableStateOf<Map<DeliveryFile, Sample>?>(null) }
+    HoldFileThumbnails(prepared?.thumbnails)
+    HoldFileThumbnails(extraThumbnails)
     LaunchedEffect(loadFilePresentation, ready, expanded) {
         if (!loadFilePresentation || !expanded || extraThumbnails != null) return@LaunchedEffect
         extraThumbnails = actions.cardThumbnails(context, owner, ready.filter { it !in initialFiles })
@@ -284,6 +321,7 @@ private fun DeliveryCardContent(
                 }
                 else -> prepared?.thumbnails?.get(file) ?: extraThumbnails?.get(file)
             }
+            if (prepared == null && sample != null) HoldPreviewPixels(sample.image) { sample.cached?.share() }
             val format = remember(ext) { deliveryFormat(ext) }
             Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).combinedClickable(

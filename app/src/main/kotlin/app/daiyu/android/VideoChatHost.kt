@@ -139,12 +139,17 @@ internal class VideoChatHost internal constructor(
     private val reservedOwners = mutableSetOf<VideoAttachmentOwner>()
     private var compactPending = false
     private val previews = mutableSetOf<CancellationSignal>()
-    private val draftCovers = android.util.LruCache<VideoAttachment, ImageBitmap>(VideoHostDraftStore.MAX_VIDEOS)
+    private val draftCovers = app.daiyu.android.ui.media.DraftThumbnailCache<VideoAttachment>(VideoHostDraftStore.MAX_VIDEOS)
 
     fun rememberDraftCover(expected: Snapshot, video: VideoAttachment, cover: ImageBitmap) {
         checkThread()
         if (current(expected) && video in videos(selected) && cover.width in 1..256 && cover.height in 1..256)
             draftCovers.put(video, cover)
+    }
+
+    internal fun borrowDraftCover(video: VideoAttachment, cover: ImageBitmap): app.daiyu.android.memory.DmrLease? {
+        checkThread()
+        return draftCovers.borrow(video, cover)
     }
 
     fun cachedDraftCover(video: VideoAttachment): ImageBitmap? {

@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import app.daiyu.android.ImageChatHost
+import app.daiyu.android.memory.Dmr
 import app.daiyu.android.MessageMediaVideoBinding
 import app.daiyu.android.diagnostics.RuntimeDiagnostics.Stage
 import app.daiyu.android.diagnostics.heapHistoryPhase
@@ -15,7 +16,7 @@ class IndexedChatHistory private constructor(
     internal val index: ChatHistoryIndex,
     private val prepared: List<Content>,
     private val markdown: List<PreparedHistoryMarkdown?>,
-    internal val media: ImageChatHost.QueuedThumbnails?,
+    internal val thumbnails: ArchiveThumbnails?,
     internal val preview: Boolean,
     private val gallery: Gallery,
     private val galleryStart: Int = 0,
@@ -24,6 +25,8 @@ class IndexedChatHistory private constructor(
     private val slotStart: Int = 0,
     internal val loadToolDetail: suspend (Int, String) -> WorkStepUi?,
 ) {
+    internal val media get() = thumbnails?.current
+
     // Main-thread scheduling hint only. No snapshot, payload, or link to another visit.
     internal var replacedOnMain = false
 
@@ -37,7 +40,7 @@ class IndexedChatHistory private constructor(
         val plan = gallery.slots ?: return this
         if (layout != null || galleryStart != 0) return this
         val detail = loadToolDetail
-        return IndexedChatHistory(index, prepared, markdown, media, preview, gallery, layout = plan) { slot, key ->
+        return IndexedChatHistory(index, prepared, markdown, thumbnails, preview, gallery, layout = plan) { slot, key ->
             detail(plan.row(slot), key)
         }
     }
@@ -63,10 +66,10 @@ class IndexedChatHistory private constructor(
     internal fun visibleSuffix(skip: Int): IndexedChatHistory {
         if (skip == 0) return this
         val detail = loadToolDetail
-        if (layout != null) return IndexedChatHistory(index, prepared, markdown, media, preview, gallery,
+        if (layout != null) return IndexedChatHistory(index, prepared, markdown, thumbnails, preview, gallery,
             layout = layout, slotStart = slotStart + skip) { position, key -> detail(skip + position, key) }
         return IndexedChatHistory(ChatHistoryIndex(index.conversation, index.rows.subList(skip, index.rows.size)),
-            prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), media, preview,
+            prepared.subList(skip, prepared.size), markdown.subList(skip, markdown.size), thumbnails, preview,
             gallery, galleryStart + skip) { position, key ->
             detail(skip + position, key)
         }
@@ -126,6 +129,7 @@ class IndexedChatHistory private constructor(
             positions[values.size] = row
             values.add(item)
         }
+        fun position(index: Int): Int = positions[index]
         private fun lowerBound(row: Int): Int {
             var lo = 0
             var hi = values.size
@@ -143,15 +147,47 @@ class IndexedChatHistory private constructor(
         }
     }
 
-    private class Gallery(rows: List<Content>, checkActive: () -> Unit, val slots: ArchiveTurnSlots?) {
+    // All O(1) views, including visibleSuffix and listView, share one publication.
+    internal val footprint get() = gallery.footprint
+
+    private class Gallery(rows: List<Content>, markdown: List<PreparedHistoryMarkdown?>,
+        checkActive: () -> Unit, val slots: ArchiveTurnSlots?) {
+        val footprint: ArchiveFootprint
         val turns = Sparse<ChatTurnUi>()
         val bindings = Sparse<MessageMediaVideoBinding>()
         // Prepared turns, not the full DB index, prove which supplements are mounted.
         // listKey frames conversation, run, source id and occurrence.
         val supplements = HashMap<String, Int>()
+
+        // Only the speculative 96px pass gets this view. The archive, slot plan,
+        // media gallery and normal resolver always see every original row. Use
+        // the sparse index to avoid walking a long text-only prefix a second time.
+        fun thumbnailInputs(rows: List<Content>, checkActive: () -> Unit): List<Content> {
+            val media = turns.slice(0, rows.size)
+            if (media.isEmpty()) return rows
+            if (Dmr.pressure() != 0) return emptyList()
+            var remaining = ArchiveThumbnails.MAX_ENTRIES
+            for (i in media.indices.reversed()) {
+                checkActive()
+                val blocks = when (val turn = media[i]) {
+                    is ChatTurnUi.User -> turn.content
+                    is ChatTurnUi.Assistant -> turn.content
+                }
+                for (block in blocks) if (block.isInlineMedia() && --remaining < 0) {
+                    // Never partially rewrite a physical row or a segment.
+                    return rows.subList(turns.position(i) + 1, rows.size)
+                }
+            }
+            return rows
+        }
+
         init {
+            var pageBytes = 0L
+            var markdownBytes = 0L
             rows.forEachIndexed { row, item ->
                 checkActive()
+                pageBytes += item.bytes.coerceAtLeast(0L)
+                markdownBytes += markdown[row]?.retainedBytes ?: 0L
                 for (turn in item.turns) {
                     if (turn is ChatTurnUi.User && turn.ownerMessageId != turn.id) supplements[turn.listKey] = row
                     val blocks = when (turn) { is ChatTurnUi.User -> turn.content; is ChatTurnUi.Assistant -> turn.content }
@@ -159,6 +195,7 @@ class IndexedChatHistory private constructor(
                 }
                 for (video in item.videos) bindings.add(row, video)
             }
+            footprint = ArchiveFootprint(pageBytes, markdownBytes)
         }
     }
     /** The byte/row cut may separate a physical supplement from its earlier owner.
@@ -256,7 +293,7 @@ class IndexedChatHistory private constructor(
             }
             require(rows.size == index.rows.size)
             val gallery = heapHistoryPhase(Stage.HISTORY_BATCH_LAYOUT) {
-                Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, 0, rows, checkActive))
+                Gallery(rows, documents, checkActive, ArchiveTurnSlots.prepare(index, 0, rows, checkActive))
             }
             checkActive()
             return IndexedChatHistory(index, rows, documents, null, preview = true, gallery = gallery,
@@ -332,7 +369,7 @@ class IndexedChatHistory private constructor(
                 // Never wait for a file, controller lock or codec to extend a preview.
                 // Its visible rows can still use the normal owner-checked image loader.
                 val gallery = heapHistoryPhase(Stage.HISTORY_BATCH_LAYOUT) {
-                    Gallery(rows, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
+                    Gallery(rows, markdown, checkActive, ArchiveTurnSlots.prepare(index, from, rows, checkActive))
                 }
                 checkActive()
                 if (from > 0) {
@@ -349,9 +386,13 @@ class IndexedChatHistory private constructor(
                 if (size > 0) beforeMedia?.invoke(readable())
                 checkActive()
                 onBatchPhase?.invoke(false, near != null, BatchPhase.MEDIA, rows.size)
-                val media = heapHistoryPhase(Stage.HISTORY_BATCH_MEDIA) { prepareMedia(rows) }
+                val media = heapHistoryPhase(Stage.HISTORY_BATCH_MEDIA) {
+                    val inputs = gallery.thumbnailInputs(rows, checkActive)
+                    if (inputs.isEmpty() && rows.isNotEmpty()) null else prepareMedia(inputs)
+                }
                 checkActive()
-                return IndexedChatHistory(index, rows, markdown, media, preview = false,
+                val thumbnails = media?.let { ArchiveThumbnails.retain(it, checkActive) }
+                return IndexedChatHistory(index, rows, markdown, thumbnails, preview = false,
                     gallery = gallery, displayReceipts = displayReceipts, loadToolDetail = detail)
             }
             if (readySuffix != null) {

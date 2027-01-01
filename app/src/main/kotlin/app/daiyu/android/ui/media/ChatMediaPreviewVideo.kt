@@ -45,6 +45,7 @@ internal fun ChatMediaPreviewVideo(item: ChatMediaPreviewItem, active: Boolean, 
     val view = remember(context, item.key) { ChatMediaPreviewVideoView(context) }
     var controls by remember(item.key) { mutableStateOf(ChatMediaPreviewVideoControlsState()) }
     var cover by remember(item) { mutableStateOf(item.cachedImage()) }
+    HoldPreviewPixels(cover)
     var firstFrame by remember(item.key) { mutableStateOf(false) }
     var failed by remember(item) { mutableStateOf(false) }
     var prepared by remember(item.key) { mutableStateOf(false) }

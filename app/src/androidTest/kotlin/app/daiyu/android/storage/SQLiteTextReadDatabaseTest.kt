@@ -140,7 +140,7 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         val directory = java.io.File(instrumentation.targetContext.getExternalFilesDir(null),
             "visual-diagnostics/checkpoint-leaves").apply { check(isDirectory || mkdirs()) }
         val report = java.io.File(directory, "medium.csv")
-        report.writeText("pass,optimized,bytes,count,allocated,gc,ns,shared,heapBefore,heapAfter\n")
+        report.writeText("pass,optimized,bytes,count,allocated,gc,ns,shared,heapBefore,heapAfter,heapHigh,samples\n")
         fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
         fun used() = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
         val body = "a".repeat(8191) + "🙂" + "文".repeat(6500) + "q".repeat(23420) + "\\\n\""
@@ -163,19 +163,48 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
             db.beginTransactionNonExclusive()
             try {
                 fun measure(pass: Int, optimized: Boolean) {
-                    val gc = stat("gc-count")
-                    val before = used()
-                    val startBytes = stat("bytes-allocated")
-                    val start = System.nanoTime()
-                    val root = if (!optimized && bytes < SQLiteText.CHUNK_BYTES)
-                        RunCheckpointCodec.parseText(checkNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", "m")))
-                    else SQLiteText.withCheckpointReader(db, "m", bytes) {
-                        RunCheckpointCodec.parseStorage(it, if (optimized) owner else null)
+                    // Some older runtimes report a *negative* allocation delta across GC.
+                    // Independently sample used heap, including both endpoints, with
+                    // identical observation on each path. No forced GC or input change.
+                    val ready = java.util.concurrent.CountDownLatch(1)
+                    val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                    var high = 0L
+                    var samples = 0
+                    val sampler = kotlin.concurrent.thread(isDaemon = true, name = "checkpoint-heap-sample") {
+                        ready.countDown()
+                        while (!done.get()) {
+                            high = maxOf(high, used())
+                            samples++
+                            Thread.sleep(1L)
+                        }
                     }
-                    val ns = System.nanoTime() - start
-                    val allocated = stat("bytes-allocated") - startBytes
-                    val after = used()
-                    val cycles = stat("gc-count") - gc
+                    val root: org.json.JSONObject
+                    val before: Long
+                    val after: Long
+                    val ns: Long
+                    val allocated: Long
+                    val cycles: Long
+                    try {
+                        check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        val gc = stat("gc-count")
+                        val startBytes = stat("bytes-allocated")
+                        before = used()
+                        val start = System.nanoTime()
+                        root = if (!optimized && bytes < SQLiteText.CHUNK_BYTES)
+                            RunCheckpointCodec.parseText(checkNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", "m")))
+                        else SQLiteText.withCheckpointReader(db, "m", bytes) {
+                            RunCheckpointCodec.parseStorage(it, if (optimized) owner else null)
+                        }
+                        ns = System.nanoTime() - start
+                        after = used()
+                        allocated = stat("bytes-allocated") - startBytes
+                        cycles = stat("gc-count") - gc
+                    } finally {
+                        done.set(true)
+                        sampler.join(5000)
+                        check(!sampler.isAlive)
+                    }
+                    high = maxOf(before, high, after)
                     val items = root.getJSONArray("items")
                     assertEquals(count, items.length())
                     assertEquals(4294967301L, root.getLong("n"))
@@ -186,7 +215,7 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
                         if (hints[i] === actual) shared++
                     }
                     assertEquals(if (optimized) values.indices.count { it % 8 != 0 } else 0, shared)
-                    report.appendText("$pass,$optimized,$bytes,$count,$allocated,$cycles,$ns,$shared,$before,$after\n")
+                    report.appendText("$pass,$optimized,$bytes,$count,$allocated,$cycles,$ns,$shared,$before,$after,$high,$samples\n")
                 }
                 measure(-2, false); measure(-1, true)
                 for (pass in 0..7) measure(pass, pass % 4 in 1..2)
@@ -376,15 +405,26 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
                 val reference = checkNotNull(SQLiteText.readStream(db, "messages", "history_segments", "id", "m", size) { it.readText() })
                 val previous = cursors
                 assertEquals((raw.size + SQLiteText.CHUNK_BYTES - 1) / SQLiteText.CHUNK_BYTES, previous)
+                // On pre-35 devices the optional mapped BLOB also avoids all
+                // CursorWindows. Verify availability against this row, not just
+                // a loaded library. Keep the independent chunk-count assertion.
+                val direct = android.os.Build.VERSION.SDK_INT >= 35
+                val mapped = !direct && SQLiteText.rawMessageCopy(db, "m", "history_segments", size, {}) { length, load ->
+                    assertEquals(raw.size, length)
+                    val tail = ByteArray(8)
+                    assertEquals(tail.size, load(tail, length - tail.size, tail.size))
+                    assertTrue(tail.contentEquals(raw.copyOfRange(length - tail.size, length)))
+                    true
+                } == true
                 cursors = 0
                 val next = SQLiteText.readMeasuredHistory(db, "m", size, size) { it.readText() }
                 val after = cursors
-                assertEquals(if (android.os.Build.VERSION.SDK_INT >= 35) 0 else previous, after)
+                assertEquals(if (direct || mapped) 0 else previous, after)
                 assertEquals(text, next.value)
                 assertEquals(reference.value, next.value)
                 assertTrue(raw.contentEquals(checkNotNull(next.witness)))
                 assertTrue(raw.contentEquals(checkNotNull(reference.witness)))
-                android.util.Log.i("DaiyuMeasuredHistory", "bytes=$size legacy_cursors=$previous measured_cursors=$after")
+                android.util.Log.i("DaiyuMeasuredHistory", "bytes=$size legacy_cursors=$previous measured_cursors=$after direct=$direct mapped=$mapped")
                 val cold = SQLiteText.readMeasuredHistory(db, "m", size, size - 1) { it.readText() }
                 assertNull(cold.witness)
                 assertEquals(text, cold.value)

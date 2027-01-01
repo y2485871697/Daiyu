@@ -37,7 +37,7 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
             val minimum = if (checkpoint != null) CheckpointStringPool.RECEIPT_MIN else CheckpointStringPool.MIN_CHARS
             if (value.length !in minimum..CheckpointReadStrings.MAX_CHARS) return
             if (checkpoint != null) {
-                checkpoint.add(value)
+                checkpoint.rememberDecoded(value)
                 latest = WeakReference(value)
                 return
             }

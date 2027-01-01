@@ -20,6 +20,7 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     private val count get() = size + receiptCount
     private fun leaf(index: Int): String = if (index < size) leaves[index]!! else receipts!![index - size]!!
     private var remaining = 4096
+    private val ownerReceipts: Int
 
     init {
         if (message != null) {
@@ -27,6 +28,7 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
             visit(message.blocks, message.protocolItems, message.reportedReasoning)
             newest(message.historySegments) { visit(it.blocks, it.protocolItems, it.reportedReasoning) }
         }
+        ownerReceipts = receiptCount
     }
 
     private inline fun <T> newest(rows: List<T>, action: (T) -> Unit) {
@@ -45,19 +47,36 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     private fun visit(blocks: List<MessageBlock>, items: List<String>, reasoning: List<ReportedReasoning>) {
         newest(blocks) {
             when (it) {
-                is MessageBlock.Text -> add(it.text)
-                is MessageBlock.Tool -> { it.result?.let(::add); add(it.invocation.arguments) }
+                is MessageBlock.Text -> seed(it.text)
+                is MessageBlock.Tool -> { it.result?.let(::seed); seed(it.invocation.arguments) }
                 else -> Unit
             }
         }
-        newest(items) { add(it) }
-        newest(reasoning) { add(it.text) }
+        newest(items) { seed(it) }
+        newest(reasoning) { seed(it.text) }
+    }
+
+    // Traversal starts at the newest block. Keep the newest hints when full,
+    // but continue looking for large leaves in their own independent budget.
+    private fun seed(value: String) {
+        if (receiptCount < RECEIPT_LIMIT || value.length >= CheckpointStringPool.MIN_CHARS) add(value)
+    }
+
+    // A miss early in the SQL stream must not evict a later, still unread
+    // caller hint. Rotate decoded receipts only in the unused part of the
+    // same array. Without an owner this remains the full rolling dictionary.
+    fun rememberDecoded(value: String) {
+        if (ownerReceipts > 0 && value.length in CheckpointStringPool.RECEIPT_MIN until CheckpointStringPool.MIN_CHARS) {
+            if (ownerReceipts == RECEIPT_LIMIT) return
+            if (receiptCursor < ownerReceipts) receiptCursor = ownerReceipts
+        }
+        add(value)
     }
 
     fun add(value: String) {
         if (value.length !in CheckpointStringPool.RECEIPT_MIN..MAX_CHARS) return
         if (value.length < CheckpointStringPool.MIN_CHARS) {
-            val group = receipts ?: arrayOfNulls<String>(128).also { receipts = it }
+            val group = receipts ?: arrayOfNulls<String>(RECEIPT_LIMIT).also { receipts = it }
             for (i in 0 until receiptCount) if (group[i] === value) return
             group[receiptCursor] = value
             receiptCursor = (receiptCursor + 1) % group.size
@@ -115,5 +134,8 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
         return null
     }
 
-    companion object { const val MAX_CHARS = 4 * 1024 * 1024 }
+    companion object {
+        const val MAX_CHARS = 4 * 1024 * 1024
+        private const val RECEIPT_LIMIT = 128
+    }
 }

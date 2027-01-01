@@ -500,6 +500,35 @@ open class RunCheckpointQuotedStringsTest {
         reject { RunCheckpointCodec.parseStorage(repeated.dropLast(2).reader(), row) }
     }
 
+    @Test fun staleReceiptsCannotDisplaceUnreadHintsInEitherOrder() {
+        val body = "X".repeat(8192) + "数\n\""
+        val values = List(128) { "tool:$it:$body!" }
+        val hints = values.mapIndexed { i, text -> if (i % 8 == 0) text.dropLast(1) + "?" else text }
+        for (count in listOf(120, 128)) {
+            val row = checkpoint().message.copy(blocks = hints.take(count).mapIndexed { i, text ->
+                MessageBlock.Text("t$i", text)
+            })
+            for (order in listOf(0 until count, (0 until count).reversed())) {
+                val items = org.json.JSONArray()
+                for (i in order) items.put(values[i])
+                val raw = JSONObject().put("items", items).toString()
+                val decoded = RunCheckpointCodec.parseStorage(raw.reader(), row).getJSONArray("items")
+                order.forEachIndexed { index, i ->
+                    val actual = decoded.getString(index)
+                    assertEquals(values[i], actual)
+                    if (i % 8 == 0) assertNotSame(hints[i], actual) else assertSame(hints[i], actual)
+                }
+            }
+        }
+        val row = checkpoint().message.copy(blocks = hints.take(120).mapIndexed { i, t -> MessageBlock.Text("t$i", t) })
+        val pool = CheckpointReadStrings(row)
+        val extra = List(9) { "extra:$it:$body" }
+        extra.forEach(pool::rememberDecoded)
+        assertNull(pool.exact(StringBuilder(extra.first())))
+        assertSame(extra.last(), pool.exact(StringBuilder(extra.last())))
+        assertSame(hints[119], pool.exact(StringBuilder(hints[119])))
+    }
+
     @Test fun pressureDefersOnlyTheIndependentRunningBindingAndKeepsExactBytes() {
         val cache = RuntimeCheckpointReuse()
         val pressure = CheckpointCachePressure(512L * 1024 * 1024) { 420L * 1024 * 1024 }

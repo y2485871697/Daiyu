@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private class NativeChatStatusBarInsets(
@@ -786,7 +787,14 @@ internal fun DaiyuChatScreen(
                 drawContent()
             }
         }
-        ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = { backdrop ->
+        // Keep message publication out of both fixed slots. The editor reads the
+        // current rows through quoteLookup only when it needs a quoted message.
+        val headerSlot: @Composable (LayerBackdrop?) -> Unit = remember(
+            stableStatusBars, title, actions, dismissInputOnTap, headerGeometry, assistantLabel, modelLabel,
+            screenControlMode, questionCardMode, interactiveModeChangeEnabled, automaticCompression,
+            automaticCompressionPending, readAutomaticCompression, menuAvailable, progressText,
+        ) {
+            { backdrop ->
                 val headerStart = ReplayFrameProbe.beginSample()
                 // Reserve the status bar only for the fixed controls; the scrolling backdrop reaches the window edge.
                 Column(Modifier.windowInsetsPadding(stableStatusBars)) {
@@ -809,7 +817,34 @@ internal fun DaiyuChatScreen(
                     }
                 }
                 ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.HEADER_SLOT, headerStart)
-            }, messages = { topInset, bottomInset, messageBackdrop ->
+            }
+        }
+        val editorSlot: @Composable (LayerBackdrop?) -> Unit = remember(
+            composer, composerActions, floatingPanel, mediaLayer, assistant, balance, callCoordinates,
+            callUi, motionState, callEntryMotion, callInProgress, presentationActive, callActions,
+            submittedEdit, imageLoader, quoteLookup, composerAttachments,
+        ) {
+            { backdrop ->
+                val editorStart = ReplayFrameProbe.beginSample()
+                ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
+                    modifier = Modifier.onGloballyPositioned {
+                        composerBounds = it.boundsInRoot()
+                        callCoordinates.composer = it
+                    },
+                    onVoiceAnchorBounds = { voiceAnchor = it },
+                    onVoiceAnchorCoordinates = { callCoordinates.voice = it }, callUi = callUi, callMotion = motionState.takeIf { callUi != null }, callEntryMotion = callEntryMotion,
+                    callInProgress = callInProgress,
+                    onInputFocusChanged = { focused ->
+                        draftFocused = focused
+                        if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
+                    }, isInputDismissInProgress = { inputDismissInProgress },
+                    hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
+                    quoteImage = quoteLookup, attachmentContent = composerAttachments)
+                ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
+            }
+        }
+        ChatConversationLayers(Modifier.weight(1f).then(layerFrame), header = headerSlot,
+            floatingContent = floatingContent, composer = editorSlot, messages = { topInset, bottomInset, messageBackdrop ->
             val messageStart = ReplayFrameProbe.beginSample()
             androidx.compose.runtime.key(state.conversationKey) {
                 // The message slot has a single measured root. Never insert a welcome row into
@@ -838,23 +873,6 @@ internal fun DaiyuChatScreen(
                 }
             }
             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.MESSAGE_SLOT, messageStart)
-        }, floatingContent = floatingContent, composer = { backdrop ->
-            val editorStart = ReplayFrameProbe.beginSample()
-            ChatComposer(composer, composerActions, mediaParameters = floatingPanel, mediaLayer = mediaLayer, assistant = assistant, balanceState = balance, backdrop = backdrop,
-                modifier = Modifier.onGloballyPositioned {
-                    composerBounds = it.boundsInRoot()
-                    callCoordinates.composer = it
-                },
-                onVoiceAnchorBounds = { voiceAnchor = it },
-                onVoiceAnchorCoordinates = { callCoordinates.voice = it }, callUi = callUi, callMotion = motionState.takeIf { callUi != null }, callEntryMotion = callEntryMotion,
-                callInProgress = callInProgress,
-                onInputFocusChanged = { focused ->
-                    draftFocused = focused
-                    if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()
-                }, isInputDismissInProgress = { inputDismissInProgress },
-                hideSubmittedEditAttachments = submittedEdit, quoteImageLoader = imageLoader,
-                quoteImage = quoteLookup, attachmentContent = composerAttachments)
-            ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.EDITOR_SLOT, editorStart)
         })
     }
     if (callUi != null && voiceAnchor.width > 0f) {

@@ -47,7 +47,21 @@ class ChatOutsideTapContractTest(unittest.TestCase):
         self.assertIn('rememberMessageRevisionExit(state.turns, state.submissionPreview?.takeUnless { it.editMedia != null }, presentationActive)', text)
         self.assertIn('val displayedTurns = revisionExit?.original ?: projectedTurns', text)
         self.assertIn('ChatMessageList(displayedTurns, actions, Modifier.fillMaxSize().then(dismissInputOnTap)', text)
-        composer = text.split('}, floatingContent = floatingContent, composer = { backdrop ->', 1)[1]
+        header, editor = text.split('val headerSlot:', 1)[1].split('val editorSlot:', 1)
+        composer, layers = editor.split('ChatConversationLayers(Modifier.weight(1f).then(layerFrame),', 1)
+        self.assertIn('header = headerSlot', layers)
+        self.assertIn('composer = editorSlot', layers)
+        self.assertIn('messages = { topInset, bottomInset, messageBackdrop ->', layers)
+        self.assertIn('ChatComposer(composer, composerActions', composer)
+        self.assertIn('ChatTopBar(title, actions,', header)
+        for slot in (header, composer):
+            inputs = slot.split('= remember(', 1)[1].split(') {', 1)[0]
+            self.assertNotIn('state.turns', slot)
+            self.assertNotIn('displayedTurns', slot)
+            self.assertNotIn('pagePublication', slot)
+            self.assertIn('dismissInputOnTap' if slot == header else 'presentationActive', inputs)
+        for name in ('callCoordinates', 'callUi', 'callActions', 'composerAttachments', 'quoteLookup', 'composerActions'):
+            self.assertIn(name, composer.split(') {', 1)[0])
         self.assertIn('onInputFocusChanged = { focused ->', composer)
         self.assertIn('draftFocused = focused', composer)
         self.assertIn('if (presentationActive && focused && callUi?.presentation == DoubaoCallPresentation.EXPANDED) callActions.onMinimize()', composer)

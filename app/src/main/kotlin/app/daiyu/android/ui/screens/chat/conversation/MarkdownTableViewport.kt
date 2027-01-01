@@ -557,7 +557,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 }
                 // Held-only bands still require subcompose for their leases,
                 // but no consumer will index or measure their children.
-                val children = if (nativeRows.hasAdmissions) ArrayList<Measurable>(nativeRows.windowSize) else null
+                val children = if (nativeRows.hasAdmissions) placement?.takeJoined(nativeRows.windowSize)
+                    ?: ArrayList<Measurable>(nativeRows.windowSize) else null
                 for (band in firstBand..nativeRows.lastRow / ROW_BAND) {
                     val render = bands[band] ?: continue
                     val started = ReplayFrameProbe.beginSample()
@@ -583,7 +584,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 repeat(length) { nativeRows.admit(it, -1) { gap -> returning(gap) } }
             }
             val group = composeWindow()
-            return List(length) { native(it, group) }
+            try { return List(length) { native(it, group) } }
+            finally { placement?.releaseJoined(group) }
         }
         // A stop can retract layoutEnd to the last real draw before the parent
         // recomposes. Anchor correction can synchronously remeasure this old tree.
@@ -671,10 +673,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 fun ownsPrefix(): Boolean = prefixGrant ?: (spent?.value == true ||
                     (cursor?.value == true).also { cursorPresent = it } && sealedBody != null && detachedInk != null && publication != null &&
                     sealedBody.permits(detachedInk, publication, paintOffset, end)).also { prefixGrant = it }
-                fun keepOmitted(prefixEnd: Int, suffixStart: Int) {
+                fun keepOmitted(prefixEnd: Int, suffixStart: Int, detachedPrefix: Boolean = false) {
                     if (!attached || playback == null || guard == null) return
                     nativeRows?.keepOmitted(prefixEnd, suffixStart, edges, top, height, margin, clock) {
-                        !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                        detachedPrefix || !playback.paused && !playback.control.stopped && !playback.control.finished &&
                             !selection.value && guard.detachedList(checkNotNull(list)) && ownsPrefix()
                     }
                 }
@@ -772,6 +774,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         deferred != null && guard != null && playback != null &&
                         !playback.paused && !playback.control.stopped && !playback.control.finished &&
                         guard.detachedList(checkNotNull(list)).also { listRejected = !it } && ownsPrefix())
+                // Only guarded clipping proved the list and spent/sealed prefix here.
+                // Reuse that proof before subcompose, never across a blocker or seat write.
+                var detachedClip = nativeRows != null && guard != null && canClip
                 val visible = if (canClip && horizontal != null && pixels != null)
                     visibleTableColumns(pixels, horizontal.scroll.value, horizontal.outerWidth) else -1
                 // Only outcomes of existing short-circuited reads. No extra
@@ -834,8 +839,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         val host = checkNotNull(list)
                         val fenced = guard.protectsBelow(host, checkNotNull(here), edges[i], top)
                         val detached = !fenced && spent?.value == true && playback != null &&
-                            !playback.paused && !playback.control.stopped && !playback.control.finished &&
-                            !selection.value && guard.detachedList(host)
+                            (detachedClip || !playback.paused && !playback.control.stopped && !playback.control.finished &&
+                                !selection.value && guard.detachedList(host))
                         if (fenced || detached) {
                             deferred.pending(true)
                             heldBelow = true
@@ -849,7 +854,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         // The live cut above still needs both detached owners. A finished
                         // earlier body has no advancing cursor. Never apply this alternative
                         // to a handoff gap, an open part, the last glyph or a different ink.
-                        if (playback != null && !playback.paused && !playback.control.stopped &&
+                        if (detachedClip || playback != null && !playback.paused && !playback.control.stopped &&
                             !playback.control.finished && !selection.value && guard.detachedList(host) && ownsPrefix()) {
                             deferred.pending(true)
                             heldBelow = true
@@ -862,15 +867,17 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     // Preserve the last row of a static table (including a possible
                     // baseline endpoint). A live clipped row keeps a publication
                     // blocker until full native rows have mounted again.
-                    val requested = if (visible == -1 || (stableShort || pinEndpoint || moving?.nativeEndpoint == true) && i == count - 1) -1
+                    // A continuously full row wins regardless of its tallest witness.
+                    val mask = if (visible == -1 || nativeRows?.cover(i, visible) == -1 ||
+                        i == count - 1 && (stableShort || pinEndpoint || moving?.nativeEndpoint == true)) -1
                         else nativeTableColumns(visible, checkNotNull(witnesses)[i], columns.size)
-                    val mask = nativeRows?.cover(i, requested) ?: requested
                     if (mask != -1 && !clipped) {
                         clipped = true
+                        detachedClip = false
                         deferred?.pending(true)
                     }
                     if (nativeRows != null) {
-                        nativeRows.admit(i, mask) { returning(it) }
+                        nativeRows.admit(i, mask) { detachedClip = false; returning(it) }
                     } else placeNative(i, emptyList())
                     if (shortTrace != null && shortTrace.collecting()) {
                         val area = when {
@@ -891,9 +898,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     }
                 }
                 if (nativeRows != null) {
-                    keepOmitted(first, detachedFrom)
+                    keepOmitted(first, detachedFrom, detachedPrefix = detachedClip && !heldBelow)
                     val group = composeWindow()
-                    nativeRows.placeAdmitted { placeNative(it, group) }
+                    try { nativeRows.placeAdmitted { placeNative(it, group) } }
+                    finally { placement?.releaseJoined(group) }
                 }
                 if (!heldBelow && !clipped) deferred?.pending(false)
                 val placedRows = nativeRows?.admittedCount ?: ungroupedRows

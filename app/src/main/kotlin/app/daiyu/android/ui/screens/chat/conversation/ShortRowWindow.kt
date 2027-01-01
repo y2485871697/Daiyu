@@ -35,13 +35,19 @@ internal class ShortRowWindow<S : Any>(
     val hadWindow get() = previous != null
     private fun current(index: Int) = previous?.get(index)
     private fun row(index: Int, mask: Int): S {
-        if (masks[index] == mask) slots[index]?.let {
-            ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_REUSED)
-            return it
+        val existing = slots[index]
+        val probe = ReplayFrameProbe.sink
+        if (existing != null && masks[index] == mask) {
+            if (probe != null) {
+                if (current(index) == null) incomingKinds = incomingKinds or 2
+                probe.event(ReplayFrameProbe.Event.SLOT_REUSED)
+            }
+            return existing
         }
-        ReplayFrameProbe.sink?.event(if (slots[index] == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
-        if (ReplayFrameProbe.sink != null && slots[index] != null) {
-            ReplayFrameProbe.point(if (mask == -1) ReplayFrameProbe.Work.COLUMNS_GROWN
+        if (probe != null) {
+            incomingKinds = incomingKinds or if (existing == null) 1 else 4
+            probe.event(if (existing == null) ReplayFrameProbe.Event.SLOT_NEW else ReplayFrameProbe.Event.SLOT_MASK)
+            if (existing != null) ReplayFrameProbe.point(if (mask == -1) ReplayFrameProbe.Work.COLUMNS_GROWN
                 else ReplayFrameProbe.Work.COLUMNS_SHIFTED)
         }
         val render = content.row(index, mask, seats?.get(index))
@@ -50,10 +56,10 @@ internal class ShortRowWindow<S : Any>(
         return render
     }
 
-    // Multi-band children only see immutable copies of their own four slots. The
-    // full comparison vector never escapes in that mode. Rotate the two private
-    // vectors instead of allocating count references on every window change.
+    // Only multi-band content sees private four-slot copies. Its two comparison
+    // buffers can rotate even across empty windows; neither escapes to a child.
     private var scratch: Array<S?>? = null
+    private var retired: Array<S?>? = null // Cleared prior only while previous == null.
     private val positions = IntArray(count)
     private val active = IntArray(count)
     private var picked = 0
@@ -126,14 +132,6 @@ internal class ShortRowWindow<S : Any>(
     }
 
     private fun select(index: Int, mask: Int) {
-        if (ReplayFrameProbe.sink != null) {
-            incomingKinds = incomingKinds or when {
-                slots[index] == null -> 1
-                masks[index] != mask -> 4
-                previous?.get(index) == null -> 2
-                else -> 0
-            }
-        }
         pick(index, row(index, mask), mask == -1)
         admittedCount++
         if (mask == -1) fullCount++
@@ -220,6 +218,10 @@ internal class ShortRowWindow<S : Any>(
         // Forget the prior window once, then avoid touching any per-row arrays.
         if (picked == 0) {
             if (prior != null) {
+                if (rowKeys == null && keys.size > 1) {
+                    prior.fill(null, firstRow, lastRow + 1)
+                    retired = prior
+                }
                 windowSize = 0
                 previous = null
                 bands = null
@@ -236,8 +238,8 @@ internal class ShortRowWindow<S : Any>(
             incomingKinds = -1
             return checkNotNull(bands)
         }
-        val frozen = scratch ?: content.allocate(count)
-        scratch = null
+        val frozen = retired ?: scratch ?: content.allocate(count)
+        if (retired != null) retired = null else scratch = null
         val oldFirst = firstRow
         val oldLast = lastRow
         firstRow = count
@@ -251,9 +253,8 @@ internal class ShortRowWindow<S : Any>(
             lastRow = maxOf(lastRow, index)
         }
         if (rowKeys != null) {
-            // No sibling lambda changes when a single row enters, expires or
-            // expands. Keep exact logical order for native selection, including
-            // gaps between the admitted interval and earlier unplaced seats.
+            // Keep logical selection order across gaps and parked seats without
+            // replacing sibling lambdas when a single row changes.
             var n = 0
             for (i in firstRow..lastRow) if (frozen[i] != null) positions[i] = n++
             windowSize = n
@@ -269,10 +270,11 @@ internal class ShortRowWindow<S : Any>(
             val start = band * ROW_BAND
             val stop = minOf(start + ROW_BAND, frozen.size)
             val before = n
-            var unchanged = prior != null
+            var unchanged = prior != null && keys.size > 1
             for (i in start until stop) {
                 val next = frozen[i]
                 if (next != null) positions[i] = n++
+                if (!unchanged) continue
                 if (prior?.get(i) !== frozen[i]) unchanged = false
             }
             val occupied = n != before

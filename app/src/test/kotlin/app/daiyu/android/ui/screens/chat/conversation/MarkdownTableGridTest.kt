@@ -170,6 +170,12 @@ class MarkdownTableGridTest {
                 }
             })
             repeat(32) { pass ->
+                // Disappear with either one or both comparison buffers allocated.
+                if (pass % 4 == 1) repeat(2) {
+                    window.begin()
+                    assertNull(window.window())
+                    assertFalse(window.hadWindow)
+                }
                 val rows = listOf(pass % count, (pass + 2) % count).sorted()
                 window.begin()
                 for (index in rows) window.admit(index, pass)

@@ -46,6 +46,17 @@ internal class ShortTablePlacement {
     private var margin = 0
     private var pending = false
 
+    // Only an empty container survives a pass. Detach it before subcompose so a
+    // nested pass or a failed subcompose cannot expose any in-flight children.
+    private class Joined(size: Int) : ArrayList<Measurable>(size)
+    private var empty: Joined? = null
+    fun takeJoined(size: Int): ArrayList<Measurable> = empty?.also { empty = null } ?: Joined(size)
+    fun releaseJoined(rows: List<Measurable>) {
+        if (rows !is Joined) return // Never clear a list owned by SubcomposeLayout.
+        rows.clear()
+        empty = rows
+    }
+
     // Borrow the equal-sized parent's origin only during its synchronous descent.
     // An independent layout pass must project its own coordinates as usual.
     private var origin: LayoutCoordinates? = null
@@ -104,19 +115,22 @@ internal class ShortTablePlacement {
     ) {
         started = ReplayFrameProbe.beginSample()
         val current = edges
-        if (here != null && list != null && here.isAttached && list.isAttached && list.size.height > 0 &&
-            (guard == null || guard.detachedList(list)) && allowed() &&
-            (guard?.tableRoot(list) ?: list.findRootCoordinates()) === here.findRootCoordinates()) {
-            top = list.localPositionOf(here, Offset.Zero).y
-            if (top.isFinite()) {
-                origin = here
-                host = list
-            }
-            if (current != null && sameTableInterval(current, first, end, top, list.size.height, margin) &&
-                (guard == null || first == 0 || guard.whollyAboveViewport(here, current[first], list, top))) {
-                // Reassert the blocker in this snapshot, even on a translation-only pass.
-                deferred?.pending(pending)
-                return
+        if (here != null && list != null && here.isAttached && list.isAttached) {
+            val height = list.size.height
+            if (height > 0 &&
+                (guard == null || guard.detachedList(list)) && allowed() &&
+                (guard?.tableRoot(list) ?: list.findRootCoordinates()) === here.findRootCoordinates()) {
+                top = list.localPositionOf(here, Offset.Zero).y
+                if (top.isFinite()) {
+                    origin = here
+                    host = list
+                }
+                if (current != null && sameTableInterval(current, first, end, top, height, margin) &&
+                    (guard == null || first == 0 || guard.whollyAboveViewport(here, current[first], list, top))) {
+                    // Reassert the blocker in this snapshot, even on a translation-only pass.
+                    deferred?.pending(pending)
+                    return
+                }
             }
         }
         // The eager and independent paths have their own Compose dependencies.

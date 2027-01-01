@@ -1008,12 +1008,27 @@ class ChatInitialPositionTest : WiredActivityTestCase() {
                 if (!early) ui.runOnUiThread { published = count }
                 step(2)
                 val splice = ui.runOnUiThread { position() }
+                val spliceFrame = frames.last()
                 step(6)
                 val end = ui.runOnUiThread { position() }
+                val endFrame = frames.last()
                 val summary = "fling early=$early count=$count height=$height from=$from splice=$splice end=$end " +
                     "travel=${splice.offset - end.offset} before=${"scrolling=true" in moving}"
                 android.util.Log.i("DaiyuFirstDrag", summary)
-                assertTrue(summary, "scrolling=true" in moving && splice.index in 2..(count + 1) && end.index == splice.index)
+                // A fling admits a large prefix in several batches. Both samples must
+                // still be on drag-a, the second live row after that frame's prefix.
+                fun checkReply(frame: String, sample: ChatListReadingPosition): Int {
+                    val prefix = frame.substringAfter("prefix=").substringBefore(' ').toInt()
+                    assertTrue("$summary $frame", frame.startsWith("$page ") && prefix in 1..count &&
+                        "total=${prefix + 2} " in frame && sample.tailVisible && sample.index == prefix + 1 &&
+                        "a${sample.index}:" in frame)
+                    return prefix
+                }
+                val beforePrefix = checkReply(spliceFrame, splice)
+                val afterPrefix = checkReply(endFrame, end)
+                assertTrue(summary, "scrolling=true" in moving && afterPrefix >= beforePrefix &&
+                    end.index - splice.index == afterPrefix - beforePrefix)
+                assertTrue(summary, from.offset > splice.offset)
                 assertTrue(summary, splice.offset - end.offset > height * .08f)
             } finally {
                 ui.mainClock.autoAdvance = true

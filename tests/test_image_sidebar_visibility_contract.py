@@ -16,8 +16,9 @@ class ImageSidebarVisibilityContract(unittest.TestCase):
 
     def test_only_chat_and_its_covering_sheets_retain_thumbnails(self):
         source = (SRC / "MainActivity.kt").read_text()
-        self.assertIn('imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value,\n'
-                      '                keepThumbnails = retainsChatThumbnails(value))', source)
+        media = source.split('ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROUTE_MEDIA) {', 1)[1].split('retainedPageState = value', 1)[0]
+        self.assertIn('imageHost.setVisible(value == "chat" && !sidebarVisible, selected?.id?.value, '
+                      'keepThumbnails = retainsChatThumbnails(value))', ' '.join(media.split()))
         self.assertIn('private fun retainsChatThumbnails(page: String): Boolean = when (page) {\n'
                       '        "chat", "context-management", "history-search", "browser" -> true\n'
                       '        else -> false', source)

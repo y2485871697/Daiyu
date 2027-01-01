@@ -28,7 +28,11 @@ class FormalDisplayCompletionContractTest(unittest.TestCase):
             self.assertIn(token, source)
         typing = (CHAT / 'MarkdownTyping.kt').read_text()
         self.assertIn('exact && target != null && publication.settledAtVisibleFrontier()', typing)
-        self.assertIn('!active || activeInk.isEmpty() && ready', typing)
+        publication = typing.split('internal class MarkdownPaintPublication(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('private val inkIdle = derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { activeInk.isEmpty() }', publication)
+        self.assertIn('pending.isEmpty() && installing.isEmpty()', publication)
+        self.assertIn('val ready: Boolean get() = publicationReady.value', publication)
+        self.assertIn('fun settledAtVisibleFrontier(): Boolean = !active || inkIdle.value && ready', publication)
         self.assertIn('completion.value && publication.settled(target)', typing)
         unit = (ROOT / 'app/src/test/kotlin/app/daiyu/android/ui/screens/chat/conversation/StoppedReplyAdmissionTest.kt').read_text()
         for token in ('publication.reserve(target, 0, 6)', 'publication.applied(target, "body", 6)',

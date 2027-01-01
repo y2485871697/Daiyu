@@ -15,8 +15,13 @@ class ToolCardPaintReceiptsContract(unittest.TestCase):
         self.assertIn("val onVisibleToolCard: (String, String) -> Boolean", source)
         self.assertIn("onVisibleToolCard = { key, callId -> latest.value.onVisibleToolCard(key, callId) }", stable)
         listing = (CHAT / "ChatMessageList.kt").read_text()
-        paint = listing.split("LocalToolCardPaintFeedback provides", 1)[1].split("LocalWorkflowDisclosureContext", 1)[0]
-        self.assertIn("actions.onVisibleToolCard(turn.listKey, callId)\n                                    } else false", paint)
+        row, feedback = listing.split("LocalToolCardPaintFeedback provides", 1)
+        self.assertEqual(1, row.count("val feedbackKey = turn.listKey"))
+        self.assertIn("val feedbackRunning = turn.status == RunStatus.RUNNING", row)
+        paint = " ".join(feedback.split("LocalWorkflowDisclosureContext", 1)[0].split())
+        self.assertIn("!currentRetainingRows && !initialPositionPending && feedbackRunning", paint)
+        self.assertIn("headerBounds.bottom > listBounds.top && headerBounds.top < visibleBottom) { "
+                      "actions.onVisibleToolCard(feedbackKey, callId) } else false } else false", paint)
         device = (DEVICE / "ui/screens/chat/conversation/ToolCardPaintFeedbackTest.kt").read_text()
         self.assertIn("testStableActionWrapperForwardsPaintReceiptsToTheLatestHost", device)
         self.assertIn("assertSame(retained, captured)", device)

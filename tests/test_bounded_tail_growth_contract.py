@@ -44,14 +44,19 @@ class BoundedTailGrowthContractTest(unittest.TestCase):
     def test_capped_viewport_advances_pinned_end_in_the_growing_measure(self):
         ui = SRC.read_text()
         container = ui.split('internal fun StreamingTailContainer(', 1)[1].split('internal fun ChatMessageList(', 1)[0]
-        inner = container.split('state.contentHeight = body.height + reserve', 1)
-        self.assertEqual(len(inner), 2)
-        # The outer extent sees H one frame late; the inner measure must move the pinned end itself.
-        self.assertIn('val growth = state.contentHeight - previousHeight', inner[1].split('layout(body.width, height)', 1)[0])
-        self.assertIn('state.scrollOffset = state.maxOffset.toFloat()', inner[1].split('layout(body.width, height)', 1)[0])
-        self.assertIn('withoutReadObservation { state.contentHeight }', inner[0])
-        self.assertIn('previousHeight >= currentViewportHeight && state.maxOffset > 0', inner[1])
-        self.assertIn('state.bounded && growth < 0 && state.maxOffset > 0', inner[1])
+        before, measure = container.split('state.contentHeight = extent', 1)
+        self.assertIn('val handoff = state.handoffReserve(proseHandoff, body.width, body.height + reserve, tailGap.roundToPx())', before)
+        self.assertIn('withoutReadObservation { state.contentHeight }', before)
+        self.assertIn('val extent = body.height + reserve + handoff', before)
+        # H includes both reserves. The same measurement, not the next frame, must advance the pin.
+        inner, _ = measure.split('layout(body.width, height)', 1)
+        growth = inner.split('val growth = extent - previousHeight', 1)[1]
+        pin, shrink = growth.split('} else if (state.bounded && growth < 0 && state.maxOffset > 0) {', 1)
+        self.assertIn('state.bounded && growth != 0 && previousHeight >= currentViewportHeight && state.maxOffset > 0', pin)
+        self.assertIn('!paceDocumentFollow && follows() && !state.followCatchup && state.scrollOffset >= state.maxOffset - 1f', pin)
+        update = 'state.maxOffset = (state.maxOffset + growth).coerceAtLeast(0)'
+        self.assertLess(pin.index(update), pin.index('state.scrollOffset = state.maxOffset.toFloat()'))
+        self.assertLess(shrink.index(update), shrink.index('state.scrollOffset = state.scrollOffset.coerceAtMost(state.maxOffset.toFloat())'))
 
 
 if __name__ == '__main__':

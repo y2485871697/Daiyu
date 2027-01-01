@@ -1067,6 +1067,52 @@ ERROR_DETAILS_MODULES = (
 )
 
 
+# A frozen app and test APK, ten complete classes. This changes only the CHECK
+# tools for this exact smoke selection, never discovery or the full release suite.
+CHAT_RETURN_PLATFORM_CLASSES = (
+    'app.daiyu.android.ui.screens.chat.conversation.MessageSpeechButtonTest',
+    'app.daiyu.android.ui.screens.chat.conversation.ChatReturnBoundaryTest',
+    'app.daiyu.android.ui.navigation.PageRetainedContentActivityTest',
+    'app.daiyu.android.ui.screens.chat.conversation.RetainedReplyWorkTest',
+    'app.daiyu.android.RetainedConversationDataTest',
+    'app.daiyu.android.RetainedSearchDataTest',
+    'app.daiyu.android.ui.screens.chat.conversation.MarkdownTableSelectionTest',
+    'app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealTraversalTest',
+    'app.daiyu.android.ui.screens.chat.conversation.MessageMarkdownTest',
+    'app.daiyu.android.ui.screens.chat.conversation.ChatMessageListMeasurePhaseTest',
+)
+CHAT_RETURN_MODULES = (
+    'test_chat_initial_position_contract',
+    'test_message_speech_button_contract',
+    'test_chat_resume_scroll_contract',
+    'test_streaming_follow_contract',
+    'test_streaming_occlusion_contract',
+    'test_bounded_tail_growth_contract',
+    'test_sidebar_landing_work_contract',
+    'test_image_sidebar_visibility_contract',
+    'test_page_back_gesture_contract',
+    'test_navigation_transition_work_contract',
+    'test_chat_message_navigation_contract',
+    'test_large_history_storage_contract',
+    'test_search_history_sheet_contract',
+    'test_chat_ime_lifecycle_contract',
+    'test_markdown_table_style_contract',
+    'test_short_geometry_contract',
+    'test_markdown_body_visibility_contract',
+    'test_markdown_typing_contract',
+    'test_markdown_return_contract',
+    'test_formal_display_completion_contract',
+    'test_tool_card_paint_receipts_contract',
+    'test_synthetic_package',
+    'test_replay_coverage',
+    'test_frozen_smoke_source',
+    'test_diagnostic_smoke_source',
+    'test_record_tool_tests_scope',
+    'test_acceptance_tool_receipt',
+    'test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope',
+)
+
+
 CHAT_REGRESSION_PLATFORM_CLASSES = (
     'app.daiyu.android.ChatComposerImeActivityTest',
     'app.daiyu.android.ContextManagementEntryActivityTest',
@@ -1223,6 +1269,9 @@ def command_for(python, env):
     if (env.get("SMOKE_MODE") == "smoke"
             and sorted(env.get("SMOKE_TEST_CLASSES", "").split(",")) == sorted(CONVERSATION_TITLE_PLATFORM_CLASSES)):
         return [python, "-B", "-m", "unittest", *CONVERSATION_TITLE_MODULES, "-v"], "conversation-title-targeted"
+    if (env.get('SMOKE_MODE') == 'smoke'
+            and sorted(env.get('SMOKE_TEST_CLASSES', '').split(',')) == sorted(CHAT_RETURN_PLATFORM_CLASSES)):
+        return [python, '-B', '-m', 'unittest', *CHAT_RETURN_MODULES, '-v'], 'chat-return-targeted'
     if (env.get('SMOKE_MODE') == 'smoke'
             and sorted(env.get('SMOKE_TEST_CLASSES', '').split(',')) == sorted(CHAT_REGRESSION_PLATFORM_CLASSES)):
         return [python, '-B', '-m', 'unittest', *CHAT_REGRESSION_MODULES, '-v'], 'chat-regression-targeted'
@@ -1563,7 +1612,7 @@ def record(python):
         child_env = os.environ.copy()
         child_env["PYTHONPATH"] = str(Path("tests").resolve()) + os.pathsep + child_env.get("PYTHONPATH", "")
     validation_cwd = None
-    if scope in ("compression-queue-targeted", "history-index-timing-targeted", "settings-pages-targeted", "provider-floating-targeted", "settings-tool-visual-targeted", "chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
+    if scope in ("compression-queue-targeted", "history-index-timing-targeted", "settings-pages-targeted", "provider-floating-targeted", "settings-tool-visual-targeted", "chat-return-targeted", "chat-regression-targeted", "reply-presentation-targeted", "harness-targeted", "user-message-entrance-targeted", "composer-action-targeted", "error-details-targeted", "video-picker-targeted", "media-send-targeted", "receipt-summary-targeted", "runtime-stop-targeted", "workflow-collapse-targeted", "voice-browser-targeted", "browser-targeted", "doubao-motion-targeted", "child-hot-configuration-targeted", "child-stop-targeted", "generation-port-targeted", "message-actions-targeted", "return-chat-handoff-targeted", "pane-question-targeted", "pane-question-core-targeted", "timeline-divider-targeted", "task-scroll-targeted", "page-back-targeted") or (
             scope == "child-task-cards-targeted" and sorted(os.environ.get("SMOKE_TEST_CLASSES", "").split(","))
             == sorted(CHILD_TASK_CARD_READ_ONLY_CLASSES)):
         validation_cwd = Path(__file__).resolve().parents[2]

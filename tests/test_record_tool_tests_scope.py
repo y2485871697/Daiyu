@@ -16,6 +16,61 @@ recorder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recorder)
 
 
+class ChatReturnScopeTest(unittest.TestCase):
+    def test_only_complete_chat_return_smoke_uses_its_contracts(self):
+        names = recorder.CHAT_RETURN_PLATFORM_CLASSES
+        self.assertEqual(10, len(names))
+        self.assertEqual(10, len(set(names)))
+        for name in names:
+            self.assertTrue((ROOT / 'app/src/androidTest/kotlin' / (name.replace('.', '/') + '.kt')).is_file())
+
+        def choose(mode, selected):
+            return recorder.command_for('python3', dict(SMOKE_MODE=mode, SMOKE_TEST_CLASSES=','.join(selected)))
+
+        command, scope = choose('smoke', reversed(names))
+        self.assertEqual('chat-return-targeted', scope)
+        self.assertEqual(['python3', '-B', '-m', 'unittest', *recorder.CHAT_RETURN_MODULES, '-v'], command)
+        for test in ('test_bounded_tail_growth_contract', 'test_formal_display_completion_contract',
+                     'test_image_sidebar_visibility_contract', 'test_tool_card_paint_receipts_contract',
+                     'test_message_speech_button_contract', 'test_chat_initial_position_contract',
+                     'test_short_geometry_contract', 'test_replay_coverage', 'test_acceptance_tool_receipt'):
+            self.assertEqual(1, command.count(test))
+        for mode, selected in (('release', names), ('candidate', names), ('smoke', names[:-1]),
+                               ('smoke', names + names[:1]), ('smoke', names[:-1] + names[:1]),
+                               ('smoke', names + ('app.daiyu.android.ExtraTest',))):
+            self.assertEqual('full', choose(mode, selected)[1])
+
+    def test_chat_return_uses_frozen_tools_and_preserves_failure(self):
+        previous = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                env = dict(SMOKE_MODE='smoke', SMOKE_TEST_CLASSES=','.join(recorder.CHAT_RETURN_PLATFORM_CLASSES),
+                           EXPECTED_SHA='a' * 40, GITHUB_SHA='b' * 40, GITHUB_RUN_ID='127', GITHUB_RUN_ATTEMPT='1')
+
+                def failure(command, stdout, stderr, env, cwd):
+                    self.assertEqual(ROOT, cwd)
+                    self.assertEqual(str(ROOT / 'tests'), env['PYTHONPATH'].split(os.pathsep)[0])
+                    self.assertIn('test_chat_initial_position_contract', command)
+                    stdout.write(b'failed check\n')
+                    return 3
+
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(recorder.subprocess, 'check_output', return_value='a' * 40 + '\n'), \
+                        patch.object(recorder.subprocess, 'call', side_effect=failure), \
+                        patch.object(recorder.sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())):
+                    self.assertEqual(3, recorder.record('python3'))
+                receipt = json.loads(Path('tool-evidence/receipt.json').read_text())
+                self.assertEqual('chat-return-targeted', receipt['scope'])
+                self.assertEqual(dict(sha='a' * 40, run_id=127, attempt=1), receipt['identity'])
+                self.assertEqual('b' * 40, receipt['validation_tools_sha'])
+                self.assertEqual('b' * 40, receipt['workflow_sha'])
+                self.assertEqual(3, receipt['exit_code'])
+                self.assertEqual(b'failed check\n', Path('tool-evidence/unittest.log').read_bytes())
+            finally:
+                os.chdir(previous)
+
+
 class CompressionHistoryScopeTest(unittest.TestCase):
     def test_queue_contracts_only_for_exact_compression_queue_smoke(self):
         def choose(mode, names):

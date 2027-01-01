@@ -2,6 +2,7 @@ package app.daiyu.android.delivery
 
 import app.daiyu.android.workspace.PrivateWorkspaceFiles
 import app.daiyu.android.workspace.PrivateWorkspacePaths
+import app.daiyu.android.workspace.PrivateWorkspaceRecovery
 import app.daiyu.android.workspace.WorkspaceRootfsRoot
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,10 +64,10 @@ internal class DeliveryFiles(private val filesDir: File, root: File) : DeliveryR
     private val paths = PrivateWorkspacePaths.existingRoot(filesDir, root)
     private val files = PrivateWorkspaceFiles(paths)
 
-    fun register(requests: List<DeliveryRequest>, cancelled: () -> Boolean): String {
+    fun register(requests: List<DeliveryRequest>, recovery: PrivateWorkspaceRecovery? = null, cancelled: () -> Boolean): String {
         var remaining = MAX_BYTES
         val originals = requests.map { request ->
-            inspect(request, remaining, null, cancelled, exact = false).also { remaining -= it.bytes }
+            inspect(request, remaining, null, cancelled, exact = false, recovery = recovery).also { remaining -= it.bytes }
         }
         return encodeReceipt(originals)
     }
@@ -92,9 +93,10 @@ internal class DeliveryFiles(private val filesDir: File, root: File) : DeliveryR
     }
 
     private fun inspect(request: DeliveryRequest, limit: Long, output: OutputStream?, cancelled: () -> Boolean,
-        exact: Boolean = true) =
-        files.withDeliveryFile(request.path, cancelled) { input: InputStream, size ->
-            require(size in 0..limit && (!exact || size == limit))
+        exact: Boolean = true, recovery: PrivateWorkspaceRecovery? = null) =
+        files.withDeliveryFile(request.path, cancelled, recovery, limit) { input: InputStream, size ->
+            require(size in 0..limit) { "delivery_too_large" }
+            require(!exact || size == limit) { "delivery_file_changed" }
             val digest = MessageDigest.getInstance("SHA-256")
             digest.update(deliveryFingerprintPrefix(fingerprintRoot, request.path))
             val buffer = ByteArray(64 * 1024)
@@ -102,12 +104,12 @@ internal class DeliveryFiles(private val filesDir: File, root: File) : DeliveryR
             while (remaining > 0) {
                 if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedException()
                 val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
-                check(count > 0)
+                check(count > 0) { "delivery_file_changed" }
                 digest.update(buffer, 0, count)
                 output?.write(buffer, 0, count)
                 remaining -= count
             }
-            check(input.read() == -1)
+            check(input.read() == -1) { "delivery_file_changed" }
             DeliveryFile(request, size, digest.digest().toHexString())
         }
 

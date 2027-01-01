@@ -42,12 +42,12 @@ class NativeWorkspaceRecoveryTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_helper(self, relative="", tree=False, repair=False, expected=None, expired=False, as_app=False):
+    def run_helper(self, relative="", tree=False, repair=False, expected=None, expired=False, as_app=False, delivery=False):
         anchor = self.storage.stat()
         expected = expected or (0, 0)
         args = [str(self.executable), "--workspace-repair" if repair else "--workspace-check",
                 str(self.storage), str(anchor.st_dev), str(anchor.st_ino), relative,
-                str(expected[0]), str(expected[1]), "1" if tree else "0", "DWSP1",
+                str(expected[0]), str(expected[1]), "file" if delivery else "1" if tree else "0", "DWSP1",
                 str(int(time.monotonic() * 1000) + (-1 if expired else 8000))]
         identity = {"user": UID, "group": UID, "extra_groups": []} if as_app else {}
         return subprocess.run(args, capture_output=True, timeout=15, **identity)
@@ -71,6 +71,68 @@ class NativeWorkspaceRecoveryTest(unittest.TestCase):
         checked = self.run_helper("root-output", as_app=True)
         self.assertEqual((0, b"DWSP1 OK\n"), (checked.returncode, checked.stdout))
         self.assertEqual(0o700, folder.stat().st_mode & 0o777)
+
+    def test_delivery_only_recovers_pinned_root_0600_files_and_app_reads_bytes(self):
+        os.chmod(self.temp.name, 0o711)
+        os.chmod(self.build.name, 0o755)
+        parent = self.dirty(self.workspace / "安装包")
+        parent.chmod(0o755)
+        other = self.dirty(parent / "other", "not requested")
+        other.chmod(0o600)
+        for name in ("代鱼.apk", "report.html"):
+            target = self.dirty(parent / name, "exact bytes")
+            target.chmod(0o600)
+            before = target.stat()
+            path = str(target.relative_to(self.workspace))
+            bind = (before.st_dev, before.st_ino)
+
+            def read_as_app():
+                return subprocess.run(["cat", str(target)], user=UID, group=UID, extra_groups=[],
+                                      capture_output=True, timeout=5)
+
+            self.assertNotEqual(0, read_as_app().returncode)
+            self.assertEqual(77, self.run_helper(path, expected=bind, as_app=True, delivery=True).returncode)
+            self.assertEqual(0, target.stat().st_uid)
+            result = self.run_helper(path, expected=bind, delivery=True, repair=True)
+            self.assertEqual((0, b"DWSP1 OK\n"), (result.returncode, result.stdout))
+            self.assertEqual(0, self.run_helper(path, expected=bind, delivery=True, as_app=True).returncode)
+            self.assertEqual(b"exact bytes", read_as_app().stdout)
+            after = target.stat()
+            self.assertEqual((UID, UID, LABEL), (after.st_uid, after.st_gid, os.getxattr(target, ATTR)))
+            self.assertEqual((before.st_ino, before.st_mode, before.st_mtime_ns),
+                             (after.st_ino, after.st_mode, after.st_mtime_ns))
+        for untouched in (parent, other):
+            self.assertEqual((0, UNSCOPED), (untouched.stat().st_uid, os.getxattr(untouched, ATTR)))
+
+    def test_delivery_rejects_missing_or_stale_identity_links_and_non_regular_files(self):
+        target = self.dirty(self.workspace / "original", "preserve")
+        target.chmod(0o600)
+        node = target.stat()
+        folder = self.dirty(self.workspace / "folder")
+        (self.workspace / "link").symlink_to(target)
+        for relative, expected in (("original", None), ("original", (node.st_dev, node.st_ino + 1)),
+                                   ("link", (node.st_dev, node.st_ino)),
+                                   ("folder", (folder.stat().st_dev, folder.stat().st_ino))):
+            self.assertNotEqual(0, self.run_helper(relative, expected=expected, repair=True, delivery=True).returncode)
+        os.link(target, self.workspace / "hard")
+        self.assertNotEqual(0, self.run_helper("hard", expected=(node.st_dev, node.st_ino),
+                                              repair=True, delivery=True).returncode)
+        for unchanged in (target, folder):
+            self.assertEqual((0, UNSCOPED), (unchanged.stat().st_uid, os.getxattr(unchanged, ATTR)))
+
+    def test_delivery_does_not_override_foreign_or_deliberately_unreadable_files(self):
+        for index, (owner, mode, label) in enumerate(((UID, 0o600, UNSCOPED), (UID + 1, 0o600, UNSCOPED),
+                                                     (0, 0o000, UNSCOPED), (0, 0o4600, UNSCOPED),
+                                                     (0, 0o600, b"u:object_r:app_data_file:s0:c999\0"))):
+            target = self.dirty(self.workspace / str(index), "preserve")
+            os.chown(target, owner, owner)
+            os.setxattr(target, ATTR, label)
+            target.chmod(mode)
+            node = target.stat()
+            result = self.run_helper(target.name, expected=(node.st_dev, node.st_ino), repair=True, delivery=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual((owner, label, node.st_mode),
+                             (target.stat().st_uid, os.getxattr(target, ATTR), target.stat().st_mode))
 
     def test_repair_preserves_contents_mode_mtime_and_inode(self):
         folder = self.dirty(self.workspace / "backup")

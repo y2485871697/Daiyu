@@ -5561,7 +5561,8 @@ class ChatController internal constructor(private val application:Application,
                     val launch = linuxBinding.launch
                     try {
                         RunCommandTools.android(application, realOwner, task, launch, terminalBusy = terminalBusy,
-                            workingDirectory = workspace.resolved.hostDirectory, linuxState = linuxBinding.state,
+                            workingDirectory = workspace.resolved.hostDirectory, privateWorkspace = workspace.resolved.rootfs == null,
+                            linuxState = linuxBinding.state,
                             androidConfiguration = androidCommands, shizukuUid = ordinaryShizuku?.uid,
                             shizukuBackend = { ordinaryShizukuScope?.backendForCommands() },
                             imageReceipt = { context, png ->

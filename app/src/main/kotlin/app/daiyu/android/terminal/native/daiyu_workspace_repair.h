@@ -150,11 +150,14 @@ static int workspace_repair_main(int argc,char **argv) {
     if(!repair && !inspect) return -1;
     /* storage, storage dev/ino, relative target, target dev/ino (or 0), tree, deadline */
     if(argc!=11 || (repair && (getuid()!=0 || geteuid()!=0))) return 64;
+    /* Delivery may recover one pinned regular file only. No tree or parent updates. */
+    int leaf=!strcmp(argv[8],"file");
     uint64_t device,inode,target_device,target_inode,deadline;
     if(root_identity_number(argv[3],&device)<0 || root_identity_number(argv[4],&inode)<0 ||
         root_identity_number(argv[6],&target_device)<0 || root_identity_number(argv[7],&target_inode)<0 ||
         root_identity_number(argv[10],&deadline)<0 || deadline>INT64_MAX ||
-        (strcmp(argv[8],"0") && strcmp(argv[8],"1")) || strcmp(argv[9],"DWSP1")) return 64;
+        (!leaf && strcmp(argv[8],"0") && strcmp(argv[8],"1")) || strcmp(argv[9],"DWSP1")) return 64;
+    if(leaf && (!target_inode || !argv[5][0])) return 64;
     if(strlen(argv[5])>4096 || argv[5][0]=='/' || strchr(argv[5],'\\')) return 64;
     struct sigaction action; memset(&action,0,sizeof(action));
     action.sa_handler=on_signal; sigemptyset(&action.sa_mask);
@@ -192,7 +195,7 @@ static int workspace_repair_main(int argc,char **argv) {
         char *slash=strchr(part,'/');
         if(slash) *slash=0;
         if(!*part || !strcmp(part,".") || !strcmp(part,"..") || strlen(part)>255 || (slash && !slash[1])) { result=64; goto done; }
-        if(!repair && ws_metadata(held,&state)<0) { if(errno==EACCES) result=77; goto done; }
+        if(!leaf && !repair && ws_metadata(held,&state)<0) { if(errno==EACCES) result=77; goto done; }
         if(ancestor_count>=2048) goto done;
         int next=ws_open(held,part,&state,&before);
         if(next<0) {
@@ -200,7 +203,7 @@ static int workspace_repair_main(int argc,char **argv) {
             if(inspect && errno==ELOOP) result=78;
             goto done;
         }
-        if(repair) ancestors[ancestor_count++]=held;
+        if(!leaf && repair) ancestors[ancestor_count++]=held;
         else close(held);
         held=next;
         if(!slash) break;
@@ -208,6 +211,8 @@ static int workspace_repair_main(int argc,char **argv) {
     }
     struct stat target;
     if(fstat(held,&target)<0 || (target_inode && ((uint64_t)target.st_ino!=target_inode || (uint64_t)target.st_dev!=target_device))) goto done;
+    if(leaf && (!S_ISREG(target.st_mode) || target.st_nlink!=1 || !(target.st_mode&S_IRUSR) ||
+        (target.st_mode&(S_ISUID|S_ISGID)) || (repair && target.st_uid!=0))) goto done;
     /* Reject a stale target before changing any necessary ancestor metadata. */
     for(int i=0;i<ancestor_count;i++) if(ws_metadata(ancestors[i],&state)<0) goto done;
     int checked=!strcmp(argv[8],"1") ? ws_tree(held,&state,0) : ws_metadata(held,&state);

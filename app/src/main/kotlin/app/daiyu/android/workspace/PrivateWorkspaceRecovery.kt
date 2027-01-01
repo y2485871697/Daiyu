@@ -17,10 +17,15 @@ internal fun interface PrivateWorkspaceRecovery {
 
     companion object {
         fun android(context: Context): PrivateWorkspaceRecovery = AndroidPrivateWorkspaceRecovery(context.applicationContext)
+
+        /** An exact, non-recursive grant. The selected Root path must still match at execution. */
+        fun delivery(context: Context, rootExecutable: String): PrivateWorkspaceRecovery =
+            AndroidPrivateWorkspaceRecovery(context.applicationContext, rootExecutable)
     }
 }
 
-private class AndroidPrivateWorkspaceRecovery(private val context: Context) : PrivateWorkspaceRecovery {
+private class AndroidPrivateWorkspaceRecovery(private val context: Context,
+    private val deliveryRootExecutable: String? = null) : PrivateWorkspaceRecovery {
     override fun prepare(relative: String, recursive: Boolean, expected: PrivateWorkspaceFiles.Identity?, cancelled: () -> Boolean) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "workspace_worker_required" }
         active(cancelled)
@@ -28,6 +33,7 @@ private class AndroidPrivateWorkspaceRecovery(private val context: Context) : Pr
             relative.split('/').all { it.isNotEmpty() && it != "." && it != ".." && '\\' !in it && '\u0000' !in it })) {
             "workspace_invalid_path"
         }
+        if (deliveryRootExecutable != null) require(!recursive && relative.isNotEmpty() && expected != null && expected.inode != 0L)
         val storage = context.filesDir.toPath().toRealPath().toFile()
         val workspace = File(storage, "workspace")
         // Normal first launch creates the root with App ownership; no Root is requested.
@@ -41,13 +47,14 @@ private class AndroidPrivateWorkspaceRecovery(private val context: Context) : Pr
         fun arguments(mode: String) = listOf(helper.path, mode, storage.path,
             stat.st_dev.toULong().toString(), stat.st_ino.toULong().toString(), relative,
             (expected?.device ?: 0).toULong().toString(), (expected?.inode ?: 0).toULong().toString(),
-            if (recursive) "1" else "0", "DWSP1", (System.nanoTime() / 1_000_000 + 8_000).toString())
+            if (deliveryRootExecutable != null) "file" else if (recursive) "1" else "0", "DWSP1", (System.nanoTime() / 1_000_000 + 8_000).toString())
         val checked = execute(arguments("--workspace-check"), cancelled)
         if (checked == 0) return
         check(checked != 78) { "workspace_symlink_not_supported" }
         check(checked == 77) { "workspace_recovery_rejected" }
         check(AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT) { "workspace_recovery_root_required" }
         val su = AndroidRunningModeAuthorization.rootExecutable() ?: error("workspace_recovery_root_unavailable")
+        check(deliveryRootExecutable == null || su == deliveryRootExecutable) { "workspace_recovery_root_unavailable" }
         val trust = ChrootTransportTrust.identity(File(su))
         active(cancelled)
         check(AndroidRunningModeStore.get(context).mode.value == RunningMode.ROOT &&

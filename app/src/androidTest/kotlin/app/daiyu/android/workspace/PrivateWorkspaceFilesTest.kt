@@ -1,6 +1,8 @@
 package app.daiyu.android.workspace
 
 import android.test.InstrumentationTestCase
+import app.daiyu.android.delivery.DeliveryFiles
+import app.daiyu.android.delivery.DeliveryRequest
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -578,6 +580,47 @@ class PrivateWorkspaceFilesTest : InstrumentationTestCase() {
         access.delete(renamed)
         assertEquals("new", calls.first())
         assertFalse(File(workspace, "new").exists())
+    }
+
+    fun testDeliveryRegistrationReadsNormallyAndNeverRepairsLinksOrAppOwnedRestrictions() = fixture { files, _ ->
+        val directory = File(files, "workspace/会话/安装包").apply { mkdirs() }
+        val source = File(directory, "example.apk").apply { writeText("verified") }
+        val reader = DeliveryFiles(files, directory.parentFile!!)
+        var calls = 0
+        val recovery = PrivateWorkspaceRecovery { _, _, _, _ -> calls++ }
+        fun register(name: String) = reader.register(listOf(DeliveryRequest("安装包/$name", "")), recovery) { false }
+        val file = DeliveryFiles.decode(register(source.name)).single()
+        val output = ByteArrayOutputStream()
+        reader.stage(file, output) { false }
+        assertEquals("verified", output.toString("UTF-8"))
+        assertEquals(file, DeliveryFiles.decode(register(source.name)).single())
+        android.system.Os.symlink(source.path, File(directory, "alias").path)
+        for (path in listOf("missing", "alias")) assertTrue(runCatching { register(path) }.isFailure)
+        val hard = File(directory, "hard")
+        android.system.Os.link(source.path, hard.path)
+        assertTrue(runCatching { register(hard.name) }.isFailure)
+        assertTrue(hard.delete())
+        android.system.Os.chmod(source.path, 0)
+        try { assertTrue(runCatching { register(source.name) }.isFailure) }
+        finally { android.system.Os.chmod(source.path, 384) }
+        assertEquals(0, calls)
+        assertEquals("verified", source.readText())
+    }
+
+    fun testDeliveryNativeCheckUsesExactFileAndRejectsWrongInodeWithoutRoot() {
+        val context = instrumentation.targetContext
+        val name = "delivery-client-${UUID.randomUUID()}"
+        val root = PrivateWorkspacePaths(context.filesDir).ensureRoot()
+        val file = File(root, name).apply { writeText("unmodified") }
+        try {
+            val stat = android.system.Os.lstat(file.path)
+            val identity = PrivateWorkspaceFiles.Identity(stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime)
+            val client = PrivateWorkspaceRecovery.delivery(context, "/no-root-in-test")
+            client.prepare(name, false, identity) { false }
+            assertTrue(runCatching { client.prepare(name, false, identity.copy(inode = identity.inode + 1)) { false } }.isFailure)
+            assertTrue(runCatching { client.prepare(name, true, identity) { false } }.isFailure)
+            assertEquals("unmodified", file.readText())
+        } finally { file.delete() }
     }
 
     fun testProductionContextClientChecksMetadataBeforeOrdinaryFileOperations() {

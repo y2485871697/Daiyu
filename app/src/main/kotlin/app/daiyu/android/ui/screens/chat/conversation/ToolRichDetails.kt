@@ -377,6 +377,12 @@ internal object ToolRichDetails {
         val failureReason = receiptStates.asSequence().flatMap { sequenceOf(it.opt("error"), it.opt("code")) }
             .mapNotNull { code -> when (code) {
                 "invalid_arguments" -> "调用参数不符合工具要求"
+                "delivery_file_permission_denied" -> "代鱼没有读取权限，请检查文件和所在目录的权限"
+                "delivery_file_not_found" -> "未找到交付文件，请核对工作区相对路径"
+                "delivery_too_large" -> "交付文件总大小超过 512 MiB"
+                "delivery_file_changed" -> "文件已变化，请在写入完成后重新交付"
+                "delivery_file_unavailable" -> "无法核验交付文件，请选择工作区内的普通文件"
+                "delivery_file_unavailable_or_too_large" -> "交付文件不可读或总大小超过 512 MiB"
                 "child_source_stale" -> "子任务引用已过期，本次未执行控制"
                 "child_control_unavailable" -> "子任务当前无法控制，本次未执行"
                 "child_task_not_found" -> "未找到目标子任务，本次未执行控制"

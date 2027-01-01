@@ -93,7 +93,8 @@ internal class CatalogExecutionChildFactory(
                     val binding = linux()
                     try {
                         RunCommandTools.android(context, realOwner, authorization, binding.launch, terminalBusy = terminalBusy,
-                            workingDirectory = workspace.resolved.hostDirectory, linuxState = binding.state,
+                            workingDirectory = workspace.resolved.hostDirectory, privateWorkspace = workspace.resolved.rootfs == null,
+                            linuxState = binding.state,
                             androidConfiguration = androidCommands, shizukuUid = shizukuUid,
                             shizukuBackend = { shizukuScope?.backendForCommands() },
                             approve = { invocation, _, _ -> invocation.owner === realOwner &&

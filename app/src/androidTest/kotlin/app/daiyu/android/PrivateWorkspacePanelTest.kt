@@ -4,6 +4,17 @@ import androidx.activity.compose.setContent
 import app.daiyu.android.delivery.NamedFile
 import app.daiyu.android.ui.screens.chat.conversation.fileMenuOptions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.unit.dp
+import app.daiyu.android.ui.screens.chat.conversation.ToolCardPresentations
+import app.daiyu.android.ui.screens.chat.conversation.WorkStepRow
+import app.daiyu.android.ui.screens.chat.conversation.WorkStepState
+import app.daiyu.android.ui.screens.chat.conversation.WorkStepUi
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.components.MiuixScaffoldPage
@@ -36,6 +47,28 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
         return callback as () -> Unit
     }
 
+
+    fun testDeliveryPermissionFailureShowsReadableReasonInExpandedCard() {
+        val name = "deliver_files"
+        val display = ToolCardPresentations.presentForChat(name, """{"files":[{"path":"report.html"}]}""",
+            """{"ok":false,"error":"delivery_file_permission_denied"}""")
+        val step = WorkStepUi("denied", display.title, display.summary, WorkStepState.FAILED,
+            toolName = name, category = display.category, sections = display.sections,
+            categoryDetails = display.details, operationGlyph = display.operationGlyph)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Box(Modifier.systemBarsPadding().testTag("delivery-result").padding(16.dp)) { WorkStepRow(step) }
+            }
+        } }
+        ui.onNodeWithTag("tool-step-header:denied").performClick()
+        ui.onNodeWithText("代鱼没有读取权限，请检查文件和所在目录的权限").assertIsDisplayed()
+        ui.onNodeWithText("本次调用未完成").assertDoesNotExist()
+        val image = captureScreenNode(ui.onNodeWithTag("delivery-result"))
+        val directory = File(activity.getExternalFilesDir(null), "visual-diagnostics/delivery").apply { mkdirs() }
+        File(directory, "permission.png").outputStream().use {
+            assertTrue(image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
 
     fun testFileMenuUsesDeliveryTypesWithoutSaveOrLocate() {
         val common = listOf("open", "share", "copy")

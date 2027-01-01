@@ -49,7 +49,7 @@ class DeliveryFilesContract(unittest.TestCase):
         for token in ('Intent(', 'startActivity', 'FileProvider', 'outputStream('):
             self.assertNotIn(token, tool)
         read = (SRC / 'workspace/PrivateWorkspaceFiles.kt').read_text().split('fun <T> withDeliveryFile', 1)[1].split('fun readPage', 1)[0]
-        self.assertIn('pinned(null, cancelled, relative, leafDirectory = false)', read)
+        self.assertIn('pinned(null, cancelled, relative, leafDirectory = false, onFileDenied = onDenied)', read)
         self.assertIn('st_nlink == 1L', read)
         source = (SRC / 'delivery/DeliveryFiles.kt').read_text()
         self.assertIn('MessageDigest.getInstance("SHA-256")', source)
@@ -58,6 +58,23 @@ class DeliveryFilesContract(unittest.TestCase):
         send = actions.split('private fun send(', 1)[1]
         self.assertLess(send.index('stage(owner, file)'), send.index('FileProvider.getUriForFile'))
         self.assertLess(send.index('stage(request.owner, file)'), send.index('resolver.openOutputStream'))
+
+    def test_only_explicitly_authorized_registration_can_recover_root_owned_leaves(self):
+        tool = (SRC / 'integration/tools/DeliverFilesTool.kt').read_text()
+        for token in ('if (recovery == null) ToolEffect.READ_ONLY else ToolEffect.WRITE',
+                      'PreparedTool.approvedWrite(effect', 'call.authorization.allowedWrites != setOf(effect)',
+                      'WriteEffect("workspace.delivery", "recover-file-owner", workingDirectory.path, paths)'):
+            self.assertIn(token, tool)
+        commands = (SRC / 'integration/tools/RunCommandTools.kt').read_text()
+        self.assertIn('privateWorkspace && configuration.backend == "android" && configuration.root', commands)
+        self.assertIn('PrivateWorkspaceRecovery.delivery(context, configuration.rootExecutable)', commands)
+        files = (SRC / 'workspace/PrivateWorkspaceFiles.kt').read_text()
+        for token in ('paths.rootParts.firstOrNull() == "workspace"', 'recover.prepare(name, false, identity(stat)',
+                      'isDirectory || onFileDenied == null || failure.errno != OsConstants.EACCES',
+                      'before.st_nlink != 1L || before.st_uid != 0', 'id == deniedIdentity'):
+            self.assertIn(token, files)
+        for name in ('DeliveryActions.kt', 'RestoredDeliveryFiles.kt'):
+            self.assertNotIn('PrivateWorkspaceRecovery', (SRC / 'delivery' / name).read_text())
 
     def test_turn_and_archive_use_only_confirmed_tool_results(self):
         mapper = (CHAT / 'ChatTurnMapper.kt').read_text()

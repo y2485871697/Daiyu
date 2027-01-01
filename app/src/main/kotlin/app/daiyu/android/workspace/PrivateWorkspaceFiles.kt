@@ -289,9 +289,18 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
         pinned(null, cancelled, relative) { _, chain -> Entry(relative, relative.substringAfterLast('/'), true, 0, chain) }
 
     /** Delivery files are walked with the same no-follow descriptors as terminal_workspace_read. */
-    internal fun <T> withDeliveryFile(relative: String, cancelled: () -> Boolean, read: (InputStream, Long) -> T): T {
+    internal fun <T> withDeliveryFile(relative: String, cancelled: () -> Boolean,
+        registrationRecovery: PrivateWorkspaceRecovery? = null, limit: Long = Long.MAX_VALUE,
+        read: (InputStream, Long) -> T): T {
         require(readOnly && relative.isNotEmpty())
-        return pinned(null, cancelled, relative, leafDirectory = false) { descriptor, chain ->
+        val recover = registrationRecovery?.takeIf { paths.rootParts.firstOrNull() == "workspace" && !paths.rootfsMutations }
+        val onDenied: ((android.system.StructStat) -> Unit)? = if (recover == null) null else { stat ->
+            check(stat.st_size in 0..limit) { "delivery_too_large" }
+            active(cancelled)
+            val name = (paths.rootParts.drop(1) + relative).joinToString("/")
+            recover.prepare(name, false, identity(stat), cancelled)
+        }
+        return pinned(null, cancelled, relative, leafDirectory = false, onFileDenied = onDenied) { descriptor, chain ->
             readVerified(descriptor, chain.last(), cancelled, read)
         }
     }
@@ -365,6 +374,7 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
 
     private fun <T> pinned(entry: Entry?, cancelled: () -> Boolean, relative: String = entry?.relative.orEmpty(),
         leafDirectory: Boolean = entry?.directory != false,
+        onFileDenied: ((android.system.StructStat) -> Unit)? = null,
         block: (ParcelFileDescriptor, List<Identity>) -> T): T {
         active(cancelled)
         if (paths.recoveryAllowed) recovery?.prepare(relative, false, entry?.identities?.last(), cancelled)
@@ -384,8 +394,20 @@ internal class PrivateWorkspaceFiles(private val paths: PrivateWorkspacePaths,
             for ((index, part) in parts.withIndex()) {
                 active(cancelled)
                 val isDirectory = index < parts.lastIndex || leafDirectory
-                held = open("${fdPath(held)}/$part", isDirectory).also { descriptors += it }
+                val child = "${fdPath(held)}/$part"
+                var deniedIdentity: Identity? = null
+                held = try { open(child, isDirectory) } catch (failure: android.system.ErrnoException) {
+                    // Only an inaccessible final file, never an ancestor or an error from the read block.
+                    if (isDirectory || onFileDenied == null || failure.errno != OsConstants.EACCES) throw failure
+                    val before = Os.lstat(child)
+                    if (!OsConstants.S_ISREG(before.st_mode) || before.st_nlink != 1L || before.st_uid != 0) throw failure
+                    deniedIdentity = identity(before)
+                    onFileDenied(before)
+                    active(cancelled)
+                    open(child, false)
+                }.also { descriptors += it }
                 val id = identity(Os.fstat(held.fileDescriptor)); chain += id
+                check(deniedIdentity == null || id == deniedIdentity) { "workspace_entry_changed" }
                 if (entry != null) {
                     val expected = entry.identities[index + 1]
                     check(if (isDirectory) sameNode(id, expected) else id == expected) { "workspace_entry_changed" }

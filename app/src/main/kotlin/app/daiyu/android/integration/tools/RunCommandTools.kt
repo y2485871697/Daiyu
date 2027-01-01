@@ -8,6 +8,7 @@ import app.daiyu.android.domain.runtime.RunExecutionOwner
 import app.daiyu.android.domain.tools.*
 import app.daiyu.android.media.video.VIDEO_FRAME_GUIDANCE
 import app.daiyu.android.terminal.*
+import app.daiyu.android.workspace.PrivateWorkspaceRecovery
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
@@ -76,6 +77,7 @@ internal class RunCommandTools(
     private val deliveryFilesDir: java.io.File? = null,
     private val terminalBusy: () -> Boolean = { false },
     private val workspaceRead: ((String, Long, Int, () -> Boolean) -> JSONObject)? = null,
+    private val deliveryRecovery: PrivateWorkspaceRecovery? = null,
 ) : AutoCloseable {
     companion object {
         const val CAPABILITY = "terminal.command.consent"
@@ -109,6 +111,7 @@ internal class RunCommandTools(
             linux: TerminalPtyLaunch.Linux?,
             workingDirectory: java.io.File = app.daiyu.android.workspace.PrivateWorkspacePaths(context.filesDir).ensureRoot(),
             linuxState: TerminalLinuxState? = null,
+            privateWorkspace: Boolean = false,
             androidConfiguration: TerminalConfiguration = androidConfiguration(context, workingDirectory),
             shizukuUid: Int? = null,
             shizukuBackend: () -> app.daiyu.android.shizuku.ShizukuBackend? = { null },
@@ -136,7 +139,11 @@ internal class RunCommandTools(
             }, linuxState = linuxState, shizukuUid = shizukuUid, imageReceipt = imageReceipt, terminalBusy = terminalBusy,
                 readPrevious = { id, offset, limit ->
                     TerminalJobHistoryReader(context).pageById(owner.conversationId.value, id, offset, limit)
-                }, deliveryFilesDir = context.filesDir, workspaceRead = { path, offset, limit, cancelled ->
+                }, deliveryFilesDir = context.filesDir,
+                deliveryRecovery = if (privateWorkspace && configuration.backend == "android" && configuration.root &&
+                    workingDirectory.toPath().startsWith(context.filesDir.toPath().toRealPath().resolve("workspace")))
+                    PrivateWorkspaceRecovery.delivery(context, configuration.rootExecutable) else null,
+                workspaceRead = { path, offset, limit, cancelled ->
                     val paths = app.daiyu.android.workspace.PrivateWorkspacePaths.existingRoot(context.filesDir, workingDirectory)
                     app.daiyu.android.workspace.PrivateWorkspaceFiles(paths).readPage(path, offset, limit, cancelled)
                 })
@@ -336,7 +343,9 @@ internal class RunCommandTools(
             })
         }
     }) + workspaceReadTools() + listOfNotNull(deliveryFilesDir?.let { dir ->
-        DeliverFilesTool(dir, checkNotNull(android.workingDirectory), ::denied)
+        DeliverFilesTool(dir, checkNotNull(android.workingDirectory), ::denied, deliveryRecovery, approve) {
+            terminalBusy() || synchronized(lock) { closed || fenced() }
+        }
     }) + if (imageReceipt == null) emptyList() else listOf(object : RegisteredTool {
         override val definition = app.daiyu.android.domain.tools.ToolDefinition("read_image", 1,
             "实际查看当前已绑定 Linux 的 /tmp 下 PNG 抽帧图片，并把画面交给视觉模型；不操作或观察手机屏幕。" +

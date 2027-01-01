@@ -160,6 +160,35 @@ class RunCommandToolsTest {
             listOf(ToolInvocation(ToolCallId(id), "terminal_exec", JSONObject().put("command", command)
                 .put("environment", environment).put("timeout_ms", timeout).toString())), dispatchOwner) { cancelled }.single().outcome
     }
+    @Test fun deliveryOwnerRepairUsesExactGrantAndRejectsStaleOrBlockedCallsBeforeAccess() {
+        val owner = isolatedCommandOwner()
+        val task = TaskAuthorization("s", "r")
+        var blocked = false
+        val grants = mutableListOf<WriteEffect>()
+        fun adapter(recovery: app.daiyu.android.workspace.PrivateWorkspaceRecovery?) = DeliverFilesTool(
+            File("/fixed"), File("/fixed/workspace/project"),
+            admission = { context -> if (context.owner === owner && context.authorization === task) null
+                else ExecutionReceipt.NotExecuted("tool_run_owner_mismatch") },
+            recovery = recovery, approve = { _, effect, _ -> grants.add(effect); false }, blocked = { blocked })
+        assertEquals(ToolEffect.READ_ONLY, adapter(null).definition.effect)
+        val tool = adapter(app.daiyu.android.workspace.PrivateWorkspaceRecovery { _, _, _, _ -> fail("not approved") })
+        assertEquals(ToolEffect.WRITE, tool.definition.effect)
+        val dispatcher = ToolDispatcher(ToolRegistry().register(tool).snapshot(),
+            SessionCapabilities("s", setOf(RunCommandTools.CAPABILITY)), ToolLedger(InMemoryToolLedgerStore()))
+        fun send(id: String, path: String, current: RunExecutionOwner = owner) = dispatcher.dispatchOwned(task,
+            listOf(ToolInvocation(ToolCallId(id), "deliver_files", """{"files":[{"path":"$path"}]}""")), current).single().outcome
+        assertTrue(send("invalid", "../elsewhere") is DispatchOutcome.NotExecuted)
+        assertTrue(send("stale", "file", isolatedCommandOwner()) is DispatchOutcome.NotExecuted)
+        blocked = true
+        assertTrue(send("blocked", "file") is DispatchOutcome.NotExecuted)
+        assertTrue(grants.isEmpty())
+        blocked = false
+        assertEquals(DispatchOutcome.NotExecuted("write_approval_denied"), send("one", "安装包/report.html"))
+        assertEquals(DispatchOutcome.NotExecuted("write_approval_denied"), send("two", "安装包/app.apk"))
+        assertEquals(listOf("安装包/report.html", "安装包/app.apk"), grants.map { it.change })
+        assertTrue(grants.all { it.target == "/fixed/workspace/project" && it.operation == "recover-file-owner" })
+    }
+
     @Test fun retainedReadFunnelsThroughCurrentOwnerWithoutOpeningBackend() {
         val fixture = Fixture()
         val jobId = "00000000-0000-0000-0000-000000000001"

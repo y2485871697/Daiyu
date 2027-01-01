@@ -90,7 +90,7 @@ class MessageSpeechButtonTest : WiredActivityTestCase(object : MotionDurationSca
                     DaiyuChatScreen(ChatScreenState("朗读回归", turns = listOf(
                         ChatTurnUi.Assistant("first", finalText = "第一条回答"),
                         ChatTurnUi.Assistant("second", finalText = "第二条回答"))), ChatScreenActions(),
-                        speechMessageId = activeMessage)
+                        speechMessageId = androidx.compose.runtime.rememberUpdatedState(activeMessage))
                 }
             }
         }

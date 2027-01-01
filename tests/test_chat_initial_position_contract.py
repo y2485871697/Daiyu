@@ -68,7 +68,15 @@ class ChatInitialPositionContract(unittest.TestCase):
         self.assertIn('val authorized = visit === front && requested && active && parentAuthorized', page)
         self.assertIn('val inputOwned = visit === front && requested && parentInputOwned', page)
         self.assertIn('val evidence = if (requested) receipt else checkNotNull(visit.applied)', page)
-        self.assertIn('authorized && routeVisible && evidence.ready && evidence.placed', page)
+        self.assertIn('LocalChatPageLanding provides rememberChatDrawLanding(evidence,', page)
+        self.assertIn('if (authorized && routeVisible) window?.request?.landing else null', page)
+        gate = (CHAT.parent / 'ChatPageHandoff.kt').read_text()
+        self.assertIn('val complete get() = ready && placed', gate)
+        self.assertIn('remember(receipt, landing)', gate)
+        self.assertIn('approved.value = if (receipt.complete) landing else null', gate)
+        self.assertIn('onDispose { approved.value = null }', gate)
+        self.assertIn('val pageLanding = drawLanding?.value', CHAT.read_text())
+        self.assertIn('pageLanding.confirm(currentScrollSerial, consumedScrollSerial)', CHAT.read_text())
         self.assertNotIn('pendingThumbnails', page)
         prefetch = CHAT.read_text().split('LaunchedEffect(listState, imageLoader, pageActive, scrollResumed)', 1)[1]
         self.assertLess(prefetch.index('if (!pageActive || !scrollResumed) return@LaunchedEffect'),

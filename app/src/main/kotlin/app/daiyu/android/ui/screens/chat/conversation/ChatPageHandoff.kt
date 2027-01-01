@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -48,6 +49,18 @@ internal class ChatLayoutReceipt(val epoch: Any) {
     val report: (Boolean) -> Unit = { ready = it }
     fun placedAt(width: Int, height: Int) { placed = width > 0 && height > 0 }
     val complete get() = ready && placed
+}
+
+/** Host approval is still published by composition, never inferred by the list. Only the
+ * draw reads it: a ready/placed edge on a retained page must not recompose the message
+ * list. A replaced receipt, request or revoked route cannot retarget a previous reader. */
+@Composable
+internal fun rememberChatDrawLanding(receipt: ChatLayoutReceipt, landing: ChatPageLanding?): State<ChatPageLanding?>? {
+    if (landing == null) return null
+    val approved = remember(receipt, landing) { mutableStateOf<ChatPageLanding?>(null) }
+    DisposableEffect(approved) { onDispose { approved.value = null } }
+    approved.value = if (receipt.complete) landing else null
+    return approved
 }
 
 internal data class ChatHandoff(

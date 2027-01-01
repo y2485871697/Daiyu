@@ -87,7 +87,7 @@ internal fun IndexedChatHistory.retainableReplyKey(index: Int): String? {
 @Composable
 internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions: ChatScreenActions,
     imageLoader: MessageImageLoader?, toolContent: @Composable (WorkStepUi) -> Unit,
-    request: ChatScrollRequest?, speechKey: String?, speechPreparingKey: String?, onComposed: ((String) -> Unit)?,
+    request: ChatScrollRequest?, speechKey: State<String?>?, speechPreparingKey: State<String?>?, onComposed: ((String) -> Unit)?,
     turnExtras: @Composable (ReplySnapshotKey) -> Unit,
     replySegments: ReplySegments?, modifier: Modifier = Modifier, pages: ArchiveRenderPages? = null,
     landing: SidebarLandingWork.Detail? = null, trailingGap: Dp = ChatTurnSpacing, onTargetPlaced: (Long) -> Unit) {
@@ -106,7 +106,9 @@ internal fun IndexedHistoryRow(history: IndexedChatHistory, index: Int, actions:
     // Rebinding the covered page must update the controls immediately, but
     // doesn't by itself change the history request or placement. Keep those
     // in a skippable scope, not behind a second publication or a delayed effect.
-    IndexedHistoryBody(history, index, bindings, request, speechKey, speechPreparingKey,
+    // Keep the two scalars at this boundary. Replacing a covered reader
+    // with a live one is not itself an indexed body update.
+    IndexedHistoryBody(history, index, bindings, request, speechKey?.value, speechPreparingKey?.value,
         onComposed, extras, replySegments, modifier, pages, landing, trailingGap, onTargetPlaced)
 }
 

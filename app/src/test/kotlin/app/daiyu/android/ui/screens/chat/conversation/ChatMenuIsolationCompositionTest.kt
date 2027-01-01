@@ -1191,6 +1191,122 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Composable private fun SpeechReader(id: String, playing: State<String?>, preparing: State<String?>,
+        writes: MutableList<ChatRowSpeech>) {
+        val flags = rowSpeech(playing, preparing, "key:$id", id, "action:$id")
+        SideEffect { writes.add(flags) }
+    }
+
+    @Test fun speechChangesInvalidateMatchingRowsNotTheVisitOrTheNextRequest() = runBlocking {
+        val host = Host(this)
+        val owner = mutableStateOf(ChatPageRequest(null))
+        val active = mutableStateOf(true)
+        val playing = mutableStateOf<String?>(null)
+        val preparing = mutableStateOf<String?>(null)
+        val bodies = mutableListOf<State<String?>>()
+        val first = mutableListOf<ChatRowSpeech>()
+        val second = mutableListOf<ChatRowSpeech>()
+        val visit = ChatPageVisit("A")
+        val report: (Boolean) -> Unit = {}
+        try {
+            host.composition.setContent {
+                val a = rememberChatSpeechKey(owner.value, active.value, playing.value)
+                val b = rememberChatSpeechKey(owner.value, active.value, preparing.value)
+                val body = remember(a, b) {
+                    ChatPageContent { _, _ ->
+                        SideEffect { bodies.add(a) }
+                        SpeechReader("a", a, b, first)
+                        SpeechReader("b", a, b, second)
+                    }
+                }
+                visit.publish(body, true)
+                ChatVisitBody(visit, true, true, report)
+            }
+            host.settle()
+            val old = bodies.single()
+            preparing.value = "key:a"; host.settle()
+            assertEquals(ChatRowSpeech(false, true), first.last())
+            preparing.value = null; playing.value = "action:a"; host.settle()
+            assertEquals(ChatRowSpeech(true, false), first.last())
+            assertEquals(ChatRowSpeech(false, false), second.single())
+            playing.value = "b"; host.settle()
+            assertEquals(ChatRowSpeech(false, false), first.last())
+            assertEquals(ChatRowSpeech(true, false), second.last())
+            assertSame(old, bodies.single())
+            active.value = false; host.settle()
+            val covered = bodies.last()
+            assertNotSame(old, covered)
+            playing.value = "a"; host.settle()
+            assertEquals("b", covered.value)
+            active.value = true; host.settle()
+            val returned = bodies.last()
+            assertNotSame(covered, returned)
+            assertEquals("a", returned.value)
+            owner.value = ChatPageRequest(null); playing.value = null; host.settle()
+            assertNotSame(returned, bodies.last())
+            assertNull(bodies.last().value)
+            assertEquals("a", returned.value)
+            assertEquals("b", old.value)
+        } finally { host.close() }
+    }
+
+    @Composable private fun LandingList(read: (State<ChatPageLanding?>?) -> Unit) {
+        val landing = LocalChatPageLanding.current
+        SideEffect { read(landing) }
+    }
+
+    @Test fun retainedLandingApprovalInvalidatesDrawOnlyAndCannotRetargetTheOldList() = runBlocking {
+        val host = Host(this)
+        val first = ChatPageLanding("A", 1L, 8L)
+        val request = mutableStateOf<ChatPageLanding?>(first)
+        val original = ChatLayoutReceipt(Any())
+        val receipt = mutableStateOf(original)
+        val lists = mutableListOf<State<ChatPageLanding?>?>()
+        val record: (State<ChatPageLanding?>?) -> Unit = { lists.add(it) }
+        val observer = SnapshotStateObserver { it() }
+        val redraws = mutableListOf<String>()
+        val invalidate: (String) -> Unit = { redraws.add(it) }
+        observer.start()
+        try {
+            host.composition.setContent {
+                val draw = rememberChatDrawLanding(receipt.value, request.value)
+                CompositionLocalProvider(LocalChatPageLanding provides draw) { LandingList(record) }
+            }
+            host.settle()
+            val reader = checkNotNull(lists.single())
+            observer.observeReads("list", invalidate) { assertNull(reader.value) }
+            original.report(true); original.placedAt(0, 20); host.settle()
+            assertNull(reader.value)
+            assertTrue(redraws.isEmpty())
+            original.placedAt(10, 20); host.settle()
+            assertSame(first, reader.value)
+            assertTrue(redraws.contains("list"))
+            assertFalse(first.drawn)
+            original.report(false); host.settle()
+            assertNull(reader.value)
+            assertEquals(1, lists.size)
+
+            val next = ChatLayoutReceipt(Any())
+            receipt.value = next; host.settle()
+            val changed = checkNotNull(lists.last())
+            assertNotSame(reader, changed)
+            original.report(true); next.placedAt(10, 20); host.settle()
+            assertNull(changed.value)
+            next.report(true); host.settle()
+            assertSame(first, changed.value)
+            assertNull(reader.value)
+            request.value = null; host.settle()
+            assertNull(lists.last())
+            assertNull(changed.value)
+            val replacement = ChatPageLanding("B", 2L, 8L)
+            request.value = replacement; host.settle()
+            assertNotSame(changed, lists.last())
+            assertSame(replacement, lists.last()?.value)
+            changed.value?.confirm(8L, 8L)
+            assertFalse(replacement.drawn)
+        } finally { observer.stop(); host.close() }
+    }
+
     @Test fun sidebarStreamReusesOnlyAfterItsOwnConsumedListDraw() = runBlocking {
         val host = Host(this)
         val owner = WorkStepOwnerUi("A", "run", "answer")

@@ -2,7 +2,9 @@ package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import app.daiyu.android.diagnostics.ReplayFrameProbe
@@ -17,6 +19,30 @@ internal class ChatDisplay(val publication: State<ChatScreenState>, val window: 
 
 /** A request survives publications, never editor replacement, route changes or a new seek. */
 internal class ChatPageRequest(val landing: ChatPageLanding?)
+
+/** Only live controls of this request can receive a new speech key. The covered
+ * host may hold a previous renderer, so its speech snapshot must be immutable. */
+@Composable
+internal fun rememberChatSpeechKey(request: ChatPageRequest, live: Boolean, id: String?): State<String?> {
+    if (!live) return remember(request, id) { mutableStateOf(id) }
+    return remember(request) { mutableStateOf(id) }.apply { value = id }
+}
+
+internal data class ChatRowSpeech(val speaking: Boolean, val preparing: Boolean)
+
+// No message or screen capture: a speech transition only invalidates rows whose
+// flags change. Recent rows use the action key; indexed replies accept all aliases.
+@Composable
+internal fun rowSpeech(playing: State<String?>?, preparing: State<String?>?,
+    listKey: String, id: String, actionKey: String,
+): ChatRowSpeech {
+    return remember(playing, preparing, listKey, id, actionKey) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            fun matches(key: String?) = key == listKey || key == id || key == actionKey
+            ChatRowSpeech(matches(playing?.value), matches(preparing?.value))
+        }
+    }.value
+}
 
 /** One provisional window of that request. Identity, not payload equality, distinguishes windows. */
 internal class ChatPageWindow(val request: ChatPageRequest, val completeSidebarWindow: Boolean)

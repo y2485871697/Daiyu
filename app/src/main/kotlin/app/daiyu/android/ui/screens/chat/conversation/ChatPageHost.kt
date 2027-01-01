@@ -49,7 +49,7 @@ import app.daiyu.android.ui.navigation.LocalPageContentActive
 import app.daiyu.android.ui.navigation.LocalPageInputOwned
 
 internal val LocalChatPresentationActive = compositionLocalOf { true }
-internal val LocalChatPageLanding = compositionLocalOf<ChatPageLanding?> { null }
+internal val LocalChatPageLanding = compositionLocalOf<State<ChatPageLanding?>?> { null }
 internal val LocalChatPresentationProgress = compositionLocalOf<ChatPresentationObserver?> { null }
 
 /** Instrumentation can delay a ready page, never grant production readiness. */
@@ -230,7 +230,8 @@ internal fun ChatPageHost(
                 }
             CompositionLocalProvider(
                 LocalChatPresentationActive provides authorized,
-                LocalChatPageLanding provides (if (authorized && routeVisible && evidence.ready && evidence.placed) window?.request?.landing else null),
+                LocalChatPageLanding provides rememberChatDrawLanding(evidence,
+                    if (authorized && routeVisible) window?.request?.landing else null),
                 LocalPageInputOwned provides inputOwned,
                 LocalChatPresentationProgress provides onPresentationProgress.takeIf { requested },
                 LocalSidebarSwitchListDraw provides listDraw,

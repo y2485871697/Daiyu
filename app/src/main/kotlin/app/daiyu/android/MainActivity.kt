@@ -3149,10 +3149,10 @@ class MainActivity : ComponentActivity() {
                             val bindingStart = ReplayFrameProbe.beginSample()
                             val bindingWork = work?.begin(NavigationStage.BIND)
                             val messageSpeech by speechHost.state.collectAsStateWithLifecycle()
-                            val speechMessageId = messageSpeech.requestId.takeIf {
+                            val playingId = messageSpeech.requestId.takeIf {
                                 messageSpeech.owner == speechHost.owner && messageSpeech.phase == SpeechPhase.SPEAKING
                             }
-                            val speechPreparingMessageId = messageSpeech.requestId.takeIf {
+                            val preparingId = messageSpeech.requestId.takeIf {
                                 messageSpeech.owner == speechHost.owner && voiceHostIsPreparing(messageSpeech)
                             }
                             LaunchedEffect(routeActive, messageSpeechAttempt, messageSpeech) {
@@ -3299,6 +3299,9 @@ class MainActivity : ComponentActivity() {
                             val display = rememberChatDisplay(ChatPageSnapshotKey(pageState),
                                 pageGeneration, live = routeActive && chatBodyVisible && retainedPage == "chat")
                             val pagePublication = display.publication
+                            val liveSpeech = routeActive && chatBodyVisible && retainedPage == "chat"
+                            val speechMessageId = rememberChatSpeechKey(display.window.request, liveSpeech, playingId)
+                            val speechPreparingMessageId = rememberChatSpeechKey(display.window.request, liveSpeech, preparingId)
                             val draftAvailable = pageState.composer.mediaSubmissionKey == null
                             bindingWork?.finish(if (routeActive) 0 else 1)
                             ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BIND, bindingStart)

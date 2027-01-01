@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -412,14 +413,14 @@ internal fun DaiyuChatScreen(
     dedicatedTool: @Composable (WorkStepUi) -> Boolean = { false },
     toolContent: @Composable (WorkStepUi) -> Unit = {},
     composerAttachments: @Composable () -> Unit = {},
-    speechMessageId: String? = null,
+    speechMessageId: State<String?>? = null,
     callUi: DoubaoCallUi? = null,
     callActions: DoubaoCallActions = IdleChatCallActions,
     callEntryMotion: DoubaoCallMotionState? = null,
     callInProgress: Boolean = false,
     onCallAnchorChanged: (DoubaoCallAnchor) -> Unit = {},
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null,
-    speechPreparingMessageId: String? = null,
+    speechPreparingMessageId: State<String?>? = null,
     menuAvailable: Boolean = true,
     onPresentationReady: (Boolean) -> Unit = {},
     onHistoryHitDraw: (Long) -> Unit = {},

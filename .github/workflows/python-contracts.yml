@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 scripts/cooperation/cloud_checks.py --verify-revision-only
           python3 -B -m unittest -v test_git_identity_guard test_chat_outside_tap_contract \
-            test_chat_initial_position_contract test_chat_resume_scroll_contract \
+            test_chat_initial_position_contract test_chat_resume_scroll_contract test_message_speech_button_contract \
             test_page_back_gesture_contract test_navigation_transition_work_contract test_search_history_sheet_contract \
             test_reasoning_stream_cost_contract test_reasoning_flow_stability_contract \
             test_markdown_body_visibility_contract test_streaming_occlusion_contract \

@@ -798,9 +798,9 @@ internal fun ChatMessageList(
     composerBottomInset: Dp = 0.dp,
     timeline: List<app.daiyu.android.timeline.ChatTimelineEntry> = emptyList(),
     compressionActivity: app.daiyu.android.timeline.CompressionActivity? = null,
-    speechMessageId: String? = null,
+    speechMessageId: State<String?>? = null,
     compressionActivities: List<app.daiyu.android.timeline.CompressionActivity> = emptyList(),
-    speechPreparingMessageId: String? = null,
+    speechPreparingMessageId: State<String?>? = null,
     onViewportReady: (Boolean) -> Unit = {},
     onPresentationReady: (Boolean) -> Unit = {},
     onHistoryHitDraw: (Long) -> Unit = {},
@@ -847,9 +847,9 @@ private fun ChatMessageListContent(
     composerBottomInset: Dp,
     timeline: List<app.daiyu.android.timeline.ChatTimelineEntry>,
     compressionActivity: app.daiyu.android.timeline.CompressionActivity?,
-    speechMessageId: String?,
+    speechMessageId: State<String?>?,
     compressionActivities: List<app.daiyu.android.timeline.CompressionActivity>,
-    speechPreparingMessageId: String?,
+    speechPreparingMessageId: State<String?>?,
     onViewportReady: (Boolean) -> Unit,
     onPresentationReady: (Boolean) -> Unit,
     onHistoryHitDraw: (Long) -> Unit,
@@ -2574,7 +2574,7 @@ private fun ChatMessageListContent(
         }
     }
     val switchListDraw = LocalSidebarSwitchListDraw.current
-    val pageLanding = LocalChatPageLanding.current
+    val drawLanding = LocalChatPageLanding.current
     // Keep sampling the mounted reply independently of the short list-motion budget. Bind to this
     // mounted running reply, but read the latest source and cuts on every sample.
     val switchVisit = remember(runningReply?.listKey, reopenedControl, resumeFollowEpoch) { Any() }
@@ -3035,6 +3035,7 @@ private fun ChatMessageListContent(
                     if (!initialPositionPending) {
                         // A settled, actually drawn list can retire this visit's freeze. This does
                         // not consume the scroll command or participate in deciding the handoff.
+                        val pageLanding = drawLanding?.value
                         if (pageLanding != null && !pageLanding.drawn && !sidebarLandingPending &&
                             presentationActive && pageActive && scrollResumed && !retainingRows) {
                             pageLanding.confirm(currentScrollSerial, consumedScrollSerial)
@@ -3434,10 +3435,11 @@ private fun ChatMessageListContent(
                                     !currentRetainingRows && currentAssistants[turn.listKey]?.let { it.status == RunStatus.RUNNING && it.isStreaming } == true
                                 }
                             }) { Column {
+                            val speech = rowSpeech(speechMessageId, speechPreparingMessageId,
+                                turn.listKey, turn.id, actionKey = turn.actionKey)
                             ReconnectedAssistantTurn(turn, reconnectPartsByKey[turn.listKey] ?: noReconnect, actions, imageLoader,
                                 dedicatedTool = dedicatedTool, toolContent = toolContent,
-                                speaking = speechMessageId == turn.listKey || speechMessageId == turn.actionKey || speechMessageId == turn.id,
-                                preparing = speechPreparingMessageId == turn.listKey || speechPreparingMessageId == turn.actionKey || speechPreparingMessageId == turn.id,
+                                speaking = speech.speaking, preparing = speech.preparing,
                                 revealResetEpoch = revealResetEpoch,
                                 onVisibleAdvance = {
                                     val layout = listState.layoutInfo

@@ -26,19 +26,34 @@ class MessageSpeechButtonContractTest(unittest.TestCase):
         screen = (CHAT / 'ChatScreen.kt').read_text()
         messages = (CHAT / 'ChatMessageList.kt').read_text()
         for source in (screen, messages):
-            self.assertIn('speechMessageId: String? = null', source)
+            self.assertIn('speechMessageId: State<String?>? = null', source)
         self.assertIn('speechMessageId = speechMessageId', screen)
-        self.assertIn('speaking = speechMessageId == turn.listKey || speechMessageId == turn.actionKey || speechMessageId == turn.id', messages)
+        host = (SRC / 'MainActivity.kt').read_text()
+        for key in ('playingId', 'preparingId'):
+            self.assertIn(f'rememberChatSpeechKey(display.window.request, liveSpeech, {key})', host)
+        display = (CHAT / 'ChatDisplay.kt').read_text()
+        self.assertIn('if (!live) return remember(request, id)', display)
+        self.assertIn('remember(request) { mutableStateOf(id) }', display)
+        self.assertIn('rowSpeech(speechMessageId, speechPreparingMessageId,', messages)
+        self.assertIn('turn.listKey, turn.id, actionKey = turn.actionKey', messages)
+        self.assertIn('key == listKey || key == id || key == actionKey', display)
+        self.assertIn('ChatRowSpeech(matches(playing?.value), matches(preparing?.value))', display)
+        self.assertNotIn('ownerMessageId', display.split('internal fun rowSpeech(', 1)[1].split('/**', 1)[0])
+        indexed = (CHAT / 'IndexedHistoryRow.kt').read_text()
+        self.assertIn('request, speechKey?.value, speechPreparingKey?.value,', indexed)
+        self.assertIn('speaking = turn.matchesKey(speechKey.orEmpty())', indexed)
+        self.assertIn('preparing = turn.matchesKey(speechPreparingKey.orEmpty())', indexed)
+        self.assertIn('speaking = speech.speaking, preparing = speech.preparing', messages)
         self.assertIn('allowSpeech = hasTextActions, showCopyAction = hasTextActions && actionsVisible, speaking = speaking', messages)
         self.assertNotIn('speechMessageId == turn.ownerMessageId', messages)
-        self.assertIn('speechMessageId == turn.listKey', messages)
+        self.assertNotIn('speechMessageId?.value', messages)
 
     def test_preparing_is_separate_from_playing_but_remains_stoppable(self):
         main = (SRC / 'MainActivity.kt').read_text()
         for part in ('voiceHostIsPreparing(messageSpeech)', 'speechPreparingMessageId = speechPreparingMessageId'):
             self.assertIn(part, main)
         for name in ('ChatScreen.kt', 'ChatMessageList.kt'):
-            self.assertIn('speechPreparingMessageId: String? = null', (CHAT / name).read_text())
+            self.assertIn('speechPreparingMessageId: State<String?>? = null', (CHAT / name).read_text())
         self.assertIn('preparing = preparing', (CHAT / 'ReconnectedAssistantTurn.kt').read_text())
         icon = (CHAT / 'MessageSpeechIcon.kt').read_text()
         self.assertLess(icon.index('if (!speaking && !preparing)'), icon.index('val transition = rememberInfiniteTransition'))

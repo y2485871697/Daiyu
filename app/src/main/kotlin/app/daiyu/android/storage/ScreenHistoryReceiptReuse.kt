@@ -2,6 +2,7 @@ package app.daiyu.android.storage
 
 import app.daiyu.android.domain.MessageBlock
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
+import app.daiyu.android.memory.Dmr
 
 /** 当前租约内缓存屏幕历史回执的纯校验结果，SQL、所有者和外部视频校验每次重做。 */
 internal class ScreenHistoryReceiptReuse(
@@ -40,9 +41,32 @@ internal class ScreenHistoryReceiptReuse(
     internal var hits = 0L
         private set
 
+    // Keep the ordinary list equality for unowned lists. A packed input can
+    // prove every field against the other spelling one page at a time, without
+    // restoring a second whole receipt. Shared slots are private and immutable.
+    private fun matches(entry: Entry, items: List<String>, tools: List<MessageBlock.Tool>): Boolean {
+        if (entry.scope != scope || items.size != entry.items.size || tools.size != entry.tools.size) return false
+        if (entry.items !is ColdHistoryList<*> && entry.tools !is ColdHistoryList<*> &&
+            items !is ColdHistoryList<*> && tools !is ColdHistoryList<*>) return entry.items == items && entry.tools == tools
+        val compare = ColdHistoryList.Comparison()
+        fun <T> same(a: List<T>, b: List<T>, match: (List<T>, Int, T) -> Boolean): Boolean {
+            if (a === b) return true
+            if (a !is ColdHistoryList<*> && b !is ColdHistoryList<*>) return a == b
+            val left: List<T> = if (a is ColdHistoryList<*>) a else b
+            val right = if (left === a) b else a
+            return left.indices.all { i ->
+                (left is ColdHistoryList<*> && right is ColdHistoryList<*> && left.sameSlot(i, right)) ||
+                    match(left, i, right[i])
+            }
+        }
+        return same(entry.items, items, compare::item) && same(entry.tools, tools) { expected, i, actual ->
+            compare.block(expected, i, actual)
+        }
+    }
+
     fun validate(items: List<String>, blocks: List<MessageBlock>, index: Int, proof: () -> Boolean): Boolean {
-        val tools = blocks.filterIsInstance<MessageBlock.Tool>()
-        val context = entries.firstOrNull { it.scope == scope && it.items == items && it.tools == tools }
+        val tools = ColdHistoryList.toolKeys(blocks)
+        val context = entries.firstOrNull { matches(it, items, tools) }
         if (context != null && index in context.indices) {
             hits++
             RuntimeDiagnostics.event(RuntimeDiagnostics.Stage.HISTORY_RECEIPT, RuntimeDiagnostics.Code.CACHE_HIT)
@@ -55,16 +79,27 @@ internal class ScreenHistoryReceiptReuse(
             if (context.indices.size < maxIndices) context.indices += index
             return true
         }
-        val size = items.sumOf { it.length.toLong() } + tools.sumOf {
+        val protocolSize = (items as? ColdHistoryList<*>)?.let { cold ->
+            cold.indices.sumOf { cold.protocolUnits(it).toLong() }
+        } ?: items.sumOf { it.length.toLong() }
+        val toolSize = (tools as? ColdHistoryList<*>)?.toolCharacters() ?: tools.sumOf {
             it.invocation.id.value.length.toLong() + it.invocation.name.length +
                 it.invocation.arguments.length + (it.result?.length ?: 0)
         }
+        val size = protocolSize + toolSize
         if (maxEntries > 0 && maxIndices > 0 && size <= maxCharacters) {
-            while (entries.isNotEmpty() && (entries.size >= maxEntries || retainedCharacters > maxCharacters - size)) {
+            // Pressure changes only optional reuse of past proofs, never the
+            // receipt predicate, its character limit or the decoded history.
+            val keep = if (maxEntries <= 1 || size < 1_000_000) maxEntries else when (Dmr.pressure()) {
+                0 -> maxEntries
+                1 -> minOf(maxEntries, 2)
+                else -> 1
+            }
+            while (entries.isNotEmpty() && (entries.size >= keep || retainedCharacters > maxCharacters - size)) {
                 retainedCharacters -= entries.removeAt(0).characters
             }
-            // Domain leaves list implementations to callers. Retain copies, never their mutable lists.
-            entries += Entry(ArrayList(items), ArrayList(tools), mutableSetOf(index), size, scope)
+            val saved: List<String> = if (items is ColdHistoryList<*>) items else ArrayList(items)
+            entries += Entry(saved, tools, mutableSetOf(index), size, scope)
             retainedCharacters += size
         }
         return true

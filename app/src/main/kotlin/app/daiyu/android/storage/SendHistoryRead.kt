@@ -15,7 +15,7 @@ internal class SendHistoryPressureException : IllegalStateException("send_histor
 internal object SendHistoryRead {
     const val LARGE = 128 * 1024L
     fun checkInterrupted() {
-        if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+        if (CheckpointInterrupt.shouldCancel() || HistoryReadStop.visitCancelled()) throw java.util.concurrent.CancellationException()
     }
 
     // Nullable plain text is independent of the three JSON columns. Do not
@@ -27,6 +27,7 @@ internal object SendHistoryRead {
             val buffer = CharArray(4096)
             var offset = 0
             while (true) {
+                checkInterrupted()
                 val n = input.read(buffer)
                 if (n < 0) break
                 if (n > expected.length - offset) return@withReader false
@@ -52,25 +53,28 @@ internal object SendHistoryRead {
         strict: Boolean, receipts: ScreenHistoryReceiptReuse, compareCold: ColdHistoryList.Comparison): Boolean {
         check(db.inTransaction())
         checkInterrupted()
-        // Reuse only an emptied builder across these columns. Both the pre- and
+        // Reuse only slabs and immutable leaf candidates. Both the pre- and
         // post-insert passes must parse fresh SQL, including names, the end of
         // every escaped token and the exact end of the document.
         val scratch = HistoryStringReader.Scratch(windowColumn = true)
         fun matches(column: String, count: Int, compare: (Int, JsonReader, (String) -> String) -> Boolean): Boolean =
             SQLiteText.withReader(db, "messages", column, "id", row.id.value) { source ->
-                val input = HistoryStringReader(source, scratch)
-                val restore = input::restore
-                val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
-                reader.beginArray()
-                var i = 0
-                while (reader.hasNext()) {
-                    if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
-                    if (i >= count || !compare(i++, reader, restore)) return@withReader false
+                val input = HistoryStringReader(source, scratch,
+                    if (column == "history_segments") MessageHistoryCodec.FIELD_LIMIT else Int.MAX_VALUE)
+                input.use {
+                    val restore = input::restore
+                    val reader = JsonReader(input).apply { strictness = Strictness.STRICT }
+                    reader.beginArray()
+                    var i = 0
+                    while (reader.hasNext()) {
+                        checkInterrupted()
+                        if (i >= count || !compare(i++, reader, restore)) return@withReader false
+                    }
+                    reader.endArray()
+                    if (!(i == count && reader.peek() == JsonToken.END_DOCUMENT)) return@withReader false
+                    input.finish()
+                    true
                 }
-                reader.endArray()
-                if (!(i == count && reader.peek() == JsonToken.END_DOCUMENT)) return@withReader false
-                input.finish()
-                true
             } == true
         val tools = HashSet<String>()
         if (strict && row.blocks.size > ArchiveCodec.MAX_BLOCKS) return false

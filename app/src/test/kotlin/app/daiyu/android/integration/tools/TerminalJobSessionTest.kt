@@ -181,6 +181,22 @@ class TerminalJobSessionTest {
         assertEquals(0, f.creates.get())
         assertEquals(RunCatalogCloseResult.Drained, f.close())
     }
+    @Test fun closedHistoryDropsRunOwnerEvenWithoutDispatchAndCannotRebind() {
+        val plan = plan()
+        val token = owner()
+        val auth = TaskAuthorization("run", "run", setOf(plan.effect))
+        val caps = SessionCapabilities("run", setOf(TerminalJobSession.CAPABILITY))
+        val session = TerminalJobSession.approved(plan, auth) { error("unexpected start") }
+        val field = TerminalJobSession::class.java.getDeclaredField("owner").apply { isAccessible = true }
+        session.bind(token, caps, auth)
+        assertSame(token, field.get(session))
+        session.close()
+        session.close()
+        assertNull(field.get(session))
+        assertTrue(runCatching { session.bind(token, caps, auth) }.exceptionOrNull() is IllegalStateException)
+        assertNull(session.jobId)
+    }
+
     @Test fun confirmedDispatchAcknowledgesAcceptanceNotCompletion() {
         val backend = object : Backend() {
             override fun execute(name: String, arguments: JSONObject): JSONObject =
@@ -201,7 +217,9 @@ class TerminalJobSessionTest {
         assertFalse(payload.getBoolean("completed"))
         assertEquals(backend.id, payload.getString("job_id"))
         session.close()
+        assertNull(TerminalJobSession::class.java.getDeclaredField("owner").apply { isAccessible = true }.get(session))
         assertTrue(session.awaitCloseOnWorker(1000))
+        assertEquals(backend.id, session.jobId)
     }
 
     @Test fun exactApprovedCommandReachesOneRegistrySessionAndUnknownNeverResendsWithNewCallId() {

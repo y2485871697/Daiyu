@@ -9,16 +9,24 @@ import app.daiyu.android.context.CheckpointPreservation
 internal class CheckpointPayload private constructor(
     private var source: ByteArray?, private val tail: ByteArray?, private val end: Int,
     val stream: LargeCheckpoint? = null,
+    private var pending: (() -> ByteArray)? = null,
 ) {
     constructor(full: ByteArray) : this(full, null, full.size)
     constructor(stream: LargeCheckpoint) : this(null, null, stream.size, stream)
-    val size = stream?.size ?: checkNotNull(source).size
+    // Ordinary binding only: no direct-column mode, scratch loan or wide receipt.
+    constructor(size: Int, encode: () -> ByteArray) : this(null, null, size, pending = encode)
+    val size = stream?.size ?: source?.size ?: end
+    internal val deferred get() = pending != null
     internal val staged get() = tail != null
     internal var reusedWitness = false
         private set
 
     fun finish(cache: RuntimeCheckpointReuse, prior: Pair<RuntimeCheckpointStamp, CheckpointPreservation?>?): ByteArray {
         stream?.let { return it.finish() }
+        pending?.let { encode ->
+            pending = null
+            return encode().also { check(it.size == size) }
+        }
         val bytes = checkNotNull(source)
         source = null
         val suffix = tail ?: return bytes

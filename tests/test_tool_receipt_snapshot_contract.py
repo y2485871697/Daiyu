@@ -43,7 +43,7 @@ class ReceiptSnapshotContract(unittest.TestCase):
         self.assertLess(read.index('val raw = try'), read.index('SQLiteText.read('))
         self.assertLess(read.index('SQLiteText.read('), read.index('if (ownTransaction) db.endTransaction()'))
         sequence = ['val raw = try', 'length(CAST(payload AS BLOB))', 'val bytes = metadata[6].toInt()',
-                    'if (bytes >= SQLiteText.CHUNK_BYTES)',
+                    'if (bytes >= SQLiteText.CHECKPOINT_STREAM_BYTES)',
                     'SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->\n                        RunCheckpointCodec.parseStorage(reader, borrowFrom)',
                     'SQLiteText.read(', 'RunCheckpointCodec.parseText(text)',
                     'RunCheckpointCodec.decodeWithRecovery(payload, bytes)',

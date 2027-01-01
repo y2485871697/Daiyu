@@ -121,7 +121,10 @@ class RuntimeCheckpointReuseContract(unittest.TestCase):
             self.assertIn(required, stream)
         for forbidden in ['readText(', 'JSONTokener(', 'catch (']:
             self.assertNotIn(forbidden, stream)
-        large = read.split('if (bytes >= SQLiteText.CHUNK_BYTES)', 1)[1].split('} else {', 1)[0]
+        sqlite = (ROOT / 'app/src/main/kotlin/app/daiyu/android/storage/SQLiteText.kt').read_text()
+        self.assertIn('const val CHECKPOINT_STREAM_BYTES = 128 * 1024', sqlite)
+        self.assertIn('require(bytes in CHECKPOINT_STREAM_BYTES..RunCheckpointCodec.MAX_BYTES)', sqlite)
+        large = read.split('if (bytes >= SQLiteText.CHECKPOINT_STREAM_BYTES)', 1)[1].split('} else {', 1)[0]
         self.assertIn('SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->\n                        RunCheckpointCodec.parseStorage(reader, borrowFrom)', large)
         self.assertNotIn('SQLiteText.read(', large)
         self.assertEqual(1, large.count('SQLiteText.withCheckpointReader('))

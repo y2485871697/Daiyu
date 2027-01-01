@@ -348,6 +348,9 @@ internal class SQLiteRuntimeStore private constructor(
             // Never publish a scratch loan, not even as optional compression input.
             val oversized = checkpointReuse.exceedsBudget(output.size)
             val stream = output.stream
+            if (output.deferred) {
+                check(!oversized && stream == null && frameWrite == null && seal == null && columnPrefix == null && copied == null)
+            }
             if (stream != null) {
                 check(oversized && frameWrite == null && seal == null && columnPrefix == null && copied == null)
             }
@@ -768,7 +771,7 @@ internal class SQLiteRuntimeStore private constructor(
                     listOf(c.getString(0), c.getString(1), c.getString(2), c.getLong(3).toString(), c.getString(4), c.getString(5), size.toString())
                 } } ?: return null
                 val bytes = metadata[6].toInt()
-                val payload = if (bytes >= SQLiteText.CHUNK_BYTES) {
+                val payload = if (bytes >= SQLiteText.CHECKPOINT_STREAM_BYTES) {
                     SQLiteText.withCheckpointReader(db, messageId, bytes) { reader ->
                         RunCheckpointCodec.parseStorage(reader, borrowFrom)
                     }

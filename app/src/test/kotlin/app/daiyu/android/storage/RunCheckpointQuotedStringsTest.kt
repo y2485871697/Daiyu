@@ -476,6 +476,54 @@ open class RunCheckpointQuotedStringsTest {
             wire(original).dropLast(1) + ",\"v\":true}")) reject { read(bad) }
     }
 
+    @Test fun mediumReceiptsVerifyTheDecodedTailAndHaveAnIndependentRing() {
+        val prefix = "\"\\\n" + "中".repeat(8192 - 4) + "🙂" + "x".repeat(30_000)
+        val a = prefix + "a"
+        val b = prefix + "b"
+        val large = "x".repeat(80_000)
+        val row = checkpoint().message.copy(blocks = listOf(MessageBlock.Text("t", large),
+            MessageBlock.Text("a", a), MessageBlock.Text("b", b)))
+        fun read(value: String) = RunCheckpointCodec.parseStorage(JSONObject().put("v", value).toString().reader(), row).getString("v")
+        assertSame(a, read(a))
+        assertSame(b, read(b))
+        assertEquals(prefix, read(prefix))
+        assertEquals(prefix + "c", read(prefix + "c"))
+        assertEquals(b + "\u0000", read(b + "\u0000"))
+        val pool = CheckpointReadStrings(row)
+        repeat(150) { pool.add("r".repeat(8192) + it) }
+        assertSame(large, pool.exact(StringBuilder(large)))
+        assertNull(pool.exact(StringBuilder(a)))
+        val repeated = JSONObject().put("a", a).put("same", fresh(a)).toString()
+        val freshRead = RunCheckpointCodec.parseStorage(repeated.reader())
+        assertSame(freshRead.getString("a"), freshRead.getString("same"))
+        assertNotSame(a, freshRead.getString("a"))
+        reject { RunCheckpointCodec.parseStorage(repeated.dropLast(2).reader(), row) }
+    }
+
+    @Test fun pressureDefersOnlyTheIndependentRunningBindingAndKeepsExactBytes() {
+        val cache = RuntimeCheckpointReuse()
+        val pressure = CheckpointCachePressure(512L * 1024 * 1024) { 420L * 1024 * 1024 }
+        val writer = CheckpointJsonWriter(checkpointBuffers = cache, pressure = pressure)
+        writer.trimBeforeCheckpoint()
+        val value = checkpoint(text = "流式\n".repeat(350_000)).copy(revision = 2)
+        val expected = RunCheckpointCodec.encodeUtf8(value, CheckpointJsonWriter())
+        val staged = RunCheckpointCodec.stageRunning(value, writer, ScreenHistoryReceiptReuse(), null)
+        assertTrue(staged.deferred)
+        assertNull(staged.stream)
+        assertFalse(staged.staged)
+        assertEquals(expected.size, staged.size)
+        writer.endAppend()
+        assertArrayEquals(expected, staged.finish(cache, null))
+        assertFalse(staged.deferred)
+        assertTrue(runCatching { staged.finish(cache, null) }.isFailure)
+        val small = RunCheckpointCodec.stageRunning(checkpoint().copy(revision = 2), writer, ScreenHistoryReceiptReuse(), null)
+        assertFalse(small.deferred)
+        val normal = CheckpointJsonWriter(checkpointBuffers = cache, pressure = CheckpointCachePressure(512L * 1024 * 1024) { 0L })
+        val unpressured = RunCheckpointCodec.stageRunning(value, normal, ScreenHistoryReceiptReuse(), null)
+        assertFalse(unpressured.deferred)
+        assertArrayEquals(expected, unpressured.finish(cache, null))
+    }
+
     @Test fun checkpointHeaderCollisionsDoNotBuildAnotherLongString() {
         // {"v":" occupies 6 characters. Put the first mismatching escape exactly
         // at the last position of the eleventh 8192-character input slab.

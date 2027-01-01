@@ -358,6 +358,18 @@ internal class CheckpointJsonWriter(
                         check(append == null && columnPrefix == null && projected == null)
                         writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false)
                     })
+                } else if (pressure?.paused == true && size >= 2 * 1024 * 1024 &&
+                    append == null && projection?.reused != true && checkpointBuffers != null) {
+                    // A cold prior read may rebuild several MiB while this new binding
+                    // would otherwise already be live. Keep only the frozen JSON view
+                    // through validation, then emit ONCE at the existing finish point.
+                    // This is not the oversized path: preserve normal SQL and publication.
+                    paddingBytes = padding
+                    utf8PayloadBytes = size + padding
+                    CheckpointPayload(size + padding) {
+                        check(append == null && columnPrefix == null && projected == null)
+                        writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false)
+                    }
                 } else CheckpointPayload(writeMeasuredUtf8(packed, size, maxBytes, running = true, runningColumn = false))
             }
         } finally { projected = null }

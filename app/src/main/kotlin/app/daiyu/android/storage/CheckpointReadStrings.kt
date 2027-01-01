@@ -12,6 +12,13 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     private val leaves = arrayOfNulls<String>(64)
     private var size = 0
     private var cursor = 0
+    // Keep the original large-leaf budget independent. A long run of tool outputs
+    // below 64K must neither evict a screenshot nor create a process-wide cache.
+    private var receipts: Array<String?>? = null
+    private var receiptCount = 0
+    private var receiptCursor = 0
+    private val count get() = size + receiptCount
+    private fun leaf(index: Int): String = if (index < size) leaves[index]!! else receipts!![index - size]!!
     private var remaining = 4096
 
     init {
@@ -48,20 +55,30 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     }
 
     fun add(value: String) {
-        if (value.length !in CheckpointStringPool.MIN_CHARS..MAX_CHARS) return
+        if (value.length !in CheckpointStringPool.RECEIPT_MIN..MAX_CHARS) return
+        if (value.length < CheckpointStringPool.MIN_CHARS) {
+            val group = receipts ?: arrayOfNulls<String>(128).also { receipts = it }
+            for (i in 0 until receiptCount) if (group[i] === value) return
+            group[receiptCursor] = value
+            receiptCursor = (receiptCursor + 1) % group.size
+            if (receiptCount < group.size) receiptCount++
+            return
+        }
         for (i in 0 until size) if (leaves[i] === value) return
         leaves[cursor] = value
         cursor = (cursor + 1) % leaves.size
         if (size < leaves.size) size++
     }
 
-    // The initial unescaped run is only a filter. tryPlain must still consume and verify it.
+    // This is the first decoded slab, not JSON syntax. A cheap probe near
+    // its end filters similar headers; decode still verifies every code unit.
     fun candidate(input: CharArray, at: Int, end: Int): String? {
-        if (size == 0) return null
-        var n = 0
-        while (n < 64 && at + n < end && input[at + n] != '\\' && input[at + n] != '"') n++
-        for (i in 0 until size) {
-            val leaf = leaves[i]!!
+        val length = end - at
+        if (length == 0) return null
+        val n = minOf(64, length)
+        for (i in 0 until count) {
+            val leaf = leaf(i)
+            if (leaf.length < length || leaf[length - 1] != input[end - 1]) continue
             var k = 0
             while (k < n && input[at + k] == leaf[k]) k++
             if (k == n) return leaf
@@ -76,9 +93,9 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     // new string can stand in for it. null denotes a physical closing quote.
     fun continuation(previous: String, consumed: Int, next: Char?): String? {
         var i = 0
-        while (i < size && leaves[i] !== previous) i++
-        while (++i < size) {
-            val leaf = leaves[i]!!
+        while (i < count && leaf(i) !== previous) i++
+        while (++i < count) {
+            val leaf = leaf(i)
             if (next == null) {
                 if (leaf.length != consumed) continue
             } else if (consumed >= leaf.length || leaf[consumed] != next) continue
@@ -90,9 +107,9 @@ internal class CheckpointReadStrings(message: Message?, private val skipPacked: 
     // Multiple tool results often have the very same header. On a filter collision
     // the ordinary collector holds the actual token; avoid another immutable copy.
     fun exact(text: StringBuilder): String? {
-        if (text.length !in CheckpointStringPool.MIN_CHARS..MAX_CHARS) return null
-        for (i in 0 until size) {
-            val leaf = leaves[i]!!
+        if (text.length !in CheckpointStringPool.RECEIPT_MIN..MAX_CHARS) return null
+        for (i in 0 until count) {
+            val leaf = leaf(i)
             if (leaf.length == text.length && leaf.last() == text.last() && leaf.contentEquals(text)) return leaf
         }
         return null

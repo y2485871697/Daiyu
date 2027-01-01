@@ -132,6 +132,73 @@ class SQLiteTextReadDatabaseTest : InstrumentationTestCase() {
         } finally { db.endTransaction() }
     }
 
+    // Same SQLite row, same process, alternating paths. Each decoded leaf is
+    // 8K..64K, so the previous 64K-only reader had no eligible owner hits.
+    // One stale last character in every eight keeps the miss path exercised.
+    fun testMediumCheckpointReceiptsAcrossTheCursorBoundary() = withDatabase { db ->
+        db.execSQL("CREATE TABLE runtime_checkpoints(message_id TEXT PRIMARY KEY, payload TEXT)")
+        val directory = java.io.File(instrumentation.targetContext.getExternalFilesDir(null),
+            "visual-diagnostics/checkpoint-leaves").apply { check(isDirectory || mkdirs()) }
+        val report = java.io.File(directory, "medium.csv")
+        report.writeText("pass,optimized,bytes,count,allocated,gc,ns,shared,heapBefore,heapAfter\n")
+        fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        fun used() = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+        val body = "a".repeat(8191) + "🙂" + "文".repeat(6500) + "q".repeat(23420) + "\\\n\""
+        for (count in listOf(17, 120)) {
+            val values = List(count) { "receipt:$it:$body!" }
+            val hints = values.mapIndexed { i, v -> if (i % 8 == 0) v.dropLast(1) + "?" else v }
+            val owner = Message(MessageId("m"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,
+                hints.mapIndexed { i, v -> MessageBlock.Text("t$i", v) }, RunStatus.RUNNING)
+            db.execSQL("INSERT OR REPLACE INTO runtime_checkpoints VALUES('m',?)", arrayOf("{\"items\":["))
+            values.forEachIndexed { i, value ->
+                db.execSQL("UPDATE runtime_checkpoints SET payload=payload||?",
+                    arrayOf((if (i == 0) "" else ",") + org.json.JSONObject.quote(value)))
+            }
+            db.execSQL("UPDATE runtime_checkpoints SET payload=payload||'],\"n\":4294967301}'")
+            val bytes = db.compileStatement("SELECT length(CAST(payload AS BLOB)) FROM runtime_checkpoints").use {
+                it.simpleQueryForLong().toInt()
+            }
+            assertTrue(bytes >= SQLiteText.CHECKPOINT_STREAM_BYTES)
+            assertEquals(count == 17, bytes < SQLiteText.CHUNK_BYTES)
+            db.beginTransactionNonExclusive()
+            try {
+                fun measure(pass: Int, optimized: Boolean) {
+                    val gc = stat("gc-count")
+                    val before = used()
+                    val startBytes = stat("bytes-allocated")
+                    val start = System.nanoTime()
+                    val root = if (!optimized && bytes < SQLiteText.CHUNK_BYTES)
+                        RunCheckpointCodec.parseText(checkNotNull(SQLiteText.read(db, "runtime_checkpoints", "payload", "message_id", "m")))
+                    else SQLiteText.withCheckpointReader(db, "m", bytes) {
+                        RunCheckpointCodec.parseStorage(it, if (optimized) owner else null)
+                    }
+                    val ns = System.nanoTime() - start
+                    val allocated = stat("bytes-allocated") - startBytes
+                    val after = used()
+                    val cycles = stat("gc-count") - gc
+                    val items = root.getJSONArray("items")
+                    assertEquals(count, items.length())
+                    assertEquals(4294967301L, root.getLong("n"))
+                    var shared = 0
+                    for (i in values.indices) {
+                        val actual = items.getString(i)
+                        assertTrue("decoded receipt $i", values[i] == actual)
+                        if (hints[i] === actual) shared++
+                    }
+                    assertEquals(if (optimized) values.indices.count { it % 8 != 0 } else 0, shared)
+                    report.appendText("$pass,$optimized,$bytes,$count,$allocated,$cycles,$ns,$shared,$before,$after\n")
+                }
+                measure(-2, false); measure(-1, true)
+                for (pass in 0..7) measure(pass, pass % 4 in 1..2)
+                db.execSQL("UPDATE runtime_checkpoints SET payload=CAST(payload||X'FF' AS TEXT)")
+                assertTrue(runCatching { SQLiteText.withCheckpointReader(db, "m", bytes + 1) {
+                    RunCheckpointCodec.parseStorage(it, owner)
+                } }.isFailure)
+                assertTrue(db.inTransaction())
+            } finally { db.endTransaction() }
+        }
+    }
+
     fun testCheckpointEscapedLeafReadUsesExactObjectsWithoutTrustingCaller() = withDatabase { db ->
         val values = List(6) { "$it:" + "段落🙂\"\\\n".repeat(120_000) }
         val owner = Message(MessageId("m"), ConversationId("c"), RunId("r"), Message.ASSISTANT_ROLE,

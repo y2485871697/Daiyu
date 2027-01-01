@@ -34,7 +34,8 @@ internal class HistoryStringReader(private val source: Reader, private val scrat
         fun possibleBody() = latest?.get()
 
         fun remember(value: String) {
-            if (value.length !in CheckpointStringPool.MIN_CHARS..CheckpointReadStrings.MAX_CHARS) return
+            val minimum = if (checkpoint != null) CheckpointStringPool.RECEIPT_MIN else CheckpointStringPool.MIN_CHARS
+            if (value.length !in minimum..CheckpointReadStrings.MAX_CHARS) return
             if (checkpoint != null) {
                 checkpoint.add(value)
                 latest = WeakReference(value)

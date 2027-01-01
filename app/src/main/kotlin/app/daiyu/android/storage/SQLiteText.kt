@@ -12,6 +12,9 @@ import app.daiyu.android.memory.DmrArea
 internal object SQLiteText {
     // Leave room for row overhead in the default API26 2 MiB CursorWindow.
     internal const val CHUNK_BYTES = 1024 * 1024
+    // Independent of the cursor chunk limit. Avoid a full column String +
+    // UTF-16 staging array before decoding medium checkpoint JSON trees.
+    internal const val CHECKPOINT_STREAM_BYTES = 128 * 1024
 
     fun read(db: SQLiteDatabase, table: String, column: String, key: String, id: String,
         maxBytes: Long = 64L * 1024 * 1024, cancellationSignal: CancellationSignal? = null): String? =
@@ -258,7 +261,7 @@ internal object SQLiteText {
     internal fun <T> withCheckpointReader(db: SQLiteDatabase, id: String, bytes: Int,
         read: (java.io.Reader) -> T): T {
         check(db.inTransaction())
-        require(bytes in CHUNK_BYTES..RunCheckpointCodec.MAX_BYTES)
+        require(bytes in CHECKPOINT_STREAM_BYTES..RunCheckpointCodec.MAX_BYTES)
         fun cancelled() {
             if (CheckpointInterrupt.shouldCancel()) throw java.util.concurrent.CancellationException()
         }

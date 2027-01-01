@@ -10,7 +10,7 @@ internal object CheckpointStringPool {
     private const val MAX_DEPTH = 64
     // Only the active message and the two tool ledgers participate. In particular,
     // a projected history range can never depend on this optional dictionary.
-    private const val RECEIPT_MIN = 8 * 1024
+    internal const val RECEIPT_MIN = 8 * 1024
     private val activeKeys = setOf("message", "tools", "outputs")
     private fun active(key: Any?) = key is String && key in activeKeys
     private val envelopeKeys = setOf("checkpoint_storage", "payload", "strings", "references")

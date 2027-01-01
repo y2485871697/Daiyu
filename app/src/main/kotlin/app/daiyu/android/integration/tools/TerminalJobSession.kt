@@ -284,6 +284,9 @@ internal class TerminalJobSession private constructor(
         synchronized(lock) {
             if (closed) return
             closed = true
+            // History needs the handle, not the run's start gate and its entire runner.
+            // denied() checks closed first; close also wins races with a late transport.
+            owner = null
             val owned = backend ?: return
             stopPending++
             // Only thread publication/start under the monitor, never Registry/Process I/O.

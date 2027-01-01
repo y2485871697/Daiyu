@@ -78,7 +78,9 @@ class PrivateWorkspacePanelTest : WiredActivityTestCase() {
             "表格.csv" to listOf("preview") + common,
             "照片.png" to listOf("preview") + common,
             "文档.PDF" to listOf("preview") + common,
-            "文档.docx" to common, "压缩包.zip" to common, "安装包.APK" to listOf("share", "copy"),
+            "文档.docx" to listOf("preview") + common,
+            "压缩包.zip" to listOf("preview") + common,
+            "数据.bin" to common, "安装包.APK" to listOf("share", "copy"),
         )) {
             val file = object : NamedFile { override val name = filename }
             val selected = mutableListOf<String>()

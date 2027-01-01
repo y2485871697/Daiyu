@@ -1,5 +1,8 @@
 package app.daiyu.android.workspace
 
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.test.InstrumentationTestCase
 import app.daiyu.android.delivery.DeliveryFiles
 import app.daiyu.android.delivery.DeliveryRequest
@@ -597,12 +600,29 @@ class PrivateWorkspaceFilesTest : InstrumentationTestCase() {
         android.system.Os.symlink(source.path, File(directory, "alias").path)
         for (path in listOf("missing", "alias")) assertTrue(runCatching { register(path) }.isFailure)
         val hard = File(directory, "hard")
-        android.system.Os.link(source.path, hard.path)
-        assertTrue(runCatching { register(hard.name) }.isFailure)
-        assertTrue(hard.delete())
-        android.system.Os.chmod(source.path, 0)
-        try { assertTrue(runCatching { register(source.name) }.isFailure) }
-        finally { android.system.Os.chmod(source.path, 384) }
+        // Some Android app domains deny link(2). Only handle denial of fixture creation;
+        // the native recovery suite always exercises a real hard link.
+        val linked = try {
+            Os.link(source.path, hard.path)
+            true
+        } catch (denied: ErrnoException) {
+            if (denied.errno != OsConstants.EACCES && denied.errno != OsConstants.EPERM) throw denied
+            assertFalse(hard.exists())
+            android.util.Log.i("WorkspaceDeliveryTest", "hardlink fixture denied errno=${denied.errno}")
+            false
+        }
+        if (linked) {
+            assertEquals(2L, Os.lstat(source.path).st_nlink)
+            for (name in listOf(hard.name, source.name)) assertTrue(runCatching { register(name) }.isFailure)
+            assertTrue(hard.delete())
+        }
+        assertEquals(1L, Os.lstat(source.path).st_nlink)
+        Os.chmod(source.path, 0)
+        try {
+            val denied = runCatching { register(source.name) }.exceptionOrNull()
+            assertTrue(denied is ErrnoException && denied.errno == OsConstants.EACCES)
+            assertEquals(0, Os.lstat(source.path).st_mode and 511)
+        } finally { Os.chmod(source.path, 384) }
         assertEquals(0, calls)
         assertEquals("verified", source.readText())
     }

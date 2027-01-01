@@ -216,6 +216,10 @@ def test_only_cold_start_polls_then_resets_timer(monkeypatch, tmp_path):
     monkeypatch.setattr(api, '_dispatch', Mock(return_value=0))
     clock = time.mktime((2026, 12, 31, 9, 0, 0, 0, 0, -1))
     monkeypatch.setattr(time, 'time', lambda: clock)
+    # strftime without a tuple reads the system clock, not the mocked time.time.
+    strftime = time.strftime
+    monkeypatch.setattr(time, 'strftime', lambda fmt, when=None:
+                        strftime(fmt, time.localtime(clock) if when is None else when))
     credits = guest['Credits'].__new__(guest['Credits'])
     credits.api, credits.store = api, store
     credits.next_at, credits.notice = '12-31 10:30', ''

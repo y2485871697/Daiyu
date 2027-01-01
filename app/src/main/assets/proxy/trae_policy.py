@@ -121,6 +121,23 @@ _CHECK_REASONS = ('未通过认证', '访问被拒', '请求过频', '服务异�
                   '签到状态异常', '仍显示未签到', '执行异常')
 
 
+# Business codes and transport status are independent. Never copy arbitrary
+# strings, upstream messages, identifiers or long numeric values into history.
+_CHECK_CODE = r'-?[1-9][0-9]{0,4}'
+_CHECK_HINTS = {'1001': '未通过认证', '9074': '请求过频'}
+
+
+def check_rejection(code):
+    if type(code) not in (int, str):
+        return '业务码格式异常'
+    if type(code) is int and not -99999 <= code <= 99999:
+        return '业务未通过'
+    value = str(code)
+    if not re.fullmatch(_CHECK_CODE, value):
+        return '业务未通过'
+    return _CHECK_HINTS.get(value, '业务未通过') + ' · 业务码 ' + value
+
+
 def trae_checkin(client):
     from requests.exceptions import Timeout, ConnectionError
     from wbspy.upstream import UpstreamError
@@ -144,7 +161,7 @@ def trae_checkin(client):
             if type(code) is bool or (claim and type(code) not in (int, str)):
                 return fail('业务码格式异常')
             if code not in (0, '0'):
-                return fail('业务未通过' if type(code) in (int, str) else '业务码格式异常')
+                return fail(check_rejection(code))
             if claim:
                 continue
             state = client._flags(data)

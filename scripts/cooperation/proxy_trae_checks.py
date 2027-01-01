@@ -193,7 +193,14 @@ def test_no_replay_after_role_only_and_disconnect():
     ([], 401, '查询状态 · 未通过认证（HTTP 401）'),
     ([], 403, '查询状态 · 访问被拒（HTTP 403）'),
     ([], 503, '查询状态 · 服务异常（HTTP 503）'),
-    ([], {'code': 200}, '查询状态 · 业务未通过（HTTP 200）'),
+    ([], {'code': 200}, '查询状态 · 业务未通过 · 业务码 200（HTTP 200）'),
+    ([], {'code': '1001', 'enable': False}, '查询状态 · 未通过认证 · 业务码 1001（HTTP 200）'),
+    ([{'checked_in': False}], {'code': 9074}, '领取积分 · 请求过频 · 业务码 9074（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '9004'}, '领取积分 · 业务未通过 · 业务码 9004（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '123456'}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}], {'code': 123456789}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}], {'code': '9074\nprivate'}, '领取积分 · 业务未通过（HTTP 200）'),
+    ([{'checked_in': False}, {'code': 0}], {'code': -2}, '复查到账 · 业务未通过 · 业务码 -2（HTTP 200）'),
     ([], {'checked_in': 0}, '查询状态 · 签到状态异常（HTTP 200）'),
     ([], 'invalid', '查询状态 · 响应解析失败（HTTP 200）'),
     ([{'checked_in': False}], 429, '领取积分 · 请求过频（HTTP 429）'),
@@ -235,7 +242,10 @@ def test_checkin_stage_and_safe_http(prefix, problem, expected, monkeypatch):
 def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
     path = tmp_path / 'mock-history.json'
     good = '失败：领取积分 · 请求过频（HTTP 429）'
-    data = [('trae:fixture', good), ('trae:fixture', '失败：未确认本次领取'),
+    rejected = '失败：领取积分 · 请求过频 · 业务码 9074（HTTP 200）'
+    data = [('trae:fixture', rejected), ('trae:fixture', rejected.replace('9074', '1001')),
+            ('trae:fixture', rejected.replace('9074', '123456')), ('trae:fixture', rejected + ' private'),
+            ('trae:fixture', '失败：领取积分 · 业务未通过（HTTP 200）'), ('trae:fixture', good), ('trae:fixture', '失败：未确认本次领取'),
             ('trae:fixture', good + ' private'), ('trae:fixture', '失败：查询状态 · private'),
             ('trae:fixture', '失败：查询状态 · 连接失败（HTTP 999）'), ('other', good),
             ('trae:fixture', '今日已签'), ('trae:fixture', '签到成功 +5 积分')]
@@ -245,6 +255,7 @@ def test_checkin_history_is_closed_and_backward_compatible(tmp_path):
     credits = object.__new__(g['Credits'])
     credits.api, credits.saved = Obj(HISTORY_PATH=path), None
     assert [row['detail'] for row in credits.recent()] == [
+        '签到' + rejected, *(['签到失败'] * 3), '签到失败：领取积分 · 业务未通过（HTTP 200）',
         '签到' + good, '签到失败：旧记录未确认领取，未记录阶段', *(['签到失败'] * 4),
         '签到：今日已签', '签到：签到成功 +5 积分'] * 3
 

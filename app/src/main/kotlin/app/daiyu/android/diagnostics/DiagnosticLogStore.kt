@@ -149,15 +149,18 @@ internal class DiagnosticLogStore(
         asyncGeneration = AsyncGeneration()
     }
 
-    fun exportSnapshot(): ByteArray = synchronized(lock) {
+    fun exportSnapshot(): ByteArray = ByteArrayOutputStream().also { writeSnapshot(it) }.toByteArray()
+
+    internal fun writeSnapshot(output: java.io.OutputStream) = synchronized(lock) {
         requireReadable()
-        JSONObject().put("format", "daiyu-diagnostics").put("version", 2)
+        DiagnosticDocument(output.bufferedWriter(Charsets.UTF_8)).put("format", "daiyu-diagnostics").put("version", 2)
             .put("enabled", mutableState.value.enabled).put("events", encodeEntries(entries))
             .put("frame_performance", frames.export())
             .put("message_delete_trace", RuntimeDiagnostics.exportMessageDeletes())
             .put("regeneration_trace", RuntimeDiagnostics.exportRegeneration())
             .put("runtime_trace", RuntimeDiagnostics.export())
             .put("heap_pressure", RuntimeDiagnostics.exportHeapPeaks())
+            .put("memory_runtime", RuntimeDiagnostics.exportDmr())
             .put("summary_attempts", RuntimeDiagnostics.exportSummaries())
             .put("reconnect_attempts", RuntimeDiagnostics.exportReconnects())
             .put("linux_install_attempts", RuntimeDiagnostics.exportLinuxInstalls())
@@ -166,7 +169,7 @@ internal class DiagnosticLogStore(
             .put("native_model_streams", RuntimeDiagnostics.exportModelStreams())
             .put("reply_body_draw_transitions", RuntimeDiagnostics.exportReplyBodyDraws())
             .put("privacy", "Includes bounded answers and web source URLs/titles from recent failed media-parameter lookups when diagnostic logging is enabled. Configured API keys and common credential fields are redacted; review before sharing. No request headers, prompts, tool arguments or device identifiers.")
-            .toString().toByteArray(Charsets.UTF_8)
+            .finish()
     }
 
     private fun requireReadable() {

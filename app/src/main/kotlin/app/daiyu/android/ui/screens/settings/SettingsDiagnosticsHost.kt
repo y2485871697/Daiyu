@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.daiyu.android.diagnostics.DiagnosticLogState
 import app.daiyu.android.diagnostics.DiagnosticLogStore
+import app.daiyu.android.diagnostics.exportDocument
 import app.daiyu.android.diagnostics.RuntimeDiagnostics
 import app.daiyu.android.ui.components.DaiyuConfirmDialog
 import app.daiyu.android.ui.navigation.LocalPageEntering
@@ -143,10 +144,9 @@ private fun rememberSettingsDiagnostics(store: DiagnosticLogStore?, isCurrent: (
                     try {
                         withContext(Dispatchers.IO) {
                             // Validate and freeze everything before truncating the selected target.
-                            val bytes = store.exportSnapshot()
-                            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                                output.write(bytes); output.flush()
-                            }
+                            store.exportDocument(context.cacheDir,
+                                output = { checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) },
+                                readBack = { checkNotNull(context.contentResolver.openInputStream(uri)) })
                         }
                         notice = "诊断日志已导出"
                     } catch (cancelled: CancellationException) { throw cancelled }

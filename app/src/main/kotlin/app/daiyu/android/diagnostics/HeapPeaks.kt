@@ -57,6 +57,7 @@ internal object HeapPeaks {
                     val version = trace.version
                     lastSave = now
                     if (files.save(root, trace) { current === trace }) saved = version
+                    DmrRecorder.checkpoint()
                 }
                 if (rest || trace == null) {
                     waiting = true

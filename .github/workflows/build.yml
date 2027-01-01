@@ -443,12 +443,7 @@ jobs:
           if-no-files-found: error
   synthetic:
     name: ${{ inputs.mode == 'performance' && '隔离 Release 性能包' || '隔离合成测试包' }}
-    if: >-
-      ((inputs.mode == 'synthetic' || inputs.mode == 'performance') && github.ref == 'refs/heads/main') ||
-      (github.repository == 'y2485871697/Daiyu' && github.ref == 'refs/heads/redesign/chat-display' &&
-       github.run_attempt == 1 && inputs.mode == 'performance' && inputs.physical_compile_only &&
-       !inputs.database_replay && inputs.database_replay_shard == 'all' && !inputs.jank_diagnostics &&
-       inputs.smoke_classes == '' && inputs.expected_sha == github.sha)
+    if: (inputs.mode == 'synthetic' || inputs.mode == 'performance') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
@@ -458,38 +453,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: 重设计分支只允许原仓库当前提交，构建与签名工具须与主线一致
-        if: github.ref == 'refs/heads/redesign/chat-display'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = y2485871697/Daiyu
-          test "$GITHUB_REF" = refs/heads/redesign/chat-display
-          test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/redesign/chat-display" --jq .object.sha)" = "$GITHUB_SHA"
-          base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          [[ $base =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" --jq .status | grep -Fx ahead
-          # Permit only chat sources/tests, the branch push guard and its CI entry points.
-          BASE_SHA="$base" python3 - <<'PYTHON'
-          import json, os, subprocess
-          repo = 'repos/' + os.environ['GITHUB_REPOSITORY']
-          def tree(ref):
-              raw = json.loads(subprocess.check_output(['gh','api',repo+'/git/trees/'+ref+'?recursive=1']))
-              if raw['truncated']: raise SystemExit('incomplete tree')
-              return {e['path']:(e['mode'],e['sha']) for e in raw['tree'] if e['type'] != 'tree'}
-          main, tip = tree(os.environ['BASE_SHA']), tree(os.environ['GITHUB_SHA'])
-          allowed = {'更新说明.md','scripts/git-hooks/pre-push', 'app/src/main/kotlin/app/daiyu/android/MainActivity.kt',
-                     '.github/workflows/build.yml','.github/workflows/markdown-admission-visual.yml','.github/workflows/python-contracts.yml'}
-          for path in main.keys() | tip.keys():
-              if main.get(path) == tip.get(path): continue
-              if path in allowed: continue
-              if path.startswith('tests/test_') and path.endswith('.py'): continue
-              if path.startswith(tuple('app/src/'+kind+'/kotlin/app/daiyu/android/ui/screens/chat/' for kind in ('main','test'))) and path.endswith('.kt'): continue
-              raise SystemExit('unrelated branch change: ' + path)
-          PYTHON
       - name: 核对完整构建源码身份
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}

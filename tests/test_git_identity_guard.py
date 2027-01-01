@@ -117,7 +117,7 @@ class GitIdentityGuardTest(unittest.TestCase):
             with self.subTest(row=row):
                 self.check_hook(row, False)
 
-    def test_chat_display_uses_exact_origin_checkout_and_audited_fast_forward(self):
+    def test_retired_chat_branch_rejects_creation_and_updates_even_with_audited_identity(self):
         ref = "refs/heads/redesign/chat-display"
         target = "https://github.com/y2485871697/Daiyu.git"
         tip = self.commit()
@@ -128,7 +128,7 @@ class GitIdentityGuardTest(unittest.TestCase):
         self.run_git("symbolic-ref", "HEAD", ref)
         self.check_hook(row(), False, target=target)  # no fetched main
         self.run_git("update-ref", "refs/remotes/origin/main", self.base)
-        self.check_hook(row(), True, target=target)
+        self.check_hook(row(), False, target=target)
         self.check_hook(row(), False, target=target + ".other")
         self.check_hook(self.row(tip, remote=ZERO, ref=ref), False, target=target)
         self.check_hook(row(ZERO), False, target=target)
@@ -136,7 +136,7 @@ class GitIdentityGuardTest(unittest.TestCase):
         self.check_hook(row().replace(ref, ref + "-other"), False, target=target)
         good = self.commit(parents=[tip])
         self.run_git("update-ref", ref, good)
-        self.check_hook(row(good, tip), True, target=target)
+        self.check_hook(row(good, tip), False, target=target)
         bad = self.commit(parents=[tip], identity=(NAME, EMAIL, "Legacy Fixture", "agent@localhost"))
         merged = self.commit(parents=[good, bad])
         self.run_git("update-ref", ref, merged)

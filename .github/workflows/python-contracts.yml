@@ -1,12 +1,16 @@
 name: 代鱼全量 Python 契约
-run-name: ${{ github.ref == 'refs/heads/redesign/chat-display' && '聊天分支定向契约' || '代鱼全量 Python 契约' }} ${{ inputs.check_id }}
+run-name: ${{ inputs.chat_display_only && '聊天显示定向契约' || '代鱼全量 Python 契约' }} ${{ inputs.check_id }}
 on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: 检查目标完整提交 SHA（必须与触发分支一致）
+        description: 检查目标完整提交 SHA（必须与触发的 main 一致）
         type: string
         required: true
+      chat_display_only:
+        description: 仅运行聊天显示定向契约（默认仍为全量）
+        type: boolean
+        default: false
       check_id:
         description: 本次检查标识（不含凭据）
         type: string
@@ -15,14 +19,14 @@ permissions:
   contents: read
 jobs:
   chat-display:
-    if: github.ref == 'refs/heads/redesign/chat-display' && github.sha == inputs.expected_sha
+    if: github.ref == 'refs/heads/main' && inputs.chat_display_only
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: 仅验证重设计分支的推送保护和聊天边界
+      - name: 验证主线推送保护和聊天显示边界
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           PYTHONPATH: tests
@@ -58,7 +62,7 @@ jobs:
             test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_disclosure_scroll_moves_the_window_not_only_its_clipped_contents \
             test_workflow_disclosure_coverage_contract.WorkflowDisclosureCoverageTests.test_following_gap_is_single_source_and_catchup_is_not_a_global_scroll_override
   contracts:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.chat_display_only
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:

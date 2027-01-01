@@ -27,10 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   visual:
-    if: >-
-      github.ref == 'refs/heads/main' ||
-      (github.repository == 'y2485871697/Daiyu' && github.ref == 'refs/heads/redesign/chat-display' &&
-       github.run_attempt == 1 && inputs.source_sha == github.sha && inputs.frozen_source && inputs.frame_wire)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
@@ -50,16 +47,8 @@ jobs:
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           root="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
           run=$(gh api "$root")
-          if [[ "$GITHUB_REF" == refs/heads/redesign/chat-display ]]; then
-            test "$GITHUB_SHA" = "$SOURCE_SHA"
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/redesign/chat-display" --jq .object.sha)" = "$SOURCE_SHA"
-            jq -e '.event == "workflow_dispatch" and .head_repository.full_name == "y2485871697/Daiyu" and
-              .run_attempt == 1 and .conclusion == "success"' <<<"$run" >/dev/null
-          else
-            test "$GITHUB_REF" = refs/heads/main
-          fi
-          jq -e --arg sha "$SOURCE_SHA" --arg branch "$GITHUB_REF_NAME" '.path == ".github/workflows/build.yml" and
-            .head_branch == $branch and .head_sha == $sha and .status == "completed"' <<<"$run" >/dev/null
+          jq -e --arg sha "$SOURCE_SHA" '.path == ".github/workflows/build.yml" and
+            .head_branch == "main" and .head_sha == $sha and .status == "completed"' <<<"$run" >/dev/null
           conclusion=$(jq -r .conclusion <<<"$run")
           # A compile-only performance run is enough for this independent visual check.
           # If replay was attempted and failed, still require an actual workflow5 attempt.
@@ -79,32 +68,7 @@ jobs:
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           fi
           git diff --quiet "$SOURCE_SHA" HEAD -- app components core-domain gradle buildSrc gradlew gradlew.bat build.gradle.kts settings.gradle.kts gradle.properties THIRD_PARTY
-      - name: 重设计分支先在内存中核对工件大小与摘要再解包
-        if: github.ref == 'refs/heads/redesign/chat-display'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
-        run: |
-          python3 - <<'PYTHON'
-          import hashlib, io, json, os, pathlib, subprocess, zipfile
-          def api(tail):
-              return subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/'+tail])
-          source = os.environ['SOURCE_RUN']
-          meta = json.loads(api('runs/'+source+'/artifacts'))
-          a, = meta['artifacts']
-          if (meta['total_count'] != 1 or a['name'] != '代鱼Release性能测试包' or a['expired'] or
-              str(a['workflow_run']['id']) != source or a['workflow_run']['head_sha'] != os.environ['GITHUB_SHA'] or
-              not 0 < a['size_in_bytes'] <= 512*1024*1024): raise SystemExit('unexpected source')
-          data = api('artifacts/'+str(a['id'])+'/zip')
-          if len(data) != a['size_in_bytes'] or 'sha256:'+hashlib.sha256(data).hexdigest() != a['digest']:
-              raise SystemExit('unverified artifact')
-          z = zipfile.ZipFile(io.BytesIO(data)); names = z.namelist()
-          if (len(set(names)) != len(names) or any(n.startswith('/') or '..' in n.split('/') for n in names)
-              or z.testzip() is not None): raise SystemExit('invalid archive')
-          dest = pathlib.Path('performance-delivery'); dest.mkdir(); z.extractall(dest)
-          PYTHON
-      - if: github.ref == 'refs/heads/main'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: 代鱼Release性能测试包
           path: performance-delivery

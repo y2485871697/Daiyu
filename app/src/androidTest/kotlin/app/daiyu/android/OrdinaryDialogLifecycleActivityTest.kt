@@ -9,6 +9,7 @@ import app.daiyu.android.ui.components.DialogActionLease
 import app.daiyu.android.ui.components.RetainedWorkspaceAction
 import app.daiyu.android.ui.screens.chat.conversation.ChatListMeasurePosition
 import app.daiyu.android.ui.screens.chat.conversation.ChatListReadingPosition
+import app.daiyu.android.ui.screens.chat.conversation.ChatScreenState
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -139,7 +140,8 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
     fun testOpeningChatModelsDuringLongHistoryFlingKeepsBackgroundScroll() {
         val db = fixture.database
         val conversation = db.create("default")
-        repeat(70) { i ->
+        val pairs = 70
+        repeat(pairs) { i ->
             val user = app.daiyu.android.domain.Message(
                 app.daiyu.android.domain.MessageId("dialog-fling-user-$i"), conversation.id,
                 app.daiyu.android.domain.RunId("dialog-fling-run-$i"), app.daiyu.android.domain.Message.USER_ROLE,
@@ -160,8 +162,9 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
         ui.waitUntil(10_000) { ui.runOnIdle {
             @Suppress("UNCHECKED_CAST")
             val loaded = shownField.get(activity) as List<Pair<Long, app.daiyu.android.domain.Message>>
+            val chat = invokeHost(activity, "getChatState") as ChatScreenState
             invokeHost(activity, "getDisplayWindow") == null && !historyLoadingField.getBoolean(activity) &&
-                loaded.map { it.second.id } == expectedHistory
+                loaded.map { it.second.id } == expectedHistory && chat.indexedPrefixSize == 2 * pairs - loaded.size
         } }
         awaitUniqueTag("chat-turn:dialog-fling-answer-69")
         dismissIme(); ui.waitForIdle()
@@ -175,10 +178,15 @@ class OrdinaryDialogLifecycleActivityTest : WiredActivityTestCase(object : andro
             return ui.runOnUiThread { list.config[ChatListMeasurePosition]() }
         }
         try {
-            node("chat-messages").performTouchInput { click(center) }
-            // Stay outside the automatic history-prepend trigger and leave room for the fling.
+            // An idle tap resumes bottom-follow. Detach by dragging, then locate a real
+            // indexed message well away from both edges before freezing the fling clock.
+            val messages = node("chat-messages")
+            messages.performTouchInput { swipeDown() }
+            ui.waitForIdle()
             val readingIndex = 20
-            node("chat-messages").performScrollToIndex(readingIndex)
+            messages.performScrollToIndex(readingIndex)
+            awaitUniqueTag("chat-turn:dialog-fling-user-${readingIndex / 2}")
+            ui.waitForIdle()
             ui.mainClock.autoAdvance = false
             val reading = frame()
             assertTrue("Must start inside loaded history: $reading", reading.index in 18..readingIndex && !reading.tailVisible)

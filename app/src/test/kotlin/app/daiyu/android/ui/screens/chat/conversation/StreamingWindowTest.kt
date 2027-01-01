@@ -85,6 +85,96 @@ class StreamingWindowTest {
         assertNotEquals(key, ChatPageSnapshotKey(state.copy(contentRevision = 1L)))
     }
 
+    @Test fun exactWindowKeepsOnlyTheInstalledRunAndStillProjectsControlsAndRevision() {
+        val tool = MessageBlock.Tool(ToolInvocation(ToolCallId("past"), "lookup", "{}"), "ok")
+        val past = earlier.copy(blocks = listOf(tool))
+        val rows = listOf(past, question, live)
+        val fixed = requireNotNull(TimelinePrefix.from(rows, live))
+        fun publish(row: Message) = ChatTurnMapper.Publication(ChatTimelineRows(listOf(past, question, row), fixed))
+        fun partition(row: Message) = requireNotNull(StreamingTurnPartition.from(publish(row), row))
+        val before = ChatTurnMapper.map(publish(live))
+        val next = update("two")
+        val physical = listOf(past, question, next)
+        val part = partition(next)
+        val prefix = requireNotNull(part.prefixFrom(partition(live), before))
+        val installed = ChatTurnMapper.withStreamingOwner(ChatTurnMapper.map(publish(next), prefix = prefix), next)
+        assertTrue(installed is StreamingTurns)
+        val window = Any()
+        // Structurally equal but independent objects must all be misses.
+        val witnesses = List(6) { listOf(it) }
+        fun proof(cut: StreamingTurnPartition = part, token: Any = window, data: Long = 3L, editor: Long = 5L,
+            zone: java.time.ZoneId? = null, changed: Int = -1, unfiltered: Boolean = true,
+            messages: List<Message> = physical): MappingInputs {
+            fun at(i: Int) = if (i == changed) ArrayList(witnesses[i]) else witnesses[i]
+            return MappingInputs(cut, token, data, editor, zone, at(0), at(1), at(2), at(3), at(4), at(5), messages, unfiltered)
+        }
+        val original = MappedRun(proof(), installed)
+        val same = requireNotNull(proof(partition(next)).unchangedRun(original, installed))
+        assertSame(installed, same)
+        val state = ChatScreenState("title", conversationKey = conversation.value, turns = installed)
+        val refreshed = state.copy(turns = ChatTurnMapper.withStreamingOwner(same, next, previousTurns = installed),
+            contentRevision = state.contentRevision + 1)
+        assertSame(installed, refreshed.turns)
+        assertNotEquals(ChatPageSnapshotKey(state), ChatPageSnapshotKey(refreshed))
+        val stop = ChatTurnMapper.withStreamingOwner(same, next, stopRequested = true, previousTurns = installed)
+        assertNotSame(installed, stop)
+        assertTrue((stop.last() as ChatTurnUi.Assistant).stopRequested)
+        val third = update("three")
+        val cut = requireNotNull(partition(third).prefixFrom(part, same))
+        val following = ChatTurnMapper.map(publish(third), prefix = cut) as StreamingTurns
+        assertSame((installed as StreamingTurns).stamp, following.stamp)
+        assertEquals(ChatTurnMapper.map(publish(third)), following)
+        for (i in witnesses.indices) assertNull(proof(changed = i).unchangedRun(original, installed))
+        assertNull(proof(token = Any()).unchangedRun(original, installed))
+        assertNull(proof(messages = physical.toList()).unchangedRun(original, installed))
+        assertNull(proof(messages = physical.dropLast(1) + next.copy()).unchangedRun(original, installed))
+        assertNull(proof(messages = physical.dropLast(1) + update("mutated")).unchangedRun(original, installed))
+        assertNull(proof(data = 4L).unchangedRun(original, installed))
+        assertNull(proof(editor = 6L).unchangedRun(original, installed))
+        assertNull(proof(zone = java.time.ZoneOffset.UTC).unchangedRun(original, installed))
+        assertNull(proof(unfiltered = false).unchangedRun(original, installed))
+        assertNull(proof().unchangedRun(MappedRun(proof(unfiltered = false), installed), installed))
+        assertNull(proof().unchangedRun(original, installed.toList()))
+        original.published.clear()
+        assertNull(proof().unchangedRun(original, installed))
+    }
+
+    @Test fun sameSlotCannotProveADynamicToolProjectionEvenWithUnchangedReadKeys() {
+        val dynamic = MessageBlock.Tool(ToolInvocation(ToolCallId("call"), "terminal_exec", "{}"), null)
+        val withTool = live.copy(blocks = listOf(dynamic))
+        val token = Any()
+        val physical = listOf(earlier, question, withTool)
+        fun inputs(active: Message, messages: List<Message> = if (active === withTool) physical else listOf(earlier, question, active)): MappingInputs {
+            val timeline = ChatTimelineRows(messages)
+            timeline.anchorKeys() // The host prepares these before publishing a flat window.
+            val batch = ChatTurnMapper.Publication(timeline)
+            val part = requireNotNull(StreamingTurnPartition.from(batch, active))
+            return MappingInputs(part, token, 1, 2, null, token, null, null, token, token, token, messages, true)
+        }
+        val turns = ChatTurnMapper.map(listOf(earlier, question, withTool))
+        val old = MappedRun(inputs(withTool), turns)
+        assertTrue(inputs(withTool).matches(old.inputs))
+        assertTrue(old.inputs.partition.hasRunTools)
+        assertFalse(inputs(live).partition.hasRunTools)
+        val wait = MessageBlock.Tool(ToolInvocation(ToolCallId("other"), "wait_seconds", "{}"))
+        val swapped = live.copy(blocks = listOf(wait))
+        // Name, raw owner and expanded history are independent of the durable read key.
+        val first = MessageHistorySegment(live.id, live.role, listOf(wait))
+        val last = MessageHistorySegment(live.id, live.role, live.blocks)
+        val segmentOnly = live.copy(historySegments = listOf(first, last))
+        val flatOnly = swapped.copy(historySegments = listOf(last))
+        for (row in listOf(swapped, segmentOnly, flatOnly)) {
+            val rows = listOf(earlier, question, row)
+            val before = inputs(row, rows)
+            assertTrue(before.partition.hasRunTools)
+            val displayed = ChatTurnMapper.map(rows)
+            assertNull(inputs(row, rows).unchangedRun(MappedRun(before, displayed), displayed))
+        }
+        assertNull(inputs(withTool).unchangedRun(old, turns))
+        assertNull(inputs(live).unchangedRun(old, turns))
+        assertNull(inputs(withTool).unchangedRun(MappedRun(inputs(live), turns), turns))
+    }
+
     @Test fun equalKeyReplacementRebindsCurrentCellsAndChangedRoleGetsFreshMembership() {
         val prior = ChatTurnUi.Assistant("old", finalText = "history")
         val active = ChatTurnUi.Assistant("reply", finalText = "one", status = RunStatus.RUNNING)

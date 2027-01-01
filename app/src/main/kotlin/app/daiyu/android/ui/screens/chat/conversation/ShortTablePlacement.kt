@@ -19,6 +19,7 @@ import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import app.daiyu.android.diagnostics.ReplayFrameProbe
+import app.daiyu.android.diagnostics.ScrollTextTiming
 
 // Exact, half-open interval of native rows, not a scroll delta. With increasing edges,
 // testing the two rows on either side of each cut suffices, including empty windows.
@@ -37,7 +38,8 @@ internal fun sameTableInterval(edges: IntArray, first: Int, end: Int, top: Float
 // Only the outer Layout follows ancestor translation. Its child is always placed in
 // the same call; invalidate its placement BEFORE placing it when a cut changes.
 // Child remeasure/relayout requests (fonts, columns, selection etc.) remain Compose's.
-internal class ShortTablePlacement {
+internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private val clock: ScrollTextTiming.RowClock?) {
+    private var parked = false
     private var node: Link? = null
     private var borrowed = false
     private var edges: IntArray? = null
@@ -70,7 +72,13 @@ internal class ShortTablePlacement {
     private var started = 0L
     fun takeStart(): Long = started.also { started = 0L }
 
-    fun reset() { edges = null; borrowed = false }
+    private fun forgetInterval() {
+        edges = null
+        if (parked) rows.cancelHeldTranslation()
+        parked = false
+    }
+
+    fun reset() { forgetInterval(); borrowed = false }
 
     fun borrow(): LayoutCoordinates? {
         borrowed = origin != null
@@ -79,6 +87,8 @@ internal class ShortTablePlacement {
 
     fun placed(edges: IntArray, first: Int, end: Int, margin: Int, pending: Boolean) {
         if (origin == null) return
+        parked = rows.windowSize > rows.admittedCount
+        if (!parked && !rows.contiguousFrom(first)) return
         this.edges = edges
         this.first = first
         this.end = end
@@ -97,7 +107,7 @@ internal class ShortTablePlacement {
         }
         override fun onAttach() { owner.node = this; owner.reset() }
         override fun onDetach() { owner.node = null; owner.reset() }
-        override fun onUnplaced() { owner.edges = null }
+        override fun onUnplaced() { owner.forgetInterval() }
         override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
             val child = measurable.measure(constraints)
             return layout(child.width, child.height) { child.place(0, 0) }
@@ -126,7 +136,8 @@ internal class ShortTablePlacement {
                     host = list
                 }
                 if (current != null && sameTableInterval(current, first, end, top, height, margin) &&
-                    (guard == null || first == 0 || guard.whollyAboveViewport(here, current[first], list, top))) {
+                    (guard == null || first == 0 || guard.whollyAboveViewport(here, current[first], list, top)) &&
+                    (!parked || rows.prepareHeldTranslation(first, end, current, top, height, margin))) {
                     // Reassert the blocker in this snapshot, even on a translation-only pass.
                     deferred?.pending(pending)
                     return
@@ -138,7 +149,12 @@ internal class ShortTablePlacement {
         if (borrowed) node?.invalidatePlacement()
     }
 
+    // A child pass resets the projection before picking any rows. Only a real
+    // translation with no such pass still has a renewal to commit here.
+    fun placedChild() { if (parked) rows.finishHeldTranslation(clock) }
+
     fun leave() {
+        if (parked) rows.cancelHeldTranslation()
         origin = null
         host = null
         top = Float.NaN
@@ -167,6 +183,7 @@ internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: Markd
             if (ahead) child.place(0, 0) else try {
                 placement.enter(coordinates, viewport.list(), guard, deferred, allowed)
                 child.place(0, 0)
+                placement.placedChild()
             } finally { placement.leave() }
         }
     }

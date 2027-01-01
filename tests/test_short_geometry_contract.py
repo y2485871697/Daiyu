@@ -79,7 +79,9 @@ class ShortGeometryContract(unittest.TestCase):
         place, loop = native.split('var nextRow = first', 1)
         self.assertLess(place.index('val row = native(i, group)'), place.index('row.height != h || row.width != width'))
         self.assertLess(place.index('row.height != h || row.width != width'), place.index('row.placeRelative(0, edges[i])'))
-        order = ['pinEndpoint && i == count - 1', 'nativeRows.admit(i, mask)', 'else placeNative(i, emptyList())',
+        order = ['pinEndpoint && i == count - 1',
+                 'i == count - 1 && (stableShort || pinEndpoint || moving?.nativeEndpoint == true)',
+                 'nativeRows.admit(i, mask)', 'else placeNative(i, emptyList())',
                  'if (mask == -1) ungroupedFull++', 'val group = composeWindow()',
                  'nativeRows.placeAdmitted { placeNative(it, group) }', 'val mounted = nativeRows?.fullCount ?: ungroupedFull',
                  'boundaries.short?.placed(edges, mounted, changed)', 'if (changed) mismatch.value = true']
@@ -213,8 +215,11 @@ class ShortGeometryContract(unittest.TestCase):
         grant = self.viewport.split('fun keepOmitted(', 1)[1].split('// Test the last edge', 1)[0]
         self.assertIn('!selection.value && guard.detachedList(checkNotNull(list)) && ownsPrefix()', grant)
         keep = self.window.split('fun keepOmitted(', 1)[1].split('fun position(', 1)[0]
+        expiry = keep.split('private fun expiringBand(', 1)[1].split('fun prepareHeldTranslation(', 1)[0]
+        self.assertIn('for (i in start until minOf(start + ROW_BAND, count)) if (seats[i].expires) return true', expiry)
         steps = ['if (!allowed()) return', 'val existing = current(i) ?: return',
-                 'if (rowKeys == null && checkedBands and bit == 0)', 'checkedBands = checkedBands or bit', 'if (seats[j].expires)',
+                 'if (rowKeys == null && checkedBands and bit == 0)', 'checkedBands = checkedBands or bit',
+                 'if (expiringBand(seats, band)) expiringBands = expiringBands or bit',
                  'if (expiringBands and bit != 0 && seats[i].held) return', 'if (seats[i].keep())',
                  'pick(i, existing, false)']
         self.assertEqual([keep.index(t) for t in steps], sorted(keep.index(t) for t in steps))
@@ -222,6 +227,25 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertNotIn(token, keep)
         self.assertIn('internal const val ROW_BAND = 4', self.window)
         self.assertIn('count in 4..128', self.viewport)
+
+    def test_held_translation_borrows_only_the_current_grant_and_commits_after_real_placement(self):
+        host = (UI / 'ShortTablePlacement.kt').read_text()
+        self.assertIn('remember(nativeRows, clock)', self.viewport)
+        enter = host.split('fun enter(', 1)[1].split('fun placedChild(', 1)[0]
+        order = ['guard.detachedList(list)', 'allowed()', 'sameTableInterval(', 'guard.whollyAboveViewport(',
+                 'rows.prepareHeldTranslation(', 'deferred?.pending(pending)', 'node?.invalidatePlacement()']
+        self.assertEqual([enter.index(x) for x in order], sorted(enter.index(x) for x in order))
+        descend = host.split('placement.enter(', 1)[1]
+        self.assertLess(descend.index('child.place(0, 0)'), descend.index('placement.placedChild()'))
+        self.assertLess(descend.index('placement.placedChild()'), descend.index('finally { placement.leave() }'))
+        self.assertIn('rows.cancelHeldTranslation()', host.split('fun leave()', 1)[1])
+        prepare = self.window.split('fun prepareHeldTranslation(', 1)[1].split('fun cancelHeldTranslation()', 1)[0]
+        for token in ('picked != windowSize', 'admittedCount != end - first', 'i != first + p',
+                      '!seats[i].stillPlaced', '!seats[i].held', 'expiringBand(', 'seats[i].expires',
+                      'top + edges[i + 1] <= -reach', 'top + edges[i] >= height + reach'):
+            self.assertIn(token, prepare)
+        self.assertNotIn('.keep()', prepare)
+        self.assertIn('renewing = false', self.window.split('fun begin()', 1)[1].split('private fun pick(', 1)[0])
 
     def test_spent_plain_rows_keep_a_blocker_without_impersonating_a_draw(self):
         ink = (UI / 'MarkdownInk.kt').read_text()

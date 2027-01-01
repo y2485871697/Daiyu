@@ -54,6 +54,8 @@ internal class ShortRowSeat(private val budget: ShortReturnBudget, private val w
     }
 
     fun placed() { placed = owner != null }
+    // A rebound owner must see its own native placement before it can stay put.
+    val stillPlaced: Boolean get() = placed && skipped == 0
 
     // A group may release unplaced seats early, never extend an individual lease.
     val expires: Boolean get() = skipped >= 8

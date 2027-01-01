@@ -508,9 +508,11 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         tap.source(ReplayFrameProbe.Source.TABLE, mismatch)
         if (spent != null) tap.source(ReplayFrameProbe.Source.TABLE, spent)
     }
-    // Never move a live endpoint, a partial table or a parked seat into the
-    // translation-only path. Keep this boundary stable through selection.
-    val placement = if (nativeRows != null && !pinEndpoint) remember { ShortTablePlacement() } else null
+    // Never move a live endpoint or a partial table into the translation-only
+    // path. A new window cannot inherit the old window's parked seats.
+    val placement = if (nativeRows != null && !pinEndpoint) remember(nativeRows, clock) {
+        ShortTablePlacement(nativeRows, clock)
+    } else null
     // The row layer stays under the horizontal clip, border and parent clearance.
     val layer = if (moving != null) Modifier.graphicsLayer() else Modifier
     val display = if (placement == null) layer else layer.then(placement.link)
@@ -694,7 +696,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                         composeWindow()
                     }
                     deferred?.pending(false)
-                    if (nativeRows?.hadWindow == false) placement?.placed(edges, count, count, margin, false)
+                    placement?.placed(edges, count, count, margin, false)
                     ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                     return@layout
                 }
@@ -725,7 +727,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                             if (away) keepOmitted(0, 0)
                             composeWindow()
                         }
-                        if (nativeRows?.hadWindow == false) placement?.placed(edges, 0, 0, margin, guard != null)
+                        placement?.placed(edges, 0, 0, margin, guard != null)
                         ScrollTextTiming.replay?.tablePlacement(count, 0, false, guard != null)
                         return@layout
                     }
@@ -908,10 +910,9 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 val mounted = nativeRows?.fullCount ?: ungroupedFull
                 boundaries.short?.placed(edges, mounted, changed)
                 if (changed) mismatch.value = true
-                // Retained rows must still age once per placement. Don't reuse
-                // a sparse window, or a window without a native size match.
-                if (!changed && nativeRows?.contiguousFrom(first) == true)
-                    placement?.placed(edges, first, first + placedRows, margin, heldBelow || clipped)
+                // The host rechecks both the exact admissions and any return
+                // leases. A size mismatch always needs the real child pass.
+                if (!changed) placement?.placed(edges, first, first + placedRows, margin, heldBelow || clipped)
                 ScrollTextTiming.replay?.tablePlacement(count, placedRows, changed, guard != null)
                 } finally {
                     if (frameProbe != null && frameProbe === ReplayFrameProbe.sink)

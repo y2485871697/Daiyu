@@ -286,6 +286,51 @@ class ChatMenuIsolationCompositionTest {
         } finally { host.close() }
     }
 
+    @Test fun rowRelayFollowsCurrentReceiptsWithoutBindingEitherBarOrTheNextVisit() = runBlocking {
+        val host = Host(this)
+        val version = mutableStateOf(0)
+        val generation = mutableStateOf(1L)
+        val calls = mutableListOf<String>()
+        lateinit var page: ChatScreenActions
+        lateinit var rows: ChatScreenActions
+        try {
+            host.composition.setContent {
+                val n = version.value
+                val visit = "${generation.value}:$n"
+                val supplied = ChatScreenActions(
+                    onSend = { calls.add("send:$visit") }, onMore = { calls.add("more:$visit") },
+                    onProjectedDraftEdit = if (n == 0) null else { _, _, _, _ -> true },
+                    onCopy = { calls.add("copy:$visit") },
+                    onVisibleCompleted = CompletionReadAction { calls.add("visible:$visit") },
+                    onVisibleToolCard = { _, _ -> n != 0 },
+                )
+                val bars = rememberRetainedPageActions(true, "chat", generation.value, supplied)
+                androidx.compose.runtime.key(generation.value) {
+                    val bound = rememberStableChatActions(bars, rowsOnly = true)
+                    SideEffect { page = bars; rows = bound }
+                }
+            }
+            host.settle()
+            val initial = rows
+            assertFalse(initial.onVisibleToolCard("row", "call"))
+            version.value = 1
+            host.settle()
+            assertSame(initial, rows)
+            assertTrue(initial.onVisibleToolCard("row", "call"))
+            assertNull(rows.onProjectedDraftEdit)
+            rows.onMore(); rows.onSend("ignored")
+            assertTrue(calls.isEmpty())
+            page.onMore(); page.onSend("send")
+            assertTrue(checkNotNull(page.onProjectedDraftEdit)("a", "b", 0, 1))
+            initial.onVisibleCompleted(setOf("row"))
+            generation.value = 2L
+            host.settle()
+            assertNotSame(initial, rows)
+            initial.onCopy("row"); rows.onCopy("row")
+            assertEquals(listOf("more:1:1", "send:1:1", "visible:1:1", "copy:1:1", "copy:2:1"), calls)
+        } finally { host.close() }
+    }
+
     @Test fun barWritesKeepVisitAndPressedPlaybackButFollowLiveCallbacksAndDraftCapability() = runBlocking {
         val host = Host(this)
         val generation = mutableStateOf(1L)
@@ -455,7 +500,7 @@ class ChatMenuIsolationCompositionTest {
                 val active = n % 2 == 0
                 val raw = ChatScreenActions(onCopy = { clicks.add(n) }, onVisibleTextAdvance = { advances.add(n) })
                 val actions = rememberRetainedPageActions(active, "chat", 1L, raw)
-                val stable = rememberStableChatActions(actions)
+                val stable = rememberStableChatActions(actions, rowsOnly = true)
                 for (index in sections.indices) {
                     val reply = SectionReplies(sections[index], owners[index % owners.size])
                     val bindings = rememberReplySectionBindings(reply, stable,

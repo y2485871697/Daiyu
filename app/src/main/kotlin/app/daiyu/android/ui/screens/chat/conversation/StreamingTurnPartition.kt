@@ -14,6 +14,7 @@ internal class StreamingTurnPartition private constructor(
     private val physicalStart: Int,
     private val logicalStart: Int,
     private val firstKey: String,
+    val hasRunTools: Boolean,
 ) {
     /** Synchronous only. Never publish a subList that pins the previous live suffix. */
     class Prefix internal constructor(val physicalStart: Int, val logicalStart: Int,
@@ -77,11 +78,16 @@ internal class StreamingTurnPartition private constructor(
             // A later terminal_read may settle a command in an earlier run. Also, the
             // full mapper's identity index is last-wins even across owners. Check both
             // sides on each admission, including the snapshot that seeded the prefix.
+            // The same-window path must never re-use a projected terminal label,
+            // live receipt or clock. Check both the expanded run (including other
+            // segments of this reply) and the raw owner used by control projection.
+            var hasRunTools = active.historySegments.isNotEmpty() && active.blocks.any { it is MessageBlock.Tool }
             var tools: IdentityHashMap<MessageBlock.Tool, Boolean>? = null
             for (index in logical until history.size) {
                 val row = history[index]
                 if (row.runId != active.runId) return null
                 for (block in row.blocks) if (block is MessageBlock.Tool) {
+                    hasRunTools = true
                     if (block.invocation.name == "terminal_read") return null
                     if (fixed != null) {
                         if (block in fixed.tools) return null
@@ -96,7 +102,52 @@ internal class StreamingTurnPartition private constructor(
                 for (block in history[index].blocks) if (block is MessageBlock.Tool && tailTools.containsKey(block)) return null
             }
             return StreamingTurnPartition(WorkStepOwnerUi(active.conversationId.value, active.runId.value, active.id.value),
-                live, physical, logical, keys[logical].listKey)
+                live, physical, logical, keys[logical].listKey, hasRunTools)
         }
     }
+}
+
+/** A receipt for one successfully installed, immutable physical window. Never store
+ * messages, rows, controller state or capabilities in it. Reference arguments are
+ * opaque identity witnesses only; collecting a witness is a miss, not absence. */
+internal class MappingInputs(
+    val partition: StreamingTurnPartition, val window: Any,
+    private val data: Long, private val editor: Long, private val zone: java.time.ZoneId?,
+    loaded: Any, receipts: Any?, media: Any?, identities: Any, questions: Any,
+    timeline: Any, messages: List<Message>, private val unfiltered: Boolean,
+) {
+    private class Identity(value: Any?) {
+        private object Absent
+        private val reference = java.lang.ref.WeakReference(value ?: Absent)
+        fun same(other: Identity) = reference.get()?.let { it === other.reference.get() } == true
+    }
+    private val key = Identity(loaded)
+    private val snapshot = Identity(receipts)
+    private val videos = Identity(media)
+    private val replies = Identity(identities)
+    private val cards = Identity(questions)
+    private val events = Identity(timeline)
+    private val physical = Identity(messages)
+
+    // A replacement can reuse the prefix only. Its host checks reconnect
+    // positions and workflow boundaries; it always maps the current run.
+    fun matches(previous: MappingInputs) = unfiltered && previous.unfiltered &&
+        data == previous.data && editor == previous.editor &&
+        zone == previous.zone && key.same(previous.key) && snapshot.same(previous.snapshot) &&
+        videos.same(previous.videos) && replies.same(previous.replies) && cards.same(previous.cards)
+
+    // More restrictive than prefix admission. A different tool execution can
+    // have the very same durable read key. Only a tool-free current run makes
+    // committedReader and live controller callbacks irrelevant: all earlier
+    // rows are separated by run, so neither can resolve their active owner.
+    fun unchangedRun(previous: MappedRun, turns: List<ChatTurnUi>): List<ChatTurnUi>? {
+        val old = previous.inputs
+        if (window !== old.window || previous.published.get() !== turns || !physical.same(old.physical) ||
+            partition.hasRunTools || old.partition.hasRunTools || !events.same(old.events) || !matches(old)) return null
+        return if (partition.prefixFrom(old.partition, turns) != null) turns else null
+    }
+}
+
+internal class MappedRun(val inputs: MappingInputs, turns: List<ChatTurnUi>) {
+    val published = java.lang.ref.WeakReference(turns)
 }

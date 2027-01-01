@@ -555,7 +555,7 @@ class ChatResumeScrollContract(unittest.TestCase):
 
     def test_read_grant_observes_raw_callback_but_executes_latest_stable_handler(self):
         raw = 'val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)'
-        stable = 'val actions = rememberStableChatActions(actions)'
+        stable = 'val actions = rememberStableChatActions(actions, rowsOnly = true)'
         self.assertEqual(1, self.chat.count(raw))
         self.assertLess(self.chat.index(raw), self.chat.index(stable))
         receipts = self.chat.split('// Read confirmation', 1)[1].split('SideEffect { onViewportReady(', 1)[0]

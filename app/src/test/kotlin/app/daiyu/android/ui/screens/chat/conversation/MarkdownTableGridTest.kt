@@ -4,6 +4,7 @@ import app.daiyu.android.MarkdownBlock
 import app.daiyu.android.MarkdownBlock.Alignment.LEFT
 import app.daiyu.android.MarkdownBlock.Alignment.RIGHT
 import app.daiyu.android.MarkdownInline
+import app.daiyu.android.diagnostics.ScrollTextTiming
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -152,6 +153,128 @@ class MarkdownTableGridTest {
             window.placeAdmitted { }
             return bands
         }
+
+        fun park(first: Int, end: Int, top: Float, height: Int, margin: Int, clock: ScrollTextTiming.RowClock? = null) {
+            assertTrue(sameTableInterval(edges, first, end, top, height, margin))
+            window.begin()
+            for (i in first until end) window.admit(i, -1)
+            window.keepOmitted(first, end, edges, top, height, margin, clock) { true }
+            window.window()
+            window.placeAdmitted { assertTrue(it in first until end) }
+        }
+    }
+
+    @Test fun heldTranslationAgesBothCutsOnceEvenWhenTheChildAlsoRuns() {
+        for (individual in listOf(false, true)) {
+            val grid = WindowFixture(8, individual)
+            val w = grid.window
+            val clock = ScrollTextTiming.RowClock()
+            val bands = grid.mount(0, 1, 2, 3, 4, 5, 6, 7)
+            grid.park(2, 6, -25f, 30, 0, clock)
+            assertEquals(4, grid.budget.held)
+            assertFalse(w.contiguousFrom(2))
+            assertTrue(w.prepareHeldTranslation(2, 6, grid.edges, -25f, 30, 0))
+            w.cancelHeldTranslation()
+            w.finishHeldTranslation(clock)
+            for (pass in 2..8) {
+                val top = -25f + pass * .25f
+                assertTrue(sameTableInterval(grid.edges, 2, 6, top, 30, 0))
+                if (pass == 6) {
+                    grid.seats[3].unbind(grid.owners[3])
+                    grid.seats[3].bind(grid.owners[3])
+                }
+                assertEquals(pass != 6, w.prepareHeldTranslation(2, 6, grid.edges, top, 30, 0))
+                // Child runs independently after a good proof (4), or must place a rebound owner (6).
+                if (pass == 4 || pass == 6) grid.park(2, 6, top, 30, 0, clock)
+                w.finishHeldTranslation(clock)
+                w.finishHeldTranslation(clock)
+                assertEquals(pass * 4L, clock.warmWindow()[0])
+                assertEquals(4, grid.budget.held)
+                assertEquals(listOf(1, 0, 6, 7), grid.events.map { it.first })
+            }
+            assertFalse(w.prepareHeldTranslation(2, 6, grid.edges, -25f, 30, 0))
+            val gaps = mutableListOf<Int>()
+            w.begin()
+            repeat(8) { i -> w.admit(i, -1) { gaps.add(it) } }
+            assertSame(bands, w.window())
+            assertEquals(listOf(8, 8, 8, 8), gaps)
+            assertEquals(0, grid.budget.held)
+        }
+    }
+
+    @Test fun losingASeatDuringDescentCannotPartiallyRenewTheOtherCut() {
+        for (lost in listOf(3, 7)) {
+            val grid = WindowFixture(8)
+            val clock = ScrollTextTiming.RowClock()
+            val w = grid.window
+            grid.mount(0, 1, 2, 3, 4, 5, 6, 7)
+            grid.park(2, 6, -25f, 30, 0, clock)
+            assertTrue(w.prepareHeldTranslation(2, 6, grid.edges, -24f, 30, 0))
+            grid.seats[lost].unbind(grid.owners[lost])
+            grid.seats[lost].bind(grid.owners[lost])
+            w.finishHeldTranslation(clock)
+            assertEquals(4L, clock.warmWindow()[0])
+            val gaps = mutableListOf<Int>()
+            w.begin()
+            repeat(8) { i -> w.admit(i, -1) { gaps.add(it) } }
+            assertEquals(List(if (lost == 3) 4 else 3) { 1 }, gaps)
+            assertEquals(0, grid.budget.held)
+        }
+    }
+
+    @Test fun unchangedAdmissionsCannotHideEitherOpenReturnCut() {
+        // With height 22 and margin 2 the return cuts are -24 and 46.
+        // Row zero's bottom or row seven's top hits equality before a visible cut.
+        for (prefix in listOf(true, false)) {
+            val grid = WindowFixture(8)
+            val w = grid.window
+            val first = if (prefix) 3 else 2
+            val end = first + 3
+            val cut = if (prefix) -34f else -24f
+            val inside = if (prefix) cut + .25f else cut - .25f
+            grid.mount(0, 1, 2, 3, 4, 5, 6, 7)
+            grid.park(first, end, inside, 22, 2)
+            assertTrue(w.prepareHeldTranslation(first, end, grid.edges, inside, 22, 2))
+            w.finishHeldTranslation()
+            assertTrue(sameTableInterval(grid.edges, first, end, cut, 22, 2))
+            assertFalse(w.prepareHeldTranslation(first, end, grid.edges, cut, 22, 2))
+            w.finishHeldTranslation()
+            grid.park(first, end, cut, 22, 2)
+            assertEquals(7, w.windowSize)
+            assertEquals(if (prefix) 1 else 0, w.firstRow)
+            assertEquals(if (prefix) 7 else 6, w.lastRow)
+            val retired = if (prefix) 0 else 7
+            grid.seats[retired].unbind(grid.owners[retired])
+            // No partial renewal of earlier picks on the failed preflight.
+            val gaps = mutableListOf<Int>()
+            w.begin()
+            repeat(8) { i -> w.admit(i, -1) { gaps.add(it) } }
+            assertEquals(listOf(3, 3, 3, 3), gaps)
+        }
+    }
+
+    @Test fun parkedOnlyTranslationRejectsLostOwnersAndNeverMakesAdmissions() {
+        for (above in listOf(true, false)) {
+            val grid = WindowFixture(4)
+            val w = grid.window
+            val i = if (above) 3 else 0
+            val cut = if (above) 4 else 0
+            val top = if (above) -42f else 22f
+            val limit = if (above) -60f else 40f
+            grid.mount(i)
+            grid.park(cut, cut, top, 20, 0)
+            assertTrue(w.prepareHeldTranslation(cut, cut, grid.edges, top, 20, 0))
+            w.finishHeldTranslation()
+            assertFalse(w.hasAdmissions)
+            assertEquals(1, grid.budget.held)
+            assertFalse(w.prepareHeldTranslation(cut, cut, grid.edges, limit, 20, 0))
+            grid.seats[i].unbind(grid.owners[i])
+            grid.seats[i].bind(grid.owners[i])
+            assertFalse(w.prepareHeldTranslation(cut, cut, grid.edges, top, 20, 0))
+            grid.park(cut, cut, top, 20, 0)
+            assertFalse(w.hadWindow)
+            assertEquals(0, grid.budget.held)
+        }
     }
 
     @Test fun changingBandsReuseOnlyPrivateVectorsAndNeverRewritePublishedSlots() {
@@ -215,6 +338,8 @@ class MarkdownTableGridTest {
         val placed = mutableListOf<Pair<Int, Int>>()
         w.placeAdmitted { placed.add(it to w.position(it)) }
         assertEquals(listOf(2 to 2, 5 to 3), placed)
+        // Two parked sides cannot turn non-contiguous admissions [2, 5] into [2, 4).
+        assertFalse(w.prepareHeldTranslation(2, 4, grid.edges, -20f, 20, 0))
 
         w.begin()
         assertEquals(3, w.cover(1, 3)) // held: not continuously placed

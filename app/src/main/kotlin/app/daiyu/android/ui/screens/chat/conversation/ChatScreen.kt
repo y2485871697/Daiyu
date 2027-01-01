@@ -193,6 +193,9 @@ data class ChatScreenActions(
 // Covered visits never receive a live bar writer. Constructing new default no-ops for
 // each message appearance change would nevertheless look like a new command owner.
 private val InactiveChatActions = ChatScreenActions()
+// The list has neither bar. Supply inert values of the same type without a
+// second set of editor/header snapshot observers or a press relay per list.
+private val NoRowBars = ChatBarRelays(InactiveChatActions.headerWrites(), InactiveChatActions.editorWrites())
 
 // The footer can still be seen under another surface. Its appearance is not
 // authority to handle input, observe completion or report a foreground draw.
@@ -272,13 +275,16 @@ internal fun rememberRetainedPageActions(active: Boolean, owner: String?, genera
 
 /** Same callbacks behind a stable instance: rows skip recomposition while the host rebuilds actions. */
 @Composable
-internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Boolean = false): ChatScreenActions {
+internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Boolean = false,
+    rowsOnly: Boolean = false,
+): ChatScreenActions {
     val latest = rememberUpdatedState(a)
-    val (header, editor) = rememberChatBarRelays(a)
+    val (header, editor) = if (rowsOnly) NoRowBars else rememberChatBarRelays(a)
+    val draftEdit = !rowsOnly && a.onProjectedDraftEdit != null
     // At the page boundary preserve a real receipt token; the list uses its
     // identity to reject a visible-completion callback from the previous visit.
     val readOwner = if (retainReadOwner) a.onVisibleCompleted as? CompletionReadAction else null
-    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, a.onProjectedDraftEdit == null, readOwner) { ChatScreenActions(
+    return remember(a.messageActionsEnabled, a.messageBranchEnabled, a.regenerationPreparing, a.regenerationTargetKeys, a.messageSpeechEnabled, a.messageQuoteEnabled, a.messageActionsCovered, a.historyActionsReadOnly, a.regenerationTargetsPending, a.editingMessageKey, a.hasCompletionToRead, a.replyAdmissionRevision, a.replyAdmissionKeys, a.workflowClosingKeys, rowsOnly, draftEdit, readOwner) { ChatScreenActions(
         onOpenSidebar = header.onOpenSidebar,
         onMore = header.onMore,
         onCompressionSendBlocked = editor.onCompressionSendBlocked,
@@ -289,7 +295,7 @@ internal fun rememberStableChatActions(a: ChatScreenActions, retainReadOwner: Bo
         onTextChange = editor.onTextChange,
         onSelectionChange = editor.onSelectionChange,
         onReferenceShortcut = editor.onReferenceShortcut,
-        onProjectedDraftEdit = if (a.onProjectedDraftEdit == null) null else editor.onProjectedDraftEdit,
+        onProjectedDraftEdit = if (draftEdit) editor.onProjectedDraftEdit else null,
         onControlPress = editor.onControlPress,
         onControlRelease = editor.onControlRelease,
         onPrimaryTap = editor.onPrimaryTap,

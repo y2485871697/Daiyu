@@ -109,7 +109,11 @@ internal class ShortRowWindow<S : Any>(
         else -> ReplayFrameProbe.Work.WINDOW_MIXED
     }
 
+    private var renewing = false
+
     fun begin() {
+        // A real pass (including eager and lookahead) owns its own seat transitions.
+        renewing = false
         incomingKinds = 0
         picked = 0
         admittedCount = 0
@@ -150,12 +154,71 @@ internal class ShortRowWindow<S : Any>(
         val reach = height.toFloat() + margin
         if (top >= height + reach || top + edges.last() <= -reach) return
         if (!allowed()) return
+        timedKeep(clock) {
+            retain(seats, prefix, suffix, top, edges, height, reach)
+            picked - admittedCount
+        }
+    }
+
+    private inline fun timedKeep(clock: ScrollTextTiming.RowClock?, keep: () -> Int) {
         val start = if (clock != null) System.nanoTime() else 0L
-        retain(seats, prefix, suffix, top, edges, height, reach)
+        val kept = keep()
         if (clock != null) {
             val until = System.nanoTime()
-            clock.kept(picked - admittedCount, until - start)
+            clock.kept(kept, until - start)
             ReplayFrameProbe.sink?.region(ReplayFrameProbe.Area.TABLE_KEEP, start, until)
+        }
+    }
+
+    private fun expiringBand(seats: Array<ShortRowSeat>, band: Int): Boolean {
+        val start = band * ROW_BAND
+        for (i in start until minOf(start + ROW_BAND, count)) if (seats[i].expires) return true
+        return false
+    }
+
+    // The host has proved the same two physical cuts and the live detached grant.
+    // Admissions precede parked picks in active[], even for a reused band. Only
+    // mounted slots can be retained: if *every* omitted pick survives, there can
+    // be neither a new claim nor a removal. Do not age anything on a failed proof.
+    fun prepareHeldTranslation(first: Int, end: Int, edges: IntArray, top: Float, height: Int, margin: Int): Boolean {
+        renewing = false
+        val seats = this.seats ?: return false
+        if (picked != windowSize || picked <= admittedCount || admittedCount != end - first ||
+            !top.isFinite() || height <= 0) return false
+        for (p in 0 until admittedCount) {
+            val i = active[p]
+            if (i != first + p || !seats[i].stillPlaced) return false
+        }
+        val reach = height.toFloat() + margin
+        if (top >= height + reach || top + edges.last() <= -reach) return false
+        for (p in admittedCount until picked) {
+            val i = active[p]
+            if (!seats[i].held || seats[i].expires || !separateRows && expiringBand(seats, i / ROW_BAND)) return false
+            if (i < first) {
+                if (top + edges[i + 1] <= -reach) return false
+            } else if (i < end || top + edges[i] >= height + reach) return false
+        }
+        renewing = true
+        return true
+    }
+
+    fun cancelHeldTranslation() { renewing = false }
+
+    // Same synchronous placement, after child.place. An independent child
+    // invalidation consumes the turn via begin() instead, never a second skip.
+    fun finishHeldTranslation(clock: ScrollTextTiming.RowClock? = null) {
+        if (!renewing) return
+        renewing = false
+        val seats = checkNotNull(this.seats)
+        // A dispose/rebind during descent must not partially renew the other side.
+        for (p in 0 until admittedCount) if (!seats[active[p]].stillPlaced) return
+        for (p in admittedCount until picked) if (!seats[active[p]].held) return
+        timedKeep(clock) {
+            for (p in admittedCount until picked) {
+                // Already held: no new claim or user callback during this loop.
+                if (seats[active[p]].keep()) ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.SLOT_KEPT)
+            }
+            picked - admittedCount
         }
     }
 
@@ -172,10 +235,7 @@ internal class ShortRowWindow<S : Any>(
             val bit = 1 shl band
             if (rowKeys == null && checkedBands and bit == 0) {
                 checkedBands = checkedBands or bit
-                val startRow = band * ROW_BAND
-                for (j in startRow until minOf(startRow + ROW_BAND, count)) {
-                    if (seats[j].expires) { expiringBands = expiringBands or bit; break }
-                }
+                if (expiringBand(seats, band)) expiringBands = expiringBands or bit
             }
             if (expiringBands and bit != 0 && seats[i].held) return
             if (seats[i].keep()) {

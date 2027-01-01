@@ -80,6 +80,8 @@ jobs:
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealHapticsTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownRevealInvalidationTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.StreamingWindowTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownTableGridTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.ChatMenuIsolationCompositionTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownProjectionTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.ReconnectPartsTest \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownProjectionCacheTest \
@@ -191,11 +193,26 @@ jobs:
           from pathlib import Path
           import os, xml.etree.ElementTree as ET
           expected = set('RunCheckpointCodecTest MessageTimeTest RunnerHistorySegmentsTimeTest TerminalHistorySealTest MessageDisplayStoreTest ConversationPreviewTest MarkdownAdmissionCompositionTest RetainedArchivePlacementTest ContinuationTextTest RunnerHistorySegmentsTest StreamingWindowTest MarkdownProjectionTest ReconnectPartsTest MessageActionRenderedRevisionTest WorkflowNarrationCompositionTest RunnerToolActivityTest TerminalToolTargetTest ToolActivityUiTest WorkProcessProgressTest AssistantWorkflowContentTest AndroidCheckpointJsonWriterTest CheckpointAppendTest CheckpointAppendSQLiteTest ConversationMessageDecodeReuseSQLiteTest RunCheckpointQuotedStringsTest AndroidRunCheckpointQuotedStringsTest PageBackMotionTest SettingsPresentationTest ChatRowPrefetchStrategyTest CheckpointJsonWriterTest ChatTurnMapperTest ToolPresentationCacheTest FramePerformanceLogTest NavigationFrameBandTest PreparedRequestBodyTest MessageMediaPreviewBridgeTest ChatRunnerTest SessionTranscriptTest AllProtocolRequestRetryTest ChatIsolationTest RuntimeCheckpointReuseTest PackedReceiptSpellingTest SQLiteTextChunksTest MatchedReceiptColumnsTest ArchiveWindowTest PreparedHistoryTest ChatInitialPositionPolicyTest MessageHistoryTest ModelHistoryTest ChatRunnerRequestRetryTest ReasoningRepetitionGuardTest ChatRunnerRepetitionTest ChatRunnerBatchTransactionTest MarkdownParserTest ProviderRequestOptionsValidationTest MarkdownProjectionCacheTest MarkdownRevealTest MarkdownRevealHapticsTest MarkdownRevealInvalidationTest ReconnectMarkdownProjectionAcceptanceTest ReconnectMarkdownRestoreAcceptanceTest'.split())
-          expected.update('ScrollTextTimingTest WorkflowDisclosureMotionTest'.split())
+          expected.update('ScrollTextTimingTest WorkflowDisclosureMotionTest MarkdownTableGridTest ChatMenuIsolationCompositionTest'.split())
           expected.update('MarkdownSourceWindowTest GenerationAttemptInlineEncodingTest GenerationAttemptCodecTest ShizukuCommandEngineTest'.split())
           from collections import Counter
           expected.update('CommitMessageDecodeReuseTest PhysicalSendRevisionTest ToolRichDetailsTest'.split())
           required_methods = {
+              'ChatMenuIsolationCompositionTest': (
+                  'rowRelayFollowsCurrentReceiptsWithoutBindingEitherBarOrTheNextVisit',
+                  'navigationActionHandoffIsolatesSevenSectionsButUpdatesTheRealFooterAndToolReaders',
+                  'retainedVisitKeepsItsReaderNotOldPlacementAfterCoverEditSeekOrCancellation',
+                  'streamingPageKeepsItsShellButNeverRedirectsACoveredOrOutgoingReader',
+                  'retainedLandingApprovalInvalidatesDrawOnlyAndCannotRetargetTheOldList',
+              ),
+              'MarkdownTableGridTest': (
+                  'heldTranslationAgesBothCutsOnceEvenWhenTheChildAlsoRuns',
+                  'losingASeatDuringDescentCannotPartiallyRenewTheOtherCut',
+                  'unchangedAdmissionsCannotHideEitherOpenReturnCut',
+                  'parkedOnlyTranslationRejectsLostOwnersAndNeverMakesAdmissions',
+                  'sparseWindowKeepsNativeOrderButOnlyPlacesAdmissionsAndRearmsBeforeReturn',
+                  'sharedLastBandFreezesExpiryAcrossBothCutsButIndividualSeatsExpireAlone',
+              ),
               'PhysicalSendRevisionTest': ('onlyOwnedRowsRetainTheMeasuredRevision',
                                            'escapedRunsMatchStrictReaderAcrossSlabBoundaries',
                                            'columnScratchPreservesQuotedKeysValuesAndStrictEnd'),
@@ -296,6 +313,10 @@ jobs:
                       assert methods['checkpointKeepsEveryAnchorButInterruptedSealingExcludesPendingCallsBeforeIt'] == 1, (name, methods)
                       assert methods['sharedReasoningBaseIsIdentityExactAndBatchForkCannotMutateEarlierSnapshots'] == 1, (name, methods)
                   if name == 'StreamingWindowTest':
+                      assert len(methods) == 7, methods
+                      assert methods['unchangedPhysicalOwnerDoesNotMakeAFullRemapTheSamePublication'] == 1, (name, methods)
+                      assert methods['exactWindowKeepsOnlyTheInstalledRunAndStillProjectsControlsAndRevision'] == 1, (name, methods)
+                      assert methods['sameSlotCannotProveADynamicToolProjectionEvenWithUnchangedReadKeys'] == 1, (name, methods)
                       assert methods['samePhysicalSlotOnlyReusesOrderingNotLiveContentOrCompletion'] == 1, (name, methods)
                       assert methods['incrementalMapperMatchesFullMappingAndRefusesAmbiguousOwnership'] == 1, (name, methods)
                       assert methods['equalKeyReplacementRebindsCurrentCellsAndChangedRoleGetsFreshMembership'] == 1, (name, methods)

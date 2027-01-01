@@ -895,7 +895,7 @@ private fun ChatMessageListContent(
     val listInputs = remember { NavigationWork.Inputs() }
     val inputFlags = if (listWork == null) 0 else listInputs.changes(listWork.capture, publication.turns, actions, turnExtras)
     val currentReadAction by rememberUpdatedState(actions.onVisibleCompleted)
-    val actions = rememberStableChatActions(actions)
+    val actions = rememberStableChatActions(actions, rowsOnly = true)
     val stableFlags = if (listWork == null) 0 else listInputs.stableChange(actions)
     val feed = rememberChatFeed(publication, physicalHistory, physicalPrefix, retainUnconfirmedRows)
     val incomingTurns = feed.incoming

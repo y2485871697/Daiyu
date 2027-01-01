@@ -2287,32 +2287,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // The window owns the proof, not a cache of old replies. A collected dependency is
-    // a miss, never equivalent to an intentionally absent snapshot. No authority flows
-    // from these identities: the current receipt and question gates must still pass.
-    private class MappingInputs(val partition: StreamingTurnPartition, val window: Any,
-        private val data: Long, private val editor: Long, private val zone: java.time.ZoneId?,
-        loaded: ToolReceiptKey, receipts: app.daiyu.android.ui.RetainedToolOutcomes.Snapshot?,
-        media: ControllerMessageMediaSnapshot?, identities: Map<String, app.daiyu.android.assistants.AssistantReplyIdentity>,
-        questions: Map<Pair<WorkStepOwnerUi, ToolInvocation>, ChatController.QuestionProjection>) {
-        private class Identity(value: Any?) {
-            private object Absent
-            private val reference = java.lang.ref.WeakReference(value ?: Absent)
-            fun same(other: Identity) = reference.get()?.let { it === other.reference.get() } == true
-        }
-        private val key = Identity(loaded)
-        private val snapshot = Identity(receipts)
-        private val videos = Identity(media)
-        private val replies = Identity(identities)
-        private val cards = Identity(questions)
-
-        fun matches(previous: MappingInputs) = data == previous.data && editor == previous.editor &&
-            zone == previous.zone && key.same(previous.key) && snapshot.same(previous.snapshot) &&
-            videos.same(previous.videos) && replies.same(previous.replies) && cards.same(previous.cards)
-    }
-    private class MappedRun(val inputs: MappingInputs, turns: List<ChatTurnUi>) {
-        val published = java.lang.ref.WeakReference(turns)
-    }
     private class StreamOverlay(val previous: MappedRun, val target: Any)
     private var chatPublishSerial = 0L
     private var shownEarlierSupplements: Set<String> = emptySet()
@@ -10232,7 +10206,8 @@ class MainActivity : ComponentActivity() {
             // Keep the already-loaded streaming owner live while the single IO reader is outstanding.
             val active = controller.activeFor(selected?.id)
             // Only this synchronous, scoped overlay can transfer a prefix. An IO result,
-            // navigation, full notification or unchanged owner always maps normally.
+            // navigation or full notification cannot authorize a replacement by key.
+            // An unchanged owner may separately qualify for the exact-window check.
             val scoped = if (stream != null && stream.owner == selected?.id && stream.editor == editorGeneration &&
                 displayWindow == null && active != null && active === controlOwner) currentShownWindow() else null
             val replacement = if (scoped != null && active != null) scoped.replace(active) else null
@@ -10764,8 +10739,8 @@ class MainActivity : ComponentActivity() {
             val currentReceipts = currentToolReceiptKey()
             val receiptsReady = prepareToolReceipts(currentReceipts)
             prepareMessageMedia()
-            // Every row change maps. Share this validated publication between question
-            // binding and run admission; chrome-only changes still defer it until needed.
+            // Validate every row publication before binding questions or admitting
+            // an unchanged mapping. Chrome-only changes still defer it until needed.
             val publication = if (displayWindow == null && receiptsReady &&
                 (rowsChanged || toolReceiptSnapshot?.hasQuestionEvidence == true))
                 ChatTurnMapper.Publication(projection.timelineRows()) else null
@@ -10822,11 +10797,25 @@ class MainActivity : ComponentActivity() {
                     loaded.conversation == live.conversationId) {
                     StreamingTurnPartition.from(publication, live)?.let { partition ->
                         MappingInputs(partition, window.token, loaded.data, loaded.generation, zone, loaded,
-                            toolReceiptSnapshot, messageMediaSnapshot, replyIdentities, questionCards)
+                            toolReceiptSnapshot, messageMediaSnapshot, replyIdentities, questionCards,
+                            visibleTimeline, publication.messages, unfiltered = shownEarlierSupplements.isEmpty())
                     }
                 } else null
                 mappedInputs = inputs
                 val overlay = projection.overlay
+                // No transfer across windows. All read/authority gates above have
+                // run, and withStreamingOwner below still projects current controls.
+                val previous = window?.mappedRun
+                if (overlay == null && previous != null && inputs != null && publication != null &&
+                    visibleTimeline === chatState.timeline && chatState.conversationKey == selected?.id?.value &&
+                    serial == chatPublishSerial) {
+                    val installed = inputs.unchangedRun(previous, chatState.turns)
+                    if (installed != null) {
+                        toolPresentations.retain(publication.history)
+                        ReplayFrameProbe.point(ReplayFrameProbe.Work.MAPPING_KEPT)
+                        return installed
+                    }
+                }
                 val prefix = if (shownEarlierSupplements.isEmpty() && inputs != null && overlay != null && overlay.target === inputs.window &&
                     chatState.conversationKey == selected?.id?.value && overlay.previous.published.get() === chatState.turns &&
                     inputs.matches(overlay.previous.inputs) && workflowBoundaries == oldBoundaries &&
@@ -10836,6 +10825,12 @@ class MainActivity : ComponentActivity() {
                 // Narrow only the mapper's position lookup, never the read key or the
                 // receipt evidence. The cut is between runs: every occurrence of every
                 // queried owner, including repeated call ids, is in this publication's run.
+                if (ReplayFrameProbe.sink != null) ReplayFrameProbe.point(when {
+                    prefix != null -> ReplayFrameProbe.Work.MAPPING_SUFFIX
+                    inputs == null -> ReplayFrameProbe.Work.MAPPING_INELIGIBLE
+                    inputs.partition.hasRunTools -> ReplayFrameProbe.Work.MAPPING_TOOLS
+                    else -> ReplayFrameProbe.Work.MAPPING_FULL
+                })
                 val scopedSources = if (prefix == null) null else window?.runSources
                 val committedReceipts = app.daiyu.android.ui.RetainedToolOutcomes.committedReader(
                     committed, scopedSources ?: currentReceipts.sources)

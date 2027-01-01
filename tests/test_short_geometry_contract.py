@@ -241,13 +241,30 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('deferred.pending(true)', gate)
         self.assertIn('heldBelow = true', gate)
         self.assertNotIn('pending(false)', gate)
-        guard = (UI / 'ChatMessageList.kt').read_text().split('fun detachedList(', 1)[1].split('fun whollyAboveViewport', 1)[0]
-        source = (UI / 'ChatMessageList.kt').read_text()
+        source = (UI / 'StreamingTextClearance.kt').read_text()
+        guard = source.split('override fun detachedList(', 1)[1].split('override fun whollyAboveViewport', 1)[0]
         self.assertIn('hasFence = protect', source)
         self.assertIn('geometry = if (protect) placed else null', source)
         self.assertIn('positioned && !hasFence && placed.list === list && list.isAttached', guard)
         self.assertIn('placed.viewport.isAttached', guard)
         self.assertIn('placed.listHeight == list.size.height', guard)
+
+    def test_table_bounds_are_queries_not_a_second_viewport_or_playback_writer(self):
+        port = (UI / 'TableViewportBounds.kt').read_text().split('internal interface TableViewportBounds {', 1)[1]
+        methods = {line.strip().split('(', 1)[0] for line in port.splitlines() if line.strip().startswith('fun ')}
+        self.assertEqual({'fun tableRoot', 'fun detachedList', 'fun protectsBelow', 'fun whollyAboveViewport',
+                          'fun availableHeight'}, methods)
+        self.assertNotIn('var ', port)
+        self.assertNotIn('StreamingTailViewport', port)
+        self.assertIn('internal class StreamingTextClearance : TableViewportBounds',
+                      (UI / 'StreamingTextClearance.kt').read_text())
+        for name in ('MarkdownTableViewport.kt', 'ShortTablePlacement.kt', 'MovingTable.kt', 'MessageMarkdown.kt'):
+            source = (UI / name).read_text()
+            self.assertIn('guard: TableViewportBounds', source)
+            self.assertNotIn('guard: StreamingTextClearance', source)
+            self.assertNotIn('val guard = LocalStreamingTextClearance.current', source)
+            self.assertNotIn('guard.update(', source)
+            self.assertNotIn('guard.setTypingPending(', source)
 
     def test_clipped_row_still_requires_native_height_and_holds_paint_debt(self):
         window = self.viewport.split('val canClip =', 1)[1].split('boundaries.short?.placed', 1)[0]

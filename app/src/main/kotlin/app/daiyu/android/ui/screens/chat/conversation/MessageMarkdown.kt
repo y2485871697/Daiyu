@@ -1354,7 +1354,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         val viewport = LocalMarkdownTableViewport.current
         val forceRows = LocalSelectionSignal.current?.allTableRows
         val currentInk = LocalMarkdownInk.current
-        val guard = LocalStreamingTextClearance.current
+        val guard: TableViewportBounds? = LocalStreamingTextClearance.current
         val playback = LocalReplyPlayback.current
         // Only whole, plain cells with a known wrapping width. Never move a reveal
         // boundary, grouped columns or a continuation into the placement window.
@@ -1627,7 +1627,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
 // It still owes one native draw per cell. All cells in this path are top-aligned
 // with the same 7.dp padding; the tallest one must NOT block its shorter siblings.
 private class SpentRow(
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds,
     private val publication: MarkdownPaintPublication?, private val playback: ReplyPlayback?,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, count: Int,
     private val seat: ShortRowSeat?,
@@ -1785,7 +1785,7 @@ private class SpentRow(
 // Inputs shared by every fully admitted plain row of one exact table. No native
 // row, selection controller, layout or draw receipt is stored in this factory.
 internal class SpentRowFactory(
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds,
     private val publication: MarkdownPaintPublication, private val playback: ReplyPlayback,
     private val painted: MutableMap<Int, TextLayoutResult>, private val inset: Int, private val columns: Int,
 ) {
@@ -1802,7 +1802,7 @@ internal class SpentRowFactory(
 @Composable
 private fun rememberSpentRow(ink: MarkdownInk, row: List<List<MarkdownInline>>, columns: List<MarkdownTableColumn>,
     offsets: List<Int>, paintOffset: Int, header: Boolean): SpentRow? {
-    val guard = LocalStreamingTextClearance.current ?: return null
+    val guard: TableViewportBounds = LocalStreamingTextClearance.current ?: return null
     val painted = LocalMarkdownPaintedText.current ?: return null
     val playback = LocalReplyPlayback.current
     if (playback?.paused == true || playback?.control?.stopped == true) return null

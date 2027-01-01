@@ -34,7 +34,6 @@ import androidx.compose.foundation.MutatePriority
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -132,7 +131,6 @@ import app.daiyu.android.ui.app.LocalAppearanceSettings
 import app.daiyu.android.domain.RunStatus
 import app.daiyu.android.timeline.ChatTimelineEntry
 import app.daiyu.android.domain.BottomFollowMotion
-import app.daiyu.android.domain.BottomFollowViewport
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
@@ -290,46 +288,6 @@ private fun Modifier.reclaimCompressionLeadGap(remainingGap: Dp): Modifier = lay
 private data class ReplyAdmissionFrame(val revision: Long, val turns: List<ChatTurnUi.Assistant>, val hidden: Boolean)
 
 
-// A prepared archive slot and a live row can occupy the same numeric position.
-// Use only scalar destination identity across suspensions, never a row or its list.
-private data class ScrollSlot(val index: Int, val key: String, val owner: String, val live: Boolean,
-    val assistant: Boolean, val offset: Int)
-
-private fun scrollSlot(index: Int, history: IndexedChatHistory?, prefix: Int, turns: List<ChatTurnUi>,
-    offset: Int = 0): ScrollSlot? {
-    if (index < 0) return null
-    if (index < prefix) return history?.slotKey(index)?.let {
-        ScrollSlot(index, it, history.slotOwner(index) ?: return null, live = false, assistant = false, offset = offset)
-    }
-    return turns.getOrNull(index - prefix)?.let {
-        ScrollSlot(index, it.listKey, it.ownerMessageId, live = true, assistant = it is ChatTurnUi.Assistant, offset = offset)
-    }
-}
-
-// Kept by the visit, never by a lazy item. Only the applied structure may lend
-// viewports and scopes to a later publication. Nothing here keeps the turns list.
-private class AppliedChatRows {
-    var basis: ChatWindowRows.Basis? = null
-        private set
-    var admissions: WorkflowVisualAdmissions? = null
-        private set
-    private var viewports: Map<String, StreamingTailViewport> = emptyMap()
-
-    fun prepareViewports(rows: ChatWindowRows, create: (ChatTurnUi.Assistant) -> StreamingTailViewport) =
-        buildMap<String, StreamingTailViewport>(rows.structure.positions.size) {
-            rows.forEachAssistant { turn ->
-                put(turn.listKey, viewports[turn.listKey] ?: create(turn))
-            }
-        }
-
-    fun commit(order: ChatWindowRows.Basis, members: Map<String, StreamingTailViewport>,
-        scopes: WorkflowVisualAdmissions) {
-        basis = order
-        viewports = members
-        admissions = scopes
-    }
-}
-
 // Plain, list-local state. A short trace survives the preview -> saved row handoff.
 // Read only from existing callbacks; no new draw subscriptions, timers or scroll jobs.
 private class SendScrollTrace {
@@ -372,253 +330,11 @@ private class RegenerationPositionTrace {
     var drawState: List<Any?>? = null
 }
 
-// Main-thread only. A first mount is not a return; a pause while covered is not a second exit.
-private class FollowResumeGate {
-    private var suspended = false
-    fun open(ready: Boolean): Boolean {
-        val returned = suspended && ready
-        suspended = !ready
-        return returned
-    }
-}
-
-// PageRetainedContent can resume the child at commit, after composition selected
-// the old visit. Bind only the layout to the epoch at commit. Never move a
-// motion, gesture, row or text snapshot into the next collector.
-private class FollowHandoff {
-    private var epoch = -1L
-    private var layout: WorkflowVisualScope.ReopenedLayout? = null
-    fun install(committedEpoch: Long, received: WorkflowVisualScope.ReopenedLayout?) {
-        epoch = committedEpoch
-        layout = received
-    }
-    fun receivedFor(visit: Long) = if (visit == epoch) layout else null
-    fun finish(visit: Long) { if (visit == epoch) layout = null }
-}
-
-private class FollowVisit(val epoch: Long, val gesture: Long, private val handoff: FollowHandoff) {
-    val receivedLayout get() = handoff.receivedFor(epoch)
-    fun finish() = handoff.finish(epoch)
-}
-
-private class FollowClearanceLayout : RemeasurementModifier {
-    var remeasurement: Remeasurement? = null
-    var correcting = false
-    var correctionPosted = false
-    // Plain counters: sampling them must never invalidate composition, measure or draw.
-    var tracedRestorePx = 0f
-    var tracedFollowPx = 0f
-    var active = false
-    var coordinates: LayoutCoordinates? = null
-    var followViewport: Triple<androidx.compose.ui.unit.IntSize, Int, Int>? = null
-    var viewportVisit: FollowVisit? = null
-    val viewportLoss = BottomFollowViewport()
-
-    override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
-        this.remeasurement = remeasurement
-    }
-}
-
 // The lazy item keeps the full content extent H. Only its interactive viewport is
 // bounded (V), and placed at q inside that extent. Content has an ordinary scroll
 // offset a, so its *unclipped* origin is itemOrigin + q - a, not itemOrigin.
 // Leaving and resuming the page changes initialContent, not every row in the tail.
 internal val LocalQuestionCardArrival = compositionLocalOf<(String) -> Unit> { {} }
-
-internal val LocalStreamingTextClearance = compositionLocalOf<StreamingTextClearance?> { null }
-
-internal class StreamingTextClearance {
-    private data class Geometry(val list: LayoutCoordinates?, val viewport: LayoutCoordinates?, val offset: Int,
-        val clearance: Int, val height: Int, val clampToViewport: Boolean,
-        val listHeight: Int, val viewportTop: Float, val viewportHeight: Int)
-    private var geometry by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<Geometry?>(null))
-    private var viewportGeometry by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<Geometry?>(null))
-    private var positioned by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
-    private data class ViewportMembership(val list: LayoutCoordinates, val viewport: LayoutCoordinates, val listHeight: Int)
-    // A table projects its own origin during placement. Tail scroll, content
-    // height and the editor inset are not evidence that its host has changed.
-    // A pixel of scroll changes the projection but not the identity of the clip.
-    // Publish membership separately at the sole geometry writer. Read it directly
-    // during placement, without revalidating a derived dependency for each table.
-    private var membership by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT,
-        mutableStateOf<ViewportMembership?>(null))
-    private var hasFence by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
-    // A single synchronous descent of this body has one list clip. Don't carry the
-    // clip through another placement, a draw, a global callback or an anchor repair.
-    private var projecting: LayoutCoordinates? = null
-    private var projectedClip = Float.NaN
-    private var projectedRoot: LayoutCoordinates? = null
-
-    // Only the host side is common. Each table still verifies its own root and
-    // projects its actual current position, including placement-only scrolling.
-    fun tableRoot(host: LayoutCoordinates): LayoutCoordinates {
-        if (host !== projecting) return host.findRootCoordinates()
-        return projectedRoot ?: host.findRootCoordinates().also { projectedRoot = it }
-    }
-    fun placeBody(host: LayoutCoordinates?, block: () -> Unit) {
-        val previous = projecting
-        val previousClip = projectedClip
-        val previousRoot = projectedRoot
-        projectedRoot = null
-        projecting = host
-        projectedClip = Float.NaN
-        try { block() } finally {
-            projecting = previous
-            projectedClip = previousClip
-            projectedRoot = previousRoot
-        }
-    }
-    private fun listClip(list: LayoutCoordinates): Float {
-        if (projecting === list && projectedClip.isFinite()) return projectedClip
-        val top = list.boundsInWindow().top - list.positionInWindow().y
-        if (projecting === list) projectedClip = top
-        return top
-    }
-    private val typingOwners = mutableStateMapOf<Any, Unit>()
-    private val lineSpace = mutableStateMapOf<Any, Int>()
-
-    // Completed leaves have never offered future line space. Their measure,
-    // placement and draw can skip the shared snapshot map entirely.
-    class LineReservation(private val clearance: StreamingTextClearance) {
-        private var offered = false
-
-        fun update(extraHeight: Int) {
-            // This is only a monotonic hint. The map, not this hint, determines
-            // the current reservation (including after an abandoned snapshot).
-            if (extraHeight > 0) offered = true
-            if (offered) clearance.prepareLine(this, extraHeight)
-        }
-    }
-
-    fun prepareLine(owner: Any, extraHeight: Int) {
-        Snapshot.withoutReadObservation {
-            val next = extraHeight.takeIf { it > 0 }
-            if (lineSpace[owner] == next) return@withoutReadObservation
-            if (next != null) lineSpace[owner] = next else lineSpace.remove(owner)
-        }
-    }
-
-    fun reservedHeight(contentHeight: Int, viewportHeight: Int, following: Boolean): Int {
-        if (!following) return 0
-        val extra = lineSpace.values.maxOrNull() ?: return 0
-        return extra.takeIf { contentHeight <= viewportHeight - it } ?: 0
-    }
-    val typingPending: Boolean get() = typingOwners.isNotEmpty()
-    var pacedFollowing by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf(false))
-        private set
-
-    fun setTypingPending(owner: Any, pending: Boolean) {
-        if (pending) {
-            typingOwners[owner] = Unit
-            pacedFollowing = true
-        } else typingOwners.remove(owner)
-    }
-    fun finishPacedFollow() {
-        if (!typingPending) pacedFollowing = false
-    }
-    val held: Boolean get() = !positioned || geometry?.let {
-        it.height > availableHeight(it.viewport) + it.offset + .01f
-    } == true
-
-    fun update(list: LayoutCoordinates?, viewport: LayoutCoordinates?, offset: Int, clearance: Int,
-        height: Int, protect: Boolean, clampToViewport: Boolean) {
-        val attached = list?.isAttached == true && viewport?.isAttached == true
-        val placed = Geometry(list, viewport, offset, clearance, height, clampToViewport,
-            if (attached) list!!.size.height else 0,
-            if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y else 0f,
-            if (attached) viewport!!.size.height else 0)
-        viewportGeometry = placed.takeIf { attached }
-        Snapshot.withoutReadObservation {
-            val old = membership
-            if (!attached) membership = null
-            else if (old == null || old.list !== list || old.viewport !== viewport || old.listHeight != placed.listHeight)
-                membership = ViewportMembership(checkNotNull(list), checkNotNull(viewport), placed.listHeight)
-            hasFence = protect
-        }
-        geometry = if (protect) placed else null
-        positioned = true
-    }
-
-    fun availableHeight(coordinates: LayoutCoordinates?): Float = availableHeight(coordinates, Float.NaN)
-
-    private fun availableHeight(coordinates: LayoutCoordinates?, projectedTop: Float): Float {
-        if (!positioned) return 0f
-        val current = geometry ?: return Float.POSITIVE_INFINITY
-        val list = current.list?.takeIf { it.isAttached } ?: return 0f
-        val viewport = current.viewport?.takeIf { it.isAttached } ?: return 0f
-        val leaf = coordinates?.takeIf { it.isAttached } ?: return 0f
-        val safeBottom = list.size.height - current.clearance.toFloat()
-        val bottom = if (current.clampToViewport)
-            minOf(safeBottom, list.localPositionOf(viewport, Offset.Zero).y + viewport.size.height) else safeBottom
-        // Only protectsBelow can lend a top, from the same live list and table.
-        if (projectedTop.isFinite()) return (bottom - projectedTop).coerceAtLeast(0f)
-        return (bottom - list.localPositionOf(leaf, Offset.Zero).y).coerceAtLeast(0f)
-    }
-
-    fun bodyEndInLeaf(coordinates: LayoutCoordinates?): Float? {
-        val current = viewportGeometry ?: return null
-        val list = current.list?.takeIf { it.isAttached } ?: return null
-        val viewport = current.viewport?.takeIf { it.isAttached } ?: return null
-        val leaf = coordinates?.takeIf { it.isAttached } ?: return null
-        return list.localPositionOf(viewport, Offset.Zero).y - current.offset + current.height -
-            list.localPositionOf(leaf, Offset.Zero).y
-    }
-
-    // The editor can be translucent. Use the physical list edge and keep a return buffer.
-    fun bodyBelowViewport(body: LayoutCoordinates): Boolean {
-        val current = viewportGeometry ?: return false
-        val list = current.list?.takeIf { it.isAttached } ?: return false
-        if (geometry != null || !body.isAttached || current.viewport?.isAttached != true || body.size.height <= 0) return false
-        val bottom = list.localPositionOf(body, Offset.Zero).y + body.size.height
-        return list.size.height > 0 && bottom > list.size.height * 1.25f
-    }
-
-    // A deferred native row must have zero available height. Never infer
-    // protection from the mere presence of the clearance object: it also
-    // survives a detached scroll, when there is no lower admission fence.
-    fun protectsBelow(list: LayoutCoordinates, table: LayoutCoordinates, rowTop: Int,
-        projectedTop: Float = Float.NaN,
-    ): Boolean {
-        val current = geometry ?: return false
-        if (!positioned || current.list !== list || !list.isAttached || !table.isAttached ||
-            current.viewport?.isAttached != true || list.size.height <= 0) return false
-        return availableHeight(table, projectedTop) <= rowTop.toFloat()
-    }
-
-    // Detachment removes the editor fence, not the physical list clip. This
-    // is NOT an admission test. Only a fully spent, detached prefix can use
-    // this extent, and it must still hold its publication until remounted.
-    fun detachedList(list: LayoutCoordinates): Boolean {
-        val placed = membership ?: return false
-        return positioned && !hasFence && placed.list === list && list.isAttached &&
-            placed.viewport.isAttached && list.size.height > 0 && placed.listHeight == list.size.height
-    }
-
-    // The table has just projected its own origin into host, in this same
-    // placement pass. Do not retain it or reuse it for a different list.
-    fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int,
-        host: LayoutCoordinates? = null, projectedTop: Float = Float.NaN,
-    ): Boolean {
-        if (!positioned || height <= 0) return false
-        val leaf = coordinates?.takeIf { it.isAttached } ?: return false
-        // Only tables pass the live host and a same-pass projection. Other observers
-        // must independently read their full geometry dependencies, even in this pass.
-        if (host != null && projectedTop.isFinite()) {
-            val placed = membership ?: return false
-            if (placed.list === host && host.isAttached && placed.viewport.isAttached) {
-                return projectedTop + height <= listClip(host)
-            }
-        }
-        val current = viewportGeometry ?: return false
-        val list = current.list?.takeIf { it.isAttached } ?: return false
-        if (current.viewport?.isAttached != true) return false
-        val visibleTop = list.boundsInWindow().top - list.positionInWindow().y
-        return list.localPositionOf(leaf, Offset.Zero).y + height <= visibleTop
-    }
-
-    fun fits(coordinates: LayoutCoordinates?, height: Int): Boolean =
-        height <= availableHeight(coordinates) + .01f
-}
 
 internal class StreamingTailViewport(initiallyBounded: Boolean) : RemeasurementModifier {
     // A source tool can precede dispatch and the last prose draw. Keep the previous
@@ -1527,53 +1243,19 @@ private fun ChatMessageListContent(
     val reopenedControl = replyPlayback?.control
     val restoreOnEntry = reopenedSnapshot != null && reopenedControl != null && reopenedControl.matches(reopenedSnapshot) &&
         !reopenedControl.pauseRequested && !reopenedControl.stopped && !reopenedControl.finished
-    var interlude by remember(reopenedControl, reopenedSnapshot) { mutableStateOf<ReopenedInterlude?>(null) }
-    var reopenBaselineApplied by remember(reopenedControl, reopenedSnapshot) { mutableStateOf(false) }
-    // Check the one-shot latch at commit, not in list composition. Setting it
-    // must wake the waiting reply, not traverse the list a second time on UP.
+    val workflowRestore = remember(reopenedControl, reopenedSnapshot) { WorkflowRestore() }
     if (restoreOnEntry && reopenedSnapshot != null && reopenedControl != null) {
-        val control = reopenedControl
         SideEffect {
-            if (!reopenBaselineApplied) {
-                // Older reconnect parts already have historical scopes. Only seed the part
-                // that shares the live reply's scope, using the snapshot captured on entry.
-                val part = if (reconnects.isEmpty()) null else reconnectTailPart(reopenedSnapshot, reconnects)
-                val row = part?.turn?.listKey ?: reopenedSnapshot.listKey
-                val snapshot = part?.workflow ?: reopenedSnapshot.workflowContent()
-                control.workflowScope.restoreWorkflowSnapshot(row, snapshot)
-                // A retained child can miss both lifecycle edges. Arm only the
-                // existing follower, never reclaim a reader or start a second visit.
-                if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
-                    followHandoff.install(resumeFollowEpoch, control.workflowScope.reopenedLayout(row))
-                    resumeFollowPending = true
-                }
-                interlude = ReopenedInterlude.capture(row, snapshot)
-                reopenBaselineApplied = true
-                val trace = app.daiyu.android.diagnostics.ChatGeometryTrace
-                if (trace.active) {
-                    val sections = snapshot.presentationSections()
-                    trace.sample("workflow_reopen_snapshot",
-                        "row" to trace.replayOwnerId(row), "reply" to control.diagnosticId,
-                        "scope" to control.workflowScope.diagnosticId, "sections" to sections.size,
-                        "visit_epoch" to currentFollowVisit.epoch, "commit_epoch" to resumeFollowEpoch,
-                        "layout_armed" to (followHandoff.receivedFor(resumeFollowEpoch) != null),
-                        "steps" to snapshot.steps.size, "interlude_candidate" to (interlude != null),
-                        "current_tail_content_count" to tailAssistant?.content?.size)
-                    sections.forEachIndexed { index, section ->
-                        val steps = section.withResolvedTerminalCards().steps
-                        val key = workflowSectionKey(row, index)
-                        val tools = steps.filterIsInstance<MessageContentUi.Tool>()
-                        val reasoning = steps.filterIsInstance<MessageContentUi.Reasoning>()
-                        trace.sample("workflow_reopen_section", "row" to trace.replayOwnerId(key),
-                            "scope" to control.workflowScope.diagnosticId, "section" to index,
-                            "admitted_entries" to control.workflowScope.admittedWorkflowSteps(key, steps),
-                            "tools" to tools.size, "completed_tools" to tools.count { it.step.state == WorkStepState.OK },
-                            "reasoning" to reasoning.size,
-                            "ended_reasoning" to reasoning.count { it.reported.activeSinceNanos == null },
-                            "received_body_chars" to control.workflowScope.reopenedBody(key).sumOf { it.text.length })
-                    }
-                }
+            val restored = workflowRestore.install(reopenedControl, reopenedSnapshot, reconnects) ?: return@SideEffect
+            // Read the epoch at commit. A retained child can miss both lifecycle edges.
+            // Arm only this follower: never reclaim a reader or start a second visit.
+            if (alignActivityReturn && followBottom && !currentDragging && !initialPositionPending) {
+                followHandoff.install(resumeFollowEpoch, restored.layout)
+                resumeFollowPending = true
             }
+            if (ChatGeometryTrace.active) restored.traceRestore(currentFollowVisit.epoch, resumeFollowEpoch,
+                followHandoff.receivedFor(resumeFollowEpoch) != null, workflowRestore.interlude != null,
+                tailAssistant?.content?.size)
         }
     }
     // Long-lived follow and readiness collectors must see the epoch belonging to
@@ -1629,7 +1311,7 @@ private fun ChatMessageListContent(
     fun projectionReady(turn: ChatTurnUi.Assistant) = nestedStates[turn.listKey]?.receipt?.readyFor(turn) == true
     // The collector outlives a return. Read the live suffix and its layout token
     // at decision time: restoreWorkflowSnapshot installs it in a SideEffect.
-    val currentLiveScope by rememberUpdatedState(liveScope)
+    val currentLiveScope by rememberUpdatedState<FollowLayouts?>(liveScope)
     val currentLivePart by rememberUpdatedState(tailOwner?.let { reconnectPartsByKey[it]?.parts?.lastOrNull()?.turn?.listKey })
     fun resumeSectionsLaidOut(turn: ChatTurnUi.Assistant): Boolean {
         if (nestedStates[turn.listKey]?.receipt?.laidOutFor(turn) != true) return false
@@ -1833,7 +1515,7 @@ private fun ChatMessageListContent(
             },
             viewportDetached = { detachedBody.value },
             requestComplete = tailAssistant.listKey in actions.replyAdmissionKeys,
-            readInterlude = { interlude },
+            readInterlude = { workflowRestore.interlude },
             livePart = { current ->
                 if (reconnects.isEmpty()) null
                 else if (assistantTurns[current.listKey] == current) reconnectPartsByKey[current.listKey]?.parts?.lastOrNull()
@@ -2153,8 +1835,8 @@ private fun ChatMessageListContent(
         currentRevisionExit == null && !currentRetainingRows && !holdingReplacement && !initialPositionPending && pageActive && scrollResumed && followBottom && !currentDragging && currentTailIndex >= 0 &&
             (currentScrollSerial == null || currentScrollSerial == consumedScrollSerial) && !currentNestedTail.migrating && disclosureViewport.active == null
 
-    fun ownsFollowVisit(visit: FollowVisit) = currentFollowVisit === visit && visit.epoch == resumeFollowEpoch &&
-        visit.gesture == touchEpoch && canFollowBottom()
+    fun ownsFollowVisit(visit: FollowVisit) = currentFollowVisit === visit &&
+        visit.matches(resumeFollowEpoch, touchEpoch) && canFollowBottom()
 
     // Run after layout, outside placement callbacks, but before a displaced frame is drawn.
     val historyAnchor = if (scrollRequest?.bottomAlignRecentWindow == true && scrollRequest.followBottom &&
@@ -2274,7 +1956,7 @@ private fun ChatMessageListContent(
                     "received_layout" to ownsReceivedLayout(currentFollowVisit, currentTurns.lastOrNull() as? ChatTurnUi.Assistant),
                     "paced_following" to currentNestedTail.textClearance.pacedFollowing,
                     "resume_sections_laid_out" to currentTurns.lastOrNull()?.let { it as? ChatTurnUi.Assistant }?.let(::resumeSectionsLaidOut),
-                    "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied))
+                    "reopen_waiting_baseline" to (restoreOnEntry && !workflowRestore.applied))
             }
         }
         currentFollowVisit.finish()
@@ -2282,11 +1964,7 @@ private fun ChatMessageListContent(
     }
     fun observeFollowViewport(layout: LazyListLayoutInfo) {
         val visit = currentFollowVisit
-        if (clearanceLayout.viewportVisit !== visit) {
-            clearanceLayout.viewportLoss.reset()
-            clearanceLayout.followViewport = null
-            clearanceLayout.viewportVisit = visit
-        }
+        clearanceLayout.bind(visit)
         val viewport = Triple(layout.viewportSize, layout.beforeContentPadding,
             currentOcclusionPx + currentFollowClearancePx)
         // Enabling the document's output spacer is follow debt, not a physical viewport resize.
@@ -3626,7 +3304,7 @@ private fun ChatMessageListContent(
                 "reply" to control?.diagnosticId, "row" to ChatGeometryTrace.replayOwnerId(reply.listKey),
                 "tail_owner" to nestedTail.diagnosticOwner, "cuts" to (split?.placedIds?.size ?: 0),
                 "snapshot_chars" to reopenedSnapshot?.diagnosticTextLength(), "ui_text_chars" to reply.diagnosticTextLength(),
-                "snapshot_applied" to reopenBaselineApplied, "restore_eligible" to restoreOnEntry,
+                "snapshot_applied" to workflowRestore.applied, "restore_eligible" to restoreOnEntry,
                 "paused" to replyPlayback?.paused, "projected" to projectionReady(reply),
                 "settled" to revealSettled(reply), "typing_pending" to nestedTail.textClearance.typingPending)
             control?.traceSwitchBody(selection, elapsed, liveRow)
@@ -4097,8 +3775,8 @@ private fun ChatMessageListContent(
                                 *settled,
                                 "resume_epoch" to resumeFollowEpoch, "resume_pending" to resumeFollowPending,
                                 "resume_sections_laid_out" to tail?.let(::resumeSectionsLaidOut),
-                                "reopen_waiting_baseline" to (restoreOnEntry && !reopenBaselineApplied),
-                                "reopen_baseline_applied" to reopenBaselineApplied,
+                                "reopen_waiting_baseline" to (restoreOnEntry && !workflowRestore.applied),
+                                "reopen_baseline_applied" to workflowRestore.applied,
                                 "tail_projected" to tail?.let(::projectionReady),
                                 "tail_content_px" to currentNestedTail.contentHeight)
                         }
@@ -4447,7 +4125,7 @@ private fun ChatMessageListContent(
                     // A fresh candidate must wait for its entrance baseline. A sheet, however,
                     // keeps this very row mounted. Removing its children for one commit would
                     // measure it at zero and let LazyColumn backfill the previous conversation turn.
-                    val waitingForBaseline = restoreOnEntry && turn.listKey == reopenedSnapshot?.listKey && !reopenBaselineApplied
+                    val waitingForBaseline = restoreOnEntry && turn.listKey == reopenedSnapshot?.listKey && !workflowRestore.applied
                     if (turn is ChatTurnUi.Assistant && reopenedControl?.matches(turn) == true) {
                         val mounted = remember(reopenedControl, turn.listKey) { mutableStateOf(false) }
                         if (!mounted.value) {
@@ -4513,7 +4191,7 @@ private fun ChatMessageListContent(
                             LocalChatPresentationActive provides (!waitingForBaseline && presentationActive && pageActive && scrollResumed),
                             LocalWorkflowVisualScope provides visualScope,
                             LocalReopenedInterlude provides (if (playback != null && playback.control === reopenedControl)
-                                interlude else null),
+                                workflowRestore.interlude else null),
                             LocalToolCardPaintFeedback provides { callId, header ->
                                 val list = clearanceLayout.coordinates?.takeIf { it.isAttached }
                                 if (!waitingForBaseline && list != null && header.isAttached && presentationActive && pageActive && scrollResumed &&

@@ -78,7 +78,7 @@ internal class MovingTable(
     private val offsets: List<List<Int>>, private val paintOffset: Int, private val limit: Int,
     private val visibility: State<Int>, private val selection: State<Boolean>,
     private val env: TableEnvironment, private val measurer: TextMeasurer,
-    private val ink: MarkdownInk, private val guard: StreamingTextClearance?,
+    private val ink: MarkdownInk, private val guard: TableViewportBounds?,
     private val playback: ReplyPlayback?, private val paint: TablePaint,
 ) {
     private val rtl = env.direction == LayoutDirection.Rtl
@@ -260,7 +260,7 @@ private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offse
 @Composable
 internal fun rememberMovingTable(viewport: MarkdownTableViewport, table: MarkdownBlock.Table,
     columns: List<MarkdownTableColumn>, pixels: IntArray, offsets: List<List<Int>>, paintOffset: Int, end: Int,
-    visibility: State<Int>, selection: State<Boolean>, guard: StreamingTextClearance?, playback: ReplyPlayback?,
+    visibility: State<Int>, selection: State<Boolean>, guard: TableViewportBounds?, playback: ReplyPlayback?,
     paint: TablePaint,
 ): MovingTable? {
     val ink = LocalMarkdownInk.current ?: return null

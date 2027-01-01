@@ -99,7 +99,7 @@ internal class ShortTablePlacement {
     }
     val link: Modifier = Element(this)
 
-    fun enter(here: LayoutCoordinates?, list: LayoutCoordinates?, guard: StreamingTextClearance?,
+    fun enter(here: LayoutCoordinates?, list: LayoutCoordinates?, guard: TableViewportBounds?,
         deferred: DeferredTableRows?, allowed: () -> Boolean,
     ) {
         started = ReplayFrameProbe.beginSample()
@@ -142,7 +142,7 @@ internal class ShortTablePlacement {
 
 @Composable
 internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: MarkdownTableViewport,
-    guard: StreamingTextClearance?, deferred: DeferredTableRows?, allowed: () -> Boolean,
+    guard: TableViewportBounds?, deferred: DeferredTableRows?, allowed: () -> Boolean,
     content: @Composable () -> Unit,
 ) {
     if (placement == null) { content(); return }

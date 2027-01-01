@@ -593,7 +593,7 @@ internal class DeferredTableRows(private val publication: MarkdownPaintPublicati
 @Composable
 internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, columns: List<MarkdownTableColumn>,
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
-    offsets: List<List<Int>>, end: Int, guard: StreamingTextClearance?,
+    offsets: List<List<Int>>, end: Int, guard: TableViewportBounds?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
     horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null, directStatic: Boolean = false,
     content: @Composable (Int) -> Unit,

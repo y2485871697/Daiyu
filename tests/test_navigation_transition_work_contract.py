@@ -248,9 +248,10 @@ class NavigationTransitionWorkContract(unittest.TestCase):
     def test_reply_gates_invalidate_readers_and_question_baselines_skip_workflow_partitioning(self):
         listing = (CHAT / 'ChatMessageList.kt').read_text()
         reply = (CHAT / 'ReplyPresentationControl.kt').read_text()
-        for name in ('LocalReplyPlayback', 'LocalReplyCursorDetached', 'LocalStreamingTextClearance',
-                     'LocalChatBottomFollowIntent'):
-            self.assertIn(f'val {name} = compositionLocalOf', listing + reply)
+        clearance = (CHAT / 'StreamingTextClearance.kt').read_text()
+        for name, owner in (('LocalReplyPlayback', reply), ('LocalReplyCursorDetached', reply),
+                            ('LocalStreamingTextClearance', clearance), ('LocalChatBottomFollowIntent', listing)):
+            self.assertIn(f'val {name} = compositionLocalOf', owner)
         # The tail viewport is prepared before question seeding on a restored page.
         # End at the applied-row commit, not at the next unrelated message renderer.
         start = listing.index('val initialQuestionContent =')

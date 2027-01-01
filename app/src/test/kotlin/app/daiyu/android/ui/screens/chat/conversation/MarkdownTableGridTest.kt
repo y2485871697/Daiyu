@@ -8,6 +8,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTableGridTest {
+    @Test fun tableReadsTheLiveFenceWithoutOwningReservationsOrFollowState() {
+        val viewport = StreamingTextClearance()
+        val bounds: TableViewportBounds = viewport
+        val text = Any()
+        assertEquals(0f, bounds.availableHeight(null), 0f)
+        assertFalse(bounds.whollyAboveViewport(null, 10))
+        viewport.prepareLine(text, 14)
+        viewport.setTypingPending(text, true)
+        viewport.update(null, null, 0, 0, 30, protect = false, clampToViewport = false)
+        assertEquals(Float.POSITIVE_INFINITY, bounds.availableHeight(null), 0f)
+        viewport.update(null, null, 0, 0, 30, protect = true, clampToViewport = true)
+        assertEquals(0f, bounds.availableHeight(null), 0f)
+        assertFalse(bounds.whollyAboveViewport(null, 10))
+        assertTrue(viewport.typingPending)
+        assertEquals(14, viewport.reservedHeight(30, 60, following = true))
+        viewport.prepareLine(text, 0)
+        viewport.setTypingPending(text, false)
+        assertFalse(viewport.typingPending)
+        assertEquals(0, viewport.reservedHeight(30, 60, following = true))
+    }
+
     @Test fun translationMatchesOnlyTheExactNativeRowsAtBothOpenCuts() {
         val edges = intArrayOf(0, 51, 157, 171, 350, 409, 480)
         for (height in listOf(1, 83, 800)) for (margin in listOf(0, 96)) {

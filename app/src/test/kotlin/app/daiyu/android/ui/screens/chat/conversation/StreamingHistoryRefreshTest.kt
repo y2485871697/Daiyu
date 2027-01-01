@@ -50,12 +50,129 @@ class StreamingHistoryRefreshTest {
         assertEquals(updated.workflowContent(), appendWorkflow(plain, plain.workflowContent(), updated))
     }
 
+    @Test fun abandonedRowPreparationCannotReplaceTheAppliedViewportOrCommitNewOwners() {
+        val first = ChatTurnUi.Assistant("first")
+        val candidate = ChatTurnUi.Assistant("candidate")
+        val applied = AppliedChatRows()
+        val committed = ChatWindowRows(listOf(first))
+        val scopes = WorkflowVisualAdmissions(setOf(first.listKey))
+        val original = applied.prepareViewports(committed) { StreamingTailViewport(false) }
+        assertNull(applied.basis)
+        applied.commit(committed.basis, original, scopes)
+        val dropped = ChatWindowRows(listOf(candidate), applied.basis)
+        val provisional = applied.prepareViewports(dropped) { StreamingTailViewport(false) }
+        assertSame(committed.basis, applied.basis)
+        assertSame(scopes, applied.admissions)
+        val both = ChatWindowRows(listOf(candidate, first.copy(finalText = "now")), applied.basis)
+        val next = applied.prepareViewports(both) { StreamingTailViewport(false) }
+        assertNotSame(provisional.getValue(candidate.listKey), next.getValue(candidate.listKey))
+        assertSame(original.getValue(first.listKey), next.getValue(first.listKey))
+        val live = checkNotNull(scrollSlot(0, null, 0, listOf(first), offset = 3))
+        assertNotEquals(live, scrollSlot(0, null, 0, listOf(first.copy(ownerMessageId = "other")), offset = 3))
+        assertNotEquals(live, scrollSlot(0, null, 0, listOf(first), offset = 4))
+        assertNull(scrollSlot(0, null, 1, listOf(first)))
+    }
+
+    @Test fun followVisitRejectsPriorGesturesAndCannotReleaseAnotherEpochsLayout() {
+        val gate = FollowResumeGate()
+        assertFalse(gate.open(true))
+        assertFalse(gate.open(false))
+        assertFalse(gate.open(false))
+        assertTrue(gate.open(true))
+        assertFalse(gate.open(true))
+        val handoff = FollowHandoff()
+        val first = FollowVisit(1, 10, handoff)
+        val next = FollowVisit(2, 10, handoff)
+        val layout = object : FollowLayout { override val placementPending = true }
+        assertTrue(first.matches(1, 10))
+        assertFalse(first.matches(1, 11))
+        assertFalse(first.matches(2, 10))
+        handoff.install(2, layout)
+        assertNull(first.receivedLayout)
+        first.finish()
+        assertSame(layout, next.receivedLayout)
+        assertNull(FollowVisit(2, 11, FollowHandoff()).receivedLayout)
+        next.finish()
+        assertNull(next.receivedLayout)
+    }
+
+    @Test fun workflowRestoreInstallsOnlyOnceAndOnlyTheRowCanConfirmPlacement() {
+        val reply = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("t", "run", "ok"))))
+        val control = ReplyPresentationControl(reply.listKey, initiallyLive = true)
+        val restore = WorkflowRestore()
+        assertFalse(restore.applied)
+        val receipt = checkNotNull(restore.install(control, reply, emptyList()))
+        val layout = receipt.layout
+        assertTrue(restore.applied)
+        assertTrue(layout.placementPending)
+        assertNull(restore.install(control, reply, emptyList()))
+        val writer = checkNotNull(control.workflowScope.reopenedLayout(reply.listKey))
+        assertSame(layout, writer)
+        val reader: FollowLayouts = control.workflowScope
+        val next = checkNotNull(WorkflowRestore().install(control, reply, emptyList()))
+        assertNotSame(layout, next.layout)
+        assertSame(layout, receipt.layout)
+        assertSame(next.layout, reader.reopenedLayout(reply.listKey))
+        writer.confirmPlacement()
+        assertFalse(layout.placementPending)
+        assertTrue(next.layout.placementPending)
+        checkNotNull(control.workflowScope.reopenedLayout(reply.listKey)).confirmPlacement()
+        assertFalse(next.layout.placementPending)
+        assertFalse(control.hasTerminalDrawReceipt(reply))
+    }
+
+    @Test fun returnPlanningDoesNotConsumeAnUncommittedCoverOrReplaceTheAppliedBaseline() {
+        val tool = MessageContentUi.Tool(WorkStepUi("t", "run", "ok"))
+        val initial = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true, content = listOf(tool))
+        val newer = initial.copy(content = initial.content + MessageContentUi.Text("body", "next"))
+        val visit = ReplyRouteVisit(initial)
+        val control = ReplyPresentationControl("r", initiallyLive = true)
+        fun plan(ready: Boolean = true, bound: Boolean = true, ticket: ReplyReturn? = null) =
+            visit.plan(ready, bound, ComposerPhase.RUNNING, newer, control, ticket)
+        visit.applied(initial)
+        assertNull(plan())
+        visit.cover()
+        assertNull(plan(ready = false))
+        assertNull(checkNotNull(plan(bound = false)).restore)
+        assertSame(newer, checkNotNull(plan()).restore)
+        assertSame(initial, visit.snapshot)
+        val matched = checkNotNull(plan(ticket = ReplyReturn(7, initial)))
+        assertTrue(matched.route)
+        assertTrue(matched.alignAfterRestore)
+        assertSame(initial, matched.restore)
+        val committed = checkNotNull(plan())
+        assertFalse(committed.alignAfterRestore)
+        visit.commit(committed)
+        assertSame(newer, visit.snapshot)
+        assertNull(plan())
+        visit.applied(newer)
+        visit.cover()
+        assertNull(checkNotNull(plan()).restore)
+        assertSame(initial, checkNotNull(plan(ticket = ReplyReturn(8, initial))).restore)
+        control.finish()
+        assertNull(checkNotNull(plan(ticket = ReplyReturn(9, initial))).restore)
+    }
+
+    @Test fun aFailureOnlyRestoresAfterAnAuthorizedActivityStop() {
+        val failed = ChatTurnUi.Assistant("r", status = RunStatus.FAILED, isStreaming = false,
+            content = listOf(MessageContentUi.Tool(WorkStepUi("t", "run", "failed"))))
+        val visit = ReplyRouteVisit(null)
+        val control = ReplyPresentationControl("r", initiallyLive = true)
+        visit.cover()
+        assertNull(visit.plan(true, true, ComposerPhase.IDLE, failed, control, null)?.restore)
+        val ticket = ReplyReturn(4, failed)
+        assertNull(visit.plan(false, true, ComposerPhase.IDLE, failed, control, ticket))
+        assertSame(failed, visit.plan(true, true, ComposerPhase.IDLE, failed, control, ticket)?.restore)
+        assertNull(visit.plan(true, true, ComposerPhase.IDLE, failed.copy(stopRequested = true), control, ticket)?.restore)
+    }
+
     @Test fun onlyTheSameCoveredPublicationMayResumeWithoutRestoringReceivedText() {
         val reply = ChatTurnUi.Assistant("r", status = RunStatus.RUNNING, isStreaming = true)
         val visit = ReplyRouteVisit(null)
         visit.applied(reply)
         assertFalse(visit.resumeInPlace(reply, false))
-        visit.covered = true
+        visit.cover()
         assertTrue(visit.resumeInPlace(reply, false))
         assertFalse(visit.resumeInPlace(reply, true))
         assertFalse(visit.resumeInPlace(reply.copy(), false))

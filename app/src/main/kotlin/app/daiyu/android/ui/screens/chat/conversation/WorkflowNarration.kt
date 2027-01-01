@@ -41,7 +41,7 @@ internal class WorkflowVisualAdmissions private constructor(
 
 internal val LocalReasoningPaused = compositionLocalOf { false }
 
-internal class WorkflowVisualScope(private val baseline: Boolean) {
+internal class WorkflowVisualScope(private val baseline: Boolean) : FollowLayouts {
     val historicalBaseline: Boolean get() = baseline
     val diagnosticId by lazy(LazyThreadSafetyMode.NONE) { app.daiyu.android.diagnostics.ChatGeometryTrace.newId() }
     val toolStatusWatch by lazy(LazyThreadSafetyMode.NONE) { WorkflowToolStatusWatch() }
@@ -166,7 +166,7 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
     }
     // Reopening a chat displays already accepted steps without replaying entrances.
     // Keep the live tail open; completed earlier sections already crossed a prose boundary.
-    fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent) {
+    fun restoreWorkflowSnapshot(row: String, snapshot: AssistantWorkflowContent): FollowLayout {
         val sections = snapshot.presentationSections()
         sections.forEachIndexed { index, section ->
             val key = workflowSectionKey(row, index)
@@ -194,18 +194,18 @@ internal class WorkflowVisualScope(private val baseline: Boolean) {
             // rewritten sources, bounds restoration even when history seeded this row.
             historicalBodies[key] = false
         }
-        reopenedLayouts[row] = ReopenedLayout(sections.size)
+        return ReopenedLayout(sections.size).also { reopenedLayouts[row] = it }
     }
     // Two visits can have the same section count but different live tails.
-    class ReopenedLayout(val count: Int) {
+    class ReopenedLayout(val count: Int) : FollowLayout {
         // A retained row can publish a valid receipt for its old prefix in the
         // same commit that installs this layout. Only this instance can release it.
         private val positioned = androidx.compose.runtime.mutableStateOf(false)
-        val placementPending get() = !positioned.value
+        override val placementPending get() = !positioned.value
         fun confirmPlacement() { positioned.value = true }
     }
     private val reopenedLayouts = mutableStateMapOf<String, ReopenedLayout>()
-    fun reopenedLayout(row: String) = reopenedLayouts[row]
+    override fun reopenedLayout(row: String): ReopenedLayout? = reopenedLayouts[row]
     fun receivedThoughts(key: String) = reopenedThoughts[key].orEmpty()
     private val reopenedThoughts = mutableStateMapOf<String, Map<String, MessageContentUi.Reasoning>>()
     fun reopenedThought(key: String, itemId: String): MessageContentUi.Reasoning? = reopenedThoughts[key]?.get(itemId)

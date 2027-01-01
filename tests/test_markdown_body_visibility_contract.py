@@ -344,7 +344,7 @@ class MarkdownBodyVisibilityContract(unittest.TestCase):
         self.assertIn('prepareNextLine()', placed)
         draw = clearance.split('}.onGloballyPositioned { coordinates ->', 1)[1].split('}.drawWithContent {', 1)[1]
         self.assertLess(draw.index('frame.drawn = actual'), draw.index('prepareNextLine()'))
-        tail = (BASE / 'ChatMessageList.kt').read_text()
+        tail = (BASE / 'StreamingTextClearance.kt').read_text()
         body_end = tail.split('fun bodyEndInLeaf(', 1)[1].split('fun whollyAboveViewport', 1)[0]
         self.assertIn('val current = viewportGeometry ?: return null', body_end)
         self.assertIn('- current.offset + current.height -', body_end)

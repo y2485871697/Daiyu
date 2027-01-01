@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHAT = ROOT / "app/src/main/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatMessageList.kt"
+CLEARANCE = CHAT.with_name("StreamingTextClearance.kt")
 DEVICE = ROOT / "app/src/androidTest/kotlin/app/daiyu/android/ui/screens/chat/conversation/ChatStreamingOcclusionTest.kt"
 
 
@@ -58,21 +59,23 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "turn.status == RunStatus.RUNNING || !revision.equivalent(releasedClearanceTurn, turn)",
                       "val terminalRevealSettled = turn.status != RunStatus.RUNNING && revealSettled(turn)",
                       "if (terminalRevealSettled) releasedClearanceTurn = turn",
-                      "releasedClearanceTurn = turn",
-                      "val typingPending: Boolean get() = typingOwners.isNotEmpty()",
-                      "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
+                      "releasedClearanceTurn = turn"):
             self.assertIn(token, source)
+        clearance = CLEARANCE.read_text()
+        for token in ("val typingPending: Boolean get() = typingOwners.isNotEmpty()",
+                      "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
+            self.assertIn(token, clearance)
         admission = viewport.split(".onPlaced { viewport ->", 1)[1].split(".drawWithContent {", 1)[0]
         self.assertIn("state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance()", admission)
         self.assertIn("preserveTextClearance && protectClearance() && followIntent()", admission)
         self.assertNotIn("state.textClearance.update(", drawing)
         self.assertIn("val y = -state.scrollOffset.roundToInt()", placement)
         self.assertIn("if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)", placement)
-        self.assertIn("val safeBottom = list.size.height - current.clearance.toFloat()", source)
-        self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", source)
+        self.assertIn("val safeBottom = list.size.height - current.clearance.toFloat()", clearance)
+        self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", clearance)
         self.assertIn(".onGloballyPositioned { viewport ->", admission)
-        self.assertIn("val listHeight: Int, val viewportTop: Float, val viewportHeight: Int", source)
-        self.assertIn("if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y", source)
+        self.assertIn("val listHeight: Int, val viewportTop: Float, val viewportHeight: Int", clearance)
+        self.assertIn("if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y", clearance)
         typing = (CHAT.parent / "MarkdownTyping.kt").read_text()
         self.assertIn('shown = when { !markdownTypingCanAdvance(currentCanAdvance, currentPlayback) -> { motion.pause(current) motion.visible(current) } textClearance?.held == true -> { motion.hold(current, frameNanos) motion.visible(current) } currentAwaitPaintAdmission && !publication.ready -> motion.visible(current) else -> motion.advance(current, frameNanos, end, streamSnapshot) {', " ".join(typing.split()))
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
@@ -182,8 +185,8 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("admit = { space -> frame.coordinates?.takeIf { it.isAttached }?.let { admitAt(it, space) } }", leaf)
 
     def test_wholly_offscreen_receipt_does_not_relax_visible_paint_or_other_owners(self):
-        source = CHAT.read_text()
-        geometry = source.split("fun whollyAboveViewport(", 1)[1].split("fun fits(", 1)[0]
+        source = CLEARANCE.read_text()
+        geometry = source.split("override fun whollyAboveViewport(", 1)[1].split("fun fits(", 1)[0]
         for token in ("!positioned || height <= 0", "viewportGeometry ?: return false",
                       "current.list?.takeIf { it.isAttached }", "current.viewport?.isAttached != true",
                       "coordinates?.takeIf { it.isAttached }", "list.boundsInWindow().top - list.positionInWindow().y",
@@ -350,7 +353,7 @@ class StreamingOcclusionContract(unittest.TestCase):
 
     def test_next_line_space_uses_real_paint_height_and_only_short_following_extent(self):
         source = CHAT.read_text()
-        clearance = source.split('internal class StreamingTextClearance {', 1)[1].split('internal class StreamingTailViewport(', 1)[0]
+        clearance = CLEARANCE.read_text().split('internal class StreamingTextClearance : TableViewportBounds {', 1)[1]
         for token in ('if (!following) return 0', 'lineSpace.values.maxOrNull()',
                       'contentHeight <= viewportHeight - it',
                       'it.height > availableHeight(it.viewport) + it.offset + .01f'):

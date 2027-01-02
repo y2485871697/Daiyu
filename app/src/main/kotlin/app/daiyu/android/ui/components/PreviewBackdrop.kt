@@ -35,6 +35,9 @@ internal fun PreviewBackdropHost(content: @Composable () -> Unit) {
 }
 
 @Composable
+internal fun hasPreviewBackdrop(): Boolean = LocalPreviewBackdrop.current != null
+
+@Composable
 internal fun Modifier.previewGlassBlur(shape: Shape, radius: Float = 28f, saturation: Float = 1.3f): Modifier {
     val backdrop = LocalPreviewBackdrop.current ?: return this
     return textureBlur(backdrop = backdrop, shape = shape, blurRadius = radius,

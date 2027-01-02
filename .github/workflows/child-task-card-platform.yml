@@ -100,7 +100,7 @@ jobs:
       - name: 子代理编辑界面契约
         if: inputs.profile_editor
         working-directory: validation-tools/tests
-        run: python3 -B -m unittest -v test_subagent_collaboration_contract test_rename_presentation_contract test_subagent_parallel_per_profile_contract
+        run: python3 -B -m unittest -v test_subagent_collaboration_contract test_rename_presentation_contract test_subagent_parallel_per_profile_contract test_delete_confirm_dialog_contract.DeleteConfirmDialogContractTest.test_card_is_centered_glass_with_no_description_or_close_control test_workspace_create_folder_contract.WorkspaceCreateFolderContract.test_names_share_real_miuix_field_in_standard_sheet_with_dynamic_button_roles
       - name: 绑定本次执行脚本与冻结测试源码
         run: |
           cp validation-tools/scripts/smoke_boot.sh scripts/frozen-child-smoke.sh
@@ -152,7 +152,7 @@ jobs:
       - name: 预启动ADB
         run: adb start-server
       - name: 双API定向子任务回归（复用既有包）
-        timeout-minutes: 25
+        timeout-minutes: ${{ inputs.profile_editor && 34 || 25 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: ${{ matrix.api }}

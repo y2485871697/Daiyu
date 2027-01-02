@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -29,6 +32,7 @@ import app.daiyu.android.assistants.AssistantReplyIdentity
 import app.daiyu.android.delegation.*
 import app.daiyu.android.domain.ConversationId
 import app.daiyu.android.domain.delegation.*
+import app.daiyu.android.ui.app.LocalAppearanceDark
 import app.daiyu.android.ui.components.AssistantDisplay
 import app.daiyu.android.ui.components.resolveSubAgentProfileConfig
 import app.daiyu.android.ui.components.ConversationCollaborationDialog
@@ -102,7 +106,7 @@ internal fun CollaborationChatHost(controller: ChatController, owner: String,
         LaunchedEffect(key) { dismiss() }
         return
     }
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    CollaborationRoomWindow(dismiss) {
         key(key, saved.presetApplicationToken) {
             CollaborationChat(saved, exchanges, providers, error, dismiss, { if (active()) settings = true },
                 retry = { refresh.trySend(Unit) }, enabled = active() && !settings) { command ->
@@ -115,6 +119,22 @@ internal fun CollaborationChatHost(controller: ChatController, owner: String,
         }
         ConversationCollaborationDialog(settings, owner, { settings = false }, taskRunning = !active(),
             ownerMatches = { active() }, repositoryFactory = { repository }, modelSource = source)
+    }
+}
+
+@Composable
+internal fun CollaborationRoomWindow(dismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dark = LocalAppearanceDark.current
+        SideEffect {
+            if (window != null) {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !dark
+                bars.isAppearanceLightNavigationBars = !dark
+            }
+        }
+        content()
     }
 }
 
@@ -177,7 +197,7 @@ internal fun CollaborationChat(config: ConversationSubAgentConfig, exchanges: Li
                             is ChildTaskCommandReceipt.Rejected -> notice = "未追加，请检查成员和任务状态"
                             is ChildTaskCommandReceipt.Unconfirmed -> {
                                 unconfirmed = true
-                                notice = "发送结果未确认，请先查看任务记录，不要重复发送"
+                                notice = "发送结果未确认，请勿重复发送。请先查看任务记录。"
                             }
                         }
                         busy = false
@@ -271,7 +291,7 @@ internal fun CollaborationChat(config: ConversationSubAgentConfig, exchanges: Li
                 else -> null
             }
             if (hint != null) Text(hint, Modifier.padding(horizontal = 20.dp), color = palette.toolbar,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                maxLines = if (notice != null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
             ChatComposer(draft.copy(enabled = enabled && !busy && !unconfirmed, editingMessageBlocked = !available,
                 assistantLabel = member?.name ?: "选择成员", modelLabel = model?.modelDisplayName ?: "成员模型",
                 reasoningLabel = member?.reasoning?.displayName ?: "默认"), actions, peerReply = true,

@@ -58,6 +58,7 @@ internal fun NameInputSheet(
                 value = value,
                 onValueChange = { if (enabled()) onValueChange(it) },
                 label = hint,
+                textStyle = MiuixTheme.textStyles.main.copy(color = MiuixTheme.colorScheme.onSurface),
                 useLabelAsPlaceholder = true,
                 singleLine = true,
                 modifier = Modifier.managedInput().testTag("prompt-input").fillMaxWidth(),

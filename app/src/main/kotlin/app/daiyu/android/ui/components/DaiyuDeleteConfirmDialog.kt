@@ -90,6 +90,8 @@ private fun CenteredConfirmCard(
     val red = Color(if (dark) 0xFFCB6B70 else 0xFFBB5358)
     val text = Color(if (dark) 0xFFE6EEE7 else 0xFF25362E)
     val glass = Color(if (dark) 0xFF242D28 else 0xFFFFFFFC)
+    // The confirmation must not be superimposed on unblurred controls or text.
+    val blurAvailable = hasPreviewBackdrop()
     val shape = RoundedCornerShape(28.dp)
     PreviewDialog(
         onDismiss = onDismiss,
@@ -105,10 +107,10 @@ private fun CenteredConfirmCard(
                 .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = .06f),
                     spotColor = Color.Black.copy(alpha = if (dark) .3f else .15f))
                 .clip(shape).previewGlassBlur(shape, radius = 30f, saturation = 1.45f)
-                .background(Brush.linearGradient(listOf(
+                .then(if (blurAvailable) Modifier.background(Brush.linearGradient(listOf(
                     glass.copy(alpha = if (dark) .76f else .72f),
                     glass.copy(alpha = if (dark) .68f else .64f),
-                )))
+                ))) else Modifier.background(glass))
                 .border(1.dp, Color.White.copy(alpha = if (dark) .16f else .86f), shape)
                 .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                 .verticalScroll(rememberScrollState())

@@ -17,7 +17,9 @@ import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.delegation.*
 import app.daiyu.android.domain.delegation.*
+import androidx.core.view.WindowCompat
 import app.daiyu.android.ui.screens.chat.conversation.CollaborationChat
+import app.daiyu.android.ui.screens.chat.conversation.CollaborationRoomWindow
 import app.daiyu.android.ui.screens.chat.conversation.peerExchanges
 import app.daiyu.android.ui.SubAgentSettingsScreen
 import app.daiyu.android.ui.app.AgentAppTheme
@@ -50,6 +52,23 @@ class CollaborationPagesTest : WiredActivityTestCase() {
         tier = SubAgentTaskTier.entries.first())
     private val dark get() = name.endsWith("Dark")
     private val theme get() = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT
+
+    // Replacing MainActivity's content also removes its normal theme-to-system-bars binding.
+    private fun setPageContent(content: @androidx.compose.runtime.Composable () -> Unit) {
+        mainThread {
+            activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = theme), applyInterfaceScale = false) {
+                    androidx.compose.runtime.SideEffect {
+                        val window = activity.window
+                        val bars = WindowCompat.getInsetsController(window, window.decorView)
+                        bars.isAppearanceLightStatusBars = !dark
+                        bars.isAppearanceLightNavigationBars = !dark
+                    }
+                    content()
+                }
+            }
+        }
+    }
 
     override fun cleanupFixture() {
         try { super.cleanupFixture() } finally { instrumentation.targetContext.deleteSharedPreferences(prefs) }
@@ -139,14 +158,12 @@ class CollaborationPagesTest : WiredActivityTestCase() {
         repository.update(owner) { it.copy(mode = if (profile.isPeer) CollaborationKind.PEER else CollaborationKind.DELEGATE,
             profiles = listOf(profile), enabled = true) }
         var visible by mutableStateOf(true)
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(themeMode = theme), applyInterfaceScale = false) {
-                Box(Modifier.fillMaxSize().background(if (dark) Color.Black else Color.White)) {
-                    ConversationCollaborationDialog(visible, owner.value, { visible = false },
-                        repositoryFactory = { repository }, modelSource = source, onOpenRoom = open)
-                }
+        setPageContent {
+            Box(Modifier.fillMaxSize().background(if (dark) Color.Black else Color.White)) {
+                ConversationCollaborationDialog(visible, owner.value, { visible = false },
+                    repositoryFactory = { repository }, modelSource = source, onOpenRoom = open)
             }
-        } }
+        }
         val panel = node("subagent-collaboration-card")
         awaitDialogTouchReady(panel)
         awaitUniqueTag("collaboration-modes")
@@ -263,6 +280,8 @@ class CollaborationPagesTest : WiredActivityTestCase() {
     fun testDelegateEditorDark() = delegateEditor()
     private fun delegateEditor() {
         openPanel(worker)
+        val before = repository.snapshot(owner)
+        assertEquals(worker.id, before.profiles.single().id)
         described("配置知夏").performClick()
         val form = node("subagent-config-window")
         awaitDialogTouchReady(form)
@@ -272,14 +291,20 @@ class CollaborationPagesTest : WiredActivityTestCase() {
             val options = node("chat-selection-sheet")
             awaitDialogEnter(options)
             shot(page, options, true)
-            if (page == "role") action("图片生成").performClick().assertIsSelected()
+            if (page == "role") {
+                // The underlying form also displays this label after the selection changes.
+                ui.onNode(hasText("图片生成") and hasClickAction() and hasAnyAncestor(hasTestTag("chat-selection-sheet")))
+                    .assertIsNotSelected().performClick().assertIsSelected()
+            }
             backFrom("chat-selection-sheet")
             awaitDialogTouchReady(form)
         }
         described("草稿模型").scrollToVisible().performClick()
         val picker = node("chat-model-picker")
         awaitDialogEnter(picker)
-        node("chat-model-option:image").assertIsEnabled().performClick()
+        node("chat-model-option:gpt").assertDoesNotExist()
+        node("chat-model-option:video").assertDoesNotExist()
+        node("chat-model-option:image").assertIsEnabled().performClick().assertIsSelected()
         shot("delegate-image", picker, true)
         backFrom("chat-selection-sheet")
         awaitDialogTouchReady(form)
@@ -287,16 +312,14 @@ class CollaborationPagesTest : WiredActivityTestCase() {
         val choices = node("chat-selection-sheet")
         awaitDialogEnter(choices)
         shot("resolution", choices, true)
-        assertEquals(worker, repository.snapshot(owner).profiles.single())
+        assertEquals(before, repository.snapshot(owner))
     }
 
     private fun directory() {
         prepare()
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(themeMode = theme), applyInterfaceScale = false) {
-                SubAgentSettingsScreen(onBack = {}, repositoryFactory = { repository }, modelSource = source)
-            }
-        } }
+        setPageContent {
+            SubAgentSettingsScreen(onBack = {}, repositoryFactory = { repository }, modelSource = source)
+        }
         waitForEntry("编辑子代理组开发组")
         checkModes(CollaborationKind.DELEGATE)
     }
@@ -407,14 +430,15 @@ class CollaborationPagesTest : WiredActivityTestCase() {
             originalRole = ChildModelRole.PEER)
         val rows = peerExchanges(owner.value, listOf(task), emptyList()) { "" }
         val sent = mutableListOf<ChildTaskCommand>()
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(themeMode = theme), applyInterfaceScale = false) {
+        setPageContent {
+            CollaborationRoomWindow({}) {
                 CollaborationChat(config, rows, listOf(provider), false, {}, {}, {}, true) {
                     sent += it
                     ChildTaskCommandReceipt.Unconfirmed("fixture")
                 }
             }
-        } }
+        }
+        awaitUniqueTag("peer-chat")
         val chat = node("peer-chat")
         shot("room-messages", chat, true)
         ui.onNodeWithText("星桥").performClick()

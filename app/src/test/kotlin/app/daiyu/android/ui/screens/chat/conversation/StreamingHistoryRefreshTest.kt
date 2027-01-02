@@ -144,6 +144,35 @@ class StreamingHistoryRefreshTest {
             })
         }
 
+    @Test fun outerDragKeepsPaintedOriginAndPaysOnlyTheHiddenExtentOnce() {
+        val f = TailHandoffFixture()
+        f.pointer.begin(f.touch, 1L)
+        f.isScrollInProgress = true
+        f.measuredOffset = -4534
+        f.view.viewportOffset = 4534
+        f.view.scrollOffset = 149.5846f
+        val origin = f.measuredOffset + f.view.viewportOffset - 150
+        assertFalse(f.driver.takeOuterDrag(true))
+        f.follows = true
+        assertFalse(f.driver.takeOuterDrag(false))
+        f.follows = false
+        f.disclosure = true
+        assertFalse(f.driver.takeOuterDrag(false))
+        f.disclosure = false
+        f.measuredOffset = -100
+        assertFalse(f.driver.takeOuterDrag(false))
+        assertTrue(f.events.isEmpty())
+        f.measuredOffset = -4534
+        assertTrue(f.driver.takeOuterDrag(false))
+        assertFalse(f.driver.takeOuterDrag(false))
+        assertEquals(listOf("outer_drag_before", "raw:-4384.0", "measure", "outer_drag_after"), f.events)
+        assertEquals(origin, f.measuredOffset + 4384)
+        assertFalse(f.view.bounded || f.view.relayToList || f.view.migrating)
+        assertEquals(0f, f.view.scrollOffset, 0f)
+        assertEquals(0, f.view.viewportOffset)
+        assertTrue(f.pointer.pressed && f.isScrollInProgress)
+    }
+
     @Test fun topRelayPaysOnlyTheHiddenOriginWithoutStoppingEitherFling() {
         val f = TailHandoffFixture()
         f.view.viewportOffset = 37
@@ -311,6 +340,7 @@ class StreamingHistoryRefreshTest {
             landing = index to offset
             pause("scroll")
         }
+        var measuredOffset = 100
         val driver = object : ChatTailHandoff<ChatTailTransfer>(this@TailHandoffFixture, pointer) {
             override val active = true
             override val resumed = true
@@ -332,7 +362,7 @@ class StreamingHistoryRefreshTest {
             override val remeasurement = object : androidx.compose.ui.layout.Remeasurement {
                 override fun forceRemeasure() { events += "measure" }
             }
-            override fun rowOffset(key: String) = 100
+            override fun rowOffset(key: String) = measuredOffset
             override suspend fun stopInner(viewport: ChatTailTransfer, priority: androidx.compose.foundation.MutatePriority) {
                 assertEquals(androidx.compose.foundation.MutatePriority.PreventUserInput, priority)
                 pause("inner")

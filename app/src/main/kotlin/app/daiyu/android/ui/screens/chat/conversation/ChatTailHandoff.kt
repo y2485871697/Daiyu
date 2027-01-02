@@ -49,6 +49,31 @@ internal abstract class ChatTailHandoff<V : ChatTailTransfer>(
     private fun owns(epoch: TailHandoffEpoch) = available() && gesture == epoch.gesture &&
         visit == epoch.visit && serial == epoch.serial
 
+    // A new drag may hit the list gutter rather than the capped reply. The list
+    // then owns the scroll from the first delta; the inner edge callback never
+    // runs. Rebase the painted origin before the list applies that delta, not
+    // after the clip travels off screen. The outer gesture never needs a relay.
+    fun takeOuterDrag(innerMoving: Boolean): Boolean {
+        if (innerMoving || !track.isScrollInProgress || !available() || !presented || following ||
+            anchored || exactNavigation || pointer.epoch != gesture) return false
+        val viewport = tail
+        if (!viewport.bounded || viewport.migrating || viewport.relayToList || viewport.boundaryDelta != 0f) return false
+        val key = assistantKey ?: return false
+        if (physicalKey != key || viewportFor(key) !== viewport) return false
+        val delta = tailTransferDelta(viewport.scrollOffset.roundToInt(), viewport.viewportOffset)
+        if (delta >= 0) return false
+        val measure = remeasurement ?: return false
+        val row = rowOffset(key) ?: return false
+        // Stay inside the measured row. No seeking across unmeasured history.
+        if (row > delta) return false
+        if (tracing) traceTransfer("outer_drag_before", viewport, key)
+        viewport.resetPosition()
+        track.dispatchRawDelta(delta.toFloat())
+        measure.forceRemeasure()
+        if (tracing) traceTransfer("outer_drag_after", viewport, key)
+        return true
+    }
+
     fun relayTopEdge(key: String, viewport: V, remainder: Float): Boolean {
         if (!available() || !presented || following || viewport.migrating || viewport.boundaryDelta != 0f ||
             key != assistantKey || viewportFor(key) !== viewport || track.isScrollInProgress) return false

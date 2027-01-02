@@ -2310,6 +2310,10 @@ private fun ChatMessageListContent(
                     navigation.interrupt()
                     noteNavigationScroll()
                 }
+                if (available.y > replayY && available.y > abs(available.x) && currentNestedTail.bounded &&
+                    (source == NestedScrollSource.UserInput || historyGestureObserved)) {
+                    tailHandoff.takeOuterDrag(currentNestedTail.scroller?.isScrollInProgress == true)
+                }
                 topEdge.preScroll(replayY)
                 return Offset(0f, replayY)
             }

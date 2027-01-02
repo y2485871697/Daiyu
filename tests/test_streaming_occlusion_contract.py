@@ -386,7 +386,14 @@ class StreamingOcclusionContract(unittest.TestCase):
             self.assertIn(token, clearance)
         self.assertNotIn('lineSpace.values.sum()', clearance)
         viewport = source.split('internal fun StreamingTailContainer(', 1)[1].split('internal fun ChatMessageList(', 1)[0]
-        self.assertEqual(2, viewport.count('state.paintHeight, preserveTextClearance && protectClearance() && followIntent()'))
+        # Placement and ancestor movement both publish the current *painted* height.
+        for edge in ('.onPlaced { viewport ->', '.onGloballyPositioned { viewport ->'):
+            callback = viewport.split(edge, 1)[1].split('}', 1)[0]
+            self.assertEqual('publishViewport(viewport)', callback.strip())
+        publish = viewport.split('fun publishViewport(viewport: LayoutCoordinates) {', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('val protect = preserveTextClearance && protectClearance() && followIntent()', publish)
+        self.assertIn('state.textClearance.update(list, viewport, offset, inset, state.paintHeight, protect, !followingCatchup,', publish)
+        self.assertNotIn('state.contentHeight', publish)
         for token in ('state.paintHeight = body.height', 'val extent = body.height + reserve + handoff', 'state.contentHeight = extent',
                       'state.bounded && preserveTextClearance && follows() && protectClearance() && followIntent()',
                       'val y = -state.scrollOffset.roundToInt()', 'if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)'):

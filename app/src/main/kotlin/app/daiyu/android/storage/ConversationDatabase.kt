@@ -668,28 +668,33 @@ class ConversationDatabase internal constructor(context: Context, private val af
         // The preceding checkpoint, pre-trigger row or proposed UPDATE is a
         // source of candidate trees only, never a substitute for reading SQL.
         val hint = decodedPrior ?: updated
-        // Rotating long runs also miss BELOW the witness limit. A composite
-        // history cannot use the single-text cold pair. Compare all three
-        // physical columns in slabs instead of first rebuilding their Strings.
-        // Keep hot witnesses and the post-UPDATE bound pair on their own paths.
-        // On older Android compare only oversized rows with an actual prior or
-        // post-write proposal. A new text delta is not the previous SQL value.
-        if (streamed && !strictBlocks && decodeReuse != null && hint != null &&
-            (android.os.Build.VERSION.SDK_INT >= 35 || (db !== SQLiteText.replayLegacyDb &&
-                metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES &&
-                metadata.historyBytes <= HistoryRange.RAW_LIMIT && HistoryRange.canMapCopy &&
-                (runtimePoint != RuntimeRowRead.Point.BEFORE || decodedPrior != null))) &&
-            metadata.historyBytes <= 64L * SQLiteText.CHUNK_BYTES && hint.id.value == messageId &&
-            hint.conversationId == conversation && hint.runId.value == metadata.runId &&
+        // A running turn may be several MiB even though each SQL column is
+        // below the streaming threshold. Under pressure neither the raw nor
+        // decoded cache admits it. Prove the hint again at EACH read instead
+        // of expanding three full sets of strings in one commit. Never change
+        // the normal decoder or cache eligibility on a failed comparison.
+        if (!strictBlocks && decodeReuse != null && hint != null &&
+            metadata.historyBytes in (128L * 1024)..(64L * SQLiteText.CHUNK_BYTES) &&
+            hint.id.value == messageId && hint.conversationId == conversation && hint.runId.value == metadata.runId &&
             metadata.role == Message.ASSISTANT_ROLE && hint.role == metadata.role &&
             metadata.status == RunStatus.RUNNING.name && hint.status == RunStatus.RUNNING &&
-            hint.createdAt == metadata.createdAt && hint.error == null && hint.historySegments.isNotEmpty() &&
-            (metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES ||
-                (boundHistory == null && boundBlocks == null && !decodeReuse.hasRow(messageId) &&
+            hint.createdAt == metadata.createdAt && hint.error == null && hint.historySegments.isNotEmpty()) {
+            val prove = when {
+                !streamed -> db.inTransaction() && db !== SQLiteText.replayLegacyDb && decodeReuse.rowCachePaused
+                // Older Android only maps oversized streamed histories with
+                // an actual prior or post-write proposal, not a new delta.
+                android.os.Build.VERSION.SDK_INT < 35 -> db !== SQLiteText.replayLegacyDb &&
+                    metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES &&
+                    metadata.historyBytes <= HistoryRange.RAW_LIMIT && HistoryRange.canMapCopy &&
+                    (runtimePoint != RuntimeRowRead.Point.BEFORE || decodedPrior != null)
+                metadata.historyBytes > CommitMessageDecodeReuse.MAX_WITNESS_BYTES -> true
+                // Keep hot witnesses and the post-UPDATE bound pair on their own paths.
+                else -> boundHistory == null && boundBlocks == null && !decodeReuse.hasRow(messageId) &&
                     (hint.blocks.size > 1 || hint.historySegments.size > 1 ||
                         hint.historySegments.first().protocolItems.isNotEmpty() ||
-                        hint.historySegments.first().blocks.size > 1)))) {
-            readOversizedRunning(db, hint, metadata.historyBytes, decodeReuse,
+                        hint.historySegments.first().blocks.size > 1)
+            }
+            if (prove) readOversizedRunning(db, hint, metadata.historyBytes, decodeReuse,
                 runtimePoint ?: RuntimeRowRead.Point.AFTER_MESSAGE)?.let { return it }
         }
         val pair = if (streamed && !strictBlocks && metadata.status == RunStatus.RUNNING.name &&

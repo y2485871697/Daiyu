@@ -771,6 +771,147 @@ class CommitMessageDecodeDatabaseTest : InstrumentationTestCase() {
         sample(9, true, "history_segments")
     }
 
+    // About 1.6 MiB across three fields, none individually reaches 1 MiB.
+    // Include multibyte, escaped and supplementary characters across slabs.
+    private fun mediumOwner(): Message {
+        val leaf = "a".repeat(10 * 1024) + "界🙂\u0000\"</\\"
+        val body = List(36) { MessageBlock.Text("part-$it", "$it:$leaf:body-A") }
+        val protocol = List(45) { org.json.JSONObject().put("item", "$it:$leaf:item-A").toString() }
+        val segment = MessageHistorySegment(assistant.id, "assistant", body, protocol, createdAt = assistant.createdAt)
+        return assistant.copy(blocks = body, protocolItems = protocol, historySegments = listOf(segment))
+    }
+
+    // Isolate the three assistant reads, not payload encoding or transaction commit.
+    // Same physical row, checks, paused caches and process. Withhold only the hint
+    // for the original materializing reader. No forced GC or device heap changes.
+    fun testPausedMediumRowReadCrossover() {
+        val db = database.writableDatabase
+        val owner = mediumOwner()
+        val directory = java.io.File(instrumentation.targetContext.getExternalFilesDir(null),
+            "visual-diagnostics/checkpoint-rows").apply { check(isDirectory || mkdirs()) }
+        val report = java.io.File(directory, "pressure.csv")
+        report.writeText("pass,proof,bytes,history,allocated,gc,ns,hits,heapBefore,heapAfter,heapHigh,samples\n")
+        fun stat(key: String) = checkNotNull(android.os.Debug.getRuntimeStat("art.gc.$key")?.toLongOrNull())
+        fun heap() = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+        db.beginTransaction()
+        try {
+            database.writeRuntimeMessage(db, owner)
+            val sizes = listOf("blocks", "protocol", "history_segments").map { name ->
+                db.compileStatement("SELECT length(CAST($name AS BLOB)) FROM messages WHERE id='assistant'")
+                    .use { it.simpleQueryForLong() }
+            }
+            check(sizes.all { it in 128L * 1024 until SQLiteText.CHUNK_BYTES.toLong() })
+            check(sizes.sum() > 1600L * 1024)
+            DmrCheckpoint().use { memory ->
+                memory.gate.pause()
+                CommitMessageDecodeReuse().use { reuse ->
+                    reuse.enablePacking(rotatingRows = true, memory = memory)
+                    fun run(pass: Int, proof: Boolean) {
+                        check(reuse.rowCachePaused)
+                        val baseline = reuse.oversizedProofs
+                        val ready = java.util.concurrent.CountDownLatch(1)
+                        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                        var peak = 0L
+                        var n = 0
+                        val sampler = kotlin.concurrent.thread(isDaemon = true, name = "row-heap-sample") {
+                            ready.countDown()
+                            while (!done.get()) {
+                                peak = maxOf(peak, heap()); n++
+                                Thread.sleep(1L)
+                            }
+                        }
+                        val before: Long; val after: Long; val elapsed: Long; val allocated: Long; val cycles: Long
+                        val first: Message; val second: Message; val third: Message
+                        try {
+                            check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            val gc = stat("gc-count")
+                            val bytes = stat("bytes-allocated")
+                            before = heap()
+                            val start = System.nanoTime()
+                            first = database.runtimeMessage(db, owner, reuse, compareExpected = proof)
+                            second = database.storedMessage(db, owner.conversationId, owner.id.value, reuse,
+                                runtimePoint = RuntimeRowRead.Point.AFTER_CHECKPOINT, proofSource = if (proof) first else null)
+                            third = database.storedMessage(db, owner.conversationId, owner.id.value, reuse,
+                                proofSource = if (proof) second else null)
+                            elapsed = System.nanoTime() - start
+                            after = heap()
+                            allocated = stat("bytes-allocated") - bytes
+                            cycles = stat("gc-count") - gc
+                        } finally {
+                            done.set(true); sampler.join(5000); check(!sampler.isAlive)
+                        }
+                        val hits = reuse.oversizedProofs - baseline
+                        assertEquals(if (proof) 3 else 0, hits)
+                        assertEquals(0, reuse.retainedEntries)
+                        assertEquals(0L, reuse.textReads.retainedCharacters)
+                        for (row in listOf(first, second, third)) {
+                            assertTrue(row == owner)
+                            assertNotSame(owner.blocks, row.blocks)
+                            assertNotSame(owner.historySegments.single().blocks, row.historySegments.single().blocks)
+                            if (proof) assertSame(owner.protocolItems.last(), row.protocolItems.last())
+                        }
+                        peak = maxOf(peak, before, after)
+                        report.appendText("$pass,$proof,${sizes.sum()},${sizes.last()},$allocated,$cycles,$elapsed,$hits,$before,$after,$peak,$n\n")
+                    }
+                    run(-2, false); run(-1, true)
+                    for (i in 0..7) run(i, i % 4 in 1..2)
+                    // Same-length edits to each field must beat the proposed tree.
+                    for ((column, marker) in listOf("blocks" to "body", "protocol" to "item", "history_segments" to "item")) {
+                        val start = reuse.oversizedProofs
+                        db.execSQL("UPDATE messages SET $column=replace($column,'$marker-A','$marker-B') WHERE id='assistant'")
+                        val row = database.runtimeMessage(db, owner, reuse, compareExpected = true)
+                        assertTrue(row != owner)
+                        assertTrue(row == database.storedMessage(db, owner.conversationId, owner.id.value))
+                        assertEquals(start, reuse.oversizedProofs)
+                        db.execSQL("UPDATE messages SET $column=replace($column,'$marker-B','$marker-A') WHERE id='assistant'")
+                    }
+                    db.execSQL("UPDATE messages SET history_segments=CAST(history_segments||X'FF' AS TEXT) WHERE id='assistant'")
+                    rejected { database.runtimeMessage(db, owner, reuse, compareExpected = true) }
+                }
+            }
+        } finally { db.endTransaction() }
+        assertEquals(assistant, rows().last())
+    }
+
+    // Real checkpoint, real triggers. Pause only this isolated test writer's row
+    // cache; the payload path and normal compare-and-set logic stay unmodified.
+    fun testPausedMediumRowCheckpointRollback() {
+        val db = database.writableDatabase
+        val owner = mediumOwner()
+        val field = SQLiteRuntimeStore::class.java.declaredFields.single { it.type == CommitMessageDecodeReuse::class.java }
+        field.isAccessible = true
+        val reuse = field.get(runtime) as CommitMessageDecodeReuse
+        val established = checkpoint(2).copy(message = owner)
+        runtime.commitCheckpoint(checkpoint())
+        runtime.commitCheckpoint(established)
+        DmrCheckpoint().use { memory ->
+            memory.gate.pause()
+            reuse.clear()
+            reuse.enablePacking(rotatingRows = true, memory = memory)
+            val previous = reuse.oversizedProofs
+            val same = established.copy(revision = 3)
+            runtime.commitCheckpoint(same)
+            assertEquals(3, reuse.oversizedProofs - previous)
+            assertEquals(0, reuse.retainedEntries)
+            val added = MessageBlock.Text("extra", "new text")
+            val segment = owner.historySegments.single()
+            val changed = same.copy(revision = 4, message = owner.copy(blocks = owner.blocks + added,
+                historySegments = listOf(segment.copy(blocks = segment.blocks + added))))
+            for (trigger in listOf(
+                "AFTER UPDATE ON runtime_checkpoints BEGIN UPDATE messages SET history_segments=history_segments||'!' WHERE id=NEW.message_id; END",
+                "AFTER UPDATE OF blocks ON messages WHEN NEW.id='assistant' BEGIN UPDATE messages SET protocol=protocol||'!' WHERE id=NEW.id; END")) {
+                db.execSQL("CREATE TRIGGER break_medium $trigger")
+                try { rejected { runtime.commitCheckpoint(changed) } }
+                finally { db.execSQL("DROP TRIGGER break_medium") }
+                assertTrue(same == runtime.readCommittedCheckpoint(same))
+                assertTrue(owner == rows().last())
+            }
+            runtime.commitCheckpoint(changed)
+            assertTrue(changed == runtime.readCommittedCheckpoint(changed))
+            assertTrue(changed.message == rows().last())
+        }
+    }
+
     // Same row, cold cache on every arm. Include multibyte, escaped and
     // repeated leaves; compare full reads, not merely JSON construction.
     fun testColdCompositeThreeColumnProofAndAllocation() {

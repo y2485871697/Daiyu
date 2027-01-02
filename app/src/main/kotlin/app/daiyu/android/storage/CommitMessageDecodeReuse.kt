@@ -830,7 +830,8 @@ internal class CommitMessageDecodeReuse(
         // pageBytes depends on the VM limit, not the live heap reading.
         minOf(maxCharacters, MAX_WITNESS_BYTES, HistoryMemoryBudget.current().pageBytes)
     }
-    internal val historyWitnessLimit: Long get() = if ((memory?.pressure() ?: 0) > 0) 0L else boundLimit
+    internal val rowCachePaused: Boolean get() = (memory?.pressure() ?: 0) > 0
+    internal val historyWitnessLimit: Long get() = if (rowCachePaused) 0L else boundLimit
 
     internal fun readUncached(id: String, decode: () -> Message, validate: (Message) -> Unit): Message {
         check(!closed)
@@ -912,7 +913,7 @@ internal class CommitMessageDecodeReuse(
                 trimPairs(runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory())
             }
         }
-        if (maxEntries == 0 || size > maxCharacters || (memory?.pressure() ?: 0) > 0) return false
+        if (maxEntries == 0 || size > maxCharacters || rowCachePaused) return false
         makeSpace(size)
         while (entries.isNotEmpty() && characters > minOf(maxCharacters, budget - extra) - size) {
             release(entries.removeAt(0))
@@ -1004,7 +1005,7 @@ internal class CommitMessageDecodeReuse(
     }
 
     private fun remember(columns: StoredMessageColumns) {
-        if ((memory?.pressure() ?: 0) > 0) return
+        if (rowCachePaused) return
         textReads.remember(columns)
         if (!rawTicket.admit(memory, 2L * textReads.retainedCharacters)) textReads.clear()
     }

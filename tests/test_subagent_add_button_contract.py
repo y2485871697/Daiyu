@@ -15,20 +15,23 @@ class SubAgentAddButtonContractTest(unittest.TestCase):
         self.assertEqual(2, len(self.buttons))
 
     def test_list_and_detail_explicitly_share_filled_colors_and_elevation(self):
-        for button in self.buttons:
-            self.assertIn('FilledTonalButton(', button)
-            self.assertIn('containerColor = MaterialTheme.colorScheme.primaryContainer', button)
-            self.assertIn('contentColor = MaterialTheme.colorScheme.onPrimaryContainer', button)
-            self.assertIn('ButtonDefaults.filledTonalButtonElevation(defaultElevation = 3.dp)', button)
-            self.assertIn('shape = RoundedCornerShape(50)', button)
-            self.assertIn('Modifier.heightIn(min = 48.dp).widthIn(min = 168.dp)', button)
+        shared = self.source.split('private fun PresetAddButton(', 1)[1].split('@OptIn(', 1)[0]
+        self.assertIn('FilledTonalButton(onClick = onClick, enabled = enabled', shared)
+        self.assertIn('containerColor = MaterialTheme.colorScheme.primaryContainer', shared)
+        self.assertIn('contentColor = MaterialTheme.colorScheme.onPrimaryContainer', shared)
+        self.assertIn('ButtonDefaults.filledTonalButtonElevation(defaultElevation = 3.dp)', shared)
+        self.assertIn('shape = RoundedCornerShape(50)', shared)
+        self.assertIn('Modifier.heightIn(min = 48.dp).widthIn(min = 168.dp)', shared)
+        self.assertIn('Text("添加$label"', shared)
+        self.assertIn('PresetAddButton(label, editable)', self.buttons[0])
+        self.assertIn('PresetAddButton(memberLabel, editable)', self.buttons[1])
         self.assertEqual(2, self.source.count('floatingActionButtonPosition = FabPosition.Center'))
 
     def test_existing_enabled_draft_and_save_logic_is_preserved(self):
         self.assertIn('val editable = !directory.loading && directory.error == null', self.source)
-        self.assertIn('FilledTonalButton(enabled = editable, onClick = {', self.buttons[0])
+        self.assertIn('PresetAddButton(label, editable) {', self.buttons[0])
         self.assertIn('name = ""; add = true', self.buttons[0])
-        self.assertIn('if (add) repository.addPreset(name.trim())', self.source)
+        self.assertIn('if (add) repository.addPreset(name.trim(), mode)', self.source)
         self.assertIn('saveEnabled = editable && name.trim().isNotBlank()', self.source)
         self.assertIn('onDismiss = { add = false; rename = null }', self.source)
         self.assertIn('SubAgentProfileDraftSession.open(editor)', self.buttons[1])

@@ -53,9 +53,11 @@ jobs:
           python3 -B - <<'PYTEST' 2>&1 | tee child-result-checks/contracts.log
           import json, unittest
           from pathlib import Path
-          records = []
+          records, failed = [], []
           for pattern in ('test_delegation_batch_and_send_contract.py', 'test_child_stop_hot_configuration_contract.py',
-                          'test_run_controls_contract.py',
+                          'test_run_controls_contract.py', 'test_subagent_add_button_contract.py',
+                          'test_subagent_preset_actions_theme_contract.py', 'test_subagent_preset_scope.py',
+                          'test_subagent_thinking_picker_contract.py', 'test_subagent_conversation_provider_chip_contract.py',
                           'test_subagent_resume_display_contract.py', 'test_subagent_collaboration_contract.py',
                           'test_settings_copy_cleanup_contract.py',
                           'test_subagent_profile_delete_contract.py', 'test_subagent_always_enabled_contract.py',
@@ -66,17 +68,20 @@ jobs:
               suite = unittest.TestLoader().discover('tests', pattern=pattern)
               assert suite.countTestCases() > 0, pattern
               result = unittest.TextTestRunner(verbosity=2).run(suite)
-              assert result.wasSuccessful() and not result.skipped, pattern
-              records.append(dict(pattern=pattern, tests=result.testsRun, skipped=0))
+              if not result.wasSuccessful() or result.skipped:
+                  failed.append(pattern)
+              records.append(dict(pattern=pattern, tests=result.testsRun, skipped=len(result.skipped)))
           import sys
           sys.path.insert(0, 'tests')
           gate = 'test_smoke_boot.SourceTests.test_compile_source_requires_same_sha_and_explicit_targeted_scope'
           suite = unittest.TestLoader().loadTestsFromName(gate)
           assert suite.countTestCases() == 1, gate
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          assert result.wasSuccessful() and not result.skipped, gate
-          records.append(dict(pattern=gate, tests=result.testsRun, skipped=0))
+          if not result.wasSuccessful() or result.skipped:
+              failed.append(gate)
+          records.append(dict(pattern=gate, tests=result.testsRun, skipped=len(result.skipped)))
           Path('child-result-checks/contracts.json').write_text(json.dumps(records, indent=2) + '\n')
+          assert not failed, failed
           PYTEST
           python3 scripts/verify_boundaries.py
           python3 scripts/verify_project_identity.py

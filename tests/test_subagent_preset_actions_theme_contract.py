@@ -21,7 +21,7 @@ class SubAgentPresetActionsThemeContractTest(unittest.TestCase):
                       '.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)', 'RoundedCornerShape(25.dp)',
                       '.background(Brush.linearGradient(colors.sheet))', 'containerColor = Color.Transparent',
                       'scrimColor = Color.Black.copy(alpha = .6f)', '.size(29.dp, 3.dp)',
-                      'contentDescription = "子代理组操作面板"'):
+                      'contentDescription = "${preset.config.mode.presetLabel}操作面板"'):
             self.assertIn(token, source)
 
     def test_rename_and_delete_keep_their_callbacks_and_delete_stays_red(self):
@@ -36,11 +36,13 @@ class SubAgentPresetActionsThemeContractTest(unittest.TestCase):
     def test_editor_omits_the_explanation_item_but_keeps_real_status_and_retry(self):
         source = SETTINGS.read_text()
         self.assertNotIn('配置属于此预设组；会话应用时复制，后续修改互不影响。', source)
+        self.assertIn('val groupLabel = group.config.mode.presetLabel', source)
+        self.assertIn('val memberLabel = if (group.config.mode == CollaborationKind.PEER) "成员" else "子代理"', source)
         self.assertIn('val notice = when (state)', source)
-        self.assertIn('else -> if (!editable) "当前子代理组暂不可修改。" else null', source)
+        self.assertIn('else -> if (!editable) "当前${groupLabel}暂不可修改。" else null', source)
         self.assertIn('if (notice != null) item {', source)
-        self.assertIn('子代理配置读取或保存失败：${state.reason}', source)
-        self.assertIn('正在读取子代理组配置…', source)
+        self.assertIn('${memberLabel}配置读取或保存失败：${state.reason}', source)
+        self.assertIn('正在读取${groupLabel}配置…', source)
         self.assertIn('editor.retry()', source)
 
     def test_group_card_pixels_follow_verified_system_education_dismissal(self):

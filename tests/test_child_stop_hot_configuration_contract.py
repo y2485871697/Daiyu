@@ -185,7 +185,12 @@ class ChildStopHotConfigurationContractTest(unittest.TestCase):
         self.assertIn("?.role == previous.role", policy)
         bindings = (APP / "delegation/SavedSubAgentRuntimeBindings.kt").read_text()
         self.assertIn("fun forNewRequests()", bindings)
-        self.assertIn("val selected = latestModels()", bindings)
+        dispatch = bindings.split("result = FrozenSubAgentModels(definitions, current, latest = {", 1)[1].split("}, descriptors =", 1)[0]
+        self.assertIn("if (peerCurrent()) result else unavailable", dispatch.split("} else if (!roundCurrent())", 1)[0])
+        self.assertNotIn("latestModels()", dispatch.split("} else if (!roundCurrent())", 1)[0])
+        self.assertIn("else if (!roundCurrent()) unavailable", dispatch)
+        self.assertIn("val refreshed = latestModels()", dispatch)
+        self.assertIn("if (roundCurrent() && latestConfig() == next) refreshed else unavailable", dispatch)
         self.assertNotIn("else prepared", bindings)
         self.assertIn('check(latestConfig() == next)', bindings)
         controller = (APP / "ChatController.kt").read_text()

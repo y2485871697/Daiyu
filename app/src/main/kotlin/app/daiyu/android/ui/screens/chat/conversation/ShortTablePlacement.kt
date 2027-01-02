@@ -3,6 +3,7 @@
 
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -18,6 +19,8 @@ import androidx.compose.ui.node.UnplacedAwareModifierNode
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import app.daiyu.android.diagnostics.ReplayFrameProbe
 import app.daiyu.android.diagnostics.ScrollTextTiming
 
@@ -180,17 +183,29 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
 
 @Composable
 internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: MarkdownTableViewport,
-    guard: TableViewportBounds?, deferred: DeferredTableRows?, allowed: () -> Boolean,
+    guard: TableViewportBounds?, deferred: DeferredTableRows?, frame: Modifier?, allowed: () -> Boolean,
     content: @Composable () -> Unit,
 ) {
-    if (placement == null) { content(); return }
-    Layout(content = content) { children, constraints ->
-        val child = children.single().measure(constraints)
+    if (placement == null) {
+        if (frame == null) content() else Column(frame) { content() }
+        return
+    }
+    // A windowed grid is the only child of its scroll frame. Its placement
+    // host doubles as that unweighted Column: identical max bounds, zero child
+    // minima and start alignment. Frameless callers retain their exact input.
+    Layout(content = content, modifier = frame ?: Modifier) { children, constraints ->
+        val inner = if (frame == null) constraints else constraints.copy(minWidth = 0, minHeight = 0)
+        val child = children.single().measure(inner)
+        val width = constraints.constrainWidth(child.width)
+        val height = constraints.constrainHeight(child.height)
+        val aligned = child.width == width && child.height == height
         val ahead = isLookingAhead
-        layout(child.width, child.height) {
-            if (ahead) child.place(0, 0) else try {
-                placement.enter(coordinates, viewport.list(), guard, deferred, allowed)
-                child.place(0, 0)
+        layout(width, height) {
+            if (ahead) child.placeRelative(0, 0) else try {
+                // A wider RTL parent can shift the child's origin. Invalidate
+                // any old loan and let the actual child project its own clip.
+                placement.enter(if (aligned) coordinates else null, viewport.list(), guard, deferred, allowed)
+                if (aligned) child.place(0, 0) else child.placeRelative(0, 0)
                 placement.placedChild()
             } finally { placement.leave() }
         }

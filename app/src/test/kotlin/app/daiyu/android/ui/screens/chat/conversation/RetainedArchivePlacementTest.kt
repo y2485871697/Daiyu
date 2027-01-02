@@ -19,7 +19,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
@@ -48,7 +53,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = android.app.Application::class, sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
 class RetainedArchivePlacementTest {
-    private fun render(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
+    private fun render(name: String, dark: Boolean = false, pixels: IntArray? = null, content: @Composable () -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val view = ComposeView(activity.get())
         activity.get().setContentView(view)
@@ -71,6 +76,7 @@ class RetainedArchivePlacementTest {
             view.layout(0, 0, bitmap.width, bitmap.height)
             bitmap.eraseColor(if (dark) Color.BLACK else Color.WHITE)
             view.draw(Canvas(bitmap))
+            if (pixels != null) bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             System.getenv("GITHUB_WORKSPACE")?.let {
                 val file = File(it, "archive-placements/$name.png")
                 file.parentFile?.mkdirs()
@@ -151,53 +157,73 @@ class RetainedArchivePlacementTest {
     }
 
     @Test fun landingCountsRealRowMountsAndBothPlacementPathsDrawUnderTheGuard() {
+        drawGrid("grid-window", expand = false)
+        drawGrid("grid-expanded", expand = true)
+    }
+
+    @Test fun rightAlignedGridMatchesASeparateScrollingFrameAndStillPaintsEveryCell() {
+        val before = IntArray(800 * 1600)
+        val after = IntArray(before.size)
+        drawGrid("grid-rtl-reference", expand = false, merged = false, pixels = before)
+        drawGrid("grid-rtl-frame", expand = false, merged = true, pixels = after)
+        assertArrayEquals(before, after)
+    }
+
+    private fun drawGrid(name: String, expand: Boolean, merged: Boolean? = null, pixels: IntArray? = null) {
         val table = app.daiyu.android.MarkdownParser.parse(
             "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|"
         ).single() as app.daiyu.android.MarkdownBlock.Table
         val end = markdownBlockLength(table)
         val offsets = markdownTableCellOffsets(table)
-        for (expand in listOf(false, true)) {
-            val trace = SidebarLandingWork.Detail(java.util.concurrent.atomic.AtomicBoolean(false))
-            val guard = StreamingTextClearance()
-            val publication = MarkdownPaintPublication().apply { active = true }
-            val ink = MarkdownInk(0).apply { restorePrefix(end + 1); detached = true }
-            val playback = ReplyPlayback(ReplyPresentationControl("grid", true), false)
-            val painted = mutableMapOf<Int, TextLayoutResult>()
-            val selection = mutableStateOf(expand)
-            val visibility = mutableStateOf(end)
-            var host: LayoutCoordinates? = null
-            val viewport = MarkdownTableViewport { host }
-            var readyAfterDraw = false
-            render(if (expand) "grid-expanded" else "grid-window") {
-                val width = 160.dp
-                val inner = with(LocalDensity.current) { width.roundToPx() - 2 * 10.dp.roundToPx() }
-                val columns = List(2) { MarkdownTableColumn(Modifier, inner, TextStyle.Default, TextStyle.Default) }
-                val horizontal = ShortTableColumns(rememberScrollState(), 740,
-                    TablePaint(2, androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.LightGray))
-                Layout(modifier = Modifier.onPlaced {
-                    host = it
-                    guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
-                }.drawWithContent {
-                    drawContent()
-                    readyAfterDraw = publication.ready
-                }, content = {
-                    CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
-                        LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
-                        LocalMarkdownPaintedText provides painted, LocalMarkdownPaintPublication provides publication) {
+        val trace = SidebarLandingWork.Detail(java.util.concurrent.atomic.AtomicBoolean(false))
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val ink = MarkdownInk(0).apply { restorePrefix(end + 1); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("grid", true), false)
+        val painted = mutableMapOf<Int, TextLayoutResult>()
+        val selection = mutableStateOf(expand)
+        val visibility = mutableStateOf(end)
+        var host: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { host }
+        var readyAfterDraw = false
+        render(name, pixels = pixels) {
+            val width = 160.dp
+            val inner = with(LocalDensity.current) { width.roundToPx() - 2 * 10.dp.roundToPx() }
+            val columns = List(2) { MarkdownTableColumn(Modifier, inner, TextStyle.Default, TextStyle.Default) }
+            val horizontal = ShortTableColumns(rememberScrollState(), 740,
+                TablePaint(2, androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.LightGray))
+            Layout(modifier = Modifier.onPlaced {
+                host = it
+                guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+            }.drawWithContent {
+                drawContent()
+                readyAfterDraw = publication.ready
+            }, content = {
+                CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                    LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                    LocalMarkdownPaintedText provides painted, LocalMarkdownPaintPublication provides publication) {
+                    val rows: @Composable (Modifier?) -> Unit = { frame ->
                         WindowedTableRows(table, listOf(width, width), columns, viewport, selection, visibility,
                             offsets, end, guard, playback, false, false, paintOffset = 0, horizontal = horizontal,
-                            directInk = ink, rowTrace = trace) { error("unexpected fallback for full grid") }
+                            directInk = ink, rowTrace = trace, frame = frame) { error("unexpected fallback for full grid") }
                     }
-                }) { items, bounds ->
-                    val child = items.single().measure(Constraints())
-                    layout(bounds.maxWidth, bounds.maxHeight) { child.placeRelative(32, 60) }
+                    if (merged == null) rows(null) else CompositionLocalProvider(
+                        LocalLayoutDirection provides LayoutDirection.Rtl,
+                    ) {
+                        val frame = Modifier.fillMaxWidth().padding(3.dp).markdownTableScroll(horizontal.scroll)
+                        if (merged) rows(frame) else Column(frame) { rows(null) }
+                    }
                 }
+            }) { items, bounds ->
+                val child = items.single().measure(if (merged == null) Constraints() else Constraints(maxWidth = 736))
+                if (merged != null) assertEquals(736, child.width)
+                layout(bounds.maxWidth, bounds.maxHeight) { child.placeRelative(32, 60) }
             }
-            assertTrue(trace.fields(), "stMount=4" in trace.fields().split(' '))
-            assertTrue(readyAfterDraw)
-            assertEquals(offsets.flatten().toSet(), painted.keys)
-            for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
         }
+        assertTrue(trace.fields(), "stMount=4" in trace.fields().split(' '))
+        assertTrue(readyAfterDraw)
+        assertEquals(offsets.flatten().toSet(), painted.keys)
+        for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
     }
 
     @Test fun retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow() {

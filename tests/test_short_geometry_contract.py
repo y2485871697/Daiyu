@@ -27,7 +27,7 @@ class ShortGeometryContract(unittest.TestCase):
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
         self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
-                      'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null)', ' '.join(self.message.split()))
+                      'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null, frame = frame)', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -199,7 +199,8 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('MarkdownTable(group, openLink, visibility, groupOffsets[index], paintOffset)', self.message)
         table = self.message.split('private fun MarkdownTable(', 1)[1].split('internal class MarkdownTableColumn', 1)[0]
         self.assertIn('bodyWidth: Int? = null', table)
-        self.assertIn('gridContent(Constraints(maxWidth = bodyWidth))', table)
+        self.assertIn('val bounds = Constraints(maxWidth = bodyWidth)', table)
+        self.assertIn('if (probe == null) gridContent(bounds) else Box(Modifier.fillMaxWidth().then(probe.modifier))', table)
         self.assertIn('else BoxWithConstraints(Modifier.fillMaxWidth()', table)
         self.assertIn('gridContent(constraints)', table)
         self.assertEqual(1, table.count('WindowedTableRows('))
@@ -234,6 +235,21 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertNotIn(token, keep)
         self.assertIn('internal const val ROW_BAND = 4', self.window)
         self.assertIn('count in 4..128', self.viewport)
+
+    def test_scroll_frame_only_lends_an_exactly_aligned_origin(self):
+        host = (UI / 'ShortTablePlacement.kt').read_text().split('internal fun TablePlacementHost(', 1)[1]
+        self.assertIn('if (frame == null) content() else Column(frame) { content() }', host)
+        parts = ['modifier = frame ?: Modifier',
+                 'if (frame == null) constraints else constraints.copy(minWidth = 0, minHeight = 0)',
+                 'children.single().measure(inner)', 'constraints.constrainWidth(child.width)',
+                 'constraints.constrainHeight(child.height)', 'child.width == width && child.height == height',
+                 'if (ahead) child.placeRelative(0, 0)',
+                 'placement.enter(if (aligned) coordinates else null, viewport.list(), guard, deferred, allowed)',
+                 'if (aligned) child.place(0, 0) else child.placeRelative(0, 0)', 'placement.placedChild()',
+                 'finally { placement.leave() }']
+        indexes = [host.index(item) for item in parts]
+        self.assertEqual(indexes, sorted(indexes))
+        self.assertNotIn('placeRelativeWithLayer', self.viewport)
 
     def test_held_translation_borrows_only_the_current_grant_and_commits_after_real_placement(self):
         host = (UI / 'ShortTablePlacement.kt').read_text()

@@ -18,7 +18,6 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.SubcomposeLayoutState
 import androidx.compose.ui.layout.SubcomposeSlotReusePolicy
 import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -432,7 +431,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
     horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null,
     rowTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null, directStatic: Boolean = false,
-    content: @Composable (Int) -> Unit,
+    frame: Modifier? = null, content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
@@ -530,7 +529,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     } else null
     // The row layer stays under the horizontal clip, border and parent clearance.
     val display = placement?.link ?: if (moving != null) Modifier.graphicsLayer() else Modifier
-    TablePlacementHost(placement, viewport, guard, deferred, allowed = {
+    TablePlacementHost(placement, viewport, guard, deferred, frame, allowed = {
         visibility.value >= end && !selection.value && !mismatch.value &&
             playback?.paused != true && playback?.control?.stopped != true &&
             (guard == null || deferred != null && playback != null && !playback.control.finished &&
@@ -585,16 +584,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 children ?: emptyList()
             }
         }
-        // This measure's scratch is indexed by logical row, never by a band's
-        // transient child order. Every placement below first measures that exact
-        // child, including eager expansion, pause and mid-pass prefix retraction.
-        // No marker is read from an omitted, parked or previously measured row.
-        val nativeLayers = if (moving != null && nativeRows != null) BooleanArray(count) else null
         fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
             val child = if (nativeRows == null) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
                 subcompose(index) { content(index) }.single()
             } else group[nativeRows.position(index)]
-            if (nativeLayers != null) nativeLayers[index] = child.layoutId === NativeRowLayer
             val row = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_MEASURE) { child.measure(incoming) }
             shortTrace?.short(ShortEvent.MEASURED)
             return row
@@ -652,10 +645,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             layout(incoming.constrainWidth(all.maxOfOrNull { it.width } ?: 0),
                 incoming.constrainHeight(all.sumOf { it.height })) {
                 var y = 0
-                all.forEachIndexed { i, row ->
-                    if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, y) else row.placeRelative(0, y)
-                    y += row.height
-                }
+                all.forEach { it.placeRelative(0, y); y += it.height }
                 if (!lookaheadPass) deferred?.pending(false)
             }
         } else {
@@ -675,10 +665,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (current < end) {
                     visits?.reset()
                     var y = 0
-                    prefix(current).forEachIndexed { i, row ->
-                        if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, y) else row.placeRelative(0, y)
-                        y += row.height
-                    }
+                    prefix(current).forEach { it.placeRelative(0, y); y += it.height }
                     deferred?.pending(false)
                     return@layout
                 }
@@ -838,10 +825,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     val row = native(i, group)
                     if (visits != null) clock?.finishRow(rowStart)
                     if (row.height != h || row.width != width) changed = true
-                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) {
-                        if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, edges[i])
-                        else row.placeRelative(0, edges[i])
-                    }
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
                 }
                 var nextRow = first
                 while (nextRow < count) {

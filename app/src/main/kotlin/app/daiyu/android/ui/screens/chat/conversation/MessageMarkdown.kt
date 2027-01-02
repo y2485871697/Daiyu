@@ -1486,32 +1486,33 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
                 ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
             } else null
-        Column(Modifier.fillMaxWidth().testTag("markdown-table")
+        val frame = Modifier.fillMaxWidth().testTag("markdown-table")
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
-            .markdownTableScroll(tableScroll)) {
-            if (windowed) {
-                // Only pinned, plain, fully admitted history cells have an independent
-                // static end here. Keep this proof local to the table, not the reply.
-                // ClearanceText still acknowledges each real native draw, including the last.
-                // A reparse can allocate the entire equal grid. Stabilize just
-                // the immutable row payload AFTER checking the current admission;
-                // the original segment identity, offsets and live ink still apply.
-                val grid = rememberEqualNavigationInput(NavigationInput(table))
-                CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
-                    WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
-                        visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
-                        directInk = spentRows, rowTrace = shortTrace,
-                        directStatic = stableShort && shortTrace == null) { rowIndex ->
-                        val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
-                        MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
-                            visibility, openLink, gridStroke, gridColor, headerBackground,
-                            firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
-                            // Retractions, pauses and the active endpoint keep their ordinary leaves.
-                            modifier = Modifier, restored = compact || pinned || spentPrefix || beforeBaseline,
-                            shortTrace = shortTrace, spentInk = spentRows)
-                    }
+            .markdownTableScroll(tableScroll)
+        if (windowed) {
+            // Only pinned, plain, fully admitted history cells have an independent
+            // static end here. Keep this proof local to the table, not the reply.
+            // ClearanceText still acknowledges each real native draw, including the last.
+            // A reparse can allocate the entire equal grid. Stabilize just
+            // the immutable row payload AFTER checking the current admission;
+            // the original segment identity, offsets and live ink still apply.
+            val grid = rememberEqualNavigationInput(NavigationInput(table))
+            CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
+                WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
+                    visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
+                    directInk = spentRows, rowTrace = shortTrace,
+                    directStatic = stableShort && shortTrace == null, frame = frame) { rowIndex ->
+                    val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
+                    MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
+                        visibility, openLink, gridStroke, gridColor, headerBackground,
+                        firstVisibleRow = rowIndex == 0, paintOffset = paintOffset,
+                        // Retractions, pauses and the active endpoint keep their ordinary leaves.
+                        modifier = Modifier, restored = compact || pinned || spentPrefix || beforeBaseline,
+                        shortTrace = shortTrace, spentInk = spentRows)
                 }
-            } else for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
+            }
+        } else Column(frame) {
+            for (rowIndex in (if (table.headerVisible) 0 else 1)..table.rows.size) {
                 val row = if (rowIndex == 0) table.header else table.rows[rowIndex - 1]
                 val segment = identity?.let { ReplySegment.TableRow(it, rowIndex, outerWidth) }
                 val record = if (direct && session != null && segment != null) Modifier.layout { measurable, incoming ->
@@ -1534,13 +1535,14 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
         }
     }
     // In the live body's unweighted Column every direct child receives the
-    // body's maxWidth. Only share this pixel limit, never a measurement or a
-    // reveal result. The Box still measures the real grid with the incoming
-    // height. Quotes, list items, groups and standalone tables own their width.
+    // body's maxWidth and zero minima. The grid frame itself fills that
+    // width. Keep a separate outer measure only for the geometry probe; nested
+    // tables, quotes and groups still have to obtain their own constraints.
     if (bodyWidth != null) {
-        Box(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
-            ReplayFrameProbe.point(ReplayFrameProbe.Work.BODY_TABLE_WIDTH)
-            gridContent(Constraints(maxWidth = bodyWidth))
+        ReplayFrameProbe.point(ReplayFrameProbe.Work.BODY_TABLE_WIDTH)
+        val bounds = Constraints(maxWidth = bodyWidth)
+        if (probe == null) gridContent(bounds) else Box(Modifier.fillMaxWidth().then(probe.modifier)) {
+            gridContent(bounds)
         }
     } else BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
         ReplayFrameProbe.point(ReplayFrameProbe.Work.LOCAL_TABLE_WIDTH)
@@ -1597,7 +1599,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
             }
             gridTap?.tableGridDrawn(paintOffset + offsets[0])
         }
-    }.then(spent?.admission(parentLayer = false) ?: Modifier)) {
+    }.then(spent?.admission() ?: Modifier)) {
         row.forEachIndexed { column, cell ->
             // Retain logical positions and selectable node identity through expansion.
             // A spacer supplies width only; a real tallest cell still sizes each Row.
@@ -1704,8 +1706,7 @@ private class SpentRow(
         }
     }
 
-    // Same zero-origin coordinates whether the parent or the modifier owns
-    // the isolation layer. Keep *both* callbacks:
+    // One coordinator on the outside of the row layer. Keep both callbacks:
     // onPlaced precedes first paint, global also catches ancestor-only motion.
     // Binding/reset never publishes a previous row's coordinates to another seat.
     private data class Position(val row: SpentRow) : ModifierNodeElement<PositionNode>() {
@@ -1736,7 +1737,7 @@ private class SpentRow(
         report = { if (!parked) publication?.setPending(this, !it) },
     )
 
-    @Composable override fun admission(parentLayer: Boolean): Modifier {
+    @Composable override fun admission(): Modifier {
         DisposableEffect(this) {
             seat?.bind(this@SpentRow)
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MOUNT)
@@ -1750,10 +1751,8 @@ private class SpentRow(
             }
         }
         val view = LocalView.current
-        return remember(this, view, parentLayer) {
-            val position = Position(this@SpentRow)
-            val isolated = if (parentLayer) position else position.graphicsLayer()
-            isolated.drawWithContent {
+        return remember(this, view) {
+            Position(this@SpentRow).graphicsLayer().drawWithContent {
                 if (parked) return@drawWithContent
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
                     drawingSpace = minOf(placedSpace, available())

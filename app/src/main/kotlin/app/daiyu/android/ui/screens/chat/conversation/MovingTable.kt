@@ -7,7 +7,6 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -86,13 +85,8 @@ internal interface TableRowPainter {
 // One existing owner supplies both capabilities. Narrow them at the phase
 // boundary without allocating wrappers or adding another modifier or observer.
 internal interface RowAdmission : TableRowBinding, TableRowPainter {
-    @Composable fun admission(parentLayer: Boolean): Modifier
+    @Composable fun admission(): Modifier
 }
-
-// This is parent data, not a slot id or a permission to paint. Only a native
-// row with no outer transformation can move its exact-size layer to placement.
-internal object NativeRowLayer
-private val parentLayerMarker = Modifier.layoutId(NativeRowLayer)
 
 internal class MovingTable(
     viewport: MarkdownTableViewport, private val table: MarkdownBlock.Table,
@@ -215,18 +209,12 @@ internal class MovingTable(
     // Expansion on hold keeps all existing hit targets in the same keyed slots.
     @Composable
     fun Row(i: Int, line: MovingLine, modifier: Modifier, spent: RowAdmission?) {
-        val parentLayer = modifier === Modifier
-        val layer = when {
-            spent != null -> spent.admission(parentLayer)
-            parentLayer -> Modifier
-            else -> Modifier.graphicsLayer()
-        }
-        val outer = if (parentLayer) parentLayerMarker else modifier
+        val layer = if (spent == null) Modifier.graphicsLayer() else spent.admission()
         val origin = LocalScrollTextOrigin.current
         val painter: TableRowPainter? = spent
         val binding: TableRowBinding? = spent
         val rowWidth = width
-        Layout(modifier = outer.then(layer).drawWithContent {
+        Layout(modifier = modifier.then(layer).drawWithContent {
             paintLine(i, line, painter, origin)
         }, content = {
             val epoch = LocalSelectionSignal.current?.recovery?.epoch

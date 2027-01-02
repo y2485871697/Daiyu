@@ -49,16 +49,30 @@ class SubAgentCollaborationContractTest(unittest.TestCase):
         panel = dialog.split('private fun ColumnScope.CollaborationPanel(', 1)[1].split('private fun CollaborationGroupPicker(', 1)[0]
         for old in ('按职责自动分配任务', '点按模型切换', '使用当前配置', 'subagent-collaboration-hint', 'current.appliedPresetName'):
             self.assertNotIn(old, dialog)
-        for token in ('CollaborationModes(current.mode)', '"自动组队" else "自动委派"', 'Role.Switch',
+        for token in ('CollaborationModes(current.mode, enabled)', '"自动组队" else "自动委派"', 'Role.Switch',
                       'editor.setEnabled(value)', 'editor.switchMode(next)', 'Text("添加成员"', '"切换协作组"', '"完成"'):
             self.assertIn(token, panel)
-        self.assertEqual(1, panel.count('ConversationAgentSwitch('))
+        self.assertEqual(1, panel.count('CollaborationSwitch('))
         self.assertIn('SubAgentProfileConfigDialog(session, scoped, providers', panel)
         self.assertIn('SubAgentProfileDraftSession.open(scoped)', panel)
         self.assertIn('ConversationAgentSheet(dismiss, useDefaultHeight = true', dialog)
         self.assertIn('directory.entries.filter { it.config.mode == current.mode }', dialog)
         self.assertIn('selected = current.appliedPresetId == preset.id', dialog)
         self.assertIn('subagent-collaboration-chooser', dialog)
+
+    def test_both_mode_selectors_share_an_inset_track_and_keep_the_handle_above_the_title(self):
+        mode = (UI / 'SubAgentCollaborationModes.kt').read_text()
+        dialog = (UI / 'ConversationCollaborationDialog.kt').read_text()
+        settings = (UI.parent / 'SubAgentSettingsScreen.kt').read_text()
+        self.assertIn('CollaborationModes(mode, editable, select)', settings)
+        for token in ('.selectableGroup()', '.clip(track).background(rail)', '.border(1.dp, stroke, pill)',
+                      'enabled = enabled, role = Role.Tab', 'DaiyuPalette.switchTrack', 'collaboration-switch-thumb'):
+            self.assertIn(token, mode)
+        self.assertNotIn('shadowElevation', mode)
+        title = dialog.split('private fun CollaborationTitle(', 1)[1].split('private fun CollaborationFooter(', 1)[0]
+        self.assertLess(title.index('Column('), title.index('ConversationAgentHandle()'))
+        self.assertLess(title.index('ConversationAgentHandle()'), title.index('Box('))
+        self.assertIn('collaboration-title', title)
 
     def test_member_list_scrolls_between_switch_and_add_with_locked_footer(self):
         dialog = (UI / 'ConversationCollaborationDialog.kt').read_text()

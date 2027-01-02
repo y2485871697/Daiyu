@@ -5,11 +5,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -103,17 +103,12 @@ private fun CollaborationSheet(editor: ConversationSubAgentEditor?, modelSource:
     ConversationAgentSheet(dismiss, useDefaultHeight = true,
         modifier = Modifier.testTag("subagent-collaboration-card")) {
         Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
-            Box(Modifier.fillMaxWidth()) {
-                CollaborationTitle("本会话协作")
-                if (onOpenRoom != null && opened?.mode == CollaborationKind.PEER && opened == loaded) {
-                    TextButton(onClick = {
-                        if (canEdit() && editor?.enabled == true && (editor.state as? SubAgentEditorState.Loaded)?.config == opened)
-                            onOpenRoom()
-                    }, enabled = canEdit(), modifier = Modifier.align(Alignment.BottomEnd).testTag("open-peer-chat")) {
-                        Text("协作现场", fontSize = 13.sp)
-                    }
-                }
-            }
+            val showRoom = onOpenRoom != null && opened?.mode == CollaborationKind.PEER && opened == loaded
+            CollaborationTitle("本会话协作", roomEnabled = canEdit(), onRoom = if (!showRoom) null else ({
+                if (canEdit() && editor?.enabled == true && (editor.state as? SubAgentEditorState.Loaded)?.config == opened)
+                    onOpenRoom?.invoke()
+                Unit
+            }))
             if (editor != null && current != null) {
                 // Retire callbacks across running transitions without throwing away the session.
                 key(editor, current.mode, current.presetApplicationToken, canEdit()) {
@@ -162,11 +157,9 @@ private fun ColumnScope.CollaborationPanel(editor: ConversationSubAgentEditor, s
         }
     }
     val enabled = ready()
-    Box(Modifier.fillMaxWidth().alpha(if (enabled) 1f else .4f)) {
-        CollaborationModes(current.mode) { next ->
-            if (next != current.mode && ready()) {
-                error = if (editor.switchMode(next) is WriteResult.Saved) null else "未能切换协作模式，请重试。"
-            }
+    CollaborationModes(current.mode, enabled) { next ->
+        if (next != current.mode && ready()) {
+            error = if (editor.switchMode(next) is WriteResult.Saved) null else "未能切换协作模式，请重试。"
         }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("subagent-collaboration-auto")
@@ -177,7 +170,7 @@ private fun ColumnScope.CollaborationPanel(editor: ConversationSubAgentEditor, s
         }), verticalAlignment = Alignment.CenterVertically) {
         Text(if (current.mode == CollaborationKind.PEER) "自动组队" else "自动委派",
             Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 15.sp)
-        ConversationAgentSwitch(current.enabled, enabled)
+        CollaborationSwitch(current.enabled, enabled)
     }
     CompositionLocalProvider(LocalConversationSubAgentEditor provides scoped) {
         // Keep the footer pinned, but let Add follow short lists instead of filling the gap above it.
@@ -204,7 +197,7 @@ private fun ColumnScope.CollaborationPanel(editor: ConversationSubAgentEditor, s
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     CollaborationFooter {
-        ConversationAgentButton("切换协作组", enabled, modifier = Modifier.weight(1f).fillMaxHeight()) {
+        ConversationAgentButton("切换协作组", enabled, modifier = Modifier.weight(1f).fillMaxHeight().testTag("collaboration-switch-group")) {
             if (ready()) ticket = chooser.open()
         }
         ConversationAgentButton("完成", enabled, primary = true,
@@ -302,10 +295,23 @@ private fun CollaborationStatus(state: SubAgentEditorState?, canEdit: Boolean, r
 }
 
 @Composable
-private fun CollaborationTitle(title: String) {
-    ConversationAgentHandle()
-    Text(title, Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 29.dp),
-        style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+private fun CollaborationTitle(title: String, roomEnabled: Boolean = true, onRoom: (() -> Unit)? = null) {
+    // Always stack the handle and the title. Only the trailing action shares the title row.
+    Column(Modifier.fillMaxWidth()) {
+        ConversationAgentHandle()
+        Box(Modifier.fillMaxWidth().padding(bottom = if (onRoom == null) 12.dp else 4.dp),
+            contentAlignment = Alignment.Center) {
+            Text(title, Modifier.padding(horizontal = if (onRoom == null) 0.dp else 48.dp)
+                .heightIn(min = 29.dp).testTag("collaboration-title"),
+                style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+            if (onRoom != null) {
+                ConversationAgentIconButton(onClick = onRoom, enabled = roomEnabled,
+                    modifier = Modifier.align(Alignment.CenterEnd).size(48.dp).testTag("open-peer-chat")) {
+                    Icon(Icons.Rounded.ChatBubbleOutline, "协作现场", Modifier.size(22.dp), tint = conversationAgentColors().accent)
+                }
+            }
+        }
+    }
 }
 
 @Composable

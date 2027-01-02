@@ -109,7 +109,7 @@ private fun SubAgentPresetDirectoryPage(
                     PresetAddButton(label, editable) { name = ""; add = true }
                 }) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding).horizontalCutoutPadding().padding(horizontal = 16.dp)) {
-                    CollaborationModes(mode, select)
+                    CollaborationModes(mode, editable, select)
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {

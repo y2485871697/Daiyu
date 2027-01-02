@@ -86,7 +86,7 @@ internal fun ConversationAgentSheet(onDismiss: () -> Unit, radius: Int = 25, mod
 @Composable internal fun ConversationAgentHandle() {
     val colors = conversationAgentColors()
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.padding(bottom = 17.dp).size(29.dp, 3.dp).background(colors.accent.copy(alpha = .24f), CircleShape))
+        Box(Modifier.padding(bottom = 17.dp).size(29.dp, 3.dp).testTag("conversation-agent-handle").background(colors.accent.copy(alpha = .24f), CircleShape))
     }
 }
 

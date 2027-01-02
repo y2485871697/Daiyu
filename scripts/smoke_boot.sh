@@ -389,7 +389,9 @@ collaboration_target = profile_editor_target + tuple("app.daiyu.android." + name
     "CollaborationEmptyStateTest", "SubAgentPresetDetailPresentationTest", "SubAgentPresetActionsSheetTest",
     "ConversationSelectionInheritanceActivityTest", "SubAgentCatalogActivityTest",
     "SubAgentSettingsProfileSheetTest", "BottomSheetEdgeActivityTest"))
-profile_editor_only = mode == "smoke" and sorted(raw_filter.split(",")) in (sorted(profile_editor_target), sorted(collaboration_target))
+collaboration_pages_target = collaboration_target + ("app.daiyu.android.CollaborationPagesTest",)
+profile_editor_only = mode == "smoke" and sorted(raw_filter.split(",")) in (
+    sorted(profile_editor_target), sorted(collaboration_target), sorted(collaboration_pages_target))
 profile_editor_sources = {rename_presentation_source.with_name(name.split(".")[-1] + ".kt")
                           for name in requested} if profile_editor_only else set()
 assistant_picker_target = "app.daiyu.android.AssistantPickerVisualTest"

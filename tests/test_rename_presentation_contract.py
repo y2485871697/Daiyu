@@ -52,7 +52,7 @@ class RenamePresentationContractTest(unittest.TestCase):
 
     def test_group_and_agent_names_keep_persistence_and_share_creation_style(self):
         settings = source('ui/SubAgentSettingsScreen.kt')
-        self.assertIn('title = if (add) "添加子代理组" else "重命名", name = name', settings)
+        self.assertIn('title = if (add) "添加$label" else "重命名", name = name', settings)
         self.assertIn('title = "重命名", fieldHint = "名称", name = name', settings)
         self.assertIn('repository.renamePreset(requireNotNull(rename).id, name.trim())', settings)
         self.assertIn('editor.updateProfile(profile.id) { it.copy(name = name.trim()) }', settings)

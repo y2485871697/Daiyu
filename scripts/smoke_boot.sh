@@ -385,8 +385,12 @@ rename_presentation_target = "app.daiyu.android.RenamePresentationActivityTest"
 rename_presentation_only = mode == "smoke" and raw_filter == rename_presentation_target
 rename_presentation_source = Path("app/src/androidTest/kotlin/app/daiyu/android/RenamePresentationActivityTest.kt")
 profile_editor_target = (rename_presentation_target, "app.daiyu.android.SubAgentCollaborationLayoutTest")
-profile_editor_only = mode == "smoke" and sorted(raw_filter.split(",")) == sorted(profile_editor_target)
-profile_editor_sources = {rename_presentation_source, rename_presentation_source.with_name("SubAgentCollaborationLayoutTest.kt")}
+collaboration_target = profile_editor_target + tuple("app.daiyu.android." + name for name in (
+    "CollaborationEmptyStateTest", "SubAgentPresetDetailPresentationTest", "SubAgentPresetActionsSheetTest",
+    "ConversationSelectionInheritanceActivityTest", "SubAgentCatalogActivityTest", "BottomSheetEdgeActivityTest"))
+profile_editor_only = mode == "smoke" and sorted(raw_filter.split(",")) in (sorted(profile_editor_target), sorted(collaboration_target))
+profile_editor_sources = {rename_presentation_source.with_name(name.split(".")[-1] + ".kt")
+                          for name in requested} if profile_editor_only else set()
 assistant_picker_target = "app.daiyu.android.AssistantPickerVisualTest"
 assistant_picker_only = mode == "smoke" and raw_filter == assistant_picker_target
 assistant_picker_source = Path("app/src/androidTest/kotlin/app/daiyu/android/AssistantPickerVisualTest.kt")

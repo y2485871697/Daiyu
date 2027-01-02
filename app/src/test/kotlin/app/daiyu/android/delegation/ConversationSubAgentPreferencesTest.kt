@@ -9,6 +9,98 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationSubAgentPreferencesTest {
+    @Test fun presetSerializationAndLegacyMigrationNeverTransferAutomaticDelegation() {
+        val disk = MemoryPreferences()
+        val repo = ConversationSubAgentPreferences(disk)
+        val preset = repo.addPreset("主从组")
+        val key = SubAgentConfigKey.Preset(preset.id)
+        val path = disk.all.keys.single { it.startsWith(ConversationSubAgentPreferences.OWNER_PREFIX + "p_") }
+        val model = SubAgentParallelModel("p", "api")
+        val member = SubAgentProfile("m", "测试", providerId = "p", modelId = "model")
+        repo.update(key) { it.copy(enabled = true, profiles = listOf(member), parallelLimits = mapOf(model to 4)) }
+        val payload = org.json.JSONObject(repo.export(key))
+        assertFalse(payload.has("enabled")); assertFalse(payload.has("parked_enabled"))
+        assertFalse(payload.has("preset_application_token"))
+        payload.remove("mode")
+        disk.edit().putString(path, payload.put("enabled", true).toString()).commit()
+        val reloaded = ConversationSubAgentPreferences(disk)
+        assertEquals(listOf(member), reloaded.presets().single().config.profiles)
+        assertFalse(org.json.JSONObject(disk.getString(path, "")!!).has("enabled"))
+        val conversation = SubAgentConfigKey.Conversation("own")
+        reloaded.applyPreset(conversation, preset.id)
+        assertFalse(reloaded.snapshot(conversation).enabled)
+        assertEquals(4, reloaded.snapshot(conversation).parallelLimit(model))
+        reloaded.update(conversation) { it.copy(enabled = true) }
+        reloaded.applyPreset(conversation, reloaded.addPreset("另一组").id)
+        assertTrue(reloaded.snapshot(conversation).enabled)
+    }
+
+    @Test fun peerAndDelegateAreIndependentAcrossGroupSwitchRestartBranchAndCleanup() {
+        val disk = MemoryPreferences()
+        val repo = ConversationSubAgentPreferences(disk)
+        val owner = SubAgentConfigKey.Conversation("branch")
+        val initial = repo.createConversation(owner)
+        assertFalse(initial.enabled); assertFalse(initial.switchTo(CollaborationKind.PEER).enabled)
+        val delegate = repo.addPreset("主从")
+        val peer = repo.addPreset("平级", CollaborationKind.PEER)
+        val other = repo.addPreset("另一组", CollaborationKind.PEER)
+        val member = SubAgentProfile("stable", "平级成员", "peer", "p", "m", parallelLimit = 3)
+        val key = SubAgentConfigKey.Preset(peer.id)
+        repo.update(key) { it.copy(profiles = listOf(member)) }
+        val payload = org.json.JSONObject(repo.export(key))
+        assertFalse(payload.has("enabled"))
+        val json = payload.getJSONArray("agents").getJSONObject(0)
+        for (field in listOf("enabled", "role", "tier", "permissions")) assertFalse(json.has(field))
+        assertThrows(IllegalArgumentException::class.java) { repo.update(key) { it.copy(profiles = listOf(member.copy(role = "review"))) } }
+        assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, repo.applyPreset(owner, peer.id))
+        repo.applyPreset(owner, delegate.id)
+        repo.update(owner) { it.copy(enabled = true).switchTo(CollaborationKind.PEER) }
+        repo.applyPreset(owner, peer.id)
+        val selected = repo.snapshot(owner)
+        assertFalse(selected.enabled); assertTrue(selected.parkedEnabled)
+        assertEquals(listOf(member), selected.profiles)
+        repo.update(owner) { it.copy(profiles = listOf(member.copy(name = "本地")), enabled = true)
+            .applying(other, restoreLocal = true).switchTo(CollaborationKind.DELEGATE) }
+        val reopened = ConversationSubAgentPreferences(disk.reopen())
+        val persisted = reopened.snapshot(owner)
+        assertTrue(persisted.enabled); assertEquals(delegate.id, persisted.appliedPresetId)
+        val peerSelection = persisted.switchTo(CollaborationKind.PEER)
+        assertTrue(peerSelection.enabled); assertEquals(other.id, peerSelection.appliedPresetId)
+        assertEquals("本地", peerSelection.applying(reopened.presets().single { it.id == peer.id }, true).profiles.single().name)
+        assertEquals(member, reopened.snapshot(key).profiles.single())
+        val branch = SubAgentConfigKey.Conversation("copy")
+        reopened.importOwner(branch, reopened.exportForBranch(owner))
+        val fork = reopened.snapshot(branch)
+        assertFalse(fork.enabled); assertFalse(fork.parkedEnabled)
+        assertEquals(persisted.allProfiles(), fork.allProfiles())
+        val fresh = reopened.createConversation(SubAgentConfigKey.Conversation("new"), owner)
+        assertFalse(fresh.enabled); assertFalse(fresh.parkedEnabled)
+        assertEquals(3, reopened.removeDeletedModels(setOf("p" to "m"), emptySet()))
+        assertTrue(reopened.snapshot(owner).allProfiles().isEmpty())
+        assertEquals(member, reopened.snapshot(key).profiles.single())
+    }
+
+    @Test fun stagedSheetNeverPublishesBeforeDoneOrOverwritesAnotherRevision() {
+        val disk = MemoryPreferences()
+        val repo = ConversationSubAgentPreferences(disk)
+        val key = SubAgentConfigKey.Conversation("a")
+        val initial = repo.createConversation(key)
+        val group = repo.addPreset("team", CollaborationKind.PEER)
+        val before = disk.all.toMap()
+        val original = repo.ownerState(key)
+        val draft = initial.switchTo(CollaborationKind.PEER).copy(enabled = true).applying(group)
+        assertEquals(before, disk.all)
+        assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, repo.commitSession(key, original, initial, draft, listOf(group)) { false })
+        assertEquals(before, disk.all)
+        assertTrue(repo.commitSession(key, original, initial, draft, listOf(group)) { true } is ConversationSubAgentPreferences.WriteResult.Saved)
+        assertEquals(original.revision + 1, repo.ownerState(key).revision)
+        assertEquals(draft, ConversationSubAgentPreferences(disk.reopen()).snapshot(key))
+        assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, repo.commitSession(key, original, initial, initial, emptyList()) { true })
+        repo.removePreset(group.id)
+        assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, repo.commitSession(key, repo.ownerState(key), draft, initial, listOf(group)) { true })
+        assertEquals(draft, repo.snapshot(key))
+    }
+
     @Test fun switchingToAnotherAgentsModelKeepsProfileAndIgnoresLegacyDefaultsAcrossReopen() = runBlocking {
         val legacy = """{"version":1,"models":[{"provider":"p","model":"b","enabled":true,"role":"review","tier":"","reasoning":"low","image_resolution":"","gpt_speed":"NORMAL","api_model":"other","parallel_limit":9}]}"""
         val disk = MemoryPreferences(mapOf(SubAgentModelDefaults.KEY to legacy))
@@ -365,7 +457,7 @@ class ConversationSubAgentPreferencesTest {
         repository.update(presetOwner) { it.copy(profiles = emptyList(), enabled = false) }
         assertEquals("会话修改", repository.snapshot(a).profiles.single().name)
         assertEquals(listOf(profile), repository.snapshot(b).profiles)
-        assertTrue(repository.snapshot(a).enabled)
+        assertFalse(repository.snapshot(a).enabled)
         repository.removePreset(preset.id)
         assertEquals(preset.id, repository.snapshot(a).appliedPresetId)
         assertEquals(listOf(profile), ConversationSubAgentPreferences(disk.reopen()).snapshot(b).profiles)
@@ -380,10 +472,11 @@ class ConversationSubAgentPreferencesTest {
         repository.applyPreset(owner, preset.id)
         repository.update(owner) { it.copy(enabled = false) }
         assertFalse(ConversationSubAgentPreferences(disk.reopen()).snapshot(owner).enabled)
-        assertTrue(repository.snapshot(presetOwner).enabled)
+        assertFalse(repository.snapshot(presetOwner).enabled)
         repository.update(owner) { it.copy(enabled = true) }
         assertTrue(ConversationSubAgentPreferences(disk.reopen()).snapshot(owner).enabled)
-        repository.update(presetOwner) { it.copy(enabled = false) }
+        assertTrue(repository.applyPreset(owner, preset.id) is ConversationSubAgentPreferences.WriteResult.Saved)
+        repository.update(presetOwner) { it.copy(enabled = true) }
         val reopened = ConversationSubAgentPreferences(disk.reopen())
         assertFalse(reopened.snapshot(presetOwner).enabled)
         assertTrue(reopened.snapshot(owner).enabled)

@@ -99,7 +99,7 @@ internal fun SubAgentPresetActionsSheet(preset: SubAgentPreset, onDismiss: () ->
                 Box(Modifier.size(29.dp, 3.dp).background(colors.toolbar.copy(alpha = .24f), CircleShape))
             }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .semantics { contentDescription = "子代理组操作面板" }) {
+                .semantics { contentDescription = "${preset.config.mode.presetLabel}操作面板" }) {
                 SubAgentPresetActionRow("重命名组", Icons.Rounded.Edit, colors.text, chevron, onRename)
                 SubAgentPresetActionRow("删除组", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error, chevron, onDelete)
             }

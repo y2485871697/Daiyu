@@ -148,8 +148,7 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
         ui.onNodeWithContentDescription("本会话协作").assertIsDisplayed().assertIsEnabled().performClick()
         node("subagent-collaboration-card").assertExists()
         awaitDirectory("conversation directory published") { source().models.any { it.modelId == "run-control" } }
-        ui.onNodeWithText("使用当前配置").assertIsEnabled().performClick()
-        ui.onNodeWithContentDescription("添加子代理").assertIsEnabled().performClick()
+        node("subagent-collaboration-add").assertIsEnabled().performClick()
         assertPickerContainsSavedModel()
         assertEquals(before, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())

@@ -190,6 +190,9 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
             val resources = binding.resources ?: return ChildTaskAdmission.Rejected("child_binding_closed")
             if (closed || !binding.accepting) return ChildTaskAdmission.Rejected("child_binding_closed")
             if (inputSnapshot.any { it.profileId !in resources.models }) return ChildTaskAdmission.Rejected("invalid_child_tasks")
+            if (inputSnapshot.any { task -> resources.models.getValue(task.profileId).let {
+                    it.role == ChildModelRole.PEER && (it.profileId != task.profileId || !it.isValid())
+                } }) return ChildTaskAdmission.Rejected("child_model_configuration_changed")
             if (inputSnapshot.any { it.needsImplementation(resources.models.getValue(it.profileId).role) })
                 return ChildTaskAdmission.Rejected("child_tools_require_implementation")
             if (inputSnapshot.any { !resources.models.getValue(it.profileId).acceptsNewTask() })
@@ -216,11 +219,11 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
                     owner.assistantMessageId.value, owner.ownerId, index, inputTask.profileId, inputTask.prompt,
                     display = resources.models.getValue(inputTask.profileId).display,
                     originalRole = resources.models.getValue(inputTask.profileId).role,
-                    access = if (resources.models.getValue(inputTask.profileId).role == ChildModelRole.IMPLEMENTATION)
+                    access = if (resources.models.getValue(inputTask.profileId).role.usesTools)
                         checkNotNull(resources.toolAssembly) { "child_execution_tools_unavailable" }.restrict(resources.session, inputTask.access) else ChildToolAccess.NONE)
                 Task(binding, request, record, context.invocation,
                     ChildTaskPauseControl { notifyChanged(binding) }, definition = resources.models.getValue(inputTask.profileId),
-                    toolPin = if (resources.models.getValue(inputTask.profileId).role == ChildModelRole.IMPLEMENTATION) resources.toolAssembly?.retain() else null).also(staged::add)
+                    toolPin = if (resources.models.getValue(inputTask.profileId).role.usesTools) resources.toolAssembly?.retain() else null).also(staged::add)
             } } catch (_: Exception) {
                 staged.forEach { runCatching { it.toolPin?.close() } }
                 return ChildTaskAdmission.Rejected("child_tool_admission_unavailable")
@@ -283,6 +286,8 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
         val updates = synchronized(gate) {
             val resources = binding.resources ?: return false
             if (closed || !binding.accepting) return false
+            if ((resources.models.values.any { it.role == ChildModelRole.PEER } || frozen.values.any { it.role == ChildModelRole.PEER }) &&
+                resources.models != frozen) return false
             val updates = limits.map { (key, limit) ->
                 val pool = pools.getOrPut(key) { Pool(limit) }
                 if (resources.poolKeys.add(key)) pool.bindings++
@@ -414,6 +419,10 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
                     return ChildTaskCommandReceipt.Rejected("child_source_not_controlled")
                 val definition = binding.resources?.models?.get(command.profileId)
                     ?: return ChildTaskCommandReceipt.Rejected("child_model_configuration_unavailable")
+                if ((definition.role == ChildModelRole.PEER || source.originalRole == ChildModelRole.PEER) &&
+                    (definition.role != source.originalRole || definition.profileId != command.profileId ||
+                        command.profileId != source.assignedProfileId || !definition.isValid()))
+                    return ChildTaskCommandReceipt.Rejected("child_model_configuration_changed")
                 if (!definition.acceptsNewTask()) return ChildTaskCommandReceipt.Rejected("child_model_deleted")
                 val parent = binding.owner
                 val epoch = Math.incrementExact(generation).also { generation = it }
@@ -424,12 +433,12 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
                     sourceTaskId = source.owner.childRunId, commandKind = command.kind,
                     display = binding.resources?.models?.get(command.profileId)?.display,
                     originalRole = definition.role,
-                    access = if (definition.role == ChildModelRole.IMPLEMENTATION)
+                    access = if (definition.role.usesTools)
                         checkNotNull(binding.resources?.toolAssembly) { "child_execution_tools_unavailable" }
                             .restrict(checkNotNull(binding.resources).session, source.access) else ChildToolAccess.NONE)
                 Task(binding, ChildTaskRequest(fingerprint.toByteArray(), 1), record, invocation,
                     ChildTaskPauseControl { notifyChanged(binding) }, source,
-                    definition, if (definition.role == ChildModelRole.IMPLEMENTATION) binding.resources?.toolAssembly?.retain() else null).also {
+                    definition, if (definition.role.usesTools) binding.resources?.toolAssembly?.retain() else null).also {
                     it.admitting = true
                     reserved = it
                     tasks[record.owner.childRunId] = it
@@ -601,7 +610,7 @@ class RetainedChildTasks(private val store: ChildTaskStore, private val warningM
         val previous = synchronized(gate) {
             if (closed || task.admitting || task.stopRequested || task.settled || task.journalUnconfirmed ||
                 task.record.revision != source.revision) return ChildTaskControlReceipt.STALE
-            if (task.initial.originalRole == null || next.role != task.initial.originalRole)
+            if (task.initial.originalRole == ChildModelRole.PEER || task.initial.originalRole == null || next.role != task.initial.originalRole)
                 return ChildTaskControlReceipt.ROLE_MISMATCH
             if (task.pause.snapshot() != ChildTaskPauseState.PAUSED) return ChildTaskControlReceipt.PENDING
             if (!next.isValid() || !next.acceptsNewTask()) return ChildTaskControlReceipt.CONFIGURATION_REQUIRED

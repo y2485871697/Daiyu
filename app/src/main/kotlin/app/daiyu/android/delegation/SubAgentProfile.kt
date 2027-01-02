@@ -18,8 +18,10 @@ internal data class SubAgentProfile(
     init {
         require(id.isNotBlank() && name.isNotBlank() && name.length <= 80)
         require(parallelLimit == null || parallelLimit >= 0)
-        require(role in setOf("implementation", "review", "image_generation", "video_generation"))
+        require(role in setOf("implementation", "review", "image_generation", "video_generation", "peer"))
+        if (role == "peer") require(tier == null && imageResolution == null)
     }
+    val isPeer: Boolean get() = role == "peer"
     val supportsTaskTier: Boolean get() = role == "implementation"
     fun normalizedTaskTier(): SubAgentProfile = if (supportsTaskTier || tier == null) this else copy(tier = null)
     val isMedia: Boolean get() = role == "image_generation" || role == "video_generation"
@@ -34,6 +36,7 @@ internal data class SubAgentProfile(
     fun gptSpeedForModel(fallback: GptSpeedMode = GptSpeedMode.NORMAL): GptSpeedMode = gptSpeed ?: fallback
     val selection get() = ModelFeatureSelection(true, providerId, modelId)
     val roleLabel get() = when (role) {
+        "peer" -> "成员"
         "implementation" -> "执行"
         "image_generation" -> "图片生成"
         "video_generation" -> "视频生成"

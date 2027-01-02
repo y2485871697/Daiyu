@@ -58,7 +58,7 @@ class SubAgentParallelPerProfileContractTest(unittest.TestCase):
 
     def test_new_profile_and_model_change_keep_independent_value(self):
         text = self.text('ui/components/ConversationSubAgentEditor.kt')
-        self.assertIn('"子代理 $number", parallelLimit = 1)', text)
+        self.assertIn('role = if (peer) "peer" else "implementation", parallelLimit = 1)', text)
         self.assertNotIn('repository.modelDefaults(', text)
         self.assertIn('changeProfileModel(old, selection).copy(parallelLimit = limit)', text)
         self.assertNotIn('val limit = memory?.parallelLimit', text)

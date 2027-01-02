@@ -34,7 +34,7 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
     val currentUsable by rememberUpdatedState(usable)
     var modelPicker by remember(editor, profile.id) { mutableStateOf(false) }
     var thinkingPicker by remember(editor, profile.id) { mutableStateOf(false) }
-    var rolePicker by remember(editor, profile.id) { mutableStateOf(false) }
+    var rolePicker by remember(editor, profile.id, profile.isPeer) { mutableStateOf(false) }
     var tierPicker by remember(editor, profile.id, profile.role) { mutableStateOf(false) }
     var profileDraft by remember(editor, profile.id) { mutableStateOf<SubAgentProfileDraftSession?>(null) }
     var resolutionPicker by remember(editor, profile.id, profile.providerId, profile.modelId, profile.role) { mutableStateOf(false) }
@@ -43,11 +43,12 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
     }
     LaunchedEffect(profile.role) { tierPicker = false; thinkingPicker = false; modelPicker = false; resolutionPicker = false }
     val config = remember(profile.providerId, profile.modelId, profile.role, presentationProviders) {
-        val provider = presentationProviders.firstOrNull { it.id == profile.providerId && it.isEnabled }
-        val model = provider?.models?.firstOrNull { it.id == profile.modelId && it.isEnabled }
-        if (provider == null || model == null || model.supportsSpeechSynthesis ||
-            !profile.acceptsModel(model.supportsImageGeneration, model.supportsVideoGeneration)) null
-        else runCatching { buildSubAgentModelConfig(provider, model) }.getOrNull()
+        resolveSubAgentProfileConfig(profile, presentationProviders)
+    }
+    val modelLabel = config?.let { it.modelDisplayName.ifBlank { it.model } } ?: when {
+        profile.modelId.isNotBlank() -> "模型不可用"
+        settings || profile.isPeer -> "选择模型"
+        else -> "无"
     }
     val speedProvider = presentationProviders.singleOrNull { it.id == profile.providerId && it.isEnabled }
     val speedModel = speedProvider?.models?.singleOrNull { it.id == profile.modelId && it.isEnabled }
@@ -66,36 +67,39 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
     LaunchedEffect(profile.providerId, profile.modelId) { thinkingPicker = false }
     Column(verticalArrangement = Arrangement.spacedBy(if (settings) 0.dp else 12.dp)) {
         if (settings) {
-            SubAgentSettingRow("模型", config?.let { it.modelDisplayName.ifBlank { it.model } }
-                ?: if (profile.modelId.isBlank()) "选择模型" else "模型不可用",
+            SubAgentSettingRow("模型", modelLabel,
                 Icons.Rounded.ViewInAr, "${profile.name}模型", enabled = usable, badge = config?.providerName, stackedValue = true,
                 onClick = { if (currentUsable) { modelPicker = true } },
                 onLongClick = { if (currentUsable && canThink) { thinkingPicker = true } })
             SubAgentGptSpeedButton(profile, presentationProviders, usable, settings = true)
-            Box(Modifier.fillMaxWidth()) {
-                SubAgentSettingRow("职责", profile.roleLabel, Icons.Rounded.Assignment,
-                    "选择${profile.name}职责", enabled = usable,
-                    onClick = { if (currentUsable) { rolePicker = !rolePicker } })
-                Box(Modifier.align(Alignment.CenterEnd).size(40.dp)) {
-                    if (usable && rolePicker) OptionSelectionSheet("职责", { rolePicker = false }) {
-                        listOf("implementation" to "执行", "review" to "审查／总结", "image_generation" to "图片生成", "video_generation" to "视频生成").forEach { (role, label) ->
-                            SubAgentSelectionItem(label, profile.role == role) {
-                                if (currentUsable) editor?.updateProfile(profile.id) { it.withRole(role) }
+            if (!profile.isPeer) {
+                Box(Modifier.fillMaxWidth()) {
+                    SubAgentSettingRow("职责", profile.roleLabel, Icons.Rounded.Assignment,
+                        "选择${profile.name}职责", enabled = usable,
+                        onClick = { if (currentUsable) { rolePicker = !rolePicker } })
+                    Box(Modifier.align(Alignment.CenterEnd).size(40.dp)) {
+                        if (usable && rolePicker) OptionSelectionSheet("职责", { rolePicker = false }) {
+                            listOf("implementation" to "执行", "review" to "审查／总结", "image_generation" to "图片生成", "video_generation" to "视频生成").forEach { (role, label) ->
+                                SubAgentSelectionItem(label, profile.role == role) {
+                                    if (currentUsable) editor?.updateProfile(profile.id) { latest ->
+                                        if (latest.isPeer) latest else latest.withRole(role)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (profile.supportsTaskTier) {
-                Box(Modifier.fillMaxWidth()) {
-                    SubAgentSettingRow("任务分工", profile.tier?.label ?: "未设置分工", Icons.Rounded.AccountTree,
-                        "设置${profile.name}任务分工", enabled = usable,
-                        onClick = { if (currentUsable) { tierPicker = !tierPicker } })
-                    Box(Modifier.align(Alignment.CenterEnd).size(40.dp)) {
-                        if (usable && tierPicker) OptionSelectionSheet("任务分工", { tierPicker = false }) {
-                            (listOf<SubAgentTaskTier?>(null) + SubAgentTaskTier.entries).forEach { tier ->
-                                SubAgentSelectionItem(tier?.label ?: "未设置分工", profile.tier == tier) {
-                                    if (currentUsable) editor?.updateProfile(profile.id) { latest -> if (latest.supportsTaskTier) latest.copy(tier = tier) else latest }
+                if (profile.supportsTaskTier) {
+                    Box(Modifier.fillMaxWidth()) {
+                        SubAgentSettingRow("任务分工", profile.tier?.label ?: "未设置分工", Icons.Rounded.AccountTree,
+                            "设置${profile.name}任务分工", enabled = usable,
+                            onClick = { if (currentUsable) { tierPicker = !tierPicker } })
+                        Box(Modifier.align(Alignment.CenterEnd).size(40.dp)) {
+                            if (usable && tierPicker) OptionSelectionSheet("任务分工", { tierPicker = false }) {
+                                (listOf<SubAgentTaskTier?>(null) + SubAgentTaskTier.entries).forEach { tier ->
+                                    SubAgentSelectionItem(tier?.label ?: "未设置分工", profile.tier == tier) {
+                                        if (currentUsable) editor?.updateProfile(profile.id) { latest -> if (latest.supportsTaskTier) latest.copy(tier = tier) else latest }
+                                    }
                                 }
                             }
                         }
@@ -117,9 +121,13 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
                 border = androidx.compose.foundation.BorderStroke(1.dp, colors.line), modifier = Modifier.fillMaxWidth().testTag("subagent-card-${profile.id}")) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (profile.isPeer) {
+                            SubAgentPeerAvatar(profile)
+                            Spacer(Modifier.width(9.dp))
+                        }
                         Text(profile.name, Modifier.weight(1f), fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.text)
-                        SubAgentRoleIcon(profile)
+                        if (!profile.isPeer) SubAgentRoleIcon(profile)
                         app.daiyu.android.ui.components.subagent.ConversationAgentIconButton(
                             modifier = Modifier.size(48.dp), enabled = usable, onClick = {
                             if (currentUsable && editor != null) SubAgentProfileDraftSession.open(editor, profile)?.let { profileDraft = it }
@@ -135,7 +143,7 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         app.daiyu.android.ui.icons.ModelBrandIcon(config?.model.orEmpty(), Modifier.size(20.dp),
                             displayName = config?.modelDisplayName.orEmpty(), tint = colors.accent)
-                        Text(config?.let { it.modelDisplayName.ifBlank { it.model } } ?: if (profile.modelId.isBlank()) "无" else "模型不可用",
+                        Text(modelLabel,
                             Modifier.weight(1f).modelNameOpticalAlignment().testTag("subagent-model-name-${profile.id}"), fontSize = 14.sp,
                             color = if (config == null) colors.muted else colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         config?.providerName?.takeIf { it.isNotBlank() }?.let { providerName ->
@@ -165,7 +173,7 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
                         onLongClick = { if (currentUsable && canThink) { thinkingPicker = true } }),
                     verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
                     Text(profile.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(config?.let { it.modelDisplayName.ifBlank { it.model } } ?: if (profile.modelId.isBlank()) "无" else "模型不可用",
+                    Text(modelLabel,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (config != null) Text(config.providerName + " · 思考 $thinkingLabel", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -199,13 +207,9 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
         }
     }
     if (usable && modelPicker) {
-        val all = SubAgentModelPickerProjector.project(providers, profile.providerId, profile.modelId)
-        val models = all.copy(providerGroups = all.providerGroups.map { group ->
-            group.copy(models = group.models.filter { profile.acceptsModel(it.supportsImageGeneration, it.supportsVideoGeneration) })
-        }.filter { it.models.isNotEmpty() })
-        SubAgentModelPickerDialog(models, true, { modelPicker = false }, { provider, model ->
-            if (currentUsable) editor?.saveModel(profile.id, ModelFeatureSelection(true, provider, model), expected = profile)
-        }, "选择${profile.name}模型")
+        SubAgentProfileModelPicker(profile, providers, { modelPicker = false }) { selection ->
+            if (currentUsable) editor?.saveModel(profile.id, selection, expected = profile)
+        }
     }
     if (usable && thinkingPicker && config != null && canThink) {
         val effort = requireNotNull(effective)
@@ -216,4 +220,21 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
             }
         })
     }
+}
+
+@Composable
+internal fun SubAgentProfileModelPicker(profile: SubAgentProfile, providers: List<SubAgentProvider>,
+    onDismiss: () -> Unit, onSelect: (ModelFeatureSelection) -> Unit) {
+    val choices = remember(providers, profile.role, profile.providerId, profile.modelId) {
+        // Filter before resolving the selected model, so an incompatible binding cannot stay selected.
+        val compatible = providers.map { provider ->
+            provider.copy(models = provider.models.filter { model ->
+                profile.acceptsModel(model.supportsImageGeneration, model.supportsVideoGeneration)
+            })
+        }
+        SubAgentModelPickerProjector.project(compatible, profile.providerId, profile.modelId)
+    }
+    SubAgentModelPickerDialog(choices, true, onDismiss, { provider, model ->
+        onSelect(ModelFeatureSelection(true, provider, model))
+    }, "选择${profile.name}模型")
 }

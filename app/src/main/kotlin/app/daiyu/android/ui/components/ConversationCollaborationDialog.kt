@@ -1,32 +1,26 @@
 package app.daiyu.android.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import app.daiyu.android.ui.haptics.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.*
-
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import app.daiyu.android.ui.components.DaiyuDialog as Dialog
-import androidx.compose.ui.window.DialogProperties
-import app.daiyu.android.delegation.*
-import app.daiyu.android.ui.components.subagent.*
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.daiyu.android.delegation.*
+import app.daiyu.android.delegation.ConversationSubAgentPreferences.WriteResult
+import app.daiyu.android.ui.components.subagent.*
+import app.daiyu.android.ui.haptics.toggleable
 
 internal class OwnerBoundPopup<Owner>(val owner: Owner) {
     private var active: Any? = null
@@ -39,7 +33,8 @@ internal class OwnerBoundPopup<Owner>(val owner: Owner) {
     }
 }
 
-/** Conversation-bound editor wiring; preview styling is scoped to this chat entry only. */
+/** One opening owns one in-memory session. Only the main sheet's Done action commits it. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationCollaborationDialog(
     show: Boolean,
@@ -54,190 +49,38 @@ internal fun ConversationCollaborationDialog(
 ) {
     if (!show) return
     val context = LocalContext.current.applicationContext
-    val repository = remember { repositoryFactory?.invoke() ?: ConversationSubAgentPreferences(context.getSharedPreferences("subagent_configuration", 0)) }
-    val latestRunning by rememberUpdatedState(taskRunning)
-    val latestMatches by rememberUpdatedState(ownerMatches)
-    val latestId by rememberUpdatedState(conversationId)
-    val latestShow by rememberUpdatedState(show)
-    val owner = remember(conversationId) { conversationId?.takeIf { it.isNotBlank() }?.let { SubAgentConfigKey.Conversation(it) } }
-    val editor = remember(owner, repository, modelSource) { owner?.let { captured ->
-        ConversationSubAgentEditor(captured, repository, modelSource) {
-            latestShow && latestId == captured.value && !latestRunning && latestMatches()
-        }
-    } }
-    DisposableEffect(editor) { onDispose { editor?.dispose() } }
-    key(editor) {
-        CompositionLocalProvider(LocalConversationSubAgentEditor provides editor,
-            app.daiyu.android.ui.components.subagent.LocalConversationAgentStyle provides true) {
-            BoundConversationCollaborationDialog(show, enabled, onEnabledChange, onDismiss, taskRunning, ownerMatches, modelSource)
-        }
+    val repository = remember {
+        repositoryFactory?.invoke() ?: ConversationSubAgentPreferences(context.getSharedPreferences("subagent_configuration", 0))
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BoundConversationCollaborationDialog(show: Boolean, enabled: Boolean, onEnabledChange: (Boolean) -> Unit,
-    onDismiss: () -> Unit, taskRunning: Boolean, ownerMatches: () -> Boolean, modelSource: SubAgentModelSource) {
-    if (!show || !ownerMatches()) return
-    val editor = LocalConversationSubAgentEditor.current?.takeIf { ownerMatches() }
-    val state = editor?.observe()
-    var lastLoadedConfig by remember(editor) { mutableStateOf<ConversationSubAgentConfig?>(null) }
-    val loadedConfig = (state as? SubAgentEditorState.Loaded)?.config
-    SideEffect { if (loadedConfig != null) lastLoadedConfig = loadedConfig }
-    val current = loadedConfig ?: lastLoadedConfig
-    val canChange = editor?.enabled == true && !taskRunning && ownerMatches()
-    var chooserOverride by remember(editor) { mutableStateOf<Boolean?>(null) }
-    val choosing = chooserOverride ?: (current?.appliedPresetId == null)
-    var applicationError by remember(editor) { mutableStateOf<String?>(null) }
-    val latestOwnerMatches by rememberUpdatedState(ownerMatches)
-    val latestTaskRunning by rememberUpdatedState(taskRunning)
-    val latestChoosing by rememberUpdatedState(choosing)
-    val latestCanChange by rememberUpdatedState(canChange)
-    val directory = editor?.let { rememberSubAgentPresetDirectory(it.repository) }
-    val providers by modelSource.providers.collectAsState()
-    val chooserPopup = if (choosing && directory != null && editor != null) {
-        val popup = remember(editor) { OwnerBoundPopup(editor.owner) }
-        val ticket = remember(popup) { popup.open() }
-        DisposableEffect(popup) { onDispose { popup.dismiss() } }
-        popup to ticket
-    } else null
-    val panelEditor = if (!choosing && current != null && editor != null) {
-        key(editor, current.presetApplicationToken) {
-            val scoped = remember(editor, current.presetApplicationToken) {
-                editor.scoped(current.presetApplicationToken) { latestOwnerMatches() && !latestTaskRunning && !latestChoosing }
+    val latestId by rememberUpdatedState(conversationId)
+    val latestMatches by rememberUpdatedState(ownerMatches)
+    val latestRunning by rememberUpdatedState(taskRunning)
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    key(conversationId, repository, modelSource) {
+        var closed by remember { mutableStateOf(false) }
+        if (closed) return@key
+        val ownsDialog = { !closed && latestId == conversationId && latestMatches() }
+        val canEdit = { ownsDialog() && !latestRunning }
+        val source = remember {
+            conversationId?.takeIf { it.isNotBlank() }?.let {
+                ConversationSubAgentEditor(SubAgentConfigKey.Conversation(it), repository, modelSource, canEdit)
             }
-            DisposableEffect(scoped) { onDispose { scoped.dispose() } }; scoped
         }
-    } else null
-    val panelState = panelEditor?.observe()
-    val panelConfig = (panelState as? SubAgentEditorState.Loaded)?.config
-    val panelEnabled = canChange && panelEditor?.enabled == true && panelConfig != null
-    var addedDraft by remember(panelEditor) { mutableStateOf<SubAgentProfileDraftSession?>(null) }
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        WithoutPressRipple {
-            ConversationAgentTypography {
-                ConversationAgentSheet(onDismiss, useDefaultHeight = true, modifier = Modifier.testTag("subagent-collaboration-card")) {
-                    Column(Modifier.fillMaxSize()
-                        .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
-                        ConversationAgentHandle()
-                        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 29.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("本会话协作", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        }
-                        key(editor, choosing, current?.presetApplicationToken) {
-                            Column(Modifier.fillMaxWidth().weight(1f).testTag("subagent-collaboration-body")
-                                .verticalScroll(rememberScrollState())
-                                .padding(bottom = if (panelEditor != null) 0.dp else 8.dp)) {
-                                when (state) {
-                                    is SubAgentEditorState.Error -> {
-                                        Text("子代理配置读取或保存失败：${state.reason}")
-                                        ConversationAgentButton("重试恢复配置", onClick = { editor?.retry() })
-                                    }
-                                    SubAgentEditorState.Loading -> Text("正在读取本会话子代理配置…")
-                                    else -> if (editor == null) CollaborationEmptyState(
-                                        "尚未选择会话", "开始或选择一个会话后，即可配置本会话协作。", "subagent-no-conversation")
-                                        else if (!canChange) Text("主代理尚未停止，暂不可编辑本会话配置。")
-                                }
-                                if (choosing && directory != null && editor != null && chooserPopup != null) {
-                                    val (popup, ticket) = chooserPopup
-                                    if (!directory.loading && directory.error == null && directory.entries.isEmpty()) {
-                                        CollaborationEmptyState("还没有子代理组",
-                                            "可在设置中添加子代理组，或使用当前配置。", "subagent-no-presets")
-                                    } else {
-                                        if (directory.entries.isNotEmpty()) {
-                                            Text("选择子代理组", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = conversationAgentColors().accent, modifier = Modifier.padding(horizontal = 2.dp, vertical = 8.dp))
-                                            Text("应用后仅修改本会话配置，不影响原子代理组。", style = MaterialTheme.typography.bodySmall, color = conversationAgentColors().muted, modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 14.dp))
-                                        }
-                                        SubAgentPresetDirectoryStatus(directory)
-                                    }
-                                    directory.entries.forEach { preset ->
-                                        key(editor, preset.id) {
-                                            SubAgentPresetCard(preset, canChange && directory.error == null && !directory.loading,
-                                                "应用子代理组${preset.name}", selected = current?.appliedPresetId == preset.id,
-                                                onClick = {
-                                                    if (popup.isCurrent(ticket, popup) && latestOwnerMatches() && !latestTaskRunning && latestCanChange && latestChoosing) {
-                                                        val result = editor.applyPreset(preset.id) { popup.isCurrent(ticket, popup) && latestOwnerMatches() && !latestTaskRunning && latestChoosing }
-                                                        if (result is ConversationSubAgentPreferences.WriteResult.Saved) { applicationError = null; chooserOverride = false }
-                                                        else applicationError = "子代理组未应用，当前会话配置已保留；请重试。"
-                                                    }
-                                                })
-                                            Spacer(Modifier.height(8.dp))
-                                        }
-                                    }
-                                    applicationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                } else if (current != null && editor != null && panelEditor != null) {
-                                    key(panelEditor) {
-                                        CompositionLocalProvider(LocalConversationSubAgentEditor provides panelEditor) {
-                                            when (panelState) {
-                                                is SubAgentEditorState.Error -> {
-                                                    Text("本会话配置保存或读取失败：${panelState.reason}", color = MaterialTheme.colorScheme.error)
-                                                    ConversationAgentButton("重试本会话配置", enabled = latestOwnerMatches() && !latestTaskRunning, onClick = {
-                                                        if (latestOwnerMatches() && !latestTaskRunning && !latestChoosing) { editor.retry(); panelEditor.retry() }
-                                                    })
-                                                }
-                                                SubAgentEditorState.Loading -> Text("正在读取本会话子代理配置…")
-                                                else -> Unit
-                                            }
-                                            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)
-                                                .toggleable(value = panelConfig?.enabled ?: current.enabled, enabled = panelEnabled, role = Role.Switch,
-                                                    onValueChange = { if (panelEnabled && panelEditor.enabled) { panelEditor.setEnabled(it) } }),
-                                                verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text("自动委派", style = MaterialTheme.typography.bodyLarge)
-                                                    Text("按职责自动分配任务", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                                }
-                                                ConversationAgentSwitch(checked = panelConfig?.enabled ?: current.enabled, enabled = panelEnabled)
-                                            }
-                                            HorizontalDivider(Modifier.padding(bottom = 8.dp), color = conversationAgentColors().line)
-                                            (panelConfig ?: current).profiles.forEach { profile ->
-                                                key(panelEditor, profile.id) {
-                                                    SubAgentProfileRow(profile, providers, enabled = panelEnabled,
-                                                        draftAllowed = latestOwnerMatches() && !latestTaskRunning && !latestChoosing,
-                                                        draftRetry = { editor.retry(); panelEditor.retry() })
-                                                    Spacer(Modifier.height(8.dp))
-                                                }
-                                            }
-                                            addedDraft?.let { session ->
-                                                SubAgentProfileConfigDialog(session, panelEditor, providers, enabled = latestOwnerMatches() && !latestTaskRunning && !latestChoosing,
-                                                    onDismiss = { session.dismiss(); if (addedDraft === session) addedDraft = null }, onRetry = { editor.retry(); panelEditor.retry() })
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (current != null && editor != null && panelEditor != null) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("subagent-collaboration-add-row"),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text("点按模型切换 · 长按调整思考", style = MaterialTheme.typography.labelSmall.copy(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f).testTag("subagent-collaboration-hint"))
-                                ConversationAgentIconButton(modifier = Modifier.size(48.dp).testTag("subagent-collaboration-add"), enabled = panelEnabled, onClick = {
-                                    if (panelEnabled && panelEditor.enabled) SubAgentProfileDraftSession.open(panelEditor)?.let { addedDraft = it }
-                                }) { Icon(Icons.Rounded.Add, "添加子代理", Modifier.size(22.dp)) }
-                            }
-                        }
-                        HorizontalDivider(Modifier.padding(top = if (panelEditor != null) 8.dp else 10.dp).testTag("subagent-collaboration-footer-divider"), color = conversationAgentColors().line)
-                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 10.dp).testTag("subagent-collaboration-footer"),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (choosing && current != null && editor != null && chooserPopup != null) {
-                                val (popup, ticket) = chooserPopup
-                                ConversationAgentButton("使用当前配置", enabled = canChange, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                    if (popup.isCurrent(ticket, popup) && latestOwnerMatches() && !latestTaskRunning && latestCanChange && latestChoosing && editor.enabled) { chooserOverride = false }
-                                }
-                            } else if (!choosing && panelEditor != null) {
-                                ConversationAgentButton("切换子代理组", enabled = panelEnabled, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                    if (panelEnabled && panelEditor.enabled && latestOwnerMatches() && !latestTaskRunning && !latestChoosing) { chooserOverride = true }
-                                }
-                            }
-                            ConversationAgentButton(if (editor == null) "关闭" else "完成", enabled = !taskRunning, primary = true,
-                                modifier = Modifier.weight(1f).fillMaxHeight().testTag("subagent-collaboration-done")) {
-                                if (latestOwnerMatches() && !latestTaskRunning) { onDismiss() }
-                            }
-                        }
-                    }
+        val editor = remember(source) { source?.beginSession() }
+        DisposableEffect(editor) {
+            onDispose { editor?.dispose(); source?.dispose() }
+        }
+        if (!ownsDialog()) return@key
+        val dismiss = {
+            if (ownsDialog() && editor?.isDisposed != true) {
+                closed = true
+                latestDismiss()
+            }
+        }
+        CompositionLocalProvider(LocalConversationAgentStyle provides true, LocalRippleConfiguration provides null) {
+            WithoutPressRipple {
+                ConversationAgentTypography {
+                    CollaborationSheet(editor, modelSource, canEdit, dismiss)
                 }
             }
         }
@@ -245,11 +88,215 @@ private fun BoundConversationCollaborationDialog(show: Boolean, enabled: Boolean
 }
 
 @Composable
-private fun CollaborationEmptyState(title: String, description: String, tag: String) {
-    val colors = conversationAgentColors()
-    Column(Modifier.fillMaxWidth().testTag(tag).padding(horizontal = 2.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, color = colors.text)
-        Text(description, fontSize = 13.sp, lineHeight = 20.sp, color = colors.muted)
+private fun CollaborationSheet(editor: ConversationSubAgentEditor?, modelSource: SubAgentModelSource,
+    canEdit: () -> Boolean, dismiss: () -> Unit) {
+    val state = editor?.observe()
+    // Keep the scoped editor and any open profile draft mounted through a recoverable failure.
+    var lastLoaded by remember(editor) { mutableStateOf<ConversationSubAgentConfig?>(null) }
+    val loaded = (state as? SubAgentEditorState.Loaded)?.config
+    SideEffect { if (loaded != null) lastLoaded = loaded }
+    val current = loaded ?: lastLoaded
+    ConversationAgentSheet(dismiss, useDefaultHeight = true,
+        modifier = Modifier.testTag("subagent-collaboration-card")) {
+        Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
+            CollaborationTitle("本会话协作")
+            if (editor != null && current != null) {
+                // Retire callbacks across running transitions without throwing away the session.
+                key(editor, current.mode, current.presetApplicationToken, canEdit()) {
+                    CollaborationPanel(editor, state, current, modelSource, canEdit, dismiss)
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().weight(1f).testTag("subagent-collaboration-body")
+                    .verticalScroll(rememberScrollState())) {
+                    if (editor == null) {
+                        Text("尚未选择会话", Modifier.fillMaxWidth().testTag("subagent-no-conversation").padding(vertical = 16.dp),
+                            fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    } else {
+                        CollaborationStatus(state, canEdit()) {
+                            if (canEdit() && !editor.isDisposed) editor.retry()
+                        }
+                    }
+                }
+                CollaborationFooter {
+                    ConversationAgentButton("关闭", primary = true,
+                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("subagent-collaboration-done"), onClick = dismiss)
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun ColumnScope.CollaborationPanel(editor: ConversationSubAgentEditor, state: SubAgentEditorState?,
+    current: ConversationSubAgentConfig, modelSource: SubAgentModelSource, canEdit: () -> Boolean, dismiss: () -> Unit) {
+    val chooser = remember { OwnerBoundPopup(editor.owner) }
+    var ticket by remember { mutableStateOf<Any?>(null) }
+    val scoped = remember { editor.scoped(current.presetApplicationToken) { canEdit() && ticket == null } }
+    DisposableEffect(scoped) { onDispose { chooser.dismiss(); scoped.dispose() } }
+    val scopedState = scoped.observe()
+    val config = (scopedState as? SubAgentEditorState.Loaded)?.config ?: current
+    val providers by modelSource.providers.collectAsState()
+    var addedDraft by remember { mutableStateOf<SubAgentProfileDraftSession?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val draftAllowed = { canEdit() && !scoped.isDisposed && ticket == null }
+    val ready = { draftAllowed() && addedDraft == null && editor.enabled && scoped.enabled }
+    val retry = {
+        if (draftAllowed()) {
+            error = null
+            editor.retry()
+            scoped.retry()
+        }
+    }
+    val enabled = ready()
+    Box(Modifier.fillMaxWidth().alpha(if (enabled) 1f else .4f)) {
+        CollaborationModes(current.mode) { next ->
+            if (next != current.mode && ready()) {
+                error = if (editor.switchMode(next) is WriteResult.Saved) null else "未能切换协作模式，请重试。"
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("subagent-collaboration-auto")
+        .toggleable(value = current.enabled, enabled = enabled, role = Role.Switch, onValueChange = { value ->
+            if (ready()) {
+                error = if (editor.setEnabled(value) is WriteResult.Saved) null else "未能更改开关，请重试。"
+            }
+        }), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (current.mode == CollaborationKind.PEER) "自动组队" else "自动委派",
+            Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 15.sp)
+        ConversationAgentSwitch(current.enabled, enabled)
+    }
+    CompositionLocalProvider(LocalConversationSubAgentEditor provides scoped) {
+        // Keep the footer pinned, but let Add follow short lists instead of filling the gap above it.
+        Column(Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("subagent-collaboration-body")
+                .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CollaborationStatus(if (state is SubAgentEditorState.Loaded) scopedState else state, canEdit(), retry)
+                config.profiles.forEach { profile ->
+                    key(profile.id) {
+                        SubAgentProfileRow(profile, providers, enabled = enabled, draftAllowed = draftAllowed(), draftRetry = retry)
+                    }
+                }
+            }
+            CollaborationAddMember(enabled) {
+                if (ready()) addedDraft = SubAgentProfileDraftSession.open(scoped)
+            }
+        }
+        addedDraft?.let { session ->
+            SubAgentProfileConfigDialog(session, scoped, providers, enabled = draftAllowed(), onDismiss = {
+                session.dismiss()
+                if (addedDraft === session) addedDraft = null
+            }, onRetry = retry)
+        }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    CollaborationFooter {
+        ConversationAgentButton("切换协作组", enabled, modifier = Modifier.weight(1f).fillMaxHeight()) {
+            if (ready()) ticket = chooser.open()
+        }
+        ConversationAgentButton("完成", enabled, primary = true,
+            modifier = Modifier.weight(1f).fillMaxHeight().testTag("subagent-collaboration-done")) {
+            if (ready()) {
+                if (editor.saveSession() is WriteResult.Saved) dismiss()
+                else error = "本会话协作未保存，请检查配置后重试。"
+            }
+        }
+    }
+    ticket?.let { opening ->
+        val close: () -> Unit = {
+            chooser.dispatch(opening, chooser) { chooser.dismiss(); ticket = null }
+        }
+        val isCurrent = {
+            val live = (editor.state as? SubAgentEditorState.Loaded)?.config
+            chooser.isCurrent(opening, chooser) && !scoped.isDisposed && canEdit() && editor.enabled &&
+                live != null && live.mode == current.mode && live.presetApplicationToken == current.presetApplicationToken
+        }
+        if (isCurrent()) {
+            CollaborationGroupPicker(editor, current, isCurrent, close)
+        } else {
+            LaunchedEffect(opening) { close() }
+        }
+    }
+}
+
+@Composable
+private fun CollaborationAddMember(enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().testTag("subagent-collaboration-add-row").padding(top = 3.dp, bottom = 4.dp)) {
+        ConversationAgentIconButton(enabled = enabled, onClick = onClick,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("subagent-collaboration-add")) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val accent = conversationAgentColors().accent
+                Icon(Icons.Rounded.Add, null, Modifier.size(19.dp), tint = accent)
+                Text("添加成员", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollaborationGroupPicker(editor: ConversationSubAgentEditor, current: ConversationSubAgentConfig,
+    isCurrent: () -> Boolean, dismiss: () -> Unit) {
+    val directory = rememberSubAgentPresetDirectory(editor.repository)
+    var error by remember { mutableStateOf<String?>(null) }
+    ConversationAgentSheet(dismiss, useDefaultHeight = true, modifier = Modifier.testTag("subagent-collaboration-chooser")) {
+        Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
+            CollaborationTitle("选择协作组")
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val groups = directory.entries.filter { it.config.mode == current.mode }
+                when {
+                    directory.loading || directory.error != null -> SubAgentPresetDirectoryStatus(directory)
+                    groups.isEmpty() -> Text("暂无可选组", Modifier.fillMaxWidth().testTag("subagent-no-presets")
+                        .padding(vertical = 16.dp), textAlign = TextAlign.Center, color = conversationAgentColors().accent)
+                    else -> groups.forEach { preset ->
+                        key(preset.id) {
+                            val selected = current.appliedPresetId == preset.id
+                            val canApply = {
+                                isCurrent() && !directory.loading && directory.error == null &&
+                                    directory.entries.any { it.id == preset.id && it.config.mode == current.mode }
+                            }
+                            // Only the selected row summarizes live members; the directory remains read-only.
+                            val card = if (selected) preset.copy(config = current.group()) else preset
+                            SubAgentPresetCard(card, enabled = true, actionLabel = "应用协作组${preset.name}",
+                                selected = selected, onClick = {
+                                    if (canApply()) {
+                                        // Reapplying the selected template would overwrite local member edits.
+                                        if (selected || editor.applyPreset(preset.id, canApply) is WriteResult.Saved) dismiss()
+                                        else error = "未能切换协作组，已保留当前配置，请重试。"
+                                    }
+                                })
+                        }
+                    }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            HorizontalDivider(color = conversationAgentColors().line)
+            ConversationAgentButton("取消", modifier = Modifier.fillMaxWidth().padding(top = 10.dp), onClick = dismiss)
+        }
+    }
+}
+
+@Composable
+private fun CollaborationStatus(state: SubAgentEditorState?, canEdit: Boolean, retry: () -> Unit) {
+    when {
+        state is SubAgentEditorState.Error -> {
+            Text("本会话配置保存或读取失败：${state.reason}", color = MaterialTheme.colorScheme.error)
+            ConversationAgentButton("重试恢复配置", enabled = canEdit, onClick = retry)
+        }
+        state == SubAgentEditorState.Loading -> Text("正在读取本会话配置…")
+        !canEdit -> Text("主代理尚未停止，暂不可编辑本会话配置。")
+    }
+}
+
+@Composable
+private fun CollaborationTitle(title: String) {
+    ConversationAgentHandle()
+    Text(title, Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 29.dp),
+        style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun CollaborationFooter(content: @Composable RowScope.() -> Unit) {
+    HorizontalDivider(Modifier.testTag("subagent-collaboration-footer-divider"), color = conversationAgentColors().line)
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 10.dp).testTag("subagent-collaboration-footer"),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }

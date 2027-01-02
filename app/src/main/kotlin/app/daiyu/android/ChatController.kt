@@ -2275,7 +2275,7 @@ class ChatController internal constructor(private val application:Application,
                 slot to catalog.models.map { it.settings.localIdentity }.toSet()
             }
         }.getOrNull() }.toMap()
-        childPreferences.runtimeOwners().forEach { owner -> childPreferences.snapshot(owner).profiles.forEach { profile ->
+        childPreferences.runtimeOwners().forEach { owner -> childPreferences.snapshot(owner).allProfiles().forEach { profile ->
             if (profile.providerId.isNotBlank() && profile.modelId.isNotBlank() &&
                 (profile.providerId !in slots || available[profile.providerId]?.contains(profile.modelId) == false)) {
                 deletedCatalogModels.add(profile.providerId to profile.modelId)
@@ -2331,6 +2331,7 @@ class ChatController internal constructor(private val application:Application,
         val registry = providers.snapshot()
         val registryRevision = registry.revision
         val availableConfig = config.copy(profiles = config.profiles.filterNot { it.isMedia || (it.providerId to it.modelId) in deletedCatalogModels })
+        check(profileId == null || config.mode == CollaborationKind.DELEGATE) { "child_takeover_role_mismatch" }
         val selection = if (profileId == null) availableConfig else availableConfig.copy(enabled = true,
             profiles = availableConfig.profiles.filter { it.id == profileId })
         check(profileId == null || selection.profiles.size == 1) { "child_profile_removed_or_role_changed" }
@@ -2444,7 +2445,8 @@ class ChatController internal constructor(private val application:Application,
     }
     private fun takeOverChildTask(record: ChildTaskRecord, profileId: String): app.daiyu.android.domain.delegation.ChildTaskControlReceipt {
         check(Looper.myLooper() != Looper.getMainLooper()) { "child_command_requires_worker" }
-        if (record.originalRole == null) return app.daiyu.android.domain.delegation.ChildTaskControlReceipt.ROLE_MISMATCH
+        if (record.originalRole == null || record.originalRole == app.daiyu.android.domain.delegation.ChildModelRole.PEER)
+            return app.daiyu.android.domain.delegation.ChildTaskControlReceipt.ROLE_MISMATCH
         val key = SubAgentConfigKey.Conversation(record.owner.conversationId)
         val profile = childPreferences.snapshot(key).profiles.singleOrNull { it.id == profileId }
             ?: return app.daiyu.android.domain.delegation.ChildTaskControlReceipt.CONFIGURATION_REQUIRED
@@ -5349,6 +5351,9 @@ class ChatController internal constructor(private val application:Application,
             val executionChildren = if (!withChildren || !ordinaryRun) null else executionChildTools(application,
                 checkNotNull(ordinaryAssistant), toolLedger, workspace, checkNotNull(ordinaryBrowserSettings), platformSnapshot.resultPolicy, shizukuAccess,
                 terminalBusy = { terminalConflict(conversationId, workspace.resolved.hostDirectory.toPath()) })
+            check(executionChildren != null || childModels.values.none { it.role == app.daiyu.android.domain.delegation.ChildModelRole.PEER }) {
+                "peer_execution_tools_unavailable"
+            }
             val children = if (!withChildren) null else RunChildModels(
                 ChildModelBatch(childModels, store = checkNotNull(runtimeStore).childTasks,
                     onProfilesChanged = ::scheduleDeletedModelCleanup,
@@ -6648,7 +6653,7 @@ class ChatController internal constructor(private val application:Application,
             val result = try {
                 if (action == MessageAction.BRANCH) {
                     branchReasoning = reasoningPreference.snapshot(target.conversationId.value)
-                    branchChildren = childPreferences.export(SubAgentConfigKey.Conversation(target.conversationId.value))
+                    branchChildren = childPreferences.exportForBranch(SubAgentConfigKey.Conversation(target.conversationId.value))
                 }
                 when (action) {
                     MessageAction.EDIT_USER -> messageActionStore.originalUserEdit(target).let {
@@ -6864,7 +6869,7 @@ class ChatController internal constructor(private val application:Application,
                 retiredProviders.addAll(removed)
                 try {
                     childPreferences.runtimeOwners().forEach { key ->
-                        childPreferences.snapshot(key).profiles.filter { it.providerId in removed }.forEach {
+                        childPreferences.snapshot(key).allProfiles().filter { it.providerId in removed }.forEach {
                             deletedCatalogModels.add(it.providerId to it.modelId)
                         }
                     }

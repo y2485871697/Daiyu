@@ -17,7 +17,7 @@ class SettingsCopyCleanupContractTest(unittest.TestCase):
         self.assertIn("SubAgentPresetDirectoryStatus(directory)", screen)
         self.assertIn("SubAgentPresetCard(preset, editable", screen)
         card = source("ui/components/SubAgentPresetCard.kt")
-        for text in ("个子代理", "自动委派已开启", "自动委派已关闭", "正在读取子代理组…", "重试读取子代理组"):
+        for text in ("个子代理", "位成员", "当前使用", "正在读取代理组…", "重试读取代理组"):
             self.assertIn(text, card)
 
     def test_title_intro_removed_while_model_selection_and_status_remain(self):

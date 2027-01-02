@@ -3,6 +3,7 @@ package app.daiyu.android
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -10,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,11 +27,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
+import app.daiyu.android.delegation.CollaborationKind
 import app.daiyu.android.delegation.ConversationSubAgentConfig
 import app.daiyu.android.delegation.SubAgentPreset
+import app.daiyu.android.delegation.SubAgentProfile
 import app.daiyu.android.ui.app.AgentAppTheme
 import app.daiyu.android.ui.components.SubAgentPresetActionsSheet
 import app.daiyu.android.ui.components.SubAgentPresetCard
+import app.daiyu.android.ui.components.subagent.ConversationAgentTypography
+import app.daiyu.android.ui.components.subagent.LocalConversationAgentStyle
 import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
 
 class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
@@ -42,7 +48,8 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
     private val tag = "subagent-preset-actions-sheet"
     private var expectedGlyph = Color.Unspecified
 
-    private fun installClosed(appearance: AppearanceSettings = AppearanceSettings()) {
+    private fun installClosed(appearance: AppearanceSettings = AppearanceSettings(),
+        mode: CollaborationKind = CollaborationKind.DELEGATE) {
         mainThread {
             open = false
             dismisses = 0
@@ -57,7 +64,7 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
                         largeScreen = window.width / density >= 840f && window.height / density >= 480f
                     }
                     if (open) SubAgentPresetActionsSheet(
-                        SubAgentPreset("motion-fixture", "Motion fixture", ConversationSubAgentConfig(emptyList())),
+                        SubAgentPreset("motion-fixture", "Motion fixture", ConversationSubAgentConfig(emptyList(), mode = mode)),
                         onDismiss = { dismisses++; open = false },
                         onRename = { renames++; open = false },
                         onDelete = { deletes++; open = false },
@@ -94,8 +101,8 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
         instrumentation.waitForIdleSync()
     }
 
-    private fun showSettled() {
-        installClosed()
+    private fun showSettled(mode: CollaborationKind = CollaborationKind.DELEGATE) {
+        installClosed(mode = mode)
         ui.runOnIdle { open = true }
         ui.waitForIdle()
         node(tag).assertIsDisplayed()
@@ -200,6 +207,16 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
         ui.onNodeWithTag("subagent-preset-glyph", useUnmergedTree = true).assertDoesNotExist()
     }
 
+    fun testPeerGroupUsesTheSameHeaderlessManagementSheet() {
+        showSettled(CollaborationKind.PEER)
+        assertHeaderAbsent()
+        ui.onNodeWithContentDescription("协作组操作面板").assertIsDisplayed()
+        ui.onNodeWithContentDescription("子代理组操作面板").assertDoesNotExist()
+        ui.onNodeWithText("删除组").assertHasClickAction()
+        ui.onNodeWithText("重命名组").assertHasClickAction().performClick()
+        assertClosed(0, 1, 0)
+    }
+
     fun testFloatingSheetIsInsetAndKeepsBothActionsWithoutAHeader() {
         showSettled()
         assertHeaderAbsent()
@@ -261,6 +278,8 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
             if (android.os.Build.VERSION.SDK_INT >= 36) {
                 dismissDesktopEducationTooltip(instrumentation, ui, ui.onNodeWithTag("group-card-education-blank"))
             }
+            ui.onNodeWithText("0 个子代理", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("当前使用", useUnmergedTree = true).assertDoesNotExist()
             val icon = ui.onNodeWithTag("subagent-preset-card-glyph", useUnmergedTree = true).assertIsDisplayed()
             val pixels = captureScreenNode(icon).toPixelMap()
             val hasPrimaryPixel = (0 until pixels.width).any { x -> (0 until pixels.height).any { y ->
@@ -275,4 +294,37 @@ class SubAgentPresetActionsSheetTest : WiredActivityTestCase() {
         }
     }
 
+    fun testDirectoryAndPickerCardsSummarizeNamesWithoutSwitchesAndMarkOnlyTheSelection() {
+        val delegate = SubAgentPreset("delegate", "委派模板", ConversationSubAgentConfig(listOf(
+            SubAgentProfile("a", "小林"), SubAgentProfile("b", "小周", role = "review"),
+        )))
+        val peers = SubAgentPreset("peer", "协作模板", ConversationSubAgentConfig(listOf(
+            SubAgentProfile("c", "小蓝", role = "peer"), SubAgentProfile("d", "小绿", role = "peer"),
+        ), mode = CollaborationKind.PEER))
+        var picked = 0
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    SubAgentPresetCard(delegate, enabled = true, actionLabel = "编辑委派模板",
+                        onClick = {}, settingsStyle = true)
+                    CompositionLocalProvider(LocalConversationAgentStyle provides true) {
+                        ConversationAgentTypography {
+                            SubAgentPresetCard(peers, enabled = true, actionLabel = "选择协作模板",
+                                onClick = { picked++ }, selected = true)
+                        }
+                    }
+                }
+            }
+        } }
+        ui.onNodeWithText("2 个子代理 · 小林、小周", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("2 位成员 · 小蓝、小绿", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("当前使用", useUnmergedTree = true).assertIsDisplayed()
+        ui.onAllNodes(isToggleable()).assertCountEquals(0)
+        for (label in listOf("自动委派", "自动组队", "已开启", "已关闭")) {
+            ui.onNodeWithText(label, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        }
+        ui.onNodeWithContentDescription("编辑委派模板").assertIsNotSelected().assertHasClickAction()
+        ui.onNodeWithContentDescription("选择协作模板").assertIsSelected().assert(hasText("当前使用")).performClick()
+        ui.runOnIdle { assertEquals(1, picked) }
+    }
 }

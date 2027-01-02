@@ -36,12 +36,13 @@ internal class SavedSubAgentRuntimeBindings(
         runtimeStart: ConversationSubAgentPreferences.RuntimeStart? = null,
         createContext: ((ProviderSnapshot, app.daiyu.android.domain.Message) -> app.daiyu.android.domain.runtime.RunContextRuntime?)? = null): FrozenSubAgentModels {
         val frozen = config.detached(); frozen.validate()
+        val peer = frozen.mode == CollaborationKind.PEER
         val enabled = if (frozen.enabled) frozen.profiles else emptyList()
         val selected = enabled.map { profile ->
             val provider = requireNotNull(providers.singleOrNull { it.id == profile.providerId && it.isEnabled }) {
                 "Saved child provider is unavailable"
             }
-            require(profile.role in setOf("implementation", "review")) { "Only text children are supported" }
+            require(if (peer) profile.isPeer else profile.role in setOf("implementation", "review")) { "Only text children are supported" }
             val model = requireNotNull(provider.models.singleOrNull { it.id == profile.modelId && it.isEnabled }) {
                 "Saved child model is unavailable"
             }
@@ -62,8 +63,33 @@ internal class SavedSubAgentRuntimeBindings(
                 requestOptions = options.copy(speedMode = speed, preferNativeSearch = false)))
             Binding(profile, saved, ReasoningRequestPolicy.freeze(childBase, effort), model.displayName.ifBlank { saved.model })
         }
+        // The host may project out unavailable models. Compare against the full owner snapshot,
+        // but never admit an ID which was not a real member of that snapshot.
+        val baseline = runtimeStart?.config ?: frozen
+        val cursor = runtimeStart?.cursor()
+        val lifetimes = if (peer) selected.associate { it.profile.id to currentLifetime?.invoke(it.profile.id) } else emptyMap()
+        val revisionLock = Any()
+        var revoked = false
+        fun roundCurrent(): Boolean = synchronized(revisionLock) {
+            if (revoked) return@synchronized false
+            cursor?.drain { if (peer || it.after?.mode != frozen.mode) revoked = true }
+            val next = latestConfig?.invoke() ?: baseline
+            if (next.mode != frozen.mode || peer && next != baseline) revoked = true
+            !revoked
+        }
+        fun peerCurrent(): Boolean {
+            val valid = runCatching {
+                roundCurrent() && bindingsCurrent() && (!frozen.enabled || baseline.enabled) && selected.all { binding ->
+                    val profile = binding.profile
+                    baseline.profiles.singleOrNull { it.id == profile.id } == profile &&
+                        profileCurrent(profile.id) && currentLifetime?.invoke(profile.id) == lifetimes[profile.id] &&
+                        !modelDeleted(profile)
+                } && roundCurrent()
+            }.getOrDefault(false)
+            return synchronized(revisionLock) { if (!valid) revoked = true; !revoked }
+        }
         val current = {
-            bindingsCurrent() && selected.all { binding ->
+            (if (peer) peerCurrent() else bindingsCurrent()) && selected.all { binding ->
                 ModelFactory.snapshot(resolveSavedModel(binding.profile.providerId, binding.profile.modelId)) == binding.saved
             }
         }
@@ -79,12 +105,21 @@ internal class SavedSubAgentRuntimeBindings(
             val model = SubAgentParallelModel(binding.profile.providerId, binding.child.model)
             val display = ChildTaskDisplay(binding.profile.name, binding.child.model, binding.modelName)
             val original = ChildModelDefinition(frozen.poolKey(owner, binding.profile.id), frozen.parallelLimit(binding.profile.id, model), display,
-                latest = null, selection = binding.child, valid = { profileCurrent(binding.profile.id) },
-                admissionAllowed = { !modelDeleted(binding.profile) },
-                role = if (binding.profile.role == "implementation") ChildModelRole.IMPLEMENTATION else ChildModelRole.REVIEW) { runModel(binding.child) }
+                latest = null, selection = binding.child, valid = { if (peer) peerCurrent() else profileCurrent(binding.profile.id) },
+                admissionAllowed = { if (peer) peerCurrent() else !modelDeleted(binding.profile) },
+                role = when {
+                    peer -> ChildModelRole.PEER
+                    binding.profile.role == "implementation" -> ChildModelRole.IMPLEMENTATION
+                    else -> ChildModelRole.REVIEW
+                }) {
+                    check(!peer || peerCurrent()) { "child_profile_revoked" }
+                    runModel(binding.child)
+                }
                 .apply { if (createContext != null) withContext { initial -> createContext(binding.child, initial) } }
                 .identified(binding.profile.id, identity(binding.profile.providerId, binding.saved), frozen.presetApplicationToken)
                 .routed(binding.profile.providerId, binding.child.model)
+            // No hot resolver, candidate pool or fallback to an old deleted selection for peers.
+            if (peer) return@associate binding.profile.id to original
             fun taskDefinition(): ChildModelDefinition {
                 val lock = Any()
                 var assigned = binding.profile
@@ -111,6 +146,7 @@ internal class SavedSubAgentRuntimeBindings(
                         return@synchronized true
                     }
                     val next = latestConfig?.invoke() ?: return@synchronized profileCurrent(binding.profile.id)
+                    if (next.mode != frozen.mode) { revoked = true; return@synchronized false }
                     val switchingPreset = next.presetApplicationToken != application
                     val stable = next.profiles.singleOrNull { it.id == assigned.id }?.role == binding.profile.role &&
                         currentLifetime?.invoke(assigned.id) == lifetime &&
@@ -216,14 +252,22 @@ internal class SavedSubAgentRuntimeBindings(
             }
             binding.profile.id to taskDefinition().taskScoped(::taskDefinition)
         }
-        return FrozenSubAgentModels(definitions, current, latest = if (latestConfig == null || latestModels == null) null else ({
-            val next = latestConfig()
-            val selected = latestModels()
-            check(latestConfig() == next) { "child_model_configuration_changed" }
-            selected
-        }), descriptors = selected.map { binding ->
+        val unavailable = FrozenSubAgentModels(emptyMap(), { false })
+        lateinit var result: FrozenSubAgentModels
+        result = FrozenSubAgentModels(definitions, current, latest = {
+            if (peer) {
+                if (peerCurrent()) result else unavailable
+            } else if (!roundCurrent()) unavailable
+            else if (latestConfig == null || latestModels == null) result
+            else {
+                val next = latestConfig()
+                val refreshed = latestModels()
+                if (roundCurrent() && latestConfig() == next) refreshed else unavailable
+            }
+        }, descriptors = selected.map { binding ->
             SubAgentDescriptor(binding.profile.id, binding.profile.name, binding.profile.role,
                 binding.profile.tier.takeIf { binding.profile.supportsTaskTier })
         })
+        return result
     }
 }

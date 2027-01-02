@@ -2,12 +2,69 @@ package app.daiyu.android.delegation
 
 import app.daiyu.android.domain.*
 import app.daiyu.android.model.*
+import app.daiyu.android.domain.delegation.*
+import app.daiyu.android.domain.tools.SessionCapabilities
+import app.daiyu.android.domain.tools.TaskAuthorization
 import app.daiyu.android.storage.ModelSettings
 import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONObject
 
 class SavedSubAgentRuntimeBindingsTest {
+    @Test fun peerProtocolUsesMemberIdsWithoutTiersAndOffMeansNoAdmission() {
+        val peer = profile.copy(role = "peer", id = "member")
+        val group = config.copy(mode = CollaborationKind.PEER, enabled = true, profiles = listOf(peer))
+        val bindings = SavedSubAgentRuntimeBindings { noNetwork }
+        val models = bindings.freeze(owner, group, listOf(provider), { _, _ -> saved })
+        assertEquals(ChildModelRole.PEER, models.getValue(peer.id).role)
+        val routing = models.descriptors.single().routingJson()
+        assertEquals("peer", routing.getString("role"))
+        assertEquals(peer.id, routing.getString("profile_id"))
+        assertFalse(routing.has("task_tier"))
+        assertTrue(routing.getJSONArray("dispatch_tools").toString().contains("run_child_models"))
+        assertTrue(bindings.freeze(owner, group.copy(enabled = false), listOf(provider), { _, _ -> saved }).isEmpty())
+    }
+
+    @Test fun peerActionRechecksToolCeilingAndCannotSurviveCommittedGroupRoundTrip() {
+        val peer = profile.copy(role = "peer", id = "one")
+        val group = config.copy(mode = CollaborationKind.PEER, enabled = true,
+            profiles = listOf(peer, peer.copy(id = "two", name = "Other")))
+        val prefs = ConversationSubAgentPreferences(HotConfigurationPreferences())
+        prefs.update(owner) { group }
+        val start = prefs.openRuntime(owner)
+        val models = SavedSubAgentRuntimeBindings { noNetwork }.freeze(owner, start.config, listOf(provider),
+            { _, _ -> saved }, runtimeStart = start, latestConfig = { prefs.snapshot(owner) },
+            latestModel = { error("must never reassign") }, latestModels = { error("must not refresh roster") })
+        val member = models.getValue(peer.id).forTask()
+        val run = ChildRunOwner(owner.value, "parent", "group", 1L, "child", "assistant")
+        val session = SessionCapabilities("session", setOf("read"))
+        val authorization = TaskAuthorization("session", "parent")
+        val scope = ChildRunScope.capture(run, session, authorization, setOf("read"))
+        var allowed = true
+        val factory = object : ChildToolAssemblyFactory {
+            override fun restrict(session: SessionCapabilities, access: ChildToolAccess) =
+                if (allowed) access else ChildToolAccess.NONE
+            override fun create(owner: ChildRunOwner, parentSession: SessionCapabilities,
+                parentAuthorization: TaskAuthorization, access: ChildToolAccess): ChildToolAssembly = error("no I/O")
+        }
+        fun guard(id: String) = PeerActionGuard(member, id, scope, session, authorization,
+            ChildToolAccess.of(setOf("read", "run_child_models")), factory)
+        val action = guard(peer.id)
+        assertTrue(action.permits("read"))
+        assertFalse(action.permits("run_child_models"))
+        assertFalse(action.permits("write"))
+        assertFalse(guard("two").permits("read"))
+        allowed = false
+        assertFalse(action.permits("read"))
+        allowed = true
+        prefs.update(owner) { it.copy(profiles = listOf(peer.copy(name = "Replacement"))) }
+        prefs.update(owner) { group }
+        assertFalse(action.permits("read"))
+        assertFalse(member.acceptsNewTask())
+        assertTrue(runCatching { member.currentCandidates() }.isFailure)
+        assertTrue(models.forNewRequests().isEmpty())
+    }
+
     @Test fun childContextFactoryUsesEachFrozenSelectionWithoutOpeningTheModel() {
         var contexts = 0
         val initial = Message(MessageId("child-message"), ConversationId("conversation"), RunId("child-run"),
@@ -108,7 +165,7 @@ class SavedSubAgentRuntimeBindingsTest {
     private val child = SubAgentModel("selected-record", "exact-api-model")
     private val provider = SubAgentProvider("explicit-provider", "Explicit", listOf(child))
     private val profile = SubAgentProfile("review", "Reviewer", "review", providerId = provider.id, modelId = child.id)
-    private val config = ConversationSubAgentConfig(listOf(profile))
+    private val config = ConversationSubAgentConfig(listOf(profile), enabled = true)
     private val saved = ModelSettings("https://example.invalid", child.modelId, "fixture-key", false)
     private val noNetwork = ModelPort { error("no network") }
 

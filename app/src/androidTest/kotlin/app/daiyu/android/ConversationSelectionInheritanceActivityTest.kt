@@ -103,9 +103,9 @@ class ConversationSelectionInheritanceActivityTest : WiredActivityTestCase() {
             mainThread {
                 child = checkNotNull(selected())
                 val childOwner = SubAgentConfigKey.Conversation(child.id.value)
-                assertEquals(inherited, repository.snapshot(childOwner))
+                assertEquals(inherited.copy(enabled = false, parkedEnabled = false), repository.snapshot(childOwner))
                 assertNotNull(repository.snapshot(childOwner).appliedPresetId)
-                assertEquals(enabled, repository.snapshot(childOwner).enabled)
+                assertFalse(repository.snapshot(childOwner).enabled)
                 assertFalse(repository.snapshot(sourceOwner).poolKey(sourceOwner, "execution") ==
                     repository.snapshot(childOwner).poolKey(childOwner, "execution"))
                 repository.update(childOwner) { it.copy(profiles = it.profiles.map { card -> card.copy(name = "只改新会话") }) }

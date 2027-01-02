@@ -1,4 +1,4 @@
-"""Per-profile enablement is not configurable; group automatic delegation stays separate."""
+"""Per-profile enablement is not configurable; only the conversation controls automation."""
 from pathlib import Path
 import unittest
 
@@ -21,7 +21,9 @@ class SubAgentAlwaysEnabledContractTest(unittest.TestCase):
         self.assertNotIn('profile.enabled', settings)
         self.assertNotIn('启用${profile.name}', settings)
         self.assertIn('editor.remove(profile.id)', settings)
-        self.assertIn('Text("自动委派"', (MAIN / 'ui/components/ConversationCollaborationDialog.kt').read_text())
+        self.assertNotIn('自动委派', settings)
+        self.assertNotIn('自动组队', settings)
+        self.assertIn('"自动组队" else "自动委派"', (MAIN / 'ui/components/ConversationCollaborationDialog.kt').read_text())
 
     def test_profile_has_no_mutable_enabled_state_but_writes_legacy_true(self):
         profile = (MAIN / 'delegation/SubAgentProfile.kt').read_text()

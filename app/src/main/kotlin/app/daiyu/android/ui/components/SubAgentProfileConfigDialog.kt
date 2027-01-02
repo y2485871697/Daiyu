@@ -54,7 +54,7 @@ internal class SubAgentProfileDraftSession private constructor(
     fun isCurrent(currentEditor: ConversationSubAgentEditor?, allowed: Boolean): Boolean {
         if (!active || !allowed || editor.isDisposed || currentEditor !== editor || currentEditor?.owner != owner) return false
         val current = (editor.state as? SubAgentEditorState.Loaded)?.config ?: return true
-        return editor.canEdit() && current.presetApplicationToken == expectedApplicationToken
+        return editor.canEdit() && current.mode == openedConfig.mode && current.presetApplicationToken == expectedApplicationToken
     }
     fun canCommit(currentEditor: ConversationSubAgentEditor?, allowed: Boolean, ticket: Any = openToken): Boolean =
         ticket === openToken && isCurrent(currentEditor, allowed) && editor.enabled && !editor.modelRefreshing.value
@@ -92,7 +92,9 @@ internal class SubAgentProfileDraftSession private constructor(
             if (!editor.enabled) return null
             val config = (editor.state as? SubAgentEditorState.Loaded)?.config ?: return null
             if (expectedProfile != null && config.profiles.singleOrNull { it.id == expectedProfile.id } != expectedProfile) return null
-            return SubAgentProfileDraftSession(editor, expectedProfile, config.presetApplicationToken, config.detached(), expectedProfile ?: editor.newProfileDraft())
+            val draft = expectedProfile ?: editor.newProfileDraft()
+            if (draft.isPeer != (config.mode == CollaborationKind.PEER)) return null
+            return SubAgentProfileDraftSession(editor, expectedProfile, config.presetApplicationToken, config.detached(), draft)
         }
     }
 }
@@ -149,6 +151,7 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
     val verifiedGrok = boundConfig?.grokImage ?: false
     val ready = usable && boundConfig != null && session.parallelBoundTo(boundConfig) && session.name.trim().isNotBlank() && session.parallelIsValid()
     val editing = session.expectedProfile != null
+    val memberLabel = if (draft.isPeer) "成员" else "子代理"
     val secondaryEnabled = !session.submitting && (!editing || session.canDelete(currentEditor, enabled)) && !saveCompleted
     val interact: (() -> Unit) -> Unit = { action -> if (session.canCommit(latestEditor, latestEnabled) && !session.submitting && !saveCompleted) { action() } }
     val dismiss = { session.dismiss(); latestDismiss() }
@@ -160,7 +163,7 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
     // Keep the style scope around child pickers too; changing only the window leaves old dialogs behind.
     CompositionLocalProvider(LocalRippleConfiguration provides null, LocalConversationAgentStyle provides true) {
         WithoutPressRipple {
-            SubAgentConfigurationWindow(title = if (session.expectedProfile == null) "添加子代理" else "子代理配置", onDismiss = userDismiss) {
+            SubAgentConfigurationWindow(title = if (editing) "${memberLabel}配置" else "添加$memberLabel", onDismiss = userDismiss) {
                 // Let the lower window regain its scrim before removing this window.
                 CloseBottomSheetWhen(saveCompleted, dismiss)
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 520.dp).testTag("subagent-config-body").verticalScroll(rememberScrollState())) {
@@ -175,8 +178,12 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
                             else profile.copy(gptSpeed = profile.gptSpeedForModel(fallback = defaultSpeed).next())
                         }
                     } })
-                    SubAgentSettingRow("职责", draft.roleLabel, Icons.Rounded.Assignment, "草稿职责", usable, onClick = { interact { choices = "role" } })
-                    if (draft.supportsTaskTier) SubAgentSettingRow("任务分工", draft.tier?.label ?: "未设置分工", Icons.Rounded.AccountTree, "草稿任务分工", usable, onClick = { interact { choices = "tier" } })
+                    if (!draft.isPeer) {
+                        SubAgentSettingRow("职责", draft.roleLabel, Icons.Rounded.Assignment, "草稿职责", usable,
+                            onClick = { interact { choices = "role" } })
+                        if (draft.supportsTaskTier) SubAgentSettingRow("任务分工", draft.tier?.label ?: "未设置分工",
+                            Icons.Rounded.AccountTree, "草稿任务分工", usable, onClick = { interact { choices = "tier" } })
+                    }
                     SubAgentSettingRow("思考深度", thinkingLabel, Icons.Rounded.AutoAwesome, "草稿思考深度", usable && canThink, onClick = { interact { thinkingPicker = true } })
                     if (LocalConversationAgentStyle.current) ConversationAgentField("并行上限（0 为不限）", session.parallelValue,
                         { if (usable) session.editParallel(it) }, usable && boundConfig != null, KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -229,11 +236,9 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
                 })
             }
             if (usable && modelPicker) {
-                val all = SubAgentModelPickerProjector.project(providers, draft.providerId, draft.modelId)
-                val models = all.copy(providerGroups = all.providerGroups.map { group -> group.copy(models = group.models.filter { draft.acceptsModel(it.supportsImageGeneration, it.supportsVideoGeneration) }) }.filter { it.models.isNotEmpty() })
-                SubAgentModelPickerDialog(models, true, { modelPicker = false }, { provider, model ->
-                    if (session.canCommit(latestEditor, latestEnabled)) session.selectModel(ModelFeatureSelection(true, provider, model))
-                }, "选择${draft.name}模型")
+                SubAgentProfileModelPicker(draft, providers, { modelPicker = false }) { selection ->
+                    if (session.canCommit(latestEditor, latestEnabled)) session.selectModel(selection)
+                }
             }
             if (usable && thinkingPicker && canThink && effective != null) {
                 val binding = draft
@@ -242,7 +247,7 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
                         session.edit { it.copy(reasoning = next) }
                 })
             }
-            if (usable) choices?.let { field ->
+            if (usable && !draft.isPeer) choices?.let { field ->
                 val options: List<Pair<String?, String>> = when (field) {
                     "role" -> listOf("implementation" to "执行", "review" to "审查／总结", "image_generation" to "图片生成", "video_generation" to "视频生成")
                     "tier" -> listOf(null to "未设置分工") + SubAgentTaskTier.entries.map { it.wireValue to it.label }

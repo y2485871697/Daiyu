@@ -18,7 +18,7 @@ internal class ChildModelAssignment(profileId: String, initial: ChildModelDefini
         .scheduling(candidates = { target.currentCandidates() }, select = { target.select(it) })
 
     fun reassign(profileId: String, next: ChildModelDefinition) {
-        require(next.role == role) { "child_role_mismatch" }
+        require(role != ChildModelRole.PEER && next.role == role) { "child_role_mismatch" }
         check(next.isValid() && next.acceptsNewTask()) { "child_profile_unavailable" }
         target = next.forTask().also(::remember)
         this.profileId = profileId

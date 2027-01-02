@@ -140,6 +140,11 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
     fun pauseForConfiguration(owner: ChildRunOwner) {
         val child = synchronized(gate) { activeChildren[owner] } ?: return
         val alreadyBlocked = child.pause.isConfigurationBlocked()
+        // A synchronous peer cannot be reassigned; don't strand the waiting caller.
+        if (child.assignment.role == ChildModelRole.PEER && pauseControl == null) {
+            child.pause.terminate()
+            return
+        }
         child.pause.pauseForConfiguration()
         if (!alreadyBlocked) trace(child, ChildTaskDiagnosticPhase.CONFIGURATION_PAUSE_REQUESTED)
     }
@@ -155,7 +160,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
     }
     fun takeOver(source: ChildTaskRecord, profileId: String, next: ChildModelDefinition): ChildTaskControlReceipt {
         val child = synchronized(gate) { activeChildren[source.owner] } ?: return ChildTaskControlReceipt.STALE
-        if (source.originalRole == null || source.originalRole != next.role) return ChildTaskControlReceipt.ROLE_MISMATCH
+        if (child.assignment.role == ChildModelRole.PEER || source.originalRole == null || source.originalRole != next.role) return ChildTaskControlReceipt.ROLE_MISMATCH
         if (child.pause.snapshot() != ChildTaskPauseState.PAUSED) return ChildTaskControlReceipt.PENDING
         if (!next.isValid() || !next.acceptsNewTask()) return ChildTaskControlReceipt.CONFIGURATION_REQUIRED
         val written = store?.reassigned(source, profileId, source.display) ?: return ChildTaskControlReceipt.STALE
@@ -227,6 +232,10 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
         queued: List<ChildTaskRecord>?, pause: ChildTaskPauseControl?, preceding: ChildTaskRecord?): ExecutionReceipt {
         val models = try { currentModels?.invoke()?.toMap() ?: this.models }
             catch (_: Exception) { return ExecutionReceipt.NotExecuted("child_model_configuration_unavailable") }
+        // A peer round can never refresh into a different roster, even under identical IDs.
+        if ((this.models.values.any { it.role == ChildModelRole.PEER } || models.values.any { it.role == ChildModelRole.PEER }) &&
+            (models != this.models || models.any { (id, model) -> model.role != ChildModelRole.PEER || model.profileId != id }))
+            return ExecutionReceipt.NotExecuted("child_model_configuration_changed")
         synchronized(gate) {
             models.values.forEach { selected ->
                 localPools.getOrPut(selected.poolKey) { ChildModelPool(selected.parallelLimit) }
@@ -237,6 +246,8 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
         if (snapshot.isEmpty() || snapshot.any {
             it.profileId !in models || it.prompt.isBlank() || it.prompt.length > 4096 || bytes(it.prompt) > 16 * 1024
         }) return ExecutionReceipt.NotExecuted("invalid_child_tasks")
+        if (toolAssembly == null && snapshot.any { models.getValue(it.profileId).role == ChildModelRole.PEER })
+            return ExecutionReceipt.NotExecuted("child_execution_tools_unavailable")
         if (queued == null && snapshot.any { it.needsImplementation(models.getValue(it.profileId).role) })
             return ExecutionReceipt.NotExecuted("child_tools_require_implementation")
         // Independent siblings always retain their own completion and cleanup boundaries.
@@ -289,7 +300,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                     UUID.randomUUID().toString(), UUID.randomUUID().toString()), parent.assistantMessageId.value,
                     parent.ownerId, index, task.profileId, task.prompt, display = models.getValue(task.profileId).display,
                     originalRole = models.getValue(task.profileId).role,
-                    access = if (models.getValue(task.profileId).role == ChildModelRole.IMPLEMENTATION)
+                    access = if (models.getValue(task.profileId).role.usesTools)
                         checkNotNull(toolAssembly) { "child_execution_tools_unavailable" }.restrict(parentSession, task.access) else ChildToolAccess.NONE)
             }
             if (queued == null) store?.enqueue(parent, records)
@@ -496,7 +507,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                         try {
                             if (!cancelled()) {
                                 val child = record.owner
-                                if (definition.role == ChildModelRole.IMPLEMENTATION) {
+                                if (definition.role.usesTools) {
                                     awaitSelection()
                                     val factory = checkNotNull(toolAssembly) { "child_execution_tools_unavailable" }
                                     assembly = factory.create(child, parentSession, parentAuthorization, record.access)
@@ -508,7 +519,9 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                 val initial = Message(MessageId(child.assistantMessageId), parent.conversationId, RunId(child.childRunId),
                                     Message.ASSISTANT_ROLE, emptyList(), RunStatus.RUNNING)
                                 val user = Message(MessageId(UUID.randomUUID().toString()), initial.conversationId, initial.runId,
-                                    Message.USER_ROLE, listOf(MessageBlock.Text("task", task.prompt)), RunStatus.COMPLETED)
+                                    Message.USER_ROLE, listOf(MessageBlock.Text("task", if (definition.role == ChildModelRole.PEER)
+                                        "你是平级协作成员，按共同目标独立协作，仅使用本会话开放的工具，不递归组队。返回依据、结论及未完成项供汇总。\n" + task.prompt
+                                        else task.prompt)), RunStatus.COMPLETED)
                                 val memory = object : ConversationStore {
                                     override fun save(message: Message) { scope.requireOwner(message) }
                                 }
@@ -718,20 +731,27 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         }
                                     }
                                 }
+                                val peerGuard = if (definition.role != ChildModelRole.PEER) null else
+                                    PeerActionGuard(definition, record.assignedProfileId, scope, parentSession,
+                                        parentAuthorization, record.access, checkNotNull(toolAssembly))
+                                fun actionFence(calls: List<ToolInvocation>, stopped: () -> Boolean): () -> Boolean {
+                                    val guard = peerGuard ?: return stopped
+                                    return { stopped() || cancelled() || calls.any { !guard.permits(it.name) } }
+                                }
                                 val receipts = assembly?.receipts?.let { delegate -> object : app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor by delegate {
                                     override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
                                         toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
-                                        return delegate.execute(message, invocations, cancelled).also { trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED) }
+                                        return delegate.execute(message, invocations, actionFence(invocations, cancelled)).also { trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED) }
                                     }
                                     override fun start(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): ReceiptBatchStart {
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
                                         toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
-                                        return delegate.start(message, invocations, cancelled).also {
+                                        return delegate.start(message, invocations, actionFence(invocations, cancelled)).also {
                                             if (it is ReceiptBatchStart.Completed) trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED)
                                         }
                                     }

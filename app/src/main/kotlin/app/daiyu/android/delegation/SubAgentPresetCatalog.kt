@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Presets are editable copy sources, never runtime owners or live links from a conversation. */
-internal data class SubAgentPreset(val id: String, val name: String, val config: ConversationSubAgentConfig)
+internal data class SubAgentPreset(val id: String, val name: String, val config: CollaborationGroup) {
+    constructor(id: String, name: String, config: ConversationSubAgentConfig) : this(id, name, config.group())
+}
 
 /** Only the directory lives here; payloads are p_ owners in the repository's atomic transaction. */
 internal object SubAgentPresetCatalog {

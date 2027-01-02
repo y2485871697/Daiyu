@@ -57,6 +57,7 @@ jobs:
           for pattern in ('test_delegation_batch_and_send_contract.py', 'test_child_stop_hot_configuration_contract.py',
                           'test_run_controls_contract.py',
                           'test_subagent_resume_display_contract.py', 'test_subagent_collaboration_contract.py',
+                          'test_settings_copy_cleanup_contract.py',
                           'test_subagent_profile_delete_contract.py', 'test_subagent_always_enabled_contract.py',
                           'test_subagent_parallel_per_profile_contract.py', 'test_rename_presentation_contract.py',
                           'test_sidebar_task_entry_contract.py', 'test_child_task_card_contract.py',

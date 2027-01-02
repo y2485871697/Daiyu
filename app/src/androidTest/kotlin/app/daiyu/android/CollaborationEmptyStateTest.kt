@@ -203,7 +203,7 @@ class CollaborationEmptyStateTest : WiredActivityTestCase() {
         }
     }
 
-    fun testCurrentPanelHintAndAddStayAboveFooterForEmptyShortAndLongProfiles() {
+    fun testModeSwitchAndAddFrameTheScrollableListForEmptyShortAndLongProfiles() {
         val provider = SubAgentProvider("provider", "Provider", listOf(
             SubAgentModel("model", "gpt-6.1-sol", supportsGptSpeed = true)))
         val source = object : SubAgentModelSource {
@@ -223,37 +223,38 @@ class CollaborationEmptyStateTest : WiredActivityTestCase() {
                 val before = prefs.all.toMap()
                 show(owner.value, repository, dark, fontScale, source)
                 awaitDialogEnter(node("subagent-collaboration-card"))
-                val row = node("subagent-collaboration-add-row").assertIsDisplayed().assertHeightIsEqualTo(48.dp)
+                ui.onNodeWithText("Layout group").assertDoesNotExist()
+                ui.onNodeWithText("使用当前配置").assertDoesNotExist()
+                ui.onNodeWithText("按职责自动分配任务").assertDoesNotExist()
+                ui.onNodeWithText("点按模型切换", substring = true).assertDoesNotExist()
+                node("subagent-collaboration-hint").assertDoesNotExist()
+                val delegate = ui.onNodeWithText("主从委派").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val peer = ui.onNodeWithText("平级协作").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val auto = node("subagent-collaboration-auto").assertIsDisplayed().assertIsEnabled()
+                    .assertTextEquals("自动委派").assertHeightIsAtLeast(48.dp)
+                if (repository.snapshot(owner).enabled) auto.assertIsOn() else auto.assertIsOff()
+                val row = node("subagent-collaboration-add-row").assertIsDisplayed()
                 val add = node("subagent-collaboration-add").assertIsEnabled().assertHasClickAction()
-                    .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+                    .assertTextEquals("添加成员").assertHeightIsAtLeast(48.dp)
                 awaitNodeWindowFocus(add)
+                val autoBounds = auto.fetchSemanticsNode().boundsInRoot
                 val rowBounds = row.fetchSemanticsNode().boundsInRoot
                 val addBounds = add.fetchSemanticsNode().boundsInRoot
-                val hint = ui.onNodeWithTag("subagent-collaboration-hint", useUnmergedTree = true)
-                val hintBounds = hint.fetchSemanticsNode().boundsInRoot
-                val glyphBounds = ui.onNodeWithContentDescription("添加子代理", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                val geometry = "profiles=$count dark=$dark fontScale=$fontScale"
-                assertEquals("Hint and add centers: $geometry", addBounds.center.y, hintBounds.center.y, 1f)
-                assertEquals("Add glyph centers: $geometry", addBounds.center.y, glyphBounds.center.y, 1f)
-                assertEquals("No extra top inset: $geometry", rowBounds.top, addBounds.top, 1f)
-                assertEquals("No extra bottom inset: $geometry", rowBounds.bottom, addBounds.bottom, 1f)
-                val layouts = mutableListOf<TextLayoutResult>()
-                hint.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-                val text = layouts.single()
-                assertFalse("Hint does not overflow: $geometry", text.hasVisualOverflow)
-                assertEquals("Text line box centers: $geometry", addBounds.center.y,
-                    hintBounds.top + (text.getLineTop(0) + text.getLineBottom(text.lineCount - 1)) / 2f, 1f)
                 val divider = node("subagent-collaboration-footer-divider").fetchSemanticsNode().boundsInRoot
-                val body = node("subagent-collaboration-body").fetchSemanticsNode().boundsInRoot
+                val body = rawBounds(node("subagent-collaboration-body").fetchSemanticsNode())
                 val footer = node("subagent-collaboration-footer").fetchSemanticsNode().boundsInRoot
-                assertEquals("Add row starts below the scroll body: $geometry", body.bottom, rowBounds.top, 1.5f)
-                assertEquals("Add row stays 8dp above the footer divider: $geometry", 8f * density, divider.top - rowBounds.bottom, 1.5f)
-                assertTrue("Add row remains above the buttons: $geometry", rowBounds.bottom <= footer.top)
+                val geometry = "profiles=$count dark=$dark fontScale=$fontScale"
+                assertTrue("Modes share a row: $geometry", delegate.right <= peer.left && delegate.bottom <= autoBounds.top)
+                assertEquals("Modes line up: $geometry", delegate.center.y, peer.center.y, 1.5f)
+                assertEquals("Switch gets its own full line: $geometry", footer.width, autoBounds.width, 1.5f)
+                assertEquals("Switch stays above the roster: $geometry", autoBounds.bottom, body.top, 1.5f)
+                assertEquals("Add follows the roster: $geometry", body.bottom, rowBounds.top, 1.5f)
+                assertEquals("The entire add line is tappable: $geometry", footer.width, addBounds.width, 1.5f)
+                assertTrue("Add stays above the pinned footer: $geometry", addBounds.bottom <= divider.top && divider.bottom <= footer.top)
+                ui.onNodeWithText("切换协作组").assertIsEnabled().assertIsDisplayed()
                 if (count <= 1) {
-                    val contentBottom = if (count == 0) ui.onNodeWithText("自动委派").fetchSemanticsNode().boundsInRoot.bottom
-                        else node("subagent-card-worker-0").fetchSemanticsNode().boundsInRoot.bottom
-                    assertTrue("Short content leaves whitespace above the fixed add row: $geometry", rowBounds.top > contentBottom)
+                    val last = if (count == 0) autoBounds else node("subagent-card-worker-0").fetchSemanticsNode().boundsInRoot
+                    assertEquals("Short rosters do not insert a blank spacer before add: $geometry", last.bottom, rowBounds.top, 1.5f)
                 } else {
                     val scrollRange = node("subagent-collaboration-body").fetchSemanticsNode()
                         .config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
@@ -269,6 +270,7 @@ class CollaborationEmptyStateTest : WiredActivityTestCase() {
                     val scrolledAdd = add.fetchSemanticsNode().boundsInRoot
                     val scrolledDivider = node("subagent-collaboration-footer-divider").fetchSemanticsNode().boundsInRoot
                     val scrolledFooter = node("subagent-collaboration-footer").fetchSemanticsNode().boundsInRoot
+                    assertEquals("Scrolling never moves the switch: $geometry", autoBounds, auto.fetchSemanticsNode().boundsInRoot)
                     assertEquals("Scrolling never moves the add row: $geometry", rowBounds, scrolledRow)
                     assertEquals("Scrolling never moves the add button: $geometry", addBounds, scrolledAdd)
                     assertEquals("Scrolling never moves the divider: $geometry", divider, scrolledDivider)
@@ -280,7 +282,7 @@ class CollaborationEmptyStateTest : WiredActivityTestCase() {
                         node("subagent-collaboration-footer").fetchSemanticsNode().boundsInRoot)
                 }
                 assertEquals(before, prefs.all)
-                add.performTouchInput { click(androidx.compose.ui.geometry.Offset(2f * density, height / 2f)) }
+                add.performTouchInput { click(Offset(2f * density, height / 2f)) }
                 val configuration = node("subagent-config-window").assertIsDisplayed()
                 awaitDialogEnter(configuration)
                 val cancel = ui.onNodeWithText("取消")
@@ -296,27 +298,50 @@ class CollaborationEmptyStateTest : WiredActivityTestCase() {
                         .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
                 }
                 node("subagent-collaboration-card").assertDoesNotExist()
+                assertEquals(before, prefs.all)
                 assertEquals(0, fixture.opens.get())
             } finally { prefs.edit().clear().commit() }
         }
     }
 
-    fun testEmptyPresetDirectoryKeepsCurrentConfigurationEntryAndDoesNotApplyAnything() {
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    fun testEmptyAndOtherModeOnlyDirectoriesOpenSeparatelyAndCancelWithoutWriting() {
         for (dark in listOf(false, true)) {
             val prefs = instrumentation.targetContext.getSharedPreferences("collaboration-no-presets-${UUID.randomUUID()}", 0)
             try {
                 val repository = ConversationSubAgentPreferences(prefs)
-                repository.createConversation(SubAgentConfigKey.Conversation("empty-state"))
+                val owner = SubAgentConfigKey.Conversation("empty-state")
+                repository.createConversation(owner)
+                if (dark) repository.addPreset("仅平级可见", CollaborationKind.PEER)
                 val before = prefs.all.toMap()
                 val expectedHeight = assistantHeight(dark)
-                show("empty-state", repository, dark)
-                ui.waitUntil(5_000) { ui.onAllNodesWithTag("subagent-no-presets").fetchSemanticsNodes().size == 1 }
-                assertSpaciousWithBottomFooter("subagent-no-presets", expectedHeight)
-                ui.onNodeWithText("还没有子代理组").assertIsDisplayed()
-                ui.onNodeWithText("使用当前配置").assertIsEnabled()
+                show(owner.value, repository, dark)
+                val panel = node("subagent-collaboration-card")
+                assertSpaciousWithBottomFooter("subagent-collaboration-add-row", expectedHeight)
+                val panelRoot = panel.fetchSemanticsNode().root
+                node("subagent-no-presets").assertDoesNotExist()
+                node("subagent-collaboration-chooser").assertDoesNotExist()
+                ui.onNodeWithText("自动委派").assertIsDisplayed()
+                node("subagent-collaboration-add").assertIsEnabled()
                 assertPrimaryFooterWithoutCross(dark, "完成")
-                node("subagent-collaboration-done").performTouchInput { click(Offset(centerX, height - 2f * density)) }
-                node("subagent-collaboration-card").assertDoesNotExist()
+                ui.onNodeWithText("切换协作组").assertIsEnabled().performClick()
+                val chooser = node("subagent-collaboration-chooser")
+                awaitDialogTouchReady(chooser)
+                assertNotSame("Group selection owns a separate window", panelRoot, chooser.fetchSemanticsNode().root)
+                awaitUniqueTag("subagent-no-presets")
+                node("subagent-no-presets").assertIsDisplayed().assertTextEquals("暂无可选组")
+                ui.onNodeWithText("仅平级可见").assertDoesNotExist()
+                ui.onNodeWithText("设置", substring = true).assertDoesNotExist()
+                ui.onNodeWithText("取消").assertIsEnabled().performClick()
+                chooser.assertDoesNotExist()
+                awaitNodeWindowFocus(panel)
+                assertSame(panelRoot, panel.fetchSemanticsNode().root)
+                node("subagent-collaboration-done").assertIsEnabled()
+                assertEquals(before, prefs.all)
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                ui.waitUntil(5_000) {
+                    ui.onAllNodesWithTag("subagent-collaboration-card").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+                }
                 assertEquals(before, prefs.all)
             } finally { prefs.edit().clear().commit() }
         }

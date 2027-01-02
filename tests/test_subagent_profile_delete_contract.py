@@ -61,7 +61,7 @@ class SubAgentProfileDeleteContractTest(unittest.TestCase):
                      'current.presetApplicationToken != expectedApplicationToken',
                      'current.profiles.singleOrNull { it.id == expectedProfile.id } != expectedProfile',
                      'current.copy(profiles = current.profiles.filterNot { it.id == expectedProfile.id })',
-                     'transaction(mapOf(key(owner) to encode(next)), owner)'):
+                     'transaction(mapOf(key(owner) to encodeFor(owner, next)), owner)'):
             self.assertIn(part, block)
         self.assertEqual(2, block.count('if (!allowed()) return@synchronized WriteResult.Rejected'))
         for forbidden in ('SubAgentModelDefaults.KEY', 'parallelLimits =', 'removePreset(', 'delete(owner', '.cancel('):

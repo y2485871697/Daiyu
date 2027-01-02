@@ -29,7 +29,8 @@ internal class RunChildTaskAccess(
 ) {
     fun tools(): List<RegisteredTool> = listOf(object : RegisteredTool {
         override val definition = ToolDefinition("list_subagents", 1,
-            "查询新委派可用的当前子代理配置，仅返回配置及可用性，不查询已有任务。任务总数和状态汇总使用inspect_child_tasks，具体进度和结果使用get_child_task。默认只列派发字段，不返回显示名称；仅当用户明确点名时传display_name做精确匹配，匹配结果仍须核对role与tool_policy。只读，不委派、继续或重派任务。" + SubAgentDescriptor.initialDescription(initialProfiles),
+            (if (SubAgentDescriptor.peers(initialProfiles)) "查询本轮可用平级成员，不启动任务。仅在用户点名时用display_name精确查询。" else
+                "查询新委派可用的当前子代理配置，仅返回配置及可用性，不查询已有任务。任务总数和状态汇总使用inspect_child_tasks，具体进度和结果使用get_child_task。默认只列派发字段，不返回显示名称；仅当用户明确点名时传display_name做精确匹配，匹配结果仍须核对role与tool_policy。只读，不委派、继续或重派任务。") + SubAgentDescriptor.initialDescription(initialProfiles),
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("display_name", ArgumentType.Text(80, minimumLength = 1), required = false))))
         override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
@@ -49,7 +50,7 @@ internal class RunChildTaskAccess(
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition("inspect_child_tasks", 1,
-            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。local_stop_confirmed=true 只确认本地子任务已退出，不证明远端已取消。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；主代理继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。可用task_offset翻页；effective_status为当前状态，正在重连时不要重派。",
+            "查询本会话已有子任务的总数和状态汇总，附近期任务的完整身份供定向读取或控制。总数与状态覆盖完整会话，不限身份列表的近期窗口。snapshot_available=false表示没有可用运行快照，available_actions为空时仅可读取历史，不要反复停止或自动重派。local_stop_confirmed=true 只确认本地子任务已退出，不证明远端已取消。不能据此确认远端请求已停止。parent_next_step=continue_independent_work_no_replay 时不等待此记录，不要求用户重跑；继续无重叠的工作，只对依赖旧任务副作用的步骤核对回执。不返回子代理配置，配置使用list_subagents；不读取单任务进度、结果正文或诊断详情，这些内容使用get_child_task。无参数，只读，不自动继续或重派。可用task_offset翻页；effective_status为当前状态，正在重连时不要重派。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(ArgumentField("task_offset", ArgumentType.Integer(0, 1000000000), required = false))))
         override fun prepare(arguments: ToolArguments) = PreparedTool.contextual { context ->
             if (context.owner.conversationId.value != conversationId || context.cancelled())
@@ -105,7 +106,8 @@ internal class RunChildTaskAccess(
         }
     }, object : RegisteredTool {
         override val definition = ToolDefinition("control_child_task", 1,
-            "定向继续、暂停或停止本会话的现存子任务，允许控制旧主回复和旧配置的任务。继续不新建任务，不更换任务ID；已停止或排空任务不能重启。必须先inspect取得完整身份与修订，恢复主代理本身不会自动调用。配置暂停后可在continue中指定当前配置内同原职责的target_profile_id接手；无同职责候选则保持暂停。图片和视频生成不支持继续或接手，切组后即使模型相同也只能明确重新委派。若放弃暂停任务而重新委派，先stop对应旧任务；无运行句柄时返回child_owner_handle_unavailable，表示记录仍在但本次未发送停止，不能确认历史请求已停止，不得自动重派。REQUESTED不是停止完成，须inspect确认settled且journal_unconfirmed=false后，才可用最新修订新派。若execution_unconfirmed=true，不得自动重派。不得留下暂停旧任务；同职责接手则保留原任务，不停止。",
+            if (SubAgentDescriptor.peers(initialProfiles)) "按完整身份和修订暂停、停止或继续原成员任务。切组失效后不可继续或接手，stop后须核对排空。" else
+                "定向继续、暂停或停止本会话的现存子任务，允许控制旧主回复和旧配置的任务。继续不新建任务，不更换任务ID；已停止或排空任务不能重启。必须先inspect取得完整身份与修订，恢复主代理本身不会自动调用。平级成员不可接手；主从配置暂停后可在continue中指定当前配置内同原职责的target_profile_id接手；无同职责候选则保持暂停。图片和视频生成不支持继续或接手，切组后即使模型相同也只能明确重新委派。若放弃暂停任务而重新委派，先stop对应旧任务；无运行句柄时返回child_owner_handle_unavailable，表示记录仍在但本次未发送停止，不能确认历史请求已停止，不得自动重派。REQUESTED不是停止完成，须inspect确认settled且journal_unconfirmed=false后，才可用最新修订新派。若execution_unconfirmed=true，不得自动重派。不得留下暂停旧任务；同职责接手则保留原任务，不停止。",
             CAPABILITY, ToolEffect.READ_ONLY, ToolSchema(listOf(
                 ArgumentField("parent_run_id", ArgumentType.Text(200, minimumLength = 1)),
                 ArgumentField("task_group_id", ArgumentType.Text(200, minimumLength = 1)),
@@ -131,6 +133,8 @@ internal class RunChildTaskAccess(
                 val target = if (arguments.contains("target_profile_id")) arguments.text("target_profile_id") else null
                 if (target != null && arguments.text("action") != "continue")
                     return@contextual ExecutionReceipt.NotExecuted("child_takeover_requires_continue")
+                if (target != null && row.originalRole == ChildModelRole.PEER)
+                    return@contextual ExecutionReceipt.NotExecuted("child_takeover_role_mismatch")
                 val outcome = when (arguments.text("action")) {
                     "continue" -> if (target == null) resume(row).name
                         else (takeOver?.invoke(row, target) ?: ChildTaskControlReceipt.STALE).name

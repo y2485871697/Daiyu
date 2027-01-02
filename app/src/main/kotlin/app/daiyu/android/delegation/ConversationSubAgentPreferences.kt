@@ -25,28 +25,30 @@ internal data class SubAgentParallelModel(val providerId: String, val apiModel: 
 }
 internal data class ConversationSubAgentConfig(
     val profiles: List<SubAgentProfile>,
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val parallelLimits: Map<SubAgentParallelModel, Int> = emptyMap(),
     val legacyParallelLimits: Map<String, Int> = emptyMap(),
     val appliedPresetId: String? = null,
     val appliedPresetName: String? = null,
     val presetApplicationToken: String? = null,
+    val mode: CollaborationKind = CollaborationKind.DELEGATE,
+    val parkedEnabled: Boolean = false,
+    val parked: GroupSelection? = null,
+    val localGroups: List<GroupSelection> = emptyList(),
 ) {
     fun detached(): ConversationSubAgentConfig = copy(
-        profiles = profiles.toList(),
+        profiles = profiles.toList(), parked = parked?.detached(), localGroups = localGroups.map { it.detached() },
         parallelLimits = parallelLimits.toMap(), legacyParallelLimits = legacyParallelLimits.toMap())
     fun parallelLimit(model: SubAgentParallelModel): Int = parallelLimits[model] ?: legacyParallelLimits[model.legacyKey()] ?: 1
     fun parallelLimit(profileId: String, model: SubAgentParallelModel): Int =
         profiles.singleOrNull { it.id == profileId }?.parallelLimit ?: parallelLimit(model)
     fun validate() {
-        require(profiles.map { it.id }.distinct().size == profiles.size) { "Duplicate profile IDs" }
-        profiles.forEach { profile ->
-            require(profile.role == "implementation" || profile.tier == null)
-            require(profile.imageResolution == null || profile.imageResolution in ImageResolutionTier.values) { "Invalid profile image resolution" }
-        }
+        group().validate()
+        require(parked == null || parked.group.mode == mode.other)
+        parked?.validate()
+        require(localGroups.distinctBy { it.id }.size == localGroups.size)
+        localGroups.forEach { require(it.id != null && it.id != appliedPresetId && it.id != parked?.id); it.validate() }
         require(listOf(appliedPresetId, appliedPresetName, presetApplicationToken).all { it == null || it.isNotBlank() }) { "Invalid preset application metadata" }
-        require(parallelLimits.values.all { it >= 0 })
-        require(legacyParallelLimits.all { (key, limit) -> key.matches(Regex("agent_model_parallel_[0-9a-f]{64}")) && limit >= 0 })
     }
     fun parallelLimitForPool(owner: SubAgentConfigKey.Conversation, key: String,
         resolveApiModel: (SubAgentProfile) -> String? = { null }): Int? {
@@ -181,9 +183,9 @@ internal class ConversationSubAgentPreferences(
         ensureClean()
         val values = preferences.all
         val old = changes.keys.associateWith { name -> values[name].let { if (it is Set<*>) it.toSet() else it } }
-        val previous = owners.distinct().associateWith { owner -> stored(key(owner))?.let(::decode) }
+        val previous = owners.distinct().associateWith { owner -> stored(key(owner))?.let { decodeFor(owner, it) } }
         val after = owners.distinct().associateWith { owner ->
-            if (changes.containsKey(key(owner))) changes[key(owner)]?.let(::decode)?.detached() else previous[owner]?.detached()
+            if (changes.containsKey(key(owner))) changes[key(owner)]?.let { decodeFor(owner, it) }?.detached() else previous[owner]?.detached()
         }
         try {
             val edit = preferences.edit()
@@ -235,7 +237,7 @@ internal class ConversationSubAgentPreferences(
     }
     private fun seed(): ConversationSubAgentConfig = stored(SEED_KEY)?.let(::decode) ?: ConversationSubAgentConfig(emptyList(), enabled = false)
     private fun initial(owner: SubAgentConfigKey): ConversationSubAgentConfig {
-        require(owner !is SubAgentConfigKey.Preset) { "Presets have no seed fallback" }; return seed().detached()
+        require(owner !is SubAgentConfigKey.Preset) { "Presets have no seed fallback" }; return seed().detached().withSwitchesOff()
     }
     private fun catalog(): List<SubAgentPresetCatalog.Entry>? = stored(SubAgentPresetCatalog.KEY)?.let(SubAgentPresetCatalog::decode)
     private fun catalogForWrite(): Pair<List<SubAgentPresetCatalog.Entry>, Map<String, String?>> {
@@ -246,26 +248,36 @@ internal class ConversationSubAgentPreferences(
         val expected = entries.map { key(SubAgentConfigKey.Preset(it.id)) }.toSet()
         val actual = preferences.all.keys.filter { it.startsWith(OWNER_PREFIX + "p_") }.toSet()
         require(expected == actual) { "Preset catalog and payloads disagree" }
-        expected.forEach { decode(stored(it) ?: error("Missing preset payload")) }
+        expected.forEach { decodeGroup(stored(it) ?: error("Missing preset payload")) }
     }
     fun presets(): List<SubAgentPreset> = synchronized(lock) {
         val (entries, migration) = catalogForWrite(); check(migration.isEmpty())
-        entries.map { SubAgentPreset(it.id, it.name, read(SubAgentConfigKey.Preset(it.id)).detached()) }
+        // Rewrite legacy payloads atomically, without ever importing their automatic switch.
+        val upgrades = mutableMapOf<String, String>()
+        val result = entries.map { entry ->
+            val path = key(SubAgentConfigKey.Preset(entry.id))
+            val raw = checkNotNull(stored(path))
+            val group = decodeGroup(raw)
+            if (JSONObject(raw).has("enabled")) upgrades[path] = encodeGroup(group).toString()
+            SubAgentPreset(entry.id, entry.name, group)
+        }
+        if (upgrades.isNotEmpty()) transaction(upgrades)
+        result
     }
     fun presetsFlow() = state.changes.map { presets() }.distinctUntilChanged()
     fun presetExists(id: String): Boolean = synchronized(lock) {
         ensureClean()
         if (id.isBlank() || catalog()?.none { it.id == id } != false) return@synchronized false
         val payload = stored(key(SubAgentConfigKey.Preset(id))) ?: return@synchronized false
-        decode(payload); true
+        decodeGroup(payload); true
     }
-    fun addPreset(name: String): SubAgentPreset = synchronized(lock) {
+    fun addPreset(name: String, mode: CollaborationKind = CollaborationKind.DELEGATE): SubAgentPreset = synchronized(lock) {
         SubAgentPresetCatalog.validateName(name)
         val (entries, migration) = catalogForWrite()
         val id = UUID.randomUUID().toString(); val owner = SubAgentConfigKey.Preset(id)
-        val config = ConversationSubAgentConfig(profiles = emptyList())
+        val config = CollaborationGroup(mode, emptyList())
         val next = entries + SubAgentPresetCatalog.Entry(id, name)
-        transaction(migration + mapOf(SubAgentPresetCatalog.KEY to SubAgentPresetCatalog.encode(next), key(owner) to encode(config)),
+        transaction(migration + mapOf(SubAgentPresetCatalog.KEY to SubAgentPresetCatalog.encode(next), key(owner) to encodeGroup(config).toString()),
             *(migration.keys.filter { it.startsWith(OWNER_PREFIX) }.map { ownerFromSuffix(it.removePrefix(OWNER_PREFIX)) } + owner).toTypedArray())
         SubAgentPreset(id, name, config.detached())
     }
@@ -290,15 +302,17 @@ internal class ConversationSubAgentPreferences(
         if (owner is SubAgentConfigKey.Preset || !canEdit(owner) || !canApply()) return@synchronized WriteResult.Rejected
         val entry = catalog()?.firstOrNull { it.id == presetId } ?: return@synchronized WriteResult.Rejected
         val payload = stored(key(SubAgentConfigKey.Preset(entry.id))) ?: return@synchronized WriteResult.Rejected
-        stored(key(owner))?.let(::decode)
-        val next = decode(payload).detached().copy(appliedPresetId = entry.id, appliedPresetName = entry.name, presetApplicationToken = UUID.randomUUID().toString())
-        transaction(mapOf(key(owner) to encode(next)), owner, kind = CommitKind.APPLY_PRESET)
+        val preset = SubAgentPreset(entry.id, entry.name, decodeGroup(payload))
+        val current = read(owner)
+        if (current.mode != preset.config.mode || !canApply()) return@synchronized WriteResult.Rejected
+        val next = current.applying(preset)
+        transaction(mapOf(key(owner) to encodeFor(owner, next)), owner, kind = CommitKind.APPLY_PRESET)
         WriteResult.Saved(revision(owner).value, next.detached())
     }
     private fun read(owner: SubAgentConfigKey): ConversationSubAgentConfig {
         if (owner is SubAgentConfigKey.Preset) {
             require(catalog()?.any { it.id == owner.value } == true) { "Preset is absent: ${owner.value}" }
-            return decode(stored(key(owner)) ?: error("Preset payload is absent: ${owner.value}"))
+            return decodeGroup(stored(key(owner)) ?: error("Preset payload is absent: ${owner.value}")).forEditing()
         }
         return stored(key(owner))?.let(::decode) ?: initial(owner)
     }
@@ -313,12 +327,12 @@ internal class ConversationSubAgentPreferences(
         var removed = 0
         runtimeOwners().forEach { owner ->
             val current = read(owner)
-            val profiles = current.profiles.filterNot { profile ->
-                (profile.providerId to profile.modelId) in deleted && (owner.value to profile.id) !in live
+            val next = current.retainingProfiles { profile ->
+                (profile.providerId to profile.modelId) !in deleted || (owner.value to profile.id) in live
             }
-            if (profiles.size != current.profiles.size) {
-                transaction(mapOf(key(owner) to encode(current.copy(profiles = profiles))), owner)
-                removed += current.profiles.size - profiles.size
+            if (next != current) {
+                transaction(mapOf(key(owner) to encodeFor(owner, next)), owner)
+                removed += current.allProfiles().size - next.allProfiles().size
             }
         }
         removed
@@ -329,15 +343,16 @@ internal class ConversationSubAgentPreferences(
         (if (owner is SubAgentConfigKey.Preset) read(owner) else stored(key(owner))?.let(::decode) ?: initial(owner)).detached()
     }
     fun existingDraftOrNull(owner: SubAgentConfigKey.Draft): ConversationSubAgentConfig? = synchronized(lock) { stored(key(owner))?.let { decode(it).detached() } }
+    private fun ConversationSubAgentConfig.withSwitchesOff() = copy(enabled = false, parkedEnabled = false)
     fun createConversation(owner: SubAgentConfigKey.Conversation, source: SubAgentConfigKey? = null): ConversationSubAgentConfig = synchronized(lock) {
         require(source !is SubAgentConfigKey.Preset) { "Use applyPreset to copy presets" }
         stored(key(owner))?.let { return@synchronized decode(it).detached() }
-        val config = (source?.let { read(it) } ?: initial(owner)).detached()
+        val config = (source?.let { read(it) } ?: initial(owner)).detached().withSwitchesOff()
         transaction(mapOf(key(owner) to encode(config)), owner); config.detached()
     }
     fun createDraft(source: SubAgentConfigKey? = null): SubAgentConfigKey.Draft = synchronized(lock) {
         require(source !is SubAgentConfigKey.Preset) { "Use applyPreset to copy presets" }
-        val config = (source?.let { read(it) } ?: seed()).detached()
+        val config = (source?.let { read(it) } ?: seed()).detached().withSwitchesOff()
         val owner = SubAgentConfigKey.Draft(UUID.randomUUID().toString())
         transaction(mapOf(key(owner) to encode(config)), owner); owner
     }
@@ -366,13 +381,38 @@ internal class ConversationSubAgentPreferences(
         decode(stored(key(draft)) ?: error("Draft config missing"))
         transaction(mapOf(key(draft) to null, binding(conversation) to null), draft, conversation); true
     }
+    /** Compare both version and content: a closed, replaced, restored or concurrently edited owner may not be overwritten. */
+    fun commitSession(owner: SubAgentConfigKey.Conversation, expected: OwnerState, initial: ConversationSubAgentConfig,
+        value: ConversationSubAgentConfig, selections: List<SubAgentPreset>, canCommit: () -> Boolean): WriteResult = synchronized(lock) {
+        ensureClean()
+        if (!canEdit(owner) || !canCommit() || ownerState(owner) != expected || read(owner) != initial)
+            return@synchronized WriteResult.Rejected
+        if (selections.isNotEmpty()) {
+            val directory = catalog().orEmpty().associateBy { it.id }
+            if (selections.any { directory[it.id]?.name != it.name || read(SubAgentConfigKey.Preset(it.id)).group() != it.config })
+                return@synchronized WriteResult.Rejected
+        }
+        val next = value.detached()
+        val changedGroup = next.presetApplicationToken != initial.presetApplicationToken
+        if (next != initial) {
+            val encoded = encode(next)
+            if (!canCommit() || ownerState(owner) != expected) return@synchronized WriteResult.Rejected
+            transaction(mapOf(key(owner) to encoded), owner, kind = if (changedGroup) CommitKind.APPLY_PRESET else CommitKind.EDIT)
+        }
+        WriteResult.Saved(revision(owner).value, next)
+    }
     fun update(owner: SubAgentConfigKey, change: (ConversationSubAgentConfig) -> ConversationSubAgentConfig): WriteResult = synchronized(lock) {
         ensureClean()
         if (owner is SubAgentConfigKey.Preset && !presetExists(owner.value)) return@synchronized WriteResult.Rejected
         if (owner !is SubAgentConfigKey.Preset && !canEdit(owner)) return@synchronized WriteResult.Rejected
-        val next = change(read(owner).detached()).detached()
+        val current = read(owner).detached()
+        val changed = change(current.detached()).detached()
+        val next = if (owner is SubAgentConfigKey.Preset) {
+            require(current.mode == changed.mode)
+            changed.group().forEditing()
+        } else changed
         if (owner is SubAgentConfigKey.Preset && !presetExists(owner.value)) return@synchronized WriteResult.Rejected
-        next.validate(); transaction(mapOf(key(owner) to encode(next)), owner)
+        next.validate(); transaction(mapOf(key(owner) to encodeFor(owner, next)), owner)
         WriteResult.Saved(revision(owner).value, next.detached())
     }
     fun removeProfile(owner: SubAgentConfigKey, expectedProfile: SubAgentProfile, expectedApplicationToken: String?,
@@ -388,7 +428,7 @@ internal class ConversationSubAgentPreferences(
         val next = current.copy(profiles = current.profiles.filterNot { it.id == expectedProfile.id })
         next.validate()
         if (!allowed()) return@synchronized WriteResult.Rejected
-        transaction(mapOf(key(owner) to encode(next)), owner)
+        transaction(mapOf(key(owner) to encodeFor(owner, next)), owner)
         WriteResult.Saved(revision(owner).value, next.detached())
     }
     fun updateConfirmedProfile(owner: SubAgentConfigKey, profileId: String, binding: SubAgentParallelModel? = null,
@@ -399,10 +439,15 @@ internal class ConversationSubAgentPreferences(
             (owner is SubAgentConfigKey.Draft && stored(key(owner)) == null) ||
             (expectedOwnerState != null && ownerState(owner) != expectedOwnerState) ||
             (owner is SubAgentConfigKey.Preset && !presetExists(owner.value))) return@synchronized WriteResult.Rejected
-        val next = change(read(owner).detached()).detached(); next.validate()
+        val current = read(owner).detached()
+        val changed = change(current.detached()).detached()
+        val next = if (owner is SubAgentConfigKey.Preset) {
+            require(current.mode == changed.mode)
+            changed.group().forEditing()
+        } else changed; next.validate()
         val profile = next.profiles.singleOrNull { it.id == profileId } ?: return@synchronized WriteResult.Rejected
         require(binding == null || binding.providerId == profile.providerId) { "Profile/provider binding mismatch" }
-        val changes = mapOf(key(owner) to encode(next))
+        val changes = mapOf(key(owner) to encodeFor(owner, next))
         if (!canCommit() || (owner !is SubAgentConfigKey.Preset && !canEdit(owner)) ||
             (owner is SubAgentConfigKey.Draft && stored(key(owner)) == null) ||
             (expectedOwnerState != null && ownerState(owner) != expectedOwnerState) ||
@@ -425,7 +470,10 @@ internal class ConversationSubAgentPreferences(
         if (owner is SubAgentConfigKey.Conversation && stored(binding(owner)) != null) names[binding(owner)] = null
         transaction(names, owner); true
     }
-    fun export(owner: SubAgentConfigKey): String = synchronized(lock) { encode(read(owner)) }
+    fun export(owner: SubAgentConfigKey): String = synchronized(lock) { encodeFor(owner, read(owner)) }
+    fun exportForBranch(owner: SubAgentConfigKey.Conversation): String = synchronized(lock) {
+        encode(read(owner).withSwitchesOff())
+    }
     fun validateArchive(raw: String) { decode(raw) }
     fun importOwner(owner: SubAgentConfigKey, archive: String, overwrite: Boolean = false): Boolean = synchronized(lock) {
         ensureClean(); require(owner !is SubAgentConfigKey.Preset) { "Preset imports must not bypass the catalog" }
@@ -448,7 +496,7 @@ internal class ConversationSubAgentPreferences(
         val entries = values[SubAgentPresetCatalog.KEY]?.let(SubAgentPresetCatalog::decode).orEmpty()
         val expected = entries.map { key(SubAgentConfigKey.Preset(it.id)) }.toSet(); val presets = mutableSetOf<String>()
         values.filterKeys { it.startsWith(OWNER_PREFIX) }.forEach { (name, payload) ->
-            val owner = ownerFromSuffix(name.removePrefix(OWNER_PREFIX)); decode(payload)
+            val owner = ownerFromSuffix(name.removePrefix(OWNER_PREFIX)); decodeFor(owner, payload)
             if (owner is SubAgentConfigKey.Preset) presets.add(name)
         }
         require(expected == presets) { "Preset catalog and payloads disagree" }
@@ -473,15 +521,34 @@ internal class ConversationSubAgentPreferences(
         }
         state.changes.value = state.changes.value + 1
     }
+    private fun encodeFor(owner: SubAgentConfigKey, config: ConversationSubAgentConfig) =
+        if (owner is SubAgentConfigKey.Preset) encodeGroup(config.group()).toString() else encode(config)
+    private fun decodeFor(owner: SubAgentConfigKey, raw: String) =
+        if (owner is SubAgentConfigKey.Preset) decodeGroup(raw).forEditing() else decode(raw)
+
+    private fun encodeGroup(group: CollaborationGroup): JSONObject {
+        group.validate()
+        return JSONObject().put("version", VERSION).put("mode", group.mode.name)
+            .put("agents", JSONArray(group.profiles.map { profile ->
+                profile.toJson().apply {
+                    if (profile.isPeer) {
+                        remove("role"); remove("tier"); remove("image_resolution"); remove("enabled")
+                    }
+                }
+            }))
+            .put("parallel_limits", JSONArray(group.parallelLimits.map { (model, limit) -> JSONObject().put("provider", model.providerId).put("api_model", model.apiModel).put("limit", limit) }))
+            .put("legacy_parallel_limits", JSONArray(group.legacyParallelLimits.map { (hash, limit) -> JSONObject().put("hash", hash).put("limit", limit) }))
+    }
+    private fun encodeSelection(selected: GroupSelection): JSONObject = encodeGroup(selected.group)
+        .put("applied_preset_id", selected.id ?: JSONObject.NULL).put("applied_preset_name", selected.name ?: JSONObject.NULL)
     private fun encode(config: ConversationSubAgentConfig): String {
         config.validate()
-        return JSONObject().put("version", VERSION).put("enabled", config.enabled)
+        return encodeGroup(config.group()).put("enabled", config.enabled).put("parked_enabled", config.parkedEnabled)
             .put("applied_preset_id", config.appliedPresetId ?: JSONObject.NULL)
             .put("applied_preset_name", config.appliedPresetName ?: JSONObject.NULL)
             .put("preset_application_token", config.presetApplicationToken ?: JSONObject.NULL)
-            .put("agents", JSONArray(config.profiles.map { it.toJson() }))
-            .put("parallel_limits", JSONArray(config.parallelLimits.map { (model, limit) -> JSONObject().put("provider", model.providerId).put("api_model", model.apiModel).put("limit", limit) }))
-            .put("legacy_parallel_limits", JSONArray(config.legacyParallelLimits.map { (hash, limit) -> JSONObject().put("hash", hash).put("limit", limit) })).toString()
+            .put("parked", config.parked?.let(::encodeSelection))
+            .put("local_groups", JSONArray(config.localGroups.map(::encodeSelection))).toString()
     }
     private fun string(j: JSONObject, name: String): String { require(j.has(name) && j.opt(name) is String) { "Invalid string: $name" }; return j.getString(name) }
     private fun optionalString(j: JSONObject, name: String): String? {
@@ -515,16 +582,37 @@ internal class ConversationSubAgentPreferences(
         }
         return SubAgentProfile.fromJson(j)
     }
-    private fun decode(raw: String): ConversationSubAgentConfig {
-        val json = JSONObject(raw); require(int(json, "version") == VERSION) { "Unsupported sub-agent config version" }
+    private fun decodeGroup(raw: String): CollaborationGroup = groupPayload(JSONObject(raw))
+    private fun groupPayload(json: JSONObject): CollaborationGroup {
+        require(int(json, "version") == VERSION) { "Unsupported sub-agent config version" }
         val agents = array(json, "agents"); val limits = array(json, "parallel_limits")
         val models = (0 until limits.length()).map { index -> val item = limits.getJSONObject(index); SubAgentParallelModel(string(item, "provider"), string(item, "api_model")) to int(item, "limit") }
         require(models.map { it.first }.distinct().size == models.size)
         val legacy = if (json.has("legacy_parallel_limits")) array(json, "legacy_parallel_limits") else JSONArray()
         val hashes = (0 until legacy.length()).map { index -> val item = legacy.getJSONObject(index); string(item, "hash") to int(item, "limit") }
         require(hashes.map { it.first }.distinct().size == hashes.size)
-        val config = ConversationSubAgentConfig(profiles = (0 until agents.length()).map { index -> profile(agents.getJSONObject(index)) },
-            enabled = bool(json, "enabled"), parallelLimits = models.toMap(), legacyParallelLimits = hashes.toMap(),
+        val mode = if (json.has("mode")) CollaborationKind.valueOf(string(json, "mode")) else CollaborationKind.DELEGATE
+        val profiles = (0 until agents.length()).map { index ->
+            val item = agents.getJSONObject(index)
+            if (mode == CollaborationKind.DELEGATE) profile(item) else {
+                require(!item.has("role") && !item.has("tier") && !item.has("image_resolution"))
+                val effort = string(item, "reasoning")
+                require(effort.isEmpty() || ReasoningEffort.fromWireValue(effort) != null)
+                string(item, "provider"); string(item, "model"); string(item, "id"); string(item, "name")
+                SubAgentProfile.fromJson(item.put("role", "peer"))
+            }
+        }
+        return CollaborationGroup(mode, profiles, models.toMap(), hashes.toMap()).also { it.validate() }
+    }
+    private fun decodeSelection(json: JSONObject) = GroupSelection(groupPayload(json),
+        optionalString(json, "applied_preset_id"), optionalString(json, "applied_preset_name"))
+    private fun decode(raw: String): ConversationSubAgentConfig {
+        val json = JSONObject(raw)
+        val local = if (json.has("local_groups")) array(json, "local_groups") else JSONArray()
+        val config = groupPayload(json).forEditing().copy(enabled = bool(json, "enabled"),
+            parkedEnabled = json.has("parked_enabled") && bool(json, "parked_enabled"),
+            parked = if (json.has("parked")) decodeSelection(json.getJSONObject("parked")) else null,
+            localGroups = (0 until local.length()).map { decodeSelection(local.getJSONObject(it)) },
             appliedPresetId = optionalString(json, "applied_preset_id"), appliedPresetName = optionalString(json, "applied_preset_name"),
             presetApplicationToken = optionalString(json, "preset_application_token"))
         config.validate(); return config.detached()

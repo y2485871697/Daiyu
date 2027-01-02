@@ -25,7 +25,9 @@ internal class CommittedProfileBinding(start: ConversationSubAgentPreferences.Ru
         cursor!!.drain { edge ->
             if (!revoked) {
                 val next = edge.after
-                if (next == null || edge.kind == ConversationSubAgentPreferences.CommitKind.RESET) revoked = true
+                // A peer is admitted for exactly one committed revision, even across A -> B -> A.
+                if (assigned.isPeer || next == null || next.mode != config.mode ||
+                    edge.kind == ConversationSubAgentPreferences.CommitKind.RESET) revoked = true
                 else {
                     if (edge.kind == ConversationSubAgentPreferences.CommitKind.APPLY_PRESET)
                         admittedIds = next.profiles.map { it.id }.toSet()

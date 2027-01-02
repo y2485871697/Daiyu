@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
@@ -87,10 +88,10 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         val editor: ConversationSubAgentEditor, val provider: SubAgentProvider, val profile: SubAgentProfile)
 
     private fun profileFixture(providerName: String = "Provider", modelName: String = "gpt-6.1-sol",
-        defaultSpeed: GptSpeedMode = GptSpeedMode.NORMAL): ProfileFixture {
+        defaultSpeed: GptSpeedMode = GptSpeedMode.NORMAL, canSave: () -> Boolean = { true }): ProfileFixture {
         val name = "subagent-layout-${UUID.randomUUID()}"
         preferenceNames += name
-        val repository = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(name, 0))
+        val repository = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(name, 0)) { canSave() }
         val owner = SubAgentConfigKey.Conversation("layout-fixture")
         val provider = SubAgentProvider("provider", providerName, listOf(
             SubAgentModel("gpt-local", "gpt-6.1-sol", displayName = modelName, supportsGptSpeed = true, defaultGptSpeed = defaultSpeed),
@@ -184,12 +185,7 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
             if (id == "gpt-local") speed.assertIsDisplayed() else speed.assertDoesNotExist()
             assertEquals(expected.copy(modelId = id), session.draft)
             assertEquals("0", session.parallelValue)
-            val image = captureScreenNode(node("subagent-config-body")).asAndroidBitmap()
-            val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/subagent")
-            check(dir.isDirectory || dir.mkdirs())
-            java.io.File(dir, "$id.png").outputStream().use {
-                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-            }
+            captureDiagnostic(id, node("subagent-config-body"))
         }
         assertEquals(data.profile, data.repository.snapshot(data.editor.owner).profiles.single())
     }
@@ -404,23 +400,248 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         }
     }
 
+    private fun captureDiagnostic(name: String, target: SemanticsNodeInteraction) {
+        val image = captureScreenNode(target).asAndroidBitmap()
+        val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/subagent")
+        check(dir.isDirectory || dir.mkdirs())
+        java.io.File(dir, "$name.png").outputStream().use {
+            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    private fun showCollaboration(data: ProfileFixture, running: () -> Boolean = { false },
+        matches: () -> Boolean = { true }): SemanticsNodeInteraction {
+        val source = object : SubAgentModelSource {
+            override val providers = kotlinx.coroutines.flow.MutableStateFlow(listOf(data.provider))
+        }
+        var visible by mutableStateOf(true)
+        mainThread { activity.setContent {
+            AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                Box(Modifier.fillMaxSize().background(Color.White)) {
+                    ConversationCollaborationDialog(visible, data.editor.owner.value, { visible = false },
+                        taskRunning = running(), ownerMatches = matches, repositoryFactory = { data.repository }, modelSource = source)
+                }
+            }
+        } }
+        return node("subagent-collaboration-card").also { awaitDialogTouchReady(it) }
+    }
+
+    private fun openGroupPicker(): SemanticsNodeInteraction {
+        val parent = node("subagent-collaboration-card").fetchSemanticsNode().root
+        ui.onNodeWithText("切换协作组").assertIsEnabled().performClick()
+        val chooser = node("subagent-collaboration-chooser")
+        awaitDialogTouchReady(chooser)
+        assertNotSame(parent, chooser.fetchSemanticsNode().root)
+        ui.onNodeWithText("选择协作组").assertIsDisplayed()
+        return chooser
+    }
+
+    private fun chooseGroup(name: String) {
+        ui.onNodeWithContentDescription("应用协作组$name").assertIsDisplayed().assertIsEnabled().performClick()
+        node("subagent-collaboration-chooser").assertDoesNotExist()
+        awaitNodeWindowFocus(node("subagent-collaboration-card"))
+        ui.onNodeWithText(name).assertDoesNotExist()
+    }
+
+    private fun pickDraftModel(id: String) {
+        val model = ui.onNodeWithContentDescription("草稿模型")
+        awaitDialogTouchReady(model)
+        model.performClick()
+        val candidate = node("chat-model-option:$id")
+        awaitDialogTouchReady(candidate)
+        candidate.performClick()
+        val picker = node("chat-selection-sheet")
+        awaitNodeWindowFocus(picker)
+        dismissIme()
+        awaitDialogImeFrame(picker, visible = false)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-selection-sheet").fetchSemanticsNodes().isEmpty() }
+        awaitDialogTouchReady(node("subagent-config-window"))
+    }
+
+    fun testSwitchingModesKeepsSeparateDraftsAndBackDiscardsAllChanges() {
+        val data = profileFixture()
+        val repository = data.repository
+        val owner = data.editor.owner
+        val delegate = repository.addPreset("执行组")
+        val peer = repository.addPreset("讨论组", CollaborationKind.PEER)
+        repository.update(SubAgentConfigKey.Preset(delegate.id)) {
+            it.copy(profiles = listOf(data.profile.copy(id = "new-worker", name = "执行员")))
+        }
+        val before = repository.snapshot(owner)
+        val revision = repository.revision.value
+        val panel = showCollaboration(data)
+        ui.onNodeWithText("主从委派").assertIsSelected()
+        val auto = node("subagent-collaboration-auto").assertIsOn()
+        openGroupPicker()
+        ui.onNodeWithText(peer.name).assertDoesNotExist()
+        chooseGroup(delegate.name)
+        auto.assertTextEquals("自动委派").assertIsOn().performClick()
+        auto.assertIsOff()
+        node("subagent-gpt-speed-new-worker").performClick()
+        ui.onNodeWithText("GPT 速度 · 快速").assertIsDisplayed()
+
+        ui.onNodeWithText("平级协作").performClick()
+        ui.onNodeWithText("平级协作").assertIsSelected()
+        node("subagent-card-new-worker").assertDoesNotExist()
+        auto.assertTextEquals("自动组队").assertIsOff().performClick()
+        openGroupPicker()
+        ui.onNodeWithText(delegate.name).assertDoesNotExist()
+        chooseGroup(peer.name)
+        auto.assertIsOn()
+        ui.onNodeWithText("主从委派").performClick()
+        auto.assertTextEquals("自动委派").assertIsOff()
+        ui.onNodeWithText("GPT 速度 · 快速").assertIsDisplayed()
+        ui.onNodeWithText("平级协作").performClick()
+        auto.assertTextEquals("自动组队").assertIsOn()
+        assertEquals(before, repository.snapshot(owner))
+        assertEquals(revision, repository.revision.value)
+
+        awaitNodeWindowFocus(panel)
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithTag("subagent-collaboration-card").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+        assertEquals(before, repository.snapshot(owner))
+        assertEquals(revision, repository.revision.value)
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testCaptureCollaborationModesPeerAddAndGroupPickerAndSaveOnlyOnDone() {
+        val data = profileFixture(providerName = "云端模型")
+        val repository = data.repository
+        val owner = data.editor.owner
+        val delegate = repository.addPreset("开发组", CollaborationKind.DELEGATE)
+        val group = repository.addPreset("创作组", CollaborationKind.PEER)
+        val other = repository.addPreset("研讨组", CollaborationKind.PEER)
+        val member = SubAgentProfile("writer", "青禾", role = "peer", providerId = data.provider.id, modelId = "other-local")
+        repository.update(SubAgentConfigKey.Preset(group.id)) { it.copy(profiles = listOf(member)) }
+        repository.update(SubAgentConfigKey.Preset(other.id)) {
+            it.copy(profiles = listOf(member.copy(id = "planner", name = "知远"), member.copy(id = "reader", name = "小满")))
+        }
+        repository.update(owner) { it.copy(profiles = listOf(data.profile.copy(name = "执行员"))) }
+        val before = repository.snapshot(owner)
+        val directory = repository.presets()
+        val revision = repository.revision(owner).value
+        val panel = showCollaboration(data)
+        dismissIme()
+        awaitDialogImeFrame(panel, visible = false)
+        ui.onNodeWithText("主从委派").assertIsSelected()
+        ui.onNodeWithText("使用当前配置").assertDoesNotExist()
+        ui.onNodeWithText(delegate.name).assertDoesNotExist()
+        val auto = node("subagent-collaboration-auto").assertTextEquals("自动委派").assertIsOn()
+        captureDiagnostic("collaboration-delegate", panel)
+        auto.performClick()
+        ui.onNodeWithText("平级协作").performClick()
+        auto.assertTextEquals("自动组队").assertIsOff()
+        openGroupPicker()
+        ui.onNodeWithText(delegate.name).assertDoesNotExist()
+        ui.onNodeWithText("当前使用").assertDoesNotExist()
+        chooseGroup(other.name)
+        auto.assertIsOff().performClick()
+        ui.onNodeWithText("知远").assertIsDisplayed()
+        ui.onNodeWithText("小满").assertIsDisplayed()
+        captureDiagnostic("collaboration-peer", panel)
+        openGroupPicker()
+        chooseGroup(group.name)
+        auto.assertIsOn()
+        ui.onNodeWithText(member.name).assertIsDisplayed()
+        node("subagent-role-${member.id}").assertDoesNotExist()
+        node("subagent-collaboration-add").assertTextEquals("添加成员").assertIsEnabled().performClick()
+        val form = node("subagent-config-window")
+        awaitDialogTouchReady(form)
+        ui.onNode(hasText("添加成员") and hasAnyAncestor(hasTestTag("subagent-config-window"))).assertIsDisplayed()
+        ui.onNodeWithContentDescription("草稿职责").assertDoesNotExist()
+        ui.onNodeWithContentDescription("草稿任务分工").assertDoesNotExist()
+        ui.onNodeWithText("职责", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText("任务分工", useUnmergedTree = true).assertDoesNotExist()
+        val confirm = ui.onNode(hasText("确认") and hasClickAction() and hasAnyAncestor(hasTestTag("subagent-config-window")))
+        confirm.assertIsNotEnabled()
+        pickDraftModel("gpt-local")
+        ui.onNodeWithContentDescription("草稿模型").assertTextContains("gpt-6.1-sol", substring = true)
+        ui.onNodeWithContentDescription("草稿思考深度").assertExists()
+        ui.onNodeWithContentDescription("草稿职责").assertDoesNotExist()
+        ui.onNodeWithContentDescription("草稿任务分工").assertDoesNotExist()
+        captureDiagnostic("collaboration-add", form)
+        confirm.assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("subagent-config-window").fetchSemanticsNodes().isEmpty() }
+        awaitNodeWindowFocus(panel)
+        ui.onNodeWithText("成员 2").assertIsDisplayed()
+        ui.onNodeWithText("平级协作").assertIsSelected()
+
+        val chooser = openGroupPicker()
+        ui.onNodeWithText(delegate.name).assertDoesNotExist()
+        ui.onNodeWithText(group.name).assertIsSelected().assertTextContains("当前使用")
+            .assertTextContains("成员 2", substring = true)
+        ui.onNodeWithText(other.name).assertIsNotSelected()
+        ui.onAllNodesWithText("当前使用").assertCountEquals(1)
+        captureDiagnostic("collaboration-groups", chooser)
+        chooseGroup(group.name)
+        ui.onNodeWithText("成员 2").assertIsDisplayed()
+        auto.assertIsOn()
+        assertEquals(before, repository.snapshot(owner))
+        assertEquals(revision, repository.revision(owner).value)
+        assertEquals(directory, repository.presets())
+        node("subagent-collaboration-done").assertIsEnabled().performClick()
+        panel.assertDoesNotExist()
+        val saved = repository.snapshot(owner)
+        assertEquals(revision + 1, repository.revision(owner).value)
+        assertEquals(CollaborationKind.PEER, saved.mode)
+        assertTrue(saved.enabled)
+        assertEquals(group.id, saved.appliedPresetId)
+        assertEquals(listOf(member.name, "成员 2"), saved.profiles.map { it.name })
+        assertTrue(saved.profiles.all { it.isPeer && it.tier == null })
+        assertEquals("gpt-local", saved.profiles.last().modelId)
+        assertEquals(directory, repository.presets())
+        assertEquals(0, fixture.opens.get())
+    }
+
+    fun testRunningAndOwnerLossInvalidateCallbacksAndFailedDoneRetainsDraft() {
+        var allowSave = true
+        val data = profileFixture(canSave = { allowSave })
+        val group = data.repository.addPreset("空组")
+        val before = data.repository.snapshot(data.editor.owner)
+        var running by mutableStateOf(false)
+        var matches by mutableStateOf(true)
+        val panel = showCollaboration(data, running = { running }, matches = { matches })
+        val auto = node("subagent-collaboration-auto")
+        val done = node("subagent-collaboration-done")
+        auto.assertIsOn().performClick()
+        val oldDone = checkNotNull(done.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val chooser = openGroupPicker()
+        val oldSelect = checkNotNull(ui.onNodeWithText(group.name).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle { running = true }
+        chooser.assertDoesNotExist()
+        done.assertIsNotEnabled()
+        auto.assertIsNotEnabled()
+        ui.runOnIdle { oldDone(); running = false }
+        done.assertIsEnabled()
+        ui.runOnIdle { oldSelect(); oldDone() }
+        node("subagent-card-worker").assertIsDisplayed()
+        val resumedDone = checkNotNull(done.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle { matches = false }
+        panel.assertDoesNotExist()
+        ui.runOnIdle { matches = true }
+        awaitDialogTouchReady(panel)
+        ui.runOnIdle { resumedDone() }
+        auto.assertIsOff()
+        assertEquals(before, data.repository.snapshot(data.editor.owner))
+        ui.runOnIdle { allowSave = false }
+        done.performClick()
+        ui.onNodeWithText("本会话协作未保存", substring = true).assertIsDisplayed()
+        auto.assertIsOff()
+        assertEquals(before, data.repository.snapshot(data.editor.owner))
+        ui.runOnIdle { allowSave = true }
+        done.assertIsEnabled().performClick()
+        panel.assertDoesNotExist()
+        assertFalse(data.repository.snapshot(data.editor.owner).enabled)
+    }
+
     fun testConfirmModelSwitchKeepsCollaborationBackgroundDimmedThroughExit() {
         val data = profileFixture()
         val before = data.repository.snapshot(data.editor.owner)
         val revision = data.repository.revision(data.editor.owner)
-        val source = object : SubAgentModelSource {
-            override val providers = kotlinx.coroutines.flow.MutableStateFlow(listOf(data.provider))
-        }
-        mainThread { activity.setContent {
-            AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
-                Box(Modifier.fillMaxSize().background(Color.White)) {
-                    ConversationCollaborationDialog(true, data.editor.owner.value, {},
-                        repositoryFactory = { data.repository }, modelSource = source)
-                }
-            }
-        } }
-        val parent = node("subagent-collaboration-card")
-        awaitDialogEnter(parent)
+        val parent = showCollaboration(data)
         val parentRoot = parent.fetchSemanticsNode().root
         val parentViewport = ui.onNode(hasTestTag("preview-dialog-viewport") and
             SemanticsMatcher("collaboration window") { it.root === parentRoot }, useUnmergedTree = true)
@@ -430,50 +651,47 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         }
         val baseline = background(parentViewport)
         assertTrue("The collaboration window dims the white host: $baseline", baseline in 0.05f..0.80f)
-        ui.onNodeWithText("使用当前配置").assertIsEnabled().performClick()
+        ui.onNodeWithText("使用当前配置").assertDoesNotExist()
         ui.onNodeWithContentDescription("配置Worker").assertIsEnabled().performClick()
-        val model = ui.onNodeWithContentDescription("草稿模型")
-        awaitDialogTouchReady(model)
-        model.performClick()
-        val candidate = node("chat-model-option:other-local")
-        awaitDialogTouchReady(candidate)
-        candidate.performClick()
+        pickDraftModel("other-local")
         assertEquals(before, data.repository.snapshot(data.editor.owner))
-        val picker = node("chat-selection-sheet")
-        awaitNodeWindowFocus(picker)
-        dismissIme()
-        awaitDialogImeFrame(picker, visible = false)
-        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-selection-sheet").fetchSemanticsNodes().isEmpty() }
         val confirm = ui.onNode(hasText("确认") and hasClickAction() and
             hasAnyAncestor(hasTestTag("subagent-config-window")))
         awaitDialogTouchReady(confirm)
-        model.assertTextContains("gemini-3", substring = true)
+        ui.onNodeWithContentDescription("草稿模型").assertTextContains("gemini-3", substring = true)
         val revisionBeforeConfirm = revision.value
 
         val autoAdvance = ui.mainClock.autoAdvance
         try {
             ui.mainClock.autoAdvance = false
             confirm.assertIsEnabled().performClick()
-            ui.waitUntil(5_000) { revision.value > revisionBeforeConfirm }
-            val exit = ui.onNode(SemanticsMatcher.expectValue(DialogDismissing, true), useUnmergedTree = true)
-            for (step in listOf(96L, 80L)) {
+            val dismissing = SemanticsMatcher.expectValue(DialogDismissing, true)
+            ui.waitUntil(5_000) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onAllNodes(dismissing, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            val exit = ui.onNode(dismissing, useUnmergedTree = true)
+            for (step in listOf(64L, 80L)) {
                 ui.mainClock.advanceTimeBy(step)
                 val progress = exit.fetchSemanticsNode().config[DialogMotionProgress]
                 assertTrue("The saved config window must still be exiting: $progress", progress > 0f && progress < 1f)
                 assertEquals("No brightness jump at exit progress $progress", baseline, background(exit), .06f)
             }
-            assertEquals("other-local", data.repository.snapshot(data.editor.owner).profiles.single().modelId)
+            assertEquals(before, data.repository.snapshot(data.editor.owner))
             ui.mainClock.advanceTimeBy(224)
             node("subagent-config-window").assertDoesNotExist()
             assertSame(parentRoot, parent.fetchSemanticsNode().root)
             assertEquals("Collaboration shade survives the window handoff", baseline, background(parentViewport), .06f)
             ui.onNodeWithTag("subagent-model-name-worker", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("gemini-3")
-            assertEquals("Confirm writes the chosen model once", revisionBeforeConfirm + 1, revision.value)
+            assertEquals("Confirm edits only the session", revisionBeforeConfirm, revision.value)
             assertEquals(0, fixture.opens.get())
         } finally {
             ui.mainClock.autoAdvance = autoAdvance
         }
+        node("subagent-collaboration-done").assertIsEnabled().performClick()
+        parent.assertDoesNotExist()
+        assertEquals("other-local", data.repository.snapshot(data.editor.owner).profiles.single().modelId)
+        assertEquals("Done writes the chosen model once", revisionBeforeConfirm + 1, revision.value)
     }
 
     fun testProfileFormKeepsEqualFooterAndScrollsAtPhysicalWidthAndLargeFont() {

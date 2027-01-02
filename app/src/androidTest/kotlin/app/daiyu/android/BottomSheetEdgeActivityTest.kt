@@ -270,8 +270,6 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                     }
                     when (state) {
                         0 -> awaitUniqueTag("subagent-no-conversation")
-                        1 -> awaitUniqueTag("subagent-no-presets")
-                        2, 3 -> ui.waitUntil(5_000) { ui.onAllNodesWithText("Group ${count - 1}").fetchSemanticsNodes().size == 1 }
                         else -> awaitUniqueTag("subagent-collaboration-add-row")
                     }
                     assertFloating("subagent-collaboration-card", "subagent-collaboration-done")
@@ -285,7 +283,17 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                     assertEquals("Footer has only the original bottom padding", with(surface.layoutInfo.density) { 16.dp.toPx() },
                         surfaceBounds(surface).bottom - initialFooter.bottom, 1.5f)
                     assertTrue("Only the body occupies space above the footer", rawBounds(body).bottom <= initialFooter.top)
-                    if (state == 3) ui.onNodeWithText("Group 19").scrollToVisible().assertIsDisplayed()
+                    if (state in 1..3) {
+                        ui.onNodeWithText("切换协作组").performClick()
+                        awaitUniqueTag("subagent-collaboration-chooser")
+                        if (count == 0) awaitUniqueTag("subagent-no-presets")
+                        else {
+                            ui.waitUntil(5_000) { ui.onAllNodesWithText("Group ${count - 1}").fetchSemanticsNodes().size == 1 }
+                            if (state == 3) ui.onNodeWithText("Group 19").scrollToVisible().assertIsDisplayed()
+                        }
+                        ui.onNodeWithText("取消").performClick()
+                        awaitNodeWindowFocus(node("subagent-collaboration-done"))
+                    }
                     if (state == 5) node("subagent-card-worker-7").scrollToVisible().assertIsDisplayed()
                     assertEquals("Scrolling never moves the footer", initialFooter.bottom,
                         rawBounds(node("subagent-collaboration-footer").fetchSemanticsNode()).bottom, 1f)
@@ -307,7 +315,7 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                 ui.onAllNodesWithText(secondaryLabel).fetchSemanticsNodes().singleOrNull()
                     ?.config?.contains(SemanticsProperties.Disabled) == false
             }
-            val nodes = listOf(node("subagent-collaboration-card"), node("subagent-collaboration-body"),
+            val nodes = listOf(node("subagent-collaboration-card"), node("subagent-collaboration-add-row"),
                 node("subagent-collaboration-footer"),
                 ui.onNodeWithText(secondaryLabel).assertIsEnabled().assertHasClickAction(),
                 node("subagent-collaboration-done").assertIsEnabled().assertHasClickAction())
@@ -353,26 +361,25 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                 show(dark, scale, fontScale = 1.3f) { dismiss ->
                     ConversationCollaborationDialog(true, owner.value, dismiss, repositoryFactory = { repository })
                 }
-                if (preset == null) awaitUniqueTag("subagent-no-presets")
-                else ui.onNodeWithContentDescription("应用子代理组空组").assertIsDisplayed()
-                awaitDialogEnter(node("subagent-collaboration-card"))
-                val expected = footerFrame("使用当前配置")
-                assertEquals(beforeOpen, prefs.all)
-                if (preset == null) ui.onNodeWithText("使用当前配置").performClick()
-                else ui.onNodeWithContentDescription("应用子代理组空组").performClick()
                 awaitUniqueTag("subagent-collaboration-add-row")
-                assertSameFooter(expected, footerFrame("切换子代理组"))
-                assertTrue(repository.snapshot(owner).profiles.isEmpty())
-                assertEquals(preset?.id, repository.snapshot(owner).appliedPresetId)
-                if (preset == null) assertEquals(beforeOpen, prefs.all)
+                awaitDialogEnter(node("subagent-collaboration-card"))
+                val expected = footerFrame("切换协作组")
+                assertEquals(beforeOpen, prefs.all)
                 val beforeNavigation = prefs.all.toMap()
                 repeat(2) {
-                    ui.onNodeWithText("切换子代理组").performClick()
-                    assertSameFooter(expected, footerFrame("使用当前配置"))
-                    assertEquals(beforeNavigation, prefs.all)
-                    ui.onNodeWithText("使用当前配置").performClick()
-                    awaitUniqueTag("subagent-collaboration-add-row")
-                    assertSameFooter(expected, footerFrame("切换子代理组"))
+                    ui.onNodeWithText("切换协作组").performClick()
+                    awaitUniqueTag("subagent-collaboration-chooser")
+                    if (preset == null) {
+                        awaitUniqueTag("subagent-no-presets")
+                        ui.onNodeWithText("取消").performClick()
+                    } else {
+                        ui.waitUntil(5_000) { ui.onAllNodesWithText("空组").fetchSemanticsNodes().size == 1 }
+                        ui.onNodeWithContentDescription("应用协作组空组").performClick()
+                    }
+                    awaitNodeWindowFocus(node("subagent-collaboration-done"))
+                    assertSameFooter(expected, footerFrame("切换协作组"))
+                    assertTrue(repository.snapshot(owner).profiles.isEmpty())
+                    assertNull(repository.snapshot(owner).appliedPresetId)
                     assertEquals(beforeNavigation, prefs.all)
                 }
                 val done = node("subagent-collaboration-done")
@@ -383,7 +390,9 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
                         .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
                 }
                 assertEquals(1, dismissals)
-                assertEquals(beforeNavigation, prefs.all)
+                assertEquals(preset?.id, repository.snapshot(owner).appliedPresetId)
+                assertFalse(repository.snapshot(owner).enabled)
+                if (preset == null) assertEquals(beforeNavigation, prefs.all)
             } finally { prefs.edit().clear().commit() }
         }
         assertEquals(0, fixture.opens.get())

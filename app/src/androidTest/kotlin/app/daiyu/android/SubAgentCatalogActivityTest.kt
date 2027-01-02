@@ -152,9 +152,19 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
         assertPickerContainsSavedModel()
         assertEquals(before, fixture.database.exportBackup())
         assertEquals(0, fixture.opens.get())
+        val picker = node("chat-model-picker")
+        awaitNodeWindowFocus(picker)
+        dismissIme()
+        awaitImeFrame(picker, false)
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-        ui.waitForIdle()
-        ui.onNodeWithText("完成").assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("chat-model-picker").fetchSemanticsNodes().isEmpty() }
+        val cancel = ui.onNode(hasText("取消") and hasClickAction() and hasAnyAncestor(hasTestTag("subagent-config-actions")))
+        awaitNodeTouchReady(cancel)
+        cancel.performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("subagent-config-window").fetchSemanticsNodes().isEmpty() }
+        val done = node("subagent-collaboration-done")
+        awaitNodeWindowFocus(done)
+        done.assertIsEnabled().performClick()
         awaitDirectory("closing conversation clears directory") { source().models.isEmpty() }
         assertDraft("catalog conversation unsent")
     }

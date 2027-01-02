@@ -58,29 +58,31 @@ internal fun ConversationCollaborationDialog(
     val latestDismiss by rememberUpdatedState(onDismiss)
     key(conversationId, repository, modelSource) {
         var closed by remember { mutableStateOf(false) }
-        if (closed) return@key
-        val ownsDialog = { !closed && latestId == conversationId && latestMatches() }
-        val canEdit = { ownsDialog() && !latestRunning }
-        val source = remember {
-            conversationId?.takeIf { it.isNotBlank() }?.let {
-                ConversationSubAgentEditor(SubAgentConfigKey.Conversation(it), repository, modelSource, canEdit)
+        if (!closed) {
+            val ownsDialog = { !closed && latestId == conversationId && latestMatches() }
+            val canEdit = { ownsDialog() && !latestRunning }
+            val source = remember {
+                conversationId?.takeIf { it.isNotBlank() }?.let {
+                    ConversationSubAgentEditor(SubAgentConfigKey.Conversation(it), repository, modelSource, canEdit)
+                }
             }
-        }
-        val editor = remember(source) { source?.beginSession() }
-        DisposableEffect(editor) {
-            onDispose { editor?.dispose(); source?.dispose() }
-        }
-        if (!ownsDialog()) return@key
-        val dismiss = {
-            if (ownsDialog() && editor?.isDisposed != true) {
-                closed = true
-                latestDismiss()
+            val editor = remember(source) { source?.beginSession() }
+            DisposableEffect(editor) {
+                onDispose { editor?.dispose(); source?.dispose() }
             }
-        }
-        CompositionLocalProvider(LocalConversationAgentStyle provides true, LocalRippleConfiguration provides null) {
-            WithoutPressRipple {
-                ConversationAgentTypography {
-                    CollaborationSheet(editor, modelSource, canEdit, dismiss)
+            if (ownsDialog()) {
+                val dismiss = {
+                    if (ownsDialog() && editor?.isDisposed != true) {
+                        closed = true
+                        latestDismiss()
+                    }
+                }
+                CompositionLocalProvider(LocalConversationAgentStyle provides true, LocalRippleConfiguration provides null) {
+                    WithoutPressRipple {
+                        ConversationAgentTypography {
+                            CollaborationSheet(editor, modelSource, canEdit, dismiss)
+                        }
+                    }
                 }
             }
         }

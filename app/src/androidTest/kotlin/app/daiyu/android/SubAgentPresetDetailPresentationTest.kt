@@ -2,6 +2,7 @@ package app.daiyu.android
 
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.asAndroidBitmap
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.delegation.*
@@ -109,6 +110,15 @@ class SubAgentPresetDetailPresentationTest : WiredActivityTestCase() {
         assertPresentationAndCancelAdd(empty = true, dark = true)
     }
 
+    private fun captureSettings(name: String) {
+        val bitmap = captureScreenNode(ui.onRoot()).asAndroidBitmap()
+        val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/subagent")
+        check(dir.isDirectory || dir.mkdirs())
+        java.io.File(dir, "collaboration-settings-$name.png").outputStream().use {
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
     private fun assertNoGroupSwitch() {
         ui.onAllNodes(isToggleable()).assertCountEquals(0)
         ui.onNodeWithText("自动委派", substring = true).assertDoesNotExist()
@@ -192,6 +202,7 @@ class SubAgentPresetDetailPresentationTest : WiredActivityTestCase() {
         showDirectory(repository, dark = true)
         ui.onNodeWithText("平级协作").performClick()
         ui.onNodeWithText("1 位成员 · 成员 2", useUnmergedTree = true).assertIsDisplayed()
+        captureSettings("groups")
         ui.onNodeWithContentDescription("编辑协作组伙伴").performClick()
         val add = ui.onNode(hasText("添加成员") and hasClickAction())
         awaitNodeTouchReady(add)
@@ -202,6 +213,7 @@ class SubAgentPresetDetailPresentationTest : WiredActivityTestCase() {
         ui.onNodeWithContentDescription("设置成员 2并行上限").assertIsEnabled().assertHasClickAction()
         ui.onNodeWithTag("subagent-role-${existing.id}", useUnmergedTree = true).assertDoesNotExist()
         assertNoDelegationFields()
+        captureSettings("members")
 
         add.performClick()
         awaitDialogTouchReady(node("subagent-config-window"))

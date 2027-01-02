@@ -273,7 +273,7 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         assertTrue(repository.presetExists(owner.value))
         assertEquals(otherBefore, repository.snapshot(otherOwner))
         assertEquals(conversationBefore, repository.snapshot(conversation))
-        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = before.copy(profiles = listOf(neighbor))) else it },
+        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = before.copy(profiles = listOf(neighbor)).group()) else it },
             repository.presets())
         assertEquals(0, fixture.opens.get())
     }
@@ -324,7 +324,7 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         assertEquals(neighbor, repository.snapshot(owner).profiles.single { it.id == neighbor.id })
         assertEquals(otherBefore, repository.snapshot(otherOwner))
         assertEquals(conversationBefore, repository.snapshot(conversation))
-        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected) else it },
+        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected.group()) else it },
             repository.presets())
         val reopened = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(preferenceNames.last(), 0))
         assertEquals(expected, reopened.snapshot(owner))
@@ -430,7 +430,7 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         assertEquals(added, repository.snapshot(owner).profiles.single { it.id == added.id })
         assertEquals(otherBefore, repository.snapshot(otherOwner))
         assertEquals(conversationBefore, repository.snapshot(conversation))
-        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected) else it },
+        assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected.group()) else it },
             repository.presets())
         val reopened = ConversationSubAgentPreferences(instrumentation.targetContext.getSharedPreferences(preferenceNames.last(), 0))
         assertEquals(expected, reopened.snapshot(owner))

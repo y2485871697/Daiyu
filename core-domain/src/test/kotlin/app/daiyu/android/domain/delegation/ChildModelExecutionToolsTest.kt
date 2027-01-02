@@ -96,6 +96,40 @@ class ChildModelExecutionToolsTest {
             assertEquals(1, port.opens.get()); assertEquals(2, port.requests.get())
         } finally { batch.close() }
     }
+    @Test fun peerRunsOnlyNamedMemberThroughTheToolReceiptAndRejectsRosterReplacement() {
+        val parent = Parent(); val assembly = Assembly(); val port = Port(); val other = Port()
+        fun member(id: String, model: Port) = ChildModelDefinition("pool-$id", 1, ChildModelRole.PEER) { model }
+            .identified(id, "saved-$id", "group")
+        val roster = mapOf("one" to member("one", port), "two" to member("two", other))
+        var current = roster
+        val batch = parent.bind(ChildModelBatch(roster, currentModels = { current }, toolAssembly = factory(assembly)))
+        val request = listOf(ChildModelTask("one", "read once", ChildToolAccess.of(setOf("fixture"))))
+        try {
+            val result = batch.execute(parent.context(), request)
+            assertTrue(result is ExecutionReceipt.Confirmed)
+            assertTrue((result as ExecutionReceipt.Confirmed).payload.contains("continued"))
+            assertEquals(1, assembly.prepares.get()); assertEquals(1, assembly.executions.get())
+            assertEquals(1, port.opens.get()); assertEquals(2, port.requests.get()); assertEquals(0, other.opens.get())
+            assertEquals(parent.owner.runId.value, assembly.scope.owner.parentRunId)
+            assertEquals(assembly.scope.owner.childRunId, assembly.scope.authorization.taskId)
+            assertTrue(assembly.scope.authorization.allowedWrites.isEmpty())
+            current = roster + ("one" to member("one", other))
+            assertEquals(ExecutionReceipt.NotExecuted("child_model_configuration_changed"), batch.execute(parent.context(), request))
+            assertEquals(0, other.opens.get()); assertEquals(1, assembly.executions.get())
+        } finally { batch.close() }
+    }
+
+    @Test fun peerCannotCallOutsideTheCeilingEvenIfTheExecutorIgnoresCancellation() {
+        val parent = Parent(); val assembly = Assembly(); val port = Port()
+        val member = ChildModelDefinition("pool", 1, ChildModelRole.PEER) { port }.identified("one", "saved", null)
+        val batch = parent.bind(ChildModelBatch(mapOf("one" to member), toolAssembly = factory(assembly)))
+        try {
+            batch.execute(parent.context(), listOf(ChildModelTask("one", "read", ChildToolAccess.NONE)))
+            assertEquals(1, port.opens.get()); assertEquals(1, port.requests.get())
+            assertEquals(0, assembly.executions.get())
+        } finally { batch.close() }
+    }
+
     @Test fun executionContinuesBeyondFormerRoundLimitsInSameSession() {
         val parent = Parent(); val assembly = Assembly(); val port = Port(toolRounds = 128)
         val batch = parent.bind(ChildModelBatch(mapOf("one" to ChildModelDefinition("pool", 1, ChildModelRole.IMPLEMENTATION) { port }),

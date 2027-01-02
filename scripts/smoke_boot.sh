@@ -387,7 +387,8 @@ rename_presentation_source = Path("app/src/androidTest/kotlin/app/daiyu/android/
 profile_editor_target = (rename_presentation_target, "app.daiyu.android.SubAgentCollaborationLayoutTest")
 collaboration_target = profile_editor_target + tuple("app.daiyu.android." + name for name in (
     "CollaborationEmptyStateTest", "SubAgentPresetDetailPresentationTest", "SubAgentPresetActionsSheetTest",
-    "ConversationSelectionInheritanceActivityTest", "SubAgentCatalogActivityTest", "BottomSheetEdgeActivityTest"))
+    "ConversationSelectionInheritanceActivityTest", "SubAgentCatalogActivityTest",
+    "SubAgentSettingsProfileSheetTest", "BottomSheetEdgeActivityTest"))
 profile_editor_only = mode == "smoke" and sorted(raw_filter.split(",")) in (sorted(profile_editor_target), sorted(collaboration_target))
 profile_editor_sources = {rename_presentation_source.with_name(name.split(".")[-1] + ".kt")
                           for name in requested} if profile_editor_only else set()

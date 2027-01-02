@@ -100,7 +100,7 @@ class CandidateCurrentFixtureContractTests(unittest.TestCase):
             ('testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme', 'expected'),
         ):
             body = source.split('fun ' + method + '()', 1)[1].split('\n    fun ', 1)[0]
-            self.assertIn('if (it.id == owner.value) it.copy(config = ' + expected + ') else it', body)
+            self.assertIn('if (it.id == owner.value) it.copy(config = ' + expected + '.group()) else it', body)
             self.assertIn('assertEquals(otherBefore, repository.snapshot(otherOwner))', body)
             self.assertIn('assertEquals(conversationBefore, repository.snapshot(conversation))', body)
         self.assertIn('SemanticsProperties.Selected', source)

@@ -84,7 +84,7 @@ class FormalDesignFixtureContractTests(unittest.TestCase):
                       'assertEquals(before.copy(profiles = listOf(neighbor)), repository.snapshot(owner))',
                       'assertEquals(otherBefore, repository.snapshot(otherOwner))',
                       'assertEquals(conversationBefore, repository.snapshot(conversation))',
-                      'assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = before.copy(profiles = listOf(neighbor))) else it },',
+                      'assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = before.copy(profiles = listOf(neighbor)).group()) else it },',
                       'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, body)
 
@@ -101,7 +101,7 @@ class FormalDesignFixtureContractTests(unittest.TestCase):
                       'assertEquals(added, repository.snapshot(owner).profiles.single { it.id == added.id })',
                       'assertEquals(otherBefore, repository.snapshot(otherOwner))',
                       'assertEquals(conversationBefore, repository.snapshot(conversation))',
-                      'assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected) else it },',
+                      'assertEquals(presetsBefore.map { if (it.id == owner.value) it.copy(config = expected.group()) else it },',
                       'assertEquals(expected, reopened.snapshot(owner))', 'assertEquals(0, fixture.opens.get())'):
             self.assertIn(token, body)
 

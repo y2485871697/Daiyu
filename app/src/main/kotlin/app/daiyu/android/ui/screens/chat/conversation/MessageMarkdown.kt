@@ -482,7 +482,9 @@ private class MarkdownAdmissionInputs(
     // A detached leaf or parked row has no placement to refresh and returns null.
     val admit: (Float) -> Unit?,
     val report: (Boolean) -> Unit,
-)
+) : State<MarkdownAdmissionInputs> {
+    override val value get() = this
+}
 
 private data class MarkdownAdmissionObserver(
     val view: View, val inputs: State<MarkdownAdmissionInputs>,
@@ -1498,7 +1500,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 CompositionLocalProvider(LocalRestoredBodyInk provides (if (pinned) currentInk else baseline)) {
                     WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
                         visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
-                        directInk = spentRows.takeIf { shortTrace == null },
+                        directInk = spentRows, rowTrace = shortTrace,
                         directStatic = stableShort && shortTrace == null) { rowIndex ->
                         val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                         MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
@@ -1595,7 +1597,7 @@ private fun MarkdownTableRow(row: List<List<MarkdownInline>>, rowIndex: Int, off
             }
             gridTap?.tableGridDrawn(paintOffset + offsets[0])
         }
-    }.then(spent?.admission() ?: Modifier)) {
+    }.then(spent?.admission(parentLayer = false) ?: Modifier)) {
         row.forEachIndexed { column, cell ->
             // Retain logical positions and selectable node identity through expansion.
             // A spacer supplies width only; a real tallest cell still sizes each Row.
@@ -1660,7 +1662,7 @@ private class SpentRow(
     private val native = arrayOfNulls<TextLayoutResult>(count)
     private val drawn = arrayOfNulls<TextLayoutResult>(count)
     private var coordinates by mutableStateOf<LayoutCoordinates?>(null)
-    private var placedSpace by mutableStateOf(0f)
+    private var placedSpace by androidx.compose.runtime.mutableFloatStateOf(0f)
     private var drawingSpace = 0f
 
     fun omitted(mask: Int) {
@@ -1702,7 +1704,8 @@ private class SpentRow(
         }
     }
 
-    // One coordinator on the outside of the row layer. Keep *both* callbacks:
+    // Same zero-origin coordinates whether the parent or the modifier owns
+    // the isolation layer. Keep *both* callbacks:
     // onPlaced precedes first paint, global also catches ancestor-only motion.
     // Binding/reset never publishes a previous row's coordinates to another seat.
     private data class Position(val row: SpentRow) : ModifierNodeElement<PositionNode>() {
@@ -1716,20 +1719,24 @@ private class SpentRow(
         override fun onGloballyPositioned(coordinates: LayoutCoordinates) = row.placed(coordinates)
     }
 
-    @Composable override fun admission(): Modifier {
-        val inputs = remember(this) { mutableStateOf(MarkdownAdmissionInputs(
-            read = {
-                val space = available()
-                MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true,
-                    publication == null || published(space))
-            },
-            admit = { space ->
-                if (!parked && coordinates?.isAttached == true)
-                    ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.ROW_POSITION) { placedSpace = space }
-                else null
-            },
-            report = { if (!parked) publication?.setPending(this, !it) },
-        )) }
+    // A spent row has one binding for its entire lifetime. The reads *inside*
+    // the callbacks (including the actual coordinates) remain snapshot reads.
+    // Live prose can replace its input set and still uses its mutable State.
+    private val inputs = MarkdownAdmissionInputs(
+        read = {
+            val space = available()
+            MarkdownAdmissionSample(coordinates?.size?.height, space, playback?.paused == true,
+                publication == null || published(space))
+        },
+        admit = { space ->
+            if (!parked && coordinates?.isAttached == true)
+                ReplayFrameProbe.timed<Unit>(ReplayFrameProbe.Area.ROW_POSITION) { placedSpace = space }
+            else null
+        },
+        report = { if (!parked) publication?.setPending(this, !it) },
+    )
+
+    @Composable override fun admission(parentLayer: Boolean): Modifier {
         DisposableEffect(this) {
             seat?.bind(this@SpentRow)
             ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.MOUNT)
@@ -1743,8 +1750,10 @@ private class SpentRow(
             }
         }
         val view = LocalView.current
-        return remember(this, view, inputs) {
-            Position(this@SpentRow).graphicsLayer().drawWithContent {
+        return remember(this, view, parentLayer) {
+            val position = Position(this@SpentRow)
+            val isolated = if (parentLayer) position else position.graphicsLayer()
+            isolated.drawWithContent {
                 if (parked) return@drawWithContent
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
                     drawingSpace = minOf(placedSpace, available())

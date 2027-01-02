@@ -8,11 +8,19 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.rememberScrollState
+import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.domain.ConversationId
@@ -140,6 +148,56 @@ class RetainedArchivePlacementTest {
             for (offset in row) assertEquals("offset=$offset", 2, ink.paintedLength(offset))
         }
         assertEquals(0, pulses)
+    }
+
+    @Test fun landingCountsRealRowMountsAndBothPlacementPathsDrawUnderTheGuard() {
+        val table = app.daiyu.android.MarkdownParser.parse(
+            "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|"
+        ).single() as app.daiyu.android.MarkdownBlock.Table
+        val end = markdownBlockLength(table)
+        val offsets = markdownTableCellOffsets(table)
+        for (expand in listOf(false, true)) {
+            val trace = SidebarLandingWork.Detail(java.util.concurrent.atomic.AtomicBoolean(false))
+            val guard = StreamingTextClearance()
+            val publication = MarkdownPaintPublication().apply { active = true }
+            val ink = MarkdownInk(0).apply { restorePrefix(end + 1); detached = true }
+            val playback = ReplyPlayback(ReplyPresentationControl("grid", true), false)
+            val painted = mutableMapOf<Int, TextLayoutResult>()
+            val selection = mutableStateOf(expand)
+            val visibility = mutableStateOf(end)
+            var host: LayoutCoordinates? = null
+            val viewport = MarkdownTableViewport { host }
+            var readyAfterDraw = false
+            render(if (expand) "grid-expanded" else "grid-window") {
+                val width = 160.dp
+                val inner = with(LocalDensity.current) { width.roundToPx() - 2 * 10.dp.roundToPx() }
+                val columns = List(2) { MarkdownTableColumn(Modifier, inner, TextStyle.Default, TextStyle.Default) }
+                val horizontal = ShortTableColumns(rememberScrollState(), 740,
+                    TablePaint(2, androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.LightGray))
+                Layout(modifier = Modifier.onPlaced {
+                    host = it
+                    guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                }.drawWithContent {
+                    drawContent()
+                    readyAfterDraw = publication.ready
+                }, content = {
+                    CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                        LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                        LocalMarkdownPaintedText provides painted, LocalMarkdownPaintPublication provides publication) {
+                        WindowedTableRows(table, listOf(width, width), columns, viewport, selection, visibility,
+                            offsets, end, guard, playback, false, false, paintOffset = 0, horizontal = horizontal,
+                            directInk = ink, rowTrace = trace) { error("unexpected fallback for full grid") }
+                    }
+                }) { items, bounds ->
+                    val child = items.single().measure(Constraints())
+                    layout(bounds.maxWidth, bounds.maxHeight) { child.placeRelative(32, 60) }
+                }
+            }
+            assertTrue(trace.fields(), "stMount=4" in trace.fields().split(' '))
+            assertTrue(readyAfterDraw)
+            assertEquals(offsets.flatten().toSet(), painted.keys)
+            for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
+        }
     }
 
     @Test fun retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow() {

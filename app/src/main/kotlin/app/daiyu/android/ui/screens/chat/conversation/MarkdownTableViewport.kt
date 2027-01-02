@@ -18,6 +18,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.SubcomposeLayoutState
 import androidx.compose.ui.layout.SubcomposeSlotReusePolicy
 import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -341,6 +342,7 @@ private typealias NativeSlot = @Composable () -> Unit
 private class NativeRowContent(
     private val content: State<@Composable (Int) -> Unit>, private val plan: MovingTable?,
     private val factory: SpentRowFactory?, private val directStatic: Boolean,
+    private val rowTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail?,
 ) : ShortRowSlots<NativeSlot> {
     override fun allocate(count: Int): Array<NativeSlot?> = arrayOfNulls(count)
 
@@ -364,6 +366,13 @@ private class NativeRowContent(
             if (line != null && plan != null && directStatic) {
                 plan.Row(index, line, Modifier, null)
             } else if (line != null && plan != null && seat != null && factory != null) {
+                // The live grant above implies visibility of the entire row. A landing
+                // counter observes the same actual mount, not a second render path.
+                // The ordinary branch below still counts its own admitted mounts.
+                if (rowTrace != null) DisposableEffect(rowTrace) {
+                    rowTrace.short(ShortEvent.MOUNT)
+                    onDispose { }
+                }
                 factory.Render(plan, index, mask, seat, line)
             } else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,
                 LocalNativeColumns provides mask, LocalRowPlan provides plan) { content.value(index) }
@@ -421,7 +430,8 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     viewport: MarkdownTableViewport, selection: State<Boolean>, visibility: State<Int>,
     offsets: List<List<Int>>, end: Int, guard: TableViewportBounds?,
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
-    horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null, directStatic: Boolean = false,
+    horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null,
+    rowTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null, directStatic: Boolean = false,
     content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
@@ -494,10 +504,13 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
         // same grid must not recreate all the complete row slots on resume.
         val fallback = androidx.compose.runtime.rememberUpdatedState(content)
         val plain = directStatic && stableShort && guard == null && playback == null
-        remember(count, seats, moving, factory, plain, shells) {
+        // Keep the existing mask policy: a landing visit must still use its
+        // exact requested columns. The renderer never chooses the clip.
+        val widen = factory != null && rowTrace == null
+        remember(count, seats, moving, factory, plain, shells, rowTrace) {
             ReplayFrameProbe.point(ReplayFrameProbe.Work.ROW_SLOTS_CREATED)
-            ShortRowWindow(count, seats, factory != null, shells > 0,
-                NativeRowContent(fallback, moving, factory, plain))
+            ShortRowWindow(count, seats, widen, shells > 0,
+                NativeRowContent(fallback, moving, factory, plain, rowTrace))
         }
     } else null
     val mismatch = remember(boundaries) { mutableStateOf(false) }
@@ -572,10 +585,16 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 children ?: emptyList()
             }
         }
+        // This measure's scratch is indexed by logical row, never by a band's
+        // transient child order. Every placement below first measures that exact
+        // child, including eager expansion, pause and mid-pass prefix retraction.
+        // No marker is read from an omitted, parked or previously measured row.
+        val nativeLayers = if (moving != null && nativeRows != null) BooleanArray(count) else null
         fun native(index: Int, group: List<Measurable>): androidx.compose.ui.layout.Placeable {
             val child = if (nativeRows == null) ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_COMPOSE) {
                 subcompose(index) { content(index) }.single()
             } else group[nativeRows.position(index)]
+            if (nativeLayers != null) nativeLayers[index] = child.layoutId === NativeRowLayer
             val row = ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_MEASURE) { child.measure(incoming) }
             shortTrace?.short(ShortEvent.MEASURED)
             return row
@@ -633,7 +652,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
             layout(incoming.constrainWidth(all.maxOfOrNull { it.width } ?: 0),
                 incoming.constrainHeight(all.sumOf { it.height })) {
                 var y = 0
-                all.forEach { it.placeRelative(0, y); y += it.height }
+                all.forEachIndexed { i, row ->
+                    if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, y) else row.placeRelative(0, y)
+                    y += row.height
+                }
                 if (!lookaheadPass) deferred?.pending(false)
             }
         } else {
@@ -653,7 +675,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                 if (current < end) {
                     visits?.reset()
                     var y = 0
-                    prefix(current).forEach { it.placeRelative(0, y); y += it.height }
+                    prefix(current).forEachIndexed { i, row ->
+                        if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, y) else row.placeRelative(0, y)
+                        y += row.height
+                    }
                     deferred?.pending(false)
                     return@layout
                 }
@@ -813,7 +838,10 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
                     val row = native(i, group)
                     if (visits != null) clock?.finishRow(rowStart)
                     if (row.height != h || row.width != width) changed = true
-                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) { row.placeRelative(0, edges[i]) }
+                    ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_PLACE) {
+                        if (nativeLayers?.get(i) == true) row.placeRelativeWithLayer(0, edges[i])
+                        else row.placeRelative(0, edges[i])
+                    }
                 }
                 var nextRow = first
                 while (nextRow < count) {

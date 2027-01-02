@@ -27,7 +27,7 @@ class ShortGeometryContract(unittest.TestCase):
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
         self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
-                      'directInk = spentRows.takeIf { shortTrace == null }, directStatic = stableShort && shortTrace == null)', ' '.join(self.message.split()))
+                      'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null)', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -123,7 +123,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('val trial = if (eligible > 0) ShortTableTrial.current else null', self.viewport)
         self.assertIn('val shells = if (BuildConfig.PERF_TABLE_AB) trialRowShells(trial, eligible) else 0', self.viewport)
         self.assertIn('if (shells == 0) SubcomposeLayoutState()', self.viewport)
-        self.assertIn('ShortRowWindow(count, seats, factory != null, shells > 0, NativeRowContent(fallback, moving, factory, plain))', ' '.join(self.viewport.split()))
+        self.assertIn('ShortRowWindow(count, seats, widen, shells > 0, NativeRowContent(fallback, moving, factory, plain, rowTrace))', ' '.join(self.viewport.split()))
         self.assertIn('trial != null && nativeRows.hasAdmissions) trial.window(separateRows)', ' '.join(self.viewport.split()))
         self.assertEqual(self.viewport.count('trial.'), 1)
         trial = (UI / 'ShortTableTrial.kt').read_text()
@@ -157,11 +157,15 @@ class ShortGeometryContract(unittest.TestCase):
     def test_static_direct_slot_requires_current_grant_and_preserves_fallback(self):
         self.assertIn('directStatic: Boolean = false', self.viewport)
         self.assertIn('val plain = directStatic && stableShort && guard == null && playback == null', self.viewport)
-        self.assertIn('remember(count, seats, moving, factory, plain, shells)', self.viewport)
+        self.assertIn('val widen = factory != null && rowTrace == null', self.viewport)
+        self.assertIn('remember(count, seats, moving, factory, plain, shells, rowTrace)', self.viewport)
         body = self.viewport.split('override fun row(index: Int, mask: Int, seat: ShortRowSeat?)', 1)[1].split('return render', 1)[0]
         checks = ['directStatic || factory != null && seat != null', 'plan.admitted(!directStatic)',
                   'plan.observedLine(index, mask)', 'line != null && plan != null && directStatic',
-                  'plan.Row(index, line, Modifier, null)', 'factory.Render(plan, index, mask, seat, line)',
+                  'plan.Row(index, line, Modifier, null)',
+                  'line != null && plan != null && seat != null && factory != null',
+                  'if (rowTrace != null) DisposableEffect(rowTrace)', 'rowTrace.short(ShortEvent.MOUNT)',
+                  'factory.Render(plan, index, mask, seat, line)',
                   'LocalNativeColumns provides mask', 'content.value(index)']
         locations = [body.index(x) for x in checks]
         self.assertEqual(sorted(locations), locations)

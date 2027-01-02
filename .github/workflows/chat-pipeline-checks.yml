@@ -271,6 +271,7 @@ jobs:
                   'terminalUpdateRetiresOnlyItsOwnFrameAndRollsBackWithMessage',
               ),
               'RetainedArchivePlacementTest': (
+                  'detachedShortGridDrawsEachNativeCellWithoutNewFeedback',
                   'retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow',
                   'openDrawerKeepsFullWidthUnderlayAndVisiblePanel',
                   'retainedDestinationMeasuresHomeInBothAppearanceModes',
@@ -433,7 +434,7 @@ jobs:
                   expected.remove(name)
           assert not expected, expected
           images = {p.stem for p in Path('archive-placements').glob('*.png') if p.stat().st_size > 0}
-          assert images == {'entry-light','entry-dark','drawer','cold','bottom','return'}, images
+          assert images == {'entry-light','entry-dark','drawer','cold','bottom','return','short-grid'}, images
           plain = writers['CheckpointJsonWriterTest']
           android = writers['AndroidCheckpointJsonWriterTest']
           for name in ('independentMessageColumnsMatchPlatformIncludingDirtyTailAndLoneSurrogates',

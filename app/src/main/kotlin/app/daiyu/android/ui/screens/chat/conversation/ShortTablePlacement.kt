@@ -38,7 +38,9 @@ internal fun sameTableInterval(edges: IntArray, first: Int, end: Int, top: Float
 // Only the outer Layout follows ancestor translation. Its child is always placed in
 // the same call; invalidate its placement BEFORE placing it when a cut changes.
 // Child remeasure/relayout requests (fonts, columns, selection etc.) remain Compose's.
-internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private val clock: ScrollTextTiming.RowClock?) {
+internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private val clock: ScrollTextTiming.RowClock?,
+    private val layered: Boolean,
+) {
     private var parked = false
     private var node: Link? = null
     private var borrowed = false
@@ -110,7 +112,13 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
         override fun onUnplaced() { owner.forgetInterval() }
         override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
             val child = measurable.measure(constraints)
-            return layout(child.width, child.height) { child.place(0, 0) }
+            // The link and the former graphicsLayer were both zero-offset, exact-size
+            // layouts. Keep the very same isolation boundary on the real child instead
+            // of traversing a second coordinator above this one on every translation.
+            val isolate = owner.layered
+            return layout(child.width, child.height) {
+                if (isolate) child.placeWithLayer(0, 0) else child.place(0, 0)
+            }
         }
     }
     private data class Element(val owner: ShortTablePlacement) : ModifierNodeElement<Link>() {

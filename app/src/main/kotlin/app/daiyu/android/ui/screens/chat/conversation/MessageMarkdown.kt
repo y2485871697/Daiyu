@@ -57,6 +57,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
 import androidx.compose.ui.node.observeReads
@@ -1700,6 +1702,20 @@ private class SpentRow(
         }
     }
 
+    // One coordinator on the outside of the row layer. Keep *both* callbacks:
+    // onPlaced precedes first paint, global also catches ancestor-only motion.
+    // Binding/reset never publishes a previous row's coordinates to another seat.
+    private data class Position(val row: SpentRow) : ModifierNodeElement<PositionNode>() {
+        override fun create() = PositionNode(row)
+        override fun update(node: PositionNode) { node.row = row }
+        override fun InspectorInfo.inspectableProperties() { name = "spentRowPosition" }
+    }
+    private class PositionNode(var row: SpentRow) : Modifier.Node(), LayoutAwareModifierNode,
+        GlobalPositionAwareModifierNode {
+        override fun onPlaced(coordinates: LayoutCoordinates) = row.placed(coordinates)
+        override fun onGloballyPositioned(coordinates: LayoutCoordinates) = row.placed(coordinates)
+    }
+
     @Composable override fun admission(): Modifier {
         val inputs = remember(this) { mutableStateOf(MarkdownAdmissionInputs(
             read = {
@@ -1728,7 +1744,7 @@ private class SpentRow(
         }
         val view = LocalView.current
         return remember(this, view, inputs) {
-            Modifier.onPlaced(::placed).onGloballyPositioned(::placed).graphicsLayer().drawWithContent {
+            Position(this@SpentRow).graphicsLayer().drawWithContent {
                 if (parked) return@drawWithContent
                 ReplayFrameProbe.timed(ReplayFrameProbe.Area.ROW_ADMISSION) {
                     drawingSpace = minOf(placedSpace, available())

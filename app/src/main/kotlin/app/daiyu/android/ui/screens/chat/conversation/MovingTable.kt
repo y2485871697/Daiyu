@@ -53,7 +53,11 @@ internal fun movingRows(edges: IntArray, top: Float, height: Int): MotionRows? {
     return MotionRows(first, end)
 }
 
-internal class MovingCell(val layout: TextLayoutResult, val offset: Int, val origin: Offset, val column: Int)
+internal class MovingCell(val layout: TextLayoutResult, val offset: Int, val origin: Offset, val column: Int) {
+    // A line can be measured many times or return under another mask. Only
+    // freeze the native paragraph's exact size, never a Placeable or an anchor.
+    val bounds = Constraints.fixed(layout.size.width, layout.size.height)
+}
 // A line is an immutable display list. Neither the layout cache nor the command list
 // contains coordinates of a mounted widget, selection state or a draw acknowledgement.
 internal class MovingLine(val height: Int, val cells: List<MovingCell>,
@@ -180,6 +184,9 @@ internal class MovingTable(
                     if (w <= 2 * dx || column.innerPx != w - 2 * dx) return null
                     val result = pool.layout(env, measurer, AnnotatedString(text),
                         if (i == 0) column.header else column.body, Constraints.fixedWidth(w - 2 * dx))
+                    // A huge wrapped cell must still fall back before packing fixed
+                    // constraints. It could never pass the native line height bound.
+                    if (result.size.height > 8190) return null
                     val left = if (rtl) width - x - w else x
                     MovingCell(result, paintOffset + offsets[i][j],
                         Offset((left + dx).toFloat(), dy.toFloat()), j)
@@ -260,9 +267,8 @@ private fun MeasureScope.measureLine(width: Int, line: MovingLine, children: Lis
 ): MeasureResult {
     val placed = Array(children.size) { j ->
         val cell = line.cells[j]
-        val result = cell.layout
-        binding?.bind(cell.column, result)
-        children[j].measure(Constraints.fixed(result.size.width, result.size.height))
+        binding?.bind(cell.column, cell.layout)
+        children[j].measure(cell.bounds)
     }
     return layout(width, line.height) {
         for (j in placed.indices) {

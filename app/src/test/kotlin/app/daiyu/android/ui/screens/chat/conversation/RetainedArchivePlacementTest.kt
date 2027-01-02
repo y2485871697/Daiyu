@@ -105,6 +105,43 @@ class RetainedArchivePlacementTest {
         assertEquals(800, contentWidth)
     }
 
+    @Test fun detachedShortGridDrawsEachNativeCellWithoutNewFeedback() {
+        val text = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n最新进度。"
+        val blocks = app.daiyu.android.MarkdownParser.parse(text)
+        val offsets = markdownTableCellOffsets(blocks.first() as app.daiyu.android.MarkdownBlock.Table)
+        val end = markdownBlocksDisplayText(blocks).length
+        val ink = MarkdownInk(0).apply { restorePrefix(end); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("grid", true), false)
+        val guard = StreamingTextClearance()
+        val publication = MarkdownPaintPublication().apply { active = true }
+        var host: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { host }
+        var pulses = 0
+        ink.onGlyphDrawn = { pulses += it }
+        render("short-grid") {
+            Layout(modifier = Modifier.onPlaced {
+                host = it
+                guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+            }, content = {
+                CompositionLocalProvider(LocalMarkdownTableViewport provides viewport,
+                    LocalMarkdownInk provides ink, LocalStreamingTextClearance provides guard,
+                    LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                    LocalMarkdownPaintPublication provides publication) {
+                    androidx.compose.foundation.layout.Box { ParsedMessageMarkdown(text, blocks) }
+                }
+            }) { items, constraints ->
+                val child = items.single().measure(Constraints(maxWidth = constraints.maxWidth - 64))
+                layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(32, 60) }
+            }
+        }
+        assertEquals(4, offsets.size)
+        for (row in offsets) {
+            assertEquals(2, row.size)
+            for (offset in row) assertEquals("offset=$offset", 2, ink.paintedLength(offset))
+        }
+        assertEquals(0, pulses)
+    }
+
     @Test fun retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow() {
         val turns = List(8) { i ->
             val text = "### 第 ${i + 1} 组\n\n已整理本次阅读记录。\n\n项目 | 状态\n--- | ---\n历史 | 已恢复\n正文 | 已显示\n表格 | 已排版"

@@ -511,11 +511,12 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     // Never move a live endpoint or a partial table into the translation-only
     // path. A new window cannot inherit the old window's parked seats.
     val placement = if (nativeRows != null && !pinEndpoint) remember(nativeRows, clock) {
-        ShortTablePlacement(nativeRows, clock)
+        // nativeRows is keyed by the moving plan. Its link owns exactly one
+        // layer when that plan exists; pinned tables still have no link.
+        ShortTablePlacement(nativeRows, clock, layered = moving != null)
     } else null
     // The row layer stays under the horizontal clip, border and parent clearance.
-    val layer = if (moving != null) Modifier.graphicsLayer() else Modifier
-    val display = if (placement == null) layer else layer.then(placement.link)
+    val display = placement?.link ?: if (moving != null) Modifier.graphicsLayer() else Modifier
     TablePlacementHost(placement, viewport, guard, deferred, allowed = {
         visibility.value >= end && !selection.value && !mismatch.value &&
             playback?.paused != true && playback?.control?.stopped != true &&

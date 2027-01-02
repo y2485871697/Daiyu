@@ -1,5 +1,8 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import app.daiyu.android.ChatApplication
+import app.daiyu.android.storage.ProviderRegistry
+import app.daiyu.android.ui.components.StVisibleGroup
 import app.daiyu.android.ui.components.pickerPaintProbe
 import app.daiyu.android.ui.screens.settings.settingsDisclosureRotation
 import app.daiyu.android.ui.components.GroupedPickerSearch
@@ -279,6 +282,12 @@ private fun ChatModelPickerContent(
                                 .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 val st = provider.stAccount?.let { flow ->
+                                    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? ChatApplication
+                                    if (app != null && ProviderRegistry.validSlotId(provider.id)) {
+                                        StVisibleGroup(listState, "heading:${provider.id}", flow) {
+                                            StPickerAccounts.followVisibleGroup(app.controller.providers, provider.id, flow)
+                                        }
+                                    }
                                     key(flow) { flow.collectAsStateWithLifecycle().value }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** No provider-name heuristic, user-supplied URL, alternate port, suffix or extra path. */
 internal object StPickerAccounts {
@@ -39,7 +40,29 @@ internal object StPickerAccounts {
         return StAccountService.observe(settings.apiKey)
     }
 
-    /** Foreground and saved-provider changes drive refresh, never opening or scrolling the picker. */
+    private fun savedKey(providers: ProviderRepository, editor: ProviderEditorSlot): String? =
+        providers.withEditor(editor) { store ->
+            val url = store.nonSecretConfiguration()["endpoint"] as? String
+            if (url == null || !endpoint.matches(url)) null
+            else store.load().takeIf { endpoint.matches(it.endpoint) }?.apiKey
+        }
+
+    /** Re-resolve only the displayed slot, off the UI thread. A key change invalidates the
+     * old row's read-only binding; it must not poll either key for a stale picker. */
+    suspend fun followVisibleGroup(providers: ProviderRepository, slot: String, expected: StateFlow<StAccountInfo?>) =
+        withContext(Dispatchers.IO) {
+            providers.changesFlow.collectLatest {
+                try {
+                    val snapshot = providers.snapshot()
+                    if (snapshot.providers.none { it.enabled && it.slotId == slot }) return@collectLatest
+                    val key = savedKey(providers, ProviderEditorSlot(slot, snapshot.revision)) ?: return@collectLatest
+                    StAccountService.followGroup(key, expected)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Keep local selection usable if the registry is unavailable. */ }
+            }
+        }
+
+    /** Only foreground and saved-provider changes drive the existing balance refresh. */
     fun start(context: Context, owner: LifecycleOwner, providers: ProviderRepository, balances: ProviderBalanceRuntimeHost) {
         StAccountService.attach(EncryptedBalancePersistence(context.applicationContext, "st-accounts-v1"))
         owner.lifecycleScope.launch(Dispatchers.IO) {
@@ -61,11 +84,7 @@ internal object StPickerAccounts {
             launch {
                 try {
                     val editor = ProviderEditorSlot(provider.slotId, snapshot.revision)
-                    val key = providers.withEditor(editor) { store ->
-                        val url = store.nonSecretConfiguration()["endpoint"] as? String
-                        if (url == null || !endpoint.matches(url)) null
-                        else store.load().takeIf { endpoint.matches(it.endpoint) }?.apiKey
-                    } ?: return@launch
+                    val key = savedKey(providers, editor) ?: return@launch
                     // Neither network nor encrypted cache I/O runs under the provider registry lock.
                     val auto = !independent(balances.get(provider.slotId).state.value)
                     StAccountService.refresh(key, auto && showBalance(context, provider.slotId), background = true)

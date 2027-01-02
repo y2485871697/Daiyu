@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -55,6 +56,7 @@ import kotlinx.coroutines.delay
 import app.daiyu.android.stapi.StPickerAccounts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.daiyu.android.stapi.StAccountService
+import app.daiyu.android.ui.components.StVisibleGroup
 import app.daiyu.android.ui.screens.chat.conversation.ChatSelectionSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -209,7 +211,7 @@ private val scenes = listOf(
 
 @Composable
 internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, endpoint: String,
-    balanceFlow: kotlinx.coroutines.flow.StateFlow<app.daiyu.android.balance.BalanceState>?) {
+    balanceFlow: kotlinx.coroutines.flow.StateFlow<app.daiyu.android.balance.BalanceState>?, list: LazyListState) {
     val saved = balanceFlow?.collectAsStateWithLifecycle()?.value
     val independent = StPickerAccounts.independent(saved)
     val context = LocalContext.current
@@ -218,6 +220,9 @@ internal fun StAccountCard(apiKey: String, identity: String, enabled: Boolean, e
     var showBalance by remember(identity) { mutableStateOf(prefs.getBoolean("show:$identity", true)) }
     var show by remember(identity, apiKey) { mutableStateOf(false) }
     var unavailable by remember(identity, apiKey) { mutableStateOf(false) }
+    if (enabled) StVisibleGroup(list, "st-account", apiKey, sheetOpen = show) {
+        StAccountService.followGroup(apiKey)
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, identity, apiKey, enabled, showBalance, independent) {
         if (!enabled) return@LaunchedEffect

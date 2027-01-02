@@ -8,7 +8,9 @@ import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +37,10 @@ data class StAccountInfo(
 )
 
 object StAccountService {
+    // Background inventory is not a reason to poll every key. Only visible group labels
+    // use the short interval, independently of the automatic or separate balance source.
+    private const val VISIBLE_GROUP_INTERVAL = 10_000L
+    private const val GROUP_COALESCE = 2_000L
     private const val GROUP_TTL = 24 * 60 * 60_000L
     private const val BALANCE_TTL = 10 * 60_000L
     private const val RETRY = 60_000L
@@ -69,12 +75,42 @@ object StAccountService {
     private const val LIMITED = "ST API 查询过于频繁，请稍后再试"
     private const val UNAVAILABLE = "ST API 分组暂不可用，请稍后再试"
 
-    private class Account(initial: StCacheRecord = StCacheRecord()) {
+    internal class Account(initial: StCacheRecord = StCacheRecord()) {
         val lock = Mutex()
         val state = MutableStateFlow(initial.info)
+        val view = state.asStateFlow()
         @Volatile var record = initial
+            private set
         var lastError: String? = null
+            private set
         var callers = 0
+
+        // Under the same per-key lock as admission and token refresh. A timestamp-only tick
+        // advances the in-memory deadline without rewriting the encrypted account collection.
+        suspend fun publish(next: StCacheRecord, failure: String?, persist: suspend () -> Unit, live: Boolean = false) {
+            val previous = record
+            if (next == previous) return
+            lastError = failure
+            record = next
+            state.value = next.info
+            if (!live || next != previous.copy(groupAt = next.groupAt)) persist()
+        }
+
+        suspend fun visibleGroupTick(opening: Boolean, now: () -> Long, persist: suspend () -> Unit,
+            fetch: suspend () -> StAccountInfo): Long = lock.withLock {
+            val time = now()
+            val blocked = maxOf(record.retryAt, record.limitedUntil)
+            if (blocked > time) return@withLock blocked - time
+            val age = time - record.groupAt
+            val interval = if (opening) GROUP_COALESCE else VISIBLE_GROUP_INTERVAL
+            if (record.info != null && age in 0L until interval) {
+                return@withLock VISIBLE_GROUP_INTERVAL - age
+            }
+            val (next, failure) = readGroup(record, now, fetch)
+            publish(next, failure, persist, live = true)
+            if (failure == null) VISIBLE_GROUP_INTERVAL
+            else (maxOf(next.limitedUntil, next.retryAt) - now()).coerceAtLeast(1_000L)
+        }
     }
 
     private val accounts = LinkedHashMap<String, Account>(16, .75f, true)
@@ -93,7 +129,48 @@ object StAccountService {
     /** Local only. The picker receives a read-only flow, not a key, digest or network callback. */
     internal suspend fun observe(key: String): StateFlow<StAccountInfo?>? {
         if (!valid(key)) return null
-        return withAccount(key) { it.state.asStateFlow() }
+        return withAccount(key) { it.view }
+    }
+
+    /** Caller owns visibility. No account balance or token endpoint is involved in this loop. */
+    internal suspend fun followGroup(key: String, expected: StateFlow<StAccountInfo?>? = null) {
+        if (!valid(key)) return
+        withAccount(key) { account ->
+            if (expected != null && account.view !== expected) return@withAccount
+            var opening = true
+            while (currentCoroutineContext().isActive) {
+                val wait = account.visibleGroupTick(opening, System::currentTimeMillis, ::persistAccounts) {
+                    StUsageApi.group(key)
+                }
+                opening = false
+                delay(wait)
+            }
+        }
+    }
+
+    private suspend fun persistAccounts() {
+        cache.save { synchronized(accounts) { accounts.mapValues { it.value.record } } }
+    }
+
+    private suspend fun readGroup(previous: StCacheRecord, now: () -> Long,
+        fetch: suspend () -> StAccountInfo): Pair<StCacheRecord, String?> {
+        return try {
+            val group = network.withPermit {
+                currentCoroutineContext().ensureActive()
+                fetch()
+            }
+            val info = previous.info?.copy(group = group.group, ratio = group.ratio, desc = group.desc) ?: group
+            previous.copy(info = info, groupAt = now(), retryAt = 0, limitedUntil = 0) to null
+        } catch (e: CancellationException) { throw e }
+        catch (e: StUsageApi.Limited) {
+            previous.copy(limitedUntil = now() + e.delayMs) to LIMITED
+        } catch (e: Exception) {
+            if (e is StUsageApi.InvalidGroup || e is StUsageApi.Denied) {
+                StCacheRecord(retryAt = now() + BALANCE_TTL) to INVALID
+            } else {
+                previous.copy(retryAt = now() + RETRY) to UNAVAILABLE
+            }
+        }
     }
 
     private fun valid(key: String) = key.length in 4..8192 && key.startsWith("sk-") && key.all { it.code in 33..126 }
@@ -147,24 +224,9 @@ object StAccountService {
                 var next = previous
                 var failure: String? = null
                 if (checkGroup) {
-                    try {
-                        val group = network.withPermit { StUsageApi.group(key) }
-                        val info = previous.info?.let { group.copy(balance = it.balance, quota = it.quota,
-                            balanceIssue = it.balanceIssue, quotaEvidence = it.quotaEvidence) } ?: group
-                        next = previous.copy(info = info, groupAt = System.currentTimeMillis(), retryAt = 0, limitedUntil = 0)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: StUsageApi.Limited) {
-                        next = previous.copy(limitedUntil = System.currentTimeMillis() + e.delayMs)
-                        failure = LIMITED
-                    } catch (e: Exception) {
-                        if (e is StUsageApi.InvalidGroup || e is StUsageApi.Denied) {
-                            next = StCacheRecord(retryAt = now + BALANCE_TTL)
-                            failure = INVALID
-                        } else {
-                            next = previous.copy(retryAt = now + RETRY)
-                            failure = UNAVAILABLE
-                        }
-                    }
+                    val result = readGroup(previous, System::currentTimeMillis) { StUsageApi.group(key) }
+                    next = result.first
+                    failure = result.second
                 }
                 val info = next.info
                 if (checkToken && (failure != null || info == null)) trace(StBalanceEvent.GROUP_FAILED)
@@ -195,12 +257,7 @@ object StAccountService {
                     }
                     next = next.copy(info = updated, tokenDueAt = System.currentTimeMillis() + delayMs)
                 }
-                if (next != previous) {
-                    account.lastError = failure
-                    account.state.value = next.info
-                    account.record = next
-                    cache.save { synchronized(accounts) { accounts.mapValues { it.value.record } } }
-                }
+                account.publish(next, failure, ::persistAccounts)
                 if (admission && failure != null) error(failure)
                 next.info ?: error(failure ?: account.lastError ?: UNAVAILABLE)
             }

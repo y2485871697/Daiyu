@@ -206,7 +206,8 @@ internal fun <T> ProviderCatalogSettingsScreen(
         }
         if (stSlotId != null && isStApi(draft.endpoint) && catalogConnectionSaved && !credentialUnavailable &&
             draft.apiKey.isNotBlank() && draft.oauth == null) {
-            item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled, draft.endpoint, stBalance) }
+            val list = if (twoTabs && modelTab && localModelActions != null) modelListState else configurationListState
+            item("st-account") { StAccountCard(draft.apiKey, stSlotId, enabled, draft.endpoint, stBalance, list) }
         }
     }
     var managingLocal by remember(providerIdentity, persistence) { mutableStateOf(false) }

@@ -1,7 +1,15 @@
 package app.daiyu.android
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.AnnotatedString
 import app.daiyu.android.balance.*
@@ -29,6 +37,7 @@ import app.daiyu.android.stapi.StBalanceIssue
 import app.daiyu.android.stapi.StQuotaEvidence
 import app.daiyu.android.stapi.StCacheRecord
 import app.daiyu.android.ui.app.AgentAppTheme
+import app.daiyu.android.ui.components.StVisibleGroup
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPicker
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelProviderUi
@@ -36,7 +45,10 @@ import app.daiyu.android.ui.screens.settings.CatalogModelEditorDialog
 import app.daiyu.android.ui.screens.settings.ModelCatalogEntryUi
 import app.daiyu.android.ui.screens.settings.StAccountSheet
 import java.io.File
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 
 /** Render only deterministic fixture data; do not connect or read real account information. */
 class StProviderVisualTest : WiredActivityTestCase() {
@@ -99,10 +111,12 @@ class StProviderVisualTest : WiredActivityTestCase() {
     }
 
     fun testIllustrationsAndNoRefreshButton() {
+        val account = StAccountService.Account(StCacheRecord(sample, groupAt = 1_000L))
         mainThread {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
-                    StAccountSheet(sample, sample.group, "api.123336.xyz", true, {}, {})
+                    val info = checkNotNull(account.view.collectAsStateWithLifecycle().value)
+                    StAccountSheet(info, info.group, "api.123336.xyz", true, {}, {})
                 }
             }
         }
@@ -112,6 +126,12 @@ class StProviderVisualTest : WiredActivityTestCase() {
         node("st-scene-0").performClick()
         capture("account")
         node("st-scene-0").assertIsSelected()
+        ui.onNodeWithText("1.25×").assertExists()
+        runBlocking { account.visibleGroupTick(true, { 5_000L }, {}) { sample.copy(ratio = "0.12×", balance = null) } }
+        awaitVisualIdle()
+        ui.onNodeWithText("0.12×").assertExists()
+        ui.onNodeWithText("1.25×").assertDoesNotExist()
+        capture("account-rate")
         node("st-scene-5").performClick()
         awaitVisualIdle()
         node("st-scene-5").assertIsSelected()
@@ -137,8 +157,8 @@ class StProviderVisualTest : WiredActivityTestCase() {
 
     fun testPickerKeepsGroupSeparateFromProviderName() {
         val models = listOf(ModelCatalogEntryUi("gpt-6.2-astra"), ModelCatalogEntryUi("gpt-6.2-sol"))
-        val account = MutableStateFlow(sample)
-        val provider = ChatModelProviderUi("st-visual", "ST API", models, stAccount = account)
+        val account = StAccountService.Account(StCacheRecord(sample))
+        val provider = ChatModelProviderUi("st-visual", "ST API", models, stAccount = account.view)
         mainThread {
             activity.setContent {
                 AgentAppTheme(AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), true) {
@@ -165,10 +185,20 @@ class StProviderVisualTest : WiredActivityTestCase() {
                 c.right <= g.left + .5f && g.right <= r.left + .5f && g.width > 0f && r.width >= ratio.width - .5f)
         }
         verifyCaption()
-        mainThread { account.value = sample.copy(group = "长分组演示 · 官方直连 · 高倍率专属渠道") }
+        runBlocking { account.visibleGroupTick(true, { 10_000L }, {}) {
+            sample.copy(group = "长分组演示 · 官方直连 · 高倍率专属渠道")
+        } }
+        awaitVisualIdle()
         capture("picker-long")
         verifyCaption()
         field("st-ratio").assertIsDisplayed().assertTextEquals(" · 1.25×")
+        runBlocking { account.visibleGroupTick(false, { 20_000L }, {}) {
+            sample.copy(group = "动态倍率", ratio = "0.12×", balance = null, quota = "—")
+        } }
+        awaitVisualIdle()
+        field("st-group").assertTextEquals(" · 动态倍率")
+        field("st-ratio").assertIsDisplayed().assertTextEquals(" · 0.12×")
+        capture("picker-rate")
         ui.onNodeWithTag("st-group:other", useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -281,6 +311,105 @@ class StProviderVisualTest : WiredActivityTestCase() {
         assertEquals(StQuotaEvidence.OTHER_SHAPE, unexpected.quotaEvidence)
         assertNull(unexpected.balance)
         assertTrue(runCatching { StUsageApi.parseTokenResponse(withFields(""""total_available":99"""), sample) }.isFailure)
+    }
+
+    fun testLiveGroupDeduplicatesAndPreservesTokenDeadlines() {
+        val original = sample.copy(ratio = "0.01×", balanceIssue = StBalanceIssue.MISSING,
+            quotaEvidence = StQuotaEvidence.CACHE_HINT)
+        val account = StAccountService.Account(StCacheRecord(original, groupAt = 1_000L, tokenDueAt = 99_000L))
+        var clock = 5_000L
+        var requests = 0
+        var writes = 0
+        suspend fun tick(opening: Boolean) = account.visibleGroupTick(opening, { clock }, { writes++ }) {
+            requests++
+            yield() // Let a second surface enter while the first group response is pending.
+            sample.copy(group = "动态", ratio = "0.12×", desc = "updated", balance = null, quota = "—")
+        }
+        runBlocking {
+            val first = async { tick(true) }
+            val second = async { tick(true) }
+            assertEquals(10_000L, first.await())
+            assertEquals(10_000L, second.await())
+            assertEquals(1, requests)
+            assertEquals(original.copy(group = "动态", ratio = "0.12×", desc = "updated"), account.view.value)
+            assertEquals(99_000L, account.record.tokenDueAt)
+            clock += 1_000L
+            assertEquals(9_000L, tick(true))
+            clock += 8_999L
+            assertEquals(1L, tick(false))
+            assertEquals(1, requests)
+            clock++
+            assertEquals(10_000L, tick(false))
+            assertEquals(2, requests)
+            assertEquals(1, writes) // No rewrite when only the group timestamp changes.
+        }
+    }
+
+    fun testLiveGroupHonoursFailureAndRateLimitAcrossReopening() {
+        val account = StAccountService.Account(StCacheRecord(sample, tokenDueAt = 123L))
+        var clock = 20_000L
+        var attempts = 0
+        suspend fun attempt() = account.visibleGroupTick(true, { clock }, {}) {
+            when (++attempts) {
+                1 -> throw java.io.IOException()
+                2 -> throw StUsageApi.Limited(750_000L)
+                else -> sample.copy(ratio = "自动")
+            }
+        }
+        runBlocking {
+            assertEquals(60_000L, attempt())
+            clock += 59_000L
+            assertEquals(1_000L, attempt())
+            assertEquals(1, attempts)
+            clock += 1_000L
+            assertEquals(750_000L, attempt())
+            clock += 10_000L
+            assertEquals(740_000L, attempt())
+            assertEquals(2, attempts)
+            assertEquals(sample, account.view.value)
+            clock += 740_000L
+            assertEquals(10_000L, attempt())
+            assertEquals(3, attempts)
+            assertEquals("自动", account.view.value?.ratio)
+            assertEquals(123L, account.record.tokenDueAt)
+        }
+    }
+
+    fun testLiveGroupOnlyWhileLabelVisibleAndResumed() {
+        val label = mutableStateOf("elsewhere")
+        val starts = java.util.concurrent.atomic.AtomicInteger()
+        val stops = java.util.concurrent.atomic.AtomicInteger()
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        mainThread {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            activity.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                    val list = rememberLazyListState()
+                    LazyColumn(state = list) {
+                        item(key = label.value) { androidx.compose.material3.Text("ST API") }
+                    }
+                    StVisibleGroup(list, "st-account", "fixture") {
+                        starts.incrementAndGet()
+                        try { awaitCancellation() } finally { stops.incrementAndGet() }
+                    }
+                }
+            }
+        }
+        fun advance() { ui.mainClock.advanceTimeBy(400); awaitVisualIdle() }
+        advance()
+        assertEquals(0, starts.get())
+        mainThread { label.value = "st-account" }
+        ui.waitUntil(5_000) { advance(); starts.get() == 1 }
+        mainThread { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        ui.waitUntil(5_000) { advance(); stops.get() == 1 }
+        mainThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        ui.waitUntil(5_000) { advance(); starts.get() == 2 }
+        mainThread { label.value = "elsewhere" }
+        ui.waitUntil(5_000) { advance(); stops.get() == 2 }
+        mainThread { owner.lifecycle.currentState = Lifecycle.State.DESTROYED }
+        assertEquals(2, starts.get())
     }
 
     fun testStVisibleRecheckUsesRemainingCooldownOnReturn() {

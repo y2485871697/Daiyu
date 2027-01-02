@@ -306,7 +306,8 @@ internal class ConversationSubAgentEditor(
             val previousBinding = boundModel(old)?.modelId?.takeIf { it.isNotBlank() }
                 ?.let { SubAgentParallelModel(old.providerId, it) } ?: resolvedBindings[old.providerId to old.modelId]
             val limit = old.parallelLimit ?: previousBinding?.let { config.parallelLimit(old.id, it) } ?: 1
-            val changed = withSelectedModel(old, selection).copy(parallelLimit = limit)
+            val changed = changeProfileModel(old, selection).copy(parallelLimit = limit)
+            if (changed.providerId != selection.providerId || changed.modelId != selection.modelId) throw LostOwner()
             config.copy(profiles = config.profiles.map { if (it.id == id) changed else it })
         }
     }

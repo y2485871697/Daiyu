@@ -352,10 +352,19 @@ class SubAgentCollaborationContractTest(unittest.TestCase):
         for check in ('ownerState(key)', 'snapshot(key) == config', 'providers.snapshot().revision == registryRevision', 'it == revision'):
             self.assertIn(check, helper)
         binding = (SRC / 'delegation/SavedSubAgentRuntimeBindings.kt').read_text()
-        create = binding.split('val original = ChildModelDefinition(', 1)[1]
+        create = binding.split('original = ChildModelDefinition(', 1)[1]
         original, _ = create.split('\n            fun taskDefinition(): ChildModelDefinition {', 1)
         self.assertIn('runModel(binding.child)', original)
-        self.assertIn('latest = null, selection = binding.child', original)
+        self.assertIn('selection = binding.child', original)
+        self.assertIn('latest = if (peers == null || refreshPeers == null) null', original)
+        self.assertIn('peers.selection(binding.profile.id, original) === original', original)
+        self.assertIn('freezeSavedChildModels(key, hotUpdates = false, expectedPeers = expected', helper)
+        peer = (SRC / 'delegation/PeerRequestBindings.kt').read_text()
+        for guard in ('updated.keys == ids', 'updated.isCurrent()', 'model.profileId == id',
+                      'model.role == ChildModelRole.PEER', 'ticket == revision', 'lifetime?.invoke(member.id)',
+                      'event.kind != ConversationSubAgentPreferences.CommitKind.EDIT'):
+            self.assertIn(guard, peer)
+        self.assertNotIn('.scheduling(', peer)
         self.assertNotIn('resolveSavedModel', original)
         self.assertIn('child_profile_removed_or_role_changed', create)
         self.assertNotIn('else original', create)

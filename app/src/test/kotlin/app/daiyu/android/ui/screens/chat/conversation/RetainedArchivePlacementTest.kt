@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import app.daiyu.android.diagnostics.ChatGeometryTrace
+import app.daiyu.android.diagnostics.ReplayFrameProbe
+import app.daiyu.android.diagnostics.ReplayRebindTrail
 import app.daiyu.android.diagnostics.SidebarLandingWork
 import app.daiyu.android.data.model.AppearanceSettings
 import app.daiyu.android.data.model.AppearanceThemeMode
@@ -53,7 +56,9 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = android.app.Application::class, sdk = [34], qualifiers = "zh-rCN-w400dp-h800dp-xhdpi")
 class RetainedArchivePlacementTest {
-    private fun render(name: String, dark: Boolean = false, pixels: IntArray? = null, content: @Composable () -> Unit) {
+    private fun render(name: String, dark: Boolean = false, pixels: IntArray? = null,
+        beforeFinal: ((ComposeView, Bitmap) -> Unit)? = null, content: @Composable () -> Unit,
+    ) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val view = ComposeView(activity.get())
         activity.get().setContentView(view)
@@ -71,6 +76,7 @@ class RetainedArchivePlacementTest {
                     }
                 }
             }
+            beforeFinal?.invoke(view, bitmap)
             view.measure(View.MeasureSpec.makeMeasureSpec(bitmap.width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(bitmap.height, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, bitmap.width, bitmap.height)
@@ -120,6 +126,54 @@ class RetainedArchivePlacementTest {
     }
 
     @Test fun detachedShortGridDrawsEachNativeCellWithoutNewFeedback() {
+        drawBodyGrid("short-grid", null, null)
+    }
+
+    @Test fun tracedBodyStillMeasuresOnceAndKeepsEmptyGridsOutOfTheRowPass() {
+        val expected = IntArray(800 * 1600)
+        drawBodyGrid("grid-body", expected, null)
+        val actual = IntArray(expected.size)
+        var empty = 0
+        var drawn = 0
+        var measured = 0
+        val tap = object : ReplayFrameProbe.Sink {
+            override val rebinds = ReplayRebindTrail(Thread.currentThread())
+            override val needsGroup = false
+            override fun composeStart(group: ReplayFrameProbe.Area?) = Unit
+            override fun composeEnd() = Unit
+            override fun sample(work: ReplayFrameProbe.Work, start: Long, end: Long) = Unit
+            override fun source(kind: ReplayFrameProbe.Source, state: Any) = Unit
+            override fun event(kind: ReplayFrameProbe.Event) = Unit
+            override fun region(area: ReplayFrameProbe.Area, start: Long, end: Long, work: ReplayFrameProbe.Work?) {
+                if (work == ReplayFrameProbe.Work.COLUMN_EMPTY) empty++
+                if (area == ReplayFrameProbe.Area.ROW_DRAW) drawn++
+            }
+        }
+        val lease = ChatGeometryTrace.observe { row ->
+            if (row.optString("event") == "markdown_table_first_measure") measured++
+        }
+        try {
+            ReplayFrameProbe.attach(tap)
+            drawBodyGrid("grid-observed", actual) { view, bitmap ->
+                for (h in 1596..1598) {
+                    view.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, 800, h)
+                    view.draw(Canvas(bitmap))
+                }
+                assertTrue("lost direct frame under observation", empty > 0)
+                assertEquals(0, drawn)
+            }
+            assertEquals(1, measured)
+            assertTrue("return must draw native rows", drawn >= 4)
+            assertTrue("observer changed the returned body", expected.contentEquals(actual))
+        } finally {
+            ReplayFrameProbe.detach(tap)
+            lease.close()
+        }
+    }
+
+    private fun drawBodyGrid(name: String, pixels: IntArray?, before: ((ComposeView, Bitmap) -> Unit)?) {
         val text = "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|\n\n最新进度。"
         val blocks = app.daiyu.android.MarkdownParser.parse(text)
         val offsets = markdownTableCellOffsets(blocks.first() as app.daiyu.android.MarkdownBlock.Table)
@@ -132,7 +186,7 @@ class RetainedArchivePlacementTest {
         val viewport = MarkdownTableViewport { host }
         var pulses = 0
         ink.onGlyphDrawn = { pulses += it }
-        render("short-grid") {
+        render(name, pixels = pixels, beforeFinal = before) {
             Layout(modifier = Modifier.onPlaced {
                 host = it
                 guard.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
@@ -145,7 +199,8 @@ class RetainedArchivePlacementTest {
                 }
             }) { items, constraints ->
                 val child = items.single().measure(Constraints(maxWidth = constraints.maxWidth - 64))
-                layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(32, 60) }
+                val top = if (before != null && constraints.maxHeight != 1600) 3600 + constraints.maxHeight else 60
+                layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(32, top) }
             }
         }
         assertEquals(4, offsets.size)

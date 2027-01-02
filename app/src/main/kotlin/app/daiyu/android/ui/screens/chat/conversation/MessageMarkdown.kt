@@ -1486,7 +1486,12 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
             remember(tableScroll, outerWidth, gridStroke, gridColor, headerBackground) {
                 ShortTableColumns(tableScroll, outerWidth, TablePaint(gridStroke, gridColor, headerBackground))
             } else null
+        // For a direct grid the geometry tap is a zero-offset layout on
+        // the same frame. A Box here would hide its parent data from the
+        // body during tracing. Nested grids still measure their own box.
+        val firstMeasure = if (bodyWidth != null && probe != null) probe.modifier else Modifier
         val frame = Modifier.fillMaxWidth().testTag("markdown-table")
+            .then(firstMeasure)
             .border(gridWidth, gridColor, tableShape).clip(tableShape).padding(gridInset).clip(innerShape)
             .markdownTableScroll(tableScroll)
         if (windowed) {
@@ -1502,7 +1507,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                     visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
                     directInk = spentRows, rowTrace = shortTrace,
                     directStatic = stableShort && shortTrace == null, frame = frame,
-                    directInset = if (bodyWidth != null && probe == null) gridStroke else -1) { rowIndex ->
+                    directInset = if (bodyWidth != null) gridStroke else -1) { rowIndex ->
                     val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,
@@ -1537,14 +1542,12 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
     }
     // In the live body's unweighted Column every direct child receives the
     // body's maxWidth and zero minima. The grid frame itself fills that
-    // width. Keep a separate outer measure only for the geometry probe; nested
-    // tables, quotes and groups still have to obtain their own constraints.
+    // width with or without the measurement observer. Nested tables,
+    // quotes and groups still have to obtain their own constraints.
     if (bodyWidth != null) {
         ReplayFrameProbe.point(ReplayFrameProbe.Work.BODY_TABLE_WIDTH)
         val bounds = Constraints(maxWidth = bodyWidth)
-        if (probe == null) gridContent(bounds) else Box(Modifier.fillMaxWidth().then(probe.modifier)) {
-            gridContent(bounds)
-        }
+        gridContent(bounds)
     } else BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier)) {
         ReplayFrameProbe.point(ReplayFrameProbe.Work.LOCAL_TABLE_WIDTH)
         gridContent(constraints)

@@ -28,7 +28,7 @@ class ShortGeometryContract(unittest.TestCase):
             self.assertIn(token, gate)
         self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
                       'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null, frame = frame, '
-                      'directInset = if (bodyWidth != null && probe == null) gridStroke else -1)', ' '.join(self.message.split()))
+                      'directInset = if (bodyWidth != null) gridStroke else -1)', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -201,6 +201,8 @@ class ShortGeometryContract(unittest.TestCase):
         moving = (UI / 'MovingTable.kt').read_text()
         metadata = moving.split('internal class MovingCell(', 1)[1].split('fun MarkdownInk.staticStrip', 1)[0]
         self.assertIn('Modifier.traceSelectionLeaf(layout.layoutInput.text, offset, "row")', metadata)
+        # Prohibit actual fields and calls, not comments explaining their exclusion.
+        metadata = '\n'.join(line.partition('//')[0] for line in metadata.splitlines())
         for token in ('RichAnchor', 'SelectionController', 'LayoutCoordinates', 'Placeable', 'admission('):
             self.assertNotIn(token, metadata)
         self.assertIn('LayoutWindow<Long, State<MovingLine?>>(8, 32)', moving)
@@ -220,7 +222,11 @@ class ShortGeometryContract(unittest.TestCase):
         table = self.message.split('private fun MarkdownTable(', 1)[1].split('internal class MarkdownTableColumn', 1)[0]
         self.assertIn('bodyWidth: Int? = null', table)
         self.assertIn('val bounds = Constraints(maxWidth = bodyWidth)', table)
-        self.assertIn('if (probe == null) gridContent(bounds) else Box(Modifier.fillMaxWidth().then(probe.modifier))', table)
+        self.assertIn('val firstMeasure = if (bodyWidth != null && probe != null) probe.modifier else Modifier', table)
+        self.assertLess(table.index('.then(firstMeasure)'), table.index('.border(gridWidth,'))
+        direct = table.split('val bounds = Constraints(maxWidth = bodyWidth)', 1)[1].split('} else BoxWithConstraints', 1)[0]
+        self.assertEqual('gridContent(bounds)', direct.strip())
+        self.assertIn('BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier))', table)
         self.assertIn('else BoxWithConstraints(Modifier.fillMaxWidth()', table)
         self.assertIn('gridContent(constraints)', table)
         self.assertEqual(1, table.count('WindowedTableRows('))
@@ -282,7 +288,7 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertEqual([fast.index(x) for x in order], sorted(fast.index(x) for x in order))
         for token in ('placeAdmitted', 'admit(', 'prepareHeldTranslation(', 'reportDraw(', 'baselineDraw('):
             self.assertNotIn(token, fast)
-        for token in ('!constraints.hasBoundedHeight', 'bodyWidth != null && probe == null'):
+        for token in ('!constraints.hasBoundedHeight', 'directInset = if (bodyWidth != null) gridStroke else -1'):
             self.assertIn(token, self.message)
         for token in ('items[it].measure(loose)', 'list.transformFrom(here, matrix)', 'matrix[3, 1] != top',
                       'owner.viewport === cut.viewport && owner.guard === cut.guard',

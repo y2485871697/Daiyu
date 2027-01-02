@@ -50,7 +50,9 @@ class MarkdownTableStyleContract(unittest.TestCase):
         self.assertIn("BoxWithConstraints(Modifier.fillMaxWidth().then(probe?.modifier ?: Modifier))", self.table)
         self.assertIn('val frame = Modifier.fillMaxWidth().testTag("markdown-table")', self.table)
         self.assertIn('} else Column(frame) {', self.table)
-        self.assertIn('frame = frame) { rowIndex ->', self.table)
+        window = self.table.split('WindowedTableRows(grid,', 1)[1].split('} else Column(frame)', 1)[0]
+        self.assertIn('frame = frame, directInset = if (bodyWidth != null && probe == null) '
+                      'gridStroke else -1) { rowIndex ->', ' '.join(window.split()))
         self.assertIn("minimumWidths.fold(0.dp)", self.table)
         self.assertIn("(maxWidth - gridInset * 2 - minimumWidth).coerceAtLeast(0.dp) / minimumWidths.size", self.table)
         self.assertIn("minimumWidths.map { it + extra }", self.table)

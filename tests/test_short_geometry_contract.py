@@ -161,11 +161,14 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertIn('remember(count, seats, moving, factory, plain, shells, rowTrace)', self.viewport)
         body = self.viewport.split('override fun row(index: Int, mask: Int, seat: ShortRowSeat?)', 1)[1].split('return render', 1)[0]
         checks = ['directStatic || factory != null && seat != null', 'plan.admitted(!directStatic)',
-                  'plan.observedLine(index, mask)', 'line != null && plan != null && directStatic',
+                  'plan.observedLine(index, mask)',
+                  # Anchor to the rendering branches, not the earlier diagnostic `when`.
+                  'if (line != null && plan != null && directStatic) {',
                   'plan.Row(index, line, Modifier, null)',
-                  'line != null && plan != null && seat != null && factory != null',
+                  '} else if (line != null && plan != null && seat != null && factory != null) {',
                   'if (rowTrace != null) DisposableEffect(rowTrace)', 'rowTrace.short(ShortEvent.MOUNT)',
                   'factory.Render(plan, index, mask, seat, line)',
+                  '} else androidx.compose.runtime.CompositionLocalProvider(LocalShortRowSeat provides seat,',
                   'LocalNativeColumns provides mask', 'content.value(index)']
         locations = [body.index(x) for x in checks]
         self.assertEqual(sorted(locations), locations)

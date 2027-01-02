@@ -309,6 +309,33 @@ class RetainedArchivePlacementTest {
             assertEquals(offsets.flatten().toSet(), painted.keys)
             for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
             assertTrue(publication.ready)
+            // Force the populated window completely out of the return band.
+            // A cached layout is not evidence that its replacement leaf drew.
+            val firstVisit = painted.toMap()
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            show(5400, 1596)
+            assertFalse(publication.ready)
+            painted.clear()
+            show(5410, 1597)
+            assertTrue(painted.isEmpty())
+            assertFalse(publication.ready)
+            show(32, 1600)
+            assertEquals(firstVisit.keys, painted.keys)
+            for (offset in firstVisit.keys) assertTrue(firstVisit[offset] === painted[offset])
+            assertTrue(publication.ready)
+            val again = IntArray(pixels.size)
+            bitmap.getPixels(again, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            assertTrue("row return changed the rendered grid", pixels.contentEquals(again))
+            // Accessibility can ask for the layout on either side of measure.
+            val early = RichAnchor(null)
+            val late = RichAnchor(null)
+            assertTrue(early.layout == null)
+            for (native in firstVisit.values) {
+                early.update(native)
+                late.update(native)
+                assertTrue(early.layout === native && late.layout === native)
+            }
             System.getenv("GITHUB_WORKSPACE")?.let {
                 val file = File(it, "archive-placements/grid-jump.png")
                 file.parentFile?.mkdirs()

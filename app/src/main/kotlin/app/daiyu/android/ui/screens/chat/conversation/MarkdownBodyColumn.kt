@@ -50,6 +50,12 @@ internal fun MarkdownBodyColumn(unbounded: Boolean, content: @Composable () -> U
                 here.isAttached && list.isAttached && owner.guard.tableRoot(list) === here.findRootCoordinates()) {
                 bodyTranslation(list, here, matrix)
             } else Float.NaN
+            // Observe only decisions already made by the real placement. Never
+            // read child coordinates or subscribe to more state for a counter.
+            if (ReplayFrameProbe.sink != null && !ahead && !top.isFinite()) {
+                ReplayFrameProbe.point(if (firstGate == null || here == null || list == null)
+                    ReplayFrameProbe.Work.COLUMN_UNLINKED else ReplayFrameProbe.Work.COLUMN_TRANSFORM)
+            }
             var y = 0
             for (i in children.indices) {
                 val child = children[i]

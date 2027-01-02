@@ -57,11 +57,14 @@ internal class MovingCell(val layout: TextLayoutResult, val offset: Int, val ori
     // A line can be measured many times or return under another mask. Only
     // freeze the native paragraph's exact size, never a Placeable or an anchor.
     val bounds = Constraints.fixed(layout.size.width, layout.size.height)
+    // An immutable element, not the installed node. A new press, selectable,
+    // pointer target and semantics node still belong to each real mount.
+    val trace = Modifier.traceSelectionLeaf(layout.layoutInput.text, offset, "row")
 }
 // A line is an immutable display list. Neither the layout cache nor the command list
 // contains coordinates of a mounted widget, selection state or a draw acknowledgement.
 internal class MovingLine(val height: Int, val cells: List<MovingCell>,
-    val grid: List<MarkdownTableGridRect>, val offset: Int)
+    val grid: List<MarkdownTableGridRect>, val offset: Int, val mask: Int)
 
 // A completed reply can retain its Playback/control after clearance was
 // removed. Never interpret the presence (or absence) of that object alone as
@@ -158,8 +161,19 @@ internal class MovingTable(
         if (width !in 1..32766 ||
             i == table.rows.size && nativeEndpoint) return null
         val row = if (i == 0) table.header else table.rows[i - 1]
+        // An outline may have fallen out of the eight-entry window while
+        // this exact row's immutable line is still alive. Do not pin it or
+        // promote a cell subset. Re-read font dependencies in this observer.
+        val priorLine = recent?.get(i)?.get()
+        if (priorLine != null && priorLine.mask == mask &&
+            priorLine.cells.all { !it.layout.multiParagraph.intrinsics.hasStaleResolvedFonts }) {
+            ReplayFrameProbe.sink?.let { tap ->
+                repeat(priorLine.cells.size) { tap.event(ReplayFrameProbe.Event.CELL_CARRIED) }
+            }
+            return priorLine
+        }
         val cells = ArrayList<MovingCell>(minOf(mask.countOneBits(), widths.size))
-        val previous = recent?.get(i)?.get()?.cells
+        val previous = priorLine?.cells
         var next = 0
         var x = 0
         var tallest = 0
@@ -199,7 +213,7 @@ internal class MovingTable(
         val h = tallest + 2 * dy
         if (h !in 1..8190 || cells.isEmpty()) return null
         return MovingLine(h, cells, grid(i == 0, h),
-            paintOffset + offsets[i][0]).also { line ->
+            paintOffset + offsets[i][0], mask).also { line ->
             if (recent != null) recent[i] = java.lang.ref.WeakReference(line)
         }
     }
@@ -224,7 +238,7 @@ internal class MovingTable(
                 val anchors = rememberRowAnchors(widths.size)
                 for (cell in line.cells) key(cell.column) {
                     val anchor = remember(anchors) { anchors(cell.column) }
-                    MovingCellAnchor(anchor, cell.layout, cell.offset)
+                    MovingCellAnchor(anchor, cell)
                 }
             }
         }) { children, _ ->
@@ -282,11 +296,10 @@ private fun MeasureScope.measureLine(width: Int, line: MovingLine, children: Lis
 // without replacing a single already shaped paragraph. Key and register each
 // selectable as before, but restart its layout only on its own native inputs.
 @Composable
-private fun MovingCellAnchor(anchor: RichAnchor, result: TextLayoutResult, offset: Int) {
+private fun MovingCellAnchor(anchor: RichAnchor, cell: MovingCell) {
     // Use the leaf overload: the row owns all glyphs and this selectable has no children.
-    Layout(modifier = Modifier.traceSelectionLeaf(result.layoutInput.text,
-        offset, "row").then(anchor.modifier)) { _, bounds ->
-        anchor.update(result)
+    Layout(modifier = cell.trace.then(anchor.modifier)) { _, bounds ->
+        anchor.update(cell.layout)
         layout(bounds.maxWidth, bounds.maxHeight) {}
     }
 }

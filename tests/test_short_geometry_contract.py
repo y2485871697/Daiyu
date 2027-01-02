@@ -182,9 +182,12 @@ class ShortGeometryContract(unittest.TestCase):
     def test_column_carry_does_not_supply_a_height_or_bypass_font_observation(self):
         moving = (UI / 'MovingTable.kt').read_text()
         build = moving.split('private fun buildLine(', 1)[1].split('fun Row(', 1)[0]
-        order = ('val previous = recent?.get(i)?.get()?.cells', 'if (mask and (1 shl j) != 0)',
+        order = ('val priorLine = recent?.get(i)?.get()', 'priorLine.mask == mask',
+                 'priorLine.cells.all { !it.layout.multiParagraph.intrinsics.hasStaleResolvedFonts }',
+                 'return priorLine', 'val previous = priorLine?.cells', 'if (mask and (1 shl j) != 0)',
                  'previous[next].column < j', 'prior.column == j',
-                 '!prior.layout.multiParagraph.intrinsics.hasStaleResolvedFonts', 'CELL_CARRIED',
+                 '!prior.layout.multiParagraph.intrinsics.hasStaleResolvedFonts',
+                 'ReplayFrameProbe.sink?.event(ReplayFrameProbe.Event.CELL_CARRIED)',
                  'pool.layout(env, measurer, AnnotatedString(text)', 'tallest = maxOf(tallest, cell.layout.size.height)',
                  'cells.add(cell)', 'MovingLine(h, cells, grid(i == 0, h)', 'java.lang.ref.WeakReference(line)')
         positions = [build.index(x) for x in order]
@@ -193,6 +196,22 @@ class ShortGeometryContract(unittest.TestCase):
         self.assertNotIn('previous.height', build)
         self.assertNotIn('setPending(', build)
         self.assertNotIn('drawText(', build)
+
+    def test_returned_outline_never_owns_a_selectable_or_draw_receipt(self):
+        moving = (UI / 'MovingTable.kt').read_text()
+        metadata = moving.split('internal class MovingCell(', 1)[1].split('fun MarkdownInk.staticStrip', 1)[0]
+        self.assertIn('Modifier.traceSelectionLeaf(layout.layoutInput.text, offset, "row")', metadata)
+        for token in ('RichAnchor', 'SelectionController', 'LayoutCoordinates', 'Placeable', 'admission('):
+            self.assertNotIn(token, metadata)
+        self.assertIn('LayoutWindow<Long, State<MovingLine?>>(8, 32)', moving)
+        self.assertIn('paintOffset + offsets[i][0], mask).also', moving)
+        for token in ('key(epoch)', 'key(cell.column)', 'remember(anchors) { anchors(cell.column) }',
+                      'cell.trace.then(anchor.modifier)', 'anchor.update(cell.layout)'):
+            self.assertIn(token, moving)
+        rich = (UI / 'RichSelectionAnchor.kt').read_text()
+        self.assertIn('mutableStateOf(measured, referentialEqualityPolicy())', rich)
+        self.assertIn('observed?.value = result', rich)
+        self.assertIn('controller?.updateTextLayout(result)', rich)
 
     def test_only_direct_body_tables_share_the_parent_width(self):
         self.assertIn('inlineWidth = width, prepared = plan', self.message)

@@ -8,13 +8,12 @@ import androidx.compose.foundation.text.selection.LocalSelectionRegistrar
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.hasSelection
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -73,15 +72,20 @@ internal fun rememberRowAnchors(count: Int): (Int) -> RichAnchor {
 }
 
 internal class RichAnchor(private val controller: SelectionController?) {
-    var layout by mutableStateOf<TextLayoutResult?>(null, referentialEqualityPolicy())
-        private set
+    // Native table leaves own their paint in the row. Do not create and
+    // immediately mutate another observable for every new selectable. The
+    // first reader (including semantics BEFORE measure) installs the state;
+    // every later result still invalidates it by reference. UI thread only.
+    private var observed: MutableState<TextLayoutResult?>? = null
+    val layout: TextLayoutResult?
+        get() = (observed ?: mutableStateOf(measured, referentialEqualityPolicy()).also { observed = it }).value
     // Measuring must not subscribe the measure scope to its own result. A miss
     // (e.g. a deliberately uncached span-heavy paragraph) creates a new result.
     private var measured: TextLayoutResult? = null
     fun update(result: TextLayoutResult) {
         if (measured === result) return
         measured = result
-        layout = result
+        observed?.value = result
         controller?.updateTextLayout(result)
     }
     // Keep the Foundation gesture chain outside the leaf. One node owns the

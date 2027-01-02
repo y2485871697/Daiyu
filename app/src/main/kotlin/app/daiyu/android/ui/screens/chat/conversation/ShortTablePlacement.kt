@@ -138,9 +138,12 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
     fun keepEmpty(cut: BodyTableCut, body: LayoutCoordinates, list: LayoutCoordinates,
         bodyTop: Float, y: Int, height: Int,
     ): Boolean {
+        if (ReplayFrameProbe.sink != null && (edges == null || !borrowed))
+            ReplayFrameProbe.point(ReplayFrameProbe.Work.COLUMN_UNPROVEN)
         val current = edges ?: return false
-        if (parked || rows.hadWindow || !borrowed || first != end ||
-            first != 0 && first != current.lastIndex || pending != (first == 0) ||
+        if (parked || rows.hadWindow || !borrowed || first != end) return false
+        if (ReplayFrameProbe.sink != null) ReplayFrameProbe.point(ReplayFrameProbe.Work.COLUMN_RECHECK)
+        if (first != 0 && first != current.lastIndex || pending != (first == 0) ||
             node?.isAttached != true || !body.isAttached || !list.isAttached ||
             height != current.last() + 2 * cut.inset || !cut.guard.detachedList(list) || !cut.allowed()) return false
         // A direct child in this unbounded Column has no vertical shift other

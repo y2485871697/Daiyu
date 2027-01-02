@@ -2,18 +2,50 @@ def daily_credit_book():
     from wbspy.credit_book import CreditBook
     from wbspy.store import account_key
 
+    # Keep only bounded daily reason counts, not package identifiers or responses.
+    meter = contextvars.ContextVar('buddy_meter', default=None)
+
     class DailyBook(CreditBook):
+        def record(self, doc, report):
+            if doc.channel_id != 'buddy':
+                return super().record(doc, report)
+            token = meter.set(report.get('counters') or {})
+            try:
+                return super().record(doc, report)
+            finally:
+                meter.reset(token)
+
         def _save(self, accounts, options):
             # CreditBook replaces counters only for metered samples. Commit the
             # daily delta under its lock, atomically with the cumulative value.
             for key, row in accounts.items():
                 old = self.accounts.get(key, {})
-                if row.get('counters') is old.get('counters'):
+                if row is old:
                     continue
-                now = row['meter_at'] = row['at']
+                metered = row.get('counters') is not old.get('counters')
+                now = row['at']
                 before = old.get('meter_at', old.get('at', 0))
                 day = datetime.date.fromtimestamp(now / 1000)
                 start = str(day - datetime.timedelta(days=6))
+                raw = meter.get()
+                if raw is not None:
+                    reason = 'missing'
+                    if metered:
+                        prev = old.get('counters', {})
+                        if 'used' not in old:
+                            reason = 'baseline'
+                        elif row['used'] > old['used']:
+                            reason = 'increased'
+                        elif any(v < prev.get(k, 0) for k, v in raw.items()):
+                            reason = 'below_peak'
+                        else:
+                            reason = 'flat'
+                    history = row['meter_stats'] = {d: v for d, v in old.get('meter_stats', {}).items() if start <= d <= str(day)}
+                    counts = history[str(day)] = dict(history.get(str(day), {}))
+                    counts[reason] = counts.get(reason, 0) + 1
+                if not metered:
+                    continue
+                row['meter_at'] = now
                 daily = row['daily'] = {d: n for d, n in old.get('daily', {}).items() if start <= d <= str(day)}
                 # Baseline on first sample or after a long gap across midnight.
                 if 'used' in old and before <= now and (

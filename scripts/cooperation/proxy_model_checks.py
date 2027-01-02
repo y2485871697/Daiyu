@@ -244,3 +244,19 @@ def test_only_cold_start_polls_then_resets_timer(monkeypatch, tmp_path):
     credits.poll(stop, cold=False)
     stop.wait.assert_called_once_with(300)
     assert credits.next_at == '12-31 10:05'
+
+
+def test_usage_day_counts_responses_not_stream_finalizers():
+    usage = guest['usage_day']
+    stat = dict(requests=108, prompt_tokens=9050000, completion_tokens=0)
+    detail = dict(streams=111, channels={'buddy': [74, 148], 'trae': [37, 111]})
+    count, row = usage(detail, stat, {'buddy': 0, 'trae': 158.6}, {'buddy', 'trae'})
+    assert count == sum(row['channels'].values()) == row['stream'] == 111
+    assert row['tokens'] == 9050000 and row['credits'] == {'buddy': 0, 'trae': 158.6}
+    assert row['latency'] == {'buddy': 2, 'trae': 3}
+    for finished in (0, 108, 116):
+        count, row = usage(dict(detail, streams=90), dict(requests=finished), {}, {'buddy', 'trae'})
+        assert count == 111 and count - row['stream'] == 21
+    assert usage(5, dict(requests=12), {}, {})[0] == 12
+    assert usage(0, {}, {}, {})[0] == 0
+    assert usage(dict(streams=7, channels={'buddy': [2, 4]}), dict(requests=10), {}, {'buddy'})[0] == 10

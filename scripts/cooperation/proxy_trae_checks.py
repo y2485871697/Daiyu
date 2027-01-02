@@ -357,3 +357,27 @@ def test_daily_credit_book_midnight_and_retention(tmp_path, monkeypatch):
     assert '2027-01-02' not in sample(1440, 100)
     assert sample(1450, 100)['2027-01-02'] == {'trae': 0}
     assert sample(9 * 1440, 150) == {}
+
+
+def test_buddy_daily_meter_reasons_do_not_bill_balance_or_reset(tmp_path, monkeypatch):
+    import datetime
+    monkeypatch.setattr(store, 'ROOT', tmp_path)
+    doc = Obj(channel_id='buddy', storage_scope='buddy', uid='a')
+    book = g['daily_credit_book']()
+    t = datetime.datetime(2027, 1, 2, 10).timestamp()
+    for i, n in enumerate([537, 537, None, 25, 538]):
+        with patch('time.time', return_value=t+i*60):
+            book.record(doc, dict(total=777 + (100 if i == 1 else 0), counters={} if n is None else {'0': n}))
+    book = g['daily_credit_book']()
+    key = store.account_key(doc)
+    row = book.accounts[key]
+    assert row['daily'] == {'2027-01-02': 1}
+    assert row['meter_stats'] == {'2027-01-02': dict(baseline=1, flat=1, missing=1, below_peak=1, increased=1)}
+    with patch('time.time', return_value=t+600):
+        with patch.object(store, '_atomic_write', side_effect=OSError), pytest.raises(OSError):
+            book.record(doc, dict(total=5, counters={'0': 539}))
+        assert book.accounts[key]['meter_stats']['2027-01-02']['increased'] == 1
+    with patch('time.time', return_value=t+8*86400):
+        book.record(doc, dict(total=1, counters={'0': 539}))
+    assert book.accounts[key]['meter_stats'] == {'2027-01-10': {'increased': 1}}
+    assert not book.accounts[key]['daily']

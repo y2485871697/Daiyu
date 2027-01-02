@@ -205,13 +205,15 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             ProxyChannel(other.copy(id = "qoder", name = "Qoder 国际版"), true, listOf(ProxyAccount("E", "待授权", "—")), emptyList()),
             ProxyChannel(other.copy(id = "cline", name = "Cline", unit = "dollars"), true, listOf(ProxyAccount("F", "可用", "9000")), emptyList()),
         ) else listOf(primary, secondary)
-        val days = listOf(3L, 9L, 7L, 4L, 11L, 5L, if (usageExample) 75L else 8L)
+        val days = listOf(3L, 9L, 7L, if (usageExample) 75L else 4L, 11L, 5L, if (usageExample) 111L else 8L)
         val state = if (!running) ProxyState() else ProxyState(running = true, status = "运行中", channels = channels,
             providers = channels.map { it.provider }, days = days, tokens = 800L, stream = 4L,
             week = days.mapIndexed { index, hits ->
                 when {
-                    usageExample && index == 6 -> GatewayDay(75, 5975000, mapOf("buddy" to 48L, "trae" to 27L),
+                    usageExample && index == 3 -> GatewayDay(75, 5975000, mapOf("buddy" to 48L, "trae" to 27L),
                         emptyMap(), mapOf("buddy" to "12.5".toBigDecimal(), "trae" to "3.25".toBigDecimal()))
+                    usageExample && index == 6 -> GatewayDay(111, 9050000, mapOf("buddy" to 74L, "trae" to 37L),
+                        emptyMap(), mapOf("buddy" to "0".toBigDecimal(), "trae" to "158.6".toBigDecimal()))
                     index == 5 -> GatewayDay(2, 500, mapOf("buddy" to 5L), emptyMap(), mapOf("buddy" to "2.5".toBigDecimal()))
                     else -> GatewayDay(hits / 2, hits * 100, mapOf("buddy" to hits), mapOf("buddy" to 325L))
                 }
@@ -615,7 +617,9 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
         val credits = ui.onNodeWithText("积分").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val stream = ui.onNodeWithText("流式").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(token.right < credits.left && credits.right < stream.left)
-        ui.onNodeWithText("15.75").assertIsDisplayed()
+        ui.onNodeWithText("158.6").assertIsDisplayed()
+        ui.onAllNodesWithText("111").assertCountEquals(2)
+        ui.onNodeWithText("0").assertIsDisplayed()
         fun checkChannelValue(text: String) {
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
@@ -623,16 +627,20 @@ class ProxySettingsActivityTest : WiredActivityTestCase() {
             assertEquals(1, layouts.single().lineCount)
             assertFalse(layouts.single().hasVisualOverflow)
         }
+        checkChannelValue("74 次 · 0 积分")
+        checkChannelValue("37 次 · 158.6 积分")
+        capture("week")
+        node("proxy-day:3").performClick()
+        ui.onNodeWithText("15.75").assertIsDisplayed()
         checkChannelValue("48 次 · 12.5 积分")
         checkChannelValue("27 次 · 3.25 积分")
-        capture("week")
         node("proxy-day:4").performClick()
         ui.onNodeWithText("11 次 · — 积分").assertIsDisplayed()
         node("proxy-day:5").performClick()
         ui.onNodeWithText("500").assertIsDisplayed()
         ui.onNodeWithText("2.5").assertIsDisplayed()
         ui.onNodeWithText("5 次 · 2.5 积分").assertIsDisplayed()
-        ui.onNodeWithText("27 次 · 3.25 积分").assertDoesNotExist()
+        ui.onNodeWithText("37 次 · 158.6 积分").assertDoesNotExist()
         capture("yesterday")
         follow("WorkBuddy 国内版", "用量统计")
         follow("连接诊断", "渠道详情")

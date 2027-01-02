@@ -285,6 +285,19 @@ def local_gateway(gateway, providers, key, record_response, pool):
     return limited
 
 
+def usage_day(detail, stat, credits, providers):
+    # Count responses at the same boundary as channel attribution and SSE.
+    # LEDGER can miss a stream on shutdown, or close it on another day.
+    # Integer-only history (and mixed upgrade days) lacks a full breakdown.
+    streams = detail if isinstance(detail, int) else detail['streams']
+    totals = {} if isinstance(detail, int) else detail['channels']
+    hits = sum(v[0] for v in totals.values())
+    count = hits if totals and hits >= streams else stat.get('requests', 0)
+    return count, dict(stream=streams, tokens=stat.get('prompt_tokens', 0) + stat.get('completion_tokens', 0),
+                       credits=credits, channels={k: v[0] for k, v in totals.items() if k in providers},
+                       latency={k: round(v[1]/v[0]) for k, v in totals.items() if k in providers and v[0]})
+
+
 def serve():
     os.environ['HOME'] = str(HOME)
     os.chdir(HOME)
@@ -396,18 +409,15 @@ def serve():
         day = stats.get(str(today), {})
         docs = load_accounts()
         spent = pool.credit_book.by_day(docs, providers)
-        week = []
+        days, week = [], []
         with usage_lock:
             for i in range(6, -1, -1):
                 date = str(today - datetime.timedelta(days=i))
                 detail = metrics.get(date, 0)
                 stat = stats.get(date, {})
-                streams = detail if isinstance(detail, int) else detail['streams']
-                totals = {} if isinstance(detail, int) else detail['channels']
-                week.append(dict(stream=streams, tokens=stat.get('prompt_tokens', 0) + stat.get('completion_tokens', 0),
-                                 credits=spent.get(date, {}),
-                                 channels={k: v[0] for k, v in totals.items() if k in providers},
-                                 latency={k: round(v[1]/v[0]) for k, v in totals.items() if k in providers and v[0]}))
+                count, record = usage_day(detail, stat, spent.get(date, {}), providers)
+                days.append(count)
+                week.append(record)
         now = int(time.time() * 1000)
         for cid in providers:
             accounts = []
@@ -429,7 +439,7 @@ def serve():
                                  enabled=cid not in pool.disabled_channels(), accounts=accounts[:80], models=models))
         return dict(paused_models=sorted(pool.paused), policy_options=pool.credit_book.options, automation=credits.snapshot(docs), providers=list(providers.values()), channels=rows, logs=[x for x in logs.copy() if x['date'] == str(today)], week=week,
                     strategy=next((k for k, v in POLICIES.items() if v == policy), '顺序轮换'),
-                    days=[stats.get(str(today - datetime.timedelta(days=i)), {}).get('requests', 0) for i in range(6, -1, -1)],
+                    days=days,
                     floor=pool._credits_floor(), threshold=pool._priority_threshold(),
                     stream=week[-1]['stream'], tokens=day.get('prompt_tokens', 0)+day.get('completion_tokens', 0))
 

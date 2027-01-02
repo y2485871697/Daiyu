@@ -262,7 +262,9 @@ internal class SavedSubAgentRuntimeBindings(
             else {
                 val next = latestConfig()
                 val refreshed = latestModels()
-                if (roundCurrent() && latestConfig() == next) refreshed else unavailable
+                // A changed snapshot during resolution is an admission race, not an empty roster.
+                check(roundCurrent() && latestConfig() == next) { "child_model_configuration_changed" }
+                refreshed
             }
         }, descriptors = selected.map { binding ->
             SubAgentDescriptor(binding.profile.id, binding.profile.name, binding.profile.role,

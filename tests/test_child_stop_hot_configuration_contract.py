@@ -190,7 +190,9 @@ class ChildStopHotConfigurationContractTest(unittest.TestCase):
         self.assertNotIn("latestModels()", dispatch.split("} else if (!roundCurrent())", 1)[0])
         self.assertIn("else if (!roundCurrent()) unavailable", dispatch)
         self.assertIn("val refreshed = latestModels()", dispatch)
-        self.assertIn("if (roundCurrent() && latestConfig() == next) refreshed else unavailable", dispatch)
+        check = 'check(roundCurrent() && latestConfig() == next) { "child_model_configuration_changed" }'
+        self.assertLess(dispatch.index('val refreshed = latestModels()'), dispatch.index(check))
+        self.assertLess(dispatch.index(check), dispatch.rindex('refreshed'))
         self.assertNotIn("else prepared", bindings)
         self.assertIn('check(latestConfig() == next)', bindings)
         controller = (APP / "ChatController.kt").read_text()

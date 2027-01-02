@@ -49,7 +49,7 @@ internal object StPickerAccounts {
 
     /** Re-resolve only the displayed slot, off the UI thread. A key change invalidates the
      * old row's read-only binding; it must not poll either key for a stale picker. */
-    suspend fun followVisibleGroup(providers: ProviderRepository, slot: String, expected: StateFlow<StAccountInfo?>) =
+    suspend fun followVisibleGroup(providers: ProviderRepository, slot: String, expected: StateFlow<StAccountInfo?>): Unit =
         withContext(Dispatchers.IO) {
             providers.changesFlow.collectLatest {
                 try {

@@ -30,7 +30,15 @@ class CleanupSendNoticeTest(unittest.TestCase):
         command = (APP / 'integration/tools/RunCommandTools.kt').read_text()
         self.assertIn('terminalBusy() -> ExecutionReceipt.NotExecuted', command)
         self.assertIn('if (terminalBusy()) return ExecutionReceipt.NotExecuted', command)
-        self.assertNotIn('terminalBusy()', command.split('ToolDefinition("terminal_read"',1)[1].split('private fun execute(',1)[0])
+        # The delivery tool has its own write gate after the read-only registrations.
+        start = command.index('ToolDefinition("terminal_read"')
+        end = command.index('}) + workspaceReadTools()', start)
+        read = command[start:end]
+        self.assertIn('ToolEffect.READ_ONLY', read)
+        self.assertIn('expected.transport.read(id, offset, limit)', read)
+        self.assertNotIn('terminalBusy()', read)
+        delivery = command[command.index('DeliverFilesTool(', end):command.index('}) + if (imageReceipt', end)]
+        self.assertIn('terminalBusy()', delivery)
         observer = command.split('fun observeClose(',1)[1]
         self.assertLess(observer.index('awaitTermination(30000)'), observer.index('drainPending = false'))
         self.assertIn('if (terminalBusy()) return@write', (APP / 'integration/tools/RunOrdinaryJobTools.kt').read_text())

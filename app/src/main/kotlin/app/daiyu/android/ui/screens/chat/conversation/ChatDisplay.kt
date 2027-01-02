@@ -1,6 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,9 +34,17 @@ internal fun rememberChatSpeechKey(request: ChatPageRequest, live: Boolean, id: 
 // Changing the source with the same scalar need not invalidate the lazy provider.
 @Composable
 internal fun rememberListSpeechSource(input: State<String?>?): State<String?> {
-    val current = remember { mutableStateOf(input, referentialEqualityPolicy()) }
-    current.value = input
-    return remember { derivedStateOf(structuralEqualityPolicy()) { current.value?.value } }
+    val key = remember { mutableStateOf<String?>(null) }
+    BindListSpeechKey(key, input)
+    return key
+}
+
+// Subscribe in a separate restart scope. Publish the current scalar synchronously,
+// not a State<State<...>>: replacing the request with an equal key must not write
+// anything observed by a row. A missing source clears the key in this composition.
+@Composable
+private fun BindListSpeechKey(key: MutableState<String?>, input: State<String?>?) {
+    key.value = input?.value
 }
 
 internal data class ChatRowSpeech(val speaking: Boolean, val preparing: Boolean)

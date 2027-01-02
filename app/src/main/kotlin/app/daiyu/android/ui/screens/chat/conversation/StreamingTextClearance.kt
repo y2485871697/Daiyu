@@ -111,12 +111,11 @@ internal class StreamingTextClearance : TableViewportBounds, FollowPacing {
     } == true
 
     fun update(list: LayoutCoordinates?, viewport: LayoutCoordinates?, offset: Int, clearance: Int,
-        height: Int, protect: Boolean, clampToViewport: Boolean) {
+        height: Int, protect: Boolean, clampToViewport: Boolean, projectedTop: Float? = null) {
         val attached = list?.isAttached == true && viewport?.isAttached == true
+        val top = if (attached) projectedTop ?: list!!.localPositionOf(viewport!!, Offset.Zero).y else 0f
         val placed = Geometry(list, viewport, offset, clearance, height, clampToViewport,
-            if (attached) list!!.size.height else 0,
-            if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y else 0f,
-            if (attached) viewport!!.size.height else 0)
+            if (attached) list!!.size.height else 0, top, if (attached) viewport!!.size.height else 0)
         viewportGeometry = placed.takeIf { attached }
         Snapshot.withoutReadObservation {
             val old = membership

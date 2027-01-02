@@ -75,8 +75,16 @@ class StreamingOcclusionContract(unittest.TestCase):
                       "typingOwners[owner] = Unit", "pacedFollowing = true", "} else typingOwners.remove(owner)"):
             self.assertIn(token, clearance)
         admission = viewport.split(".onPlaced { viewport ->", 1)[1].split(".drawWithContent {", 1)[0]
-        self.assertIn("state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance()", admission)
-        self.assertIn("preserveTextClearance && protectClearance() && followIntent()", admission)
+        publish = viewport.split("fun publishViewport(viewport: LayoutCoordinates) {", 1)[1].split("\n    }", 1)[0]
+        self.assertEqual(2, admission.count("publishViewport(viewport)"))
+        self.assertEqual(1, publish.count("listCoordinates()"))
+        for token in ("val list = listCoordinates()", "val offset = state.scrollOffset.roundToInt()",
+                      "val inset = drawClearance()", "val protect = preserveTextClearance && protectClearance() && followIntent()",
+                      "val followingCatchup = state.bounded && state.followCatchup && followIntent()",
+                      "val top = state.placedViewport(viewport, list)",
+                      "state.textClearance.update(list, viewport, offset, inset, state.paintHeight, protect, !followingCatchup,",
+                      "projectedTop = top"):
+            self.assertIn(token, publish)
         self.assertNotIn("state.textClearance.update(", drawing)
         self.assertIn("val y = -state.scrollOffset.roundToInt()", placement)
         self.assertIn("if (moveLayer) body.placeRelativeWithLayer(0, y) else body.placeRelative(0, y)", placement)
@@ -84,7 +92,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         self.assertIn("bottom - list.localPositionOf(leaf, Offset.Zero).y", clearance)
         self.assertIn(".onGloballyPositioned { viewport ->", admission)
         self.assertIn("val listHeight: Int, val viewportTop: Float, val viewportHeight: Int", clearance)
-        self.assertIn("if (attached) list!!.localPositionOf(viewport!!, Offset.Zero).y", clearance)
+        self.assertIn("if (attached) projectedTop ?: list!!.localPositionOf(viewport!!, Offset.Zero).y else 0f", clearance)
         typing = (CHAT.parent / "MarkdownTyping.kt").read_text()
         self.assertIn('shown = when { !markdownTypingCanAdvance(currentCanAdvance, currentPlayback) -> { motion.pause(current) motion.visible(current) } textClearance?.held == true -> { motion.hold(current, frameNanos) motion.visible(current) } currentAwaitPaintAdmission && !publication.ready -> motion.visible(current) else -> motion.advance(current, frameNanos, end, streamSnapshot) {', " ".join(typing.split()))
         markdown = (CHAT.parent / "MessageMarkdown.kt").read_text()
@@ -637,8 +645,9 @@ class StreamingOcclusionContract(unittest.TestCase):
         viewport = source.split("internal fun StreamingTailContainer(", 1)[1].split("internal fun ChatMessageList(", 1)[0]
         for callback in (".onPlaced { viewport ->", ".onGloballyPositioned { viewport ->"):
             body = viewport.split(callback, 1)[1].split("            }", 1)[0]
-            self.assertIn("state.placedViewport(viewport, listCoordinates())", body)
-            self.assertIn("state.textClearance.update(listCoordinates(), viewport", body)
+            self.assertIn("publishViewport(viewport)", body)
+        self.assertTrue(placed.strip().endswith("return top\n    }"))
+        self.assertNotIn("return viewportPlacement", placed)
         self.assertNotIn("state.viewportCoordinates = viewport", viewport)
 
     def test_drawing_clip_protects_follow_clearance_but_retains_detached_backdrop(self):
@@ -647,7 +656,7 @@ class StreamingOcclusionContract(unittest.TestCase):
         drawing = viewport.split(".drawWithContent {", 1)[1].split(".scrollable", 1)[0]
         self.assertIn("import androidx.compose.runtime.neverEqualPolicy", source)
         self.assertIn("var viewportCoordinates by ReplayFrameProbe.tag(ReplayFrameProbe.Source.VIEWPORT, mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()))", source)
-        self.assertIn(".onPlaced { viewport ->\n                state.placedViewport(viewport, listCoordinates())", viewport)
+        self.assertIn(".onPlaced { viewport ->\n                publishViewport(viewport)", viewport)
         self.assertIn("val bounded = state.bounded", drawing)
         self.assertIn("val needsCoordinates = bounded || protect || tracing", drawing)
         self.assertIn("val list = if (needsCoordinates) listCoordinates()?.takeIf { it.isAttached } else null", drawing)

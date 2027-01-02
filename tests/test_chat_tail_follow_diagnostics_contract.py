@@ -129,7 +129,10 @@ class ChatTailFollowDiagnosticsContractTest(unittest.TestCase):
         self.assertIn('if (!state.bounded) return@rememberScrollableState 0f', inner)
         self.assertIn('if (handoff && !relay)', inner)
         self.assertIn('} else consumed', inner)
-        self.assertIn('(!state.bounded && !state.relayToList)', inner)
+        self.assertIn('TailFlingOwnership(state, innerScroll, follows)', inner)
+        ownership = chat.split('internal fun TailFlingOwnership(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('LaunchedEffect(follows(), state.bounded, state.relayToList)', ownership)
+        self.assertIn('if (follows() || (!state.bounded && !state.relayToList)) innerScroll.stopScroll(MutatePriority.PreventUserInput)', ownership)
         self.assertIn('tailHandoff.relayTopEdge(key, viewport, remainder)', chat)
         handoff = (SRC / 'ui/screens/chat/conversation/ChatTailHandoff.kt').read_text()
         relay = handoff.split('fun relayTopEdge(', 1)[1].split('\n    }', 1)[0]

@@ -375,7 +375,7 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : ChatTailTransf
     private var placedList: LayoutCoordinates? = null
     private var viewportPlacement: Placement? = null
 
-    fun placedViewport(coordinates: LayoutCoordinates, list: LayoutCoordinates?) {
+    fun placedViewport(coordinates: LayoutCoordinates, list: LayoutCoordinates?): Float? {
         val attachedList = list?.takeIf { it.isAttached }
         val top = if (coordinates.isAttached && attachedList != null)
             attachedList.localPositionOf(coordinates, Offset.Zero).y else null
@@ -386,6 +386,8 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : ChatTailTransf
             viewportPlacement = placement
             viewportCoordinates = coordinates
         }
+        // Same synchronous callback only. Never borrow viewportPlacement for a new placement.
+        return top
     }
     var anchorCorrection = ""
     override fun caughtUp() { followCatchup = false }
@@ -411,6 +413,16 @@ internal class StreamingTailViewport(initiallyBounded: Boolean) : ChatTailTransf
 }
 
 internal enum class ProseHandoff { NONE, PROSE, WORKFLOW }
+
+// Only the cancellation effect observes follow ownership in composition. The viewport
+// still samples the live policy in measure and placement; never freeze an offset here.
+@Composable
+internal fun TailFlingOwnership(state: StreamingTailViewport, innerScroll: ScrollableState, follows: () -> Boolean) {
+    // Cancel the inner fling too when navigation/bottom restoration takes ownership.
+    LaunchedEffect(follows(), state.bounded, state.relayToList) {
+        if (follows() || (!state.bounded && !state.relayToList)) innerScroll.stopScroll(MutatePriority.PreventUserInput)
+    }
+}
 
 @Composable
 internal fun StreamingTailContainer(
@@ -477,10 +489,7 @@ internal fun StreamingTailContainer(
         } else consumed
     }
     SideEffect { state.scroller = innerScroll }
-    // Cancel the inner fling too when navigation/bottom restoration takes ownership.
-    LaunchedEffect(follows(), state.bounded, state.relayToList) {
-        if (follows() || (!state.bounded && !state.relayToList)) innerScroll.stopScroll(MutatePriority.PreventUserInput)
-    }
+    TailFlingOwnership(state, innerScroll, follows)
     // Release the relay only after Compose has propagated this gesture's final fling.
     val relayLifetime = remember(state) {
         object : NestedScrollConnection {
@@ -489,6 +498,18 @@ internal fun StreamingTailContainer(
                 return Velocity.Zero
             }
         }
+    }
+    // Both callbacks must run: placement admits new content before draw; the global
+    // callback also covers ancestor-only motion. Share only this callback's projection.
+    fun publishViewport(viewport: LayoutCoordinates) {
+        val list = listCoordinates()
+        val followingCatchup = state.bounded && state.followCatchup && followIntent()
+        val offset = state.scrollOffset.roundToInt()
+        val inset = drawClearance()
+        val protect = preserveTextClearance && protectClearance() && followIntent()
+        val top = state.placedViewport(viewport, list)
+        state.textClearance.update(list, viewport, offset, inset, state.paintHeight, protect, !followingCatchup,
+            projectedTop = top)
     }
     Layout(modifier = modifier.then(state).then(if (!trackViewport) Modifier else Modifier.onPlaced { coordinates ->
         val list = listCoordinates()
@@ -509,16 +530,10 @@ internal fun StreamingTailContainer(
             .testTag("chat-stream-viewport:$itemKey")
             .then(if (!trackViewport) Modifier else Modifier
             .onPlaced { viewport ->
-                state.placedViewport(viewport, listCoordinates())
-                val followingCatchup = state.bounded && state.followCatchup && followIntent()
-                state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance(),
-                    state.paintHeight, preserveTextClearance && protectClearance() && followIntent(), !followingCatchup)
+                publishViewport(viewport)
             }
             .onGloballyPositioned { viewport ->
-                state.placedViewport(viewport, listCoordinates())
-                val followingCatchup = state.bounded && state.followCatchup && followIntent()
-                state.textClearance.update(listCoordinates(), viewport, state.scrollOffset.roundToInt(), drawClearance(),
-                    state.paintHeight, preserveTextClearance && protectClearance() && followIntent(), !followingCatchup)
+                publishViewport(viewport)
             }
             .drawWithContent {
                 // Following content stops at the safe edge; detached reading retains the editor backdrop.

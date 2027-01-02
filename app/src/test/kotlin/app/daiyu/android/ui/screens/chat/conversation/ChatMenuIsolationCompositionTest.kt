@@ -1281,6 +1281,36 @@ class ChatMenuIsolationCompositionTest {
         SideEffect { writes.add(flags) }
     }
 
+    @Test fun followOwnershipDoesNotRestartTheTailContainer() = runBlocking {
+        val host = Host(this)
+        val viewport = StreamingTailViewport(true)
+        val scroller = androidx.compose.foundation.gestures.ScrollableState { it }
+        val following = mutableStateOf(false)
+        val reads = mutableListOf<Boolean>()
+        var bodies = 0
+        try {
+            host.composition.setContent {
+                TailFlingOwnership(viewport, scroller) { following.value.also { reads.add(it) } }
+                SideEffect { bodies++ }
+            }
+            host.settle()
+            assertFalse(reads.last())
+            following.value = true; host.settle()
+            assertTrue(reads.last())
+            following.value = false; host.settle()
+            assertFalse(reads.last())
+            val before = reads.size
+            viewport.scrollOffset = 13.5f; host.settle()
+            assertEquals(before, reads.size)
+            viewport.startRelay(); host.settle()
+            assertTrue(reads.size > before)
+            val during = reads.size
+            viewport.endRelay(); host.settle()
+            assertTrue(reads.size > during)
+            assertEquals(1, bodies)
+        } finally { host.close() }
+    }
+
     @Test fun selectedListOnlyInvalidatesChangedSpeechAndInlineMediaReaders() = runBlocking {
         val host = Host(this)
         val owner = app.daiyu.android.domain.MessageImageOwner("chat", "user")
@@ -1313,7 +1343,9 @@ class ChatMenuIsolationCompositionTest {
             }
             host.settle()
             val live = seen.single()
+            assertEquals(ChatRowSpeech(false, false), spoken.single())
             active.value = false; loader.value = null; host.settle()
+            assertEquals("covered with the same null key", 1, spoken.size)
             val frozen = seen.last()
             assertNotSame(live, frozen)
             assertNull(inline.last())
@@ -1323,8 +1355,18 @@ class ChatMenuIsolationCompositionTest {
             assertNull(prose.single())
             id.value = "key:a"; host.settle()
             assertEquals(ChatRowSpeech(true, true), spoken.last())
+            assertEquals(2, spoken.size)
+            val previous = seen.last()
+            request.value = ChatPageRequest(null); host.settle()
+            assertNotSame(previous, seen.last())
+            assertEquals("new request with the same non-null key", 2, spoken.size)
+            id.value = null; host.settle()
+            assertEquals(3, spoken.size)
+            assertEquals(ChatRowSpeech(false, false), spoken.last())
+            assertEquals("key:a", previous.value)
             assertNull(live.value); assertNull(frozen.value)
             assertEquals(3, inline.size)
+            assertNull(prose.single())
         } finally { host.close() }
     }
 

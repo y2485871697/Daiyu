@@ -27,7 +27,8 @@ class ShortGeometryContract(unittest.TestCase):
                       '!it.hasRemaining'):
             self.assertIn(token, gate)
         self.assertIn('guard, playback, pinned, stableShort, paintOffset, horizontal, '
-                      'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null, frame = frame)', ' '.join(self.message.split()))
+                      'directInk = spentRows, rowTrace = shortTrace, directStatic = stableShort && shortTrace == null, frame = frame, '
+                      'directInset = if (bodyWidth != null && probe == null) gridStroke else -1)', ' '.join(self.message.split()))
         self.assertIn('val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)', self.viewport)
         self.assertIn('stableShort && count in 4..128 && guard == null && playback == null', self.viewport)
         self.assertIn('if (batch != null) viewport.geometry else null, shortSlot', self.viewport)
@@ -239,7 +240,7 @@ class ShortGeometryContract(unittest.TestCase):
     def test_scroll_frame_only_lends_an_exactly_aligned_origin(self):
         host = (UI / 'ShortTablePlacement.kt').read_text().split('internal fun TablePlacementHost(', 1)[1]
         self.assertIn('if (frame == null) content() else Column(frame) { content() }', host)
-        parts = ['modifier = frame ?: Modifier',
+        parts = ['modifier = (frame ?: Modifier).then(direct)',
                  'if (frame == null) constraints else constraints.copy(minWidth = 0, minHeight = 0)',
                  'children.single().measure(inner)', 'constraints.constrainWidth(child.width)',
                  'constraints.constrainHeight(child.height)', 'child.width == width && child.height == height',
@@ -250,6 +251,26 @@ class ShortGeometryContract(unittest.TestCase):
         indexes = [host.index(item) for item in parts]
         self.assertEqual(indexes, sorted(indexes))
         self.assertNotIn('placeRelativeWithLayer', self.viewport)
+
+    def test_column_only_keeps_real_empty_cuts_for_one_placement(self):
+        column = (UI / 'MarkdownBodyColumn.kt').read_text()
+        host = (UI / 'ShortTablePlacement.kt').read_text()
+        fast = host.split('fun keepEmpty(', 1)[1].split('fun enter(', 1)[0]
+        order = ['val current = edges ?: return false', 'parked || rows.hadWindow', 'first != end',
+                 'pending != (first == 0)', 'height != current.last() + 2 * cut.inset',
+                 'cut.guard.detachedList(list)', 'cut.allowed()', 'sameTableInterval(',
+                 'cut.guard.whollyAboveViewport(', 'cut.deferred.pending(pending)', 'inEmptyCut = true']
+        self.assertEqual([fast.index(x) for x in order], sorted(fast.index(x) for x in order))
+        for token in ('placeAdmitted', 'admit(', 'prepareHeldTranslation(', 'reportDraw(', 'baselineDraw('):
+            self.assertNotIn(token, fast)
+        for token in ('!constraints.hasBoundedHeight', 'bodyWidth != null && probe == null'):
+            self.assertIn(token, self.message)
+        for token in ('items[it].measure(loose)', 'list.transformFrom(here, matrix)', 'matrix[3, 1] != top',
+                      'owner.viewport === cut.viewport && owner.guard === cut.guard',
+                      'if (!empty && asleep && isAttached) invalidatePlacement()',
+                      'finally { gate.leave() }', 'input.placement.inEmptyCut = false'):
+            self.assertIn(token, column)
+        self.assertIn('else if (aligned && placement.inEmptyCut) child.place(0, 0)', host)
 
     def test_held_translation_borrows_only_the_current_grant_and_commits_after_real_placement(self):
         host = (UI / 'ShortTablePlacement.kt').read_text()

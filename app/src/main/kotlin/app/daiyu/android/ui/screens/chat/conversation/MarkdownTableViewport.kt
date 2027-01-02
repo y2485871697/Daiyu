@@ -431,7 +431,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     playback: ReplyPlayback?, pinEndpoint: Boolean, stableShort: Boolean, paintOffset: Int = -1,
     horizontal: ShortTableColumns? = null, directInk: MarkdownInk? = null,
     rowTrace: app.daiyu.android.diagnostics.SidebarLandingWork.Detail? = null, directStatic: Boolean = false,
-    frame: Modifier? = null, content: @Composable (Int) -> Unit,
+    frame: Modifier? = null, directInset: Int = -1, content: @Composable (Int) -> Unit,
 ) {
     val count = table.rows.size + 1
     val batch = if (pinEndpoint && count >= 129 && guard == null && playback == null)
@@ -529,7 +529,7 @@ internal fun WindowedTableRows(table: MarkdownBlock.Table, widths: List<Dp>, col
     } else null
     // The row layer stays under the horizontal clip, border and parent clearance.
     val display = placement?.link ?: if (moving != null) Modifier.graphicsLayer() else Modifier
-    TablePlacementHost(placement, viewport, guard, deferred, frame, allowed = {
+    TablePlacementHost(placement, viewport, guard, deferred, frame, directInset, allowed = {
         visibility.value >= end && !selection.value && !mismatch.value &&
             playback?.paused != true && playback?.control?.stopped != true &&
             (guard == null || deferred != null && playback != null && !playback.control.finished &&

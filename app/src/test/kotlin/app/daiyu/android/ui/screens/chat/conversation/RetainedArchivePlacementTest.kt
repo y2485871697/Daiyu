@@ -226,6 +226,101 @@ class RetainedArchivePlacementTest {
         for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
     }
 
+    @Test fun emptyGridCrossesBothPhysicalCutsAndPaintsOnTheFirstReturningPlacement() {
+        val table = app.daiyu.android.MarkdownParser.parse(
+            "|阶段|状态|\n|---|---|\n|准备|完成|\n|保存|完成|\n|恢复|就绪|"
+        ).single() as app.daiyu.android.MarkdownBlock.Table
+        val end = markdownBlockLength(table)
+        val offsets = markdownTableCellOffsets(table)
+        val ink = MarkdownInk(0).apply { restorePrefix(end + 1); detached = true }
+        val playback = ReplyPlayback(ReplyPresentationControl("jump", true), false)
+        val clearance = StreamingTextClearance()
+        var bodyHeight = 0
+        var shared = 0
+        val guard = object : TableViewportBounds by clearance {
+            override fun whollyAboveViewport(coordinates: LayoutCoordinates?, height: Int,
+                host: LayoutCoordinates?, projectedTop: Float): Boolean {
+                val proved = clearance.whollyAboveViewport(coordinates, height, host, projectedTop)
+                if (proved && coordinates?.size?.height == bodyHeight && projectedTop.isFinite()) shared++
+                return proved
+            }
+        }
+        val publication = MarkdownPaintPublication().apply { active = true }
+        val painted = mutableMapOf<Int, TextLayoutResult>()
+        val selection = mutableStateOf(false)
+        val visibility = mutableStateOf(end)
+        var list: LayoutCoordinates? = null
+        val viewport = MarkdownTableViewport { list }
+        var y = 3100
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val view = ComposeView(activity.get())
+        val bitmap = Bitmap.createBitmap(800, 1600, Bitmap.Config.ARGB_8888)
+        fun show(top: Int, height: Int) {
+            y = top
+            view.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 800, height)
+            bitmap.eraseColor(Color.WHITE)
+            view.draw(Canvas(bitmap))
+        }
+        try {
+            activity.get().setContentView(view)
+            view.setContent {
+                val width = 200.dp
+                val inner = with(LocalDensity.current) { width.roundToPx() - 2 * 10.dp.roundToPx() }
+                val inset = with(LocalDensity.current) { 3.dp.roundToPx() }
+                val columns = List(2) { MarkdownTableColumn(Modifier, inner, TextStyle.Default, TextStyle.Default) }
+                val horizontal = ShortTableColumns(rememberScrollState(), 736,
+                    TablePaint(2, androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.LightGray))
+                Layout(modifier = Modifier.onPlaced {
+                    list = it
+                    clearance.update(it, it, 0, 0, it.size.height, protect = false, clampToViewport = false)
+                }, content = {
+                    CompositionLocalProvider(LocalMarkdownInk provides ink, LocalStreamingTextClearance provides clearance,
+                        LocalReplyPlayback provides playback, LocalReplyCursorDetached provides true,
+                        LocalMarkdownPaintedText provides painted, LocalMarkdownPaintPublication provides publication,
+                        LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        MarkdownBodyColumn(unbounded = true) {
+                            Layout(content = {}) { _, _ -> layout(101, 120) {} }
+                            val frame = Modifier.fillMaxWidth().padding(3.dp).markdownTableScroll(horizontal.scroll)
+                            WindowedTableRows(table, listOf(width, width), columns, viewport, selection, visibility,
+                                offsets, end, guard, playback, false, false, paintOffset = 0, horizontal = horizontal,
+                                directInk = ink, frame = frame, directInset = inset) { error("unexpected fallback") }
+                        }
+                    }
+                }) { items, bounds ->
+                    val body = items.single().measure(Constraints(maxWidth = 736))
+                    assertEquals(736, body.width)
+                    if (bodyHeight != 0) assertEquals(bodyHeight, body.height)
+                    bodyHeight = body.height
+                    layout(bounds.maxWidth, bounds.maxHeight) { body.placeRelativeWithLayer(32, y) }
+                }
+            }
+            show(3100, 1596)
+            show(3110, 1597)
+            assertFalse(publication.ready)
+            assertTrue(painted.isEmpty())
+            show(-3200, 1598)
+            show(-3210, 1599)
+            assertTrue("no real column cut", shared > 0)
+            assertTrue(publication.ready)
+            assertTrue(painted.isEmpty())
+            show(32, 1600)
+            assertEquals(offsets.flatten().toSet(), painted.keys)
+            for (offset in offsets.flatten()) assertEquals(2, ink.paintedLength(offset))
+            assertTrue(publication.ready)
+            System.getenv("GITHUB_WORKSPACE")?.let {
+                val file = File(it, "archive-placements/grid-jump.png")
+                file.parentFile?.mkdirs()
+                file.outputStream().use { out -> assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) }
+            }
+        } finally {
+            bitmap.recycle()
+            view.disposeComposition()
+            activity.pause().stop().destroy()
+        }
+    }
+
     @Test fun retainedArchiveKeepsHeightWhenJumpingFromFirstToLastWorkflow() {
         val turns = List(8) { i ->
             val text = "### 第 ${i + 1} 组\n\n已整理本次阅读记录。\n\n项目 | 状态\n--- | ---\n历史 | 已恢复\n正文 | 已显示\n表格 | 已排版"

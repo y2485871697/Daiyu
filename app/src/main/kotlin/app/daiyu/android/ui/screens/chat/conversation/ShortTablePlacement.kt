@@ -131,6 +131,32 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
     }
     val link: Modifier = Element(this)
 
+    // This is only set across the direct parent's actual placeRelative() below.
+    // An empty frame cannot have a parked slot to age, a visible child to
+    // remeasure or an admission to lend. Reassert debt even on the fast path.
+    var inEmptyCut = false
+    fun keepEmpty(cut: BodyTableCut, body: LayoutCoordinates, list: LayoutCoordinates,
+        bodyTop: Float, y: Int, height: Int,
+    ): Boolean {
+        val current = edges ?: return false
+        if (parked || rows.hadWindow || !borrowed || first != end ||
+            first != 0 && first != current.lastIndex || pending != (first == 0) ||
+            node?.isAttached != true || !body.isAttached || !list.isAttached ||
+            height != current.last() + 2 * cut.inset || !cut.guard.detachedList(list) || !cut.allowed()) return false
+        // A direct child in this unbounded Column has no vertical shift other
+        // than its measured offset and symmetric padding. Reject large offsets
+        // instead of relying on cancellation beyond exact Float integer pixels.
+        if (bodyTop !in -4194304f..4194304f || y !in 0..4194304 || height !in 1..4194304) return false
+        val projected = bodyTop + y + cut.inset
+        if (!sameTableInterval(current, first, end, projected, list.size.height, margin)) return false
+        // Project the *body* with its actual measured distance to the last
+        // edge. Never present it as the coordinates of the table or any row.
+        if (first != 0 && !cut.guard.whollyAboveViewport(body, y + height - cut.inset, list, bodyTop)) return false
+        cut.deferred.pending(pending)
+        inEmptyCut = true
+        return true
+    }
+
     fun enter(here: LayoutCoordinates?, list: LayoutCoordinates?, guard: TableViewportBounds?,
         deferred: DeferredTableRows?, allowed: () -> Boolean,
     ) {
@@ -183,7 +209,8 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
 
 @Composable
 internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: MarkdownTableViewport,
-    guard: TableViewportBounds?, deferred: DeferredTableRows?, frame: Modifier?, allowed: () -> Boolean,
+    guard: TableViewportBounds?, deferred: DeferredTableRows?, frame: Modifier?, directInset: Int,
+    allowed: () -> Boolean,
     content: @Composable () -> Unit,
 ) {
     if (placement == null) {
@@ -193,7 +220,9 @@ internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: Markd
     // A windowed grid is the only child of its scroll frame. Its placement
     // host doubles as that unweighted Column: identical max bounds, zero child
     // minima and start alignment. Frameless callers retain their exact input.
-    Layout(content = content, modifier = frame ?: Modifier) { children, constraints ->
+    val direct = if (guard != null && deferred != null && directInset >= 0 && frame != null)
+        BodyTableCut(placement, viewport, guard, deferred, directInset, allowed) else Modifier
+    Layout(content = content, modifier = (frame ?: Modifier).then(direct)) { children, constraints ->
         val inner = if (frame == null) constraints else constraints.copy(minWidth = 0, minHeight = 0)
         val child = children.single().measure(inner)
         val width = constraints.constrainWidth(child.width)
@@ -201,7 +230,9 @@ internal fun TablePlacementHost(placement: ShortTablePlacement?, viewport: Markd
         val aligned = child.width == width && child.height == height
         val ahead = isLookingAhead
         layout(width, height) {
-            if (ahead) child.placeRelative(0, 0) else try {
+            if (ahead) child.placeRelative(0, 0)
+            else if (aligned && placement.inEmptyCut) child.place(0, 0)
+            else try {
                 // A wider RTL parent can shift the child's origin. Invalidate
                 // any old loan and let the actual child project its own clip.
                 placement.enter(if (aligned) coordinates else null, viewport.list(), guard, deferred, allowed)

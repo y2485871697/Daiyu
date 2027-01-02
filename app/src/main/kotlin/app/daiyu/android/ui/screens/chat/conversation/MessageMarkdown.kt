@@ -410,7 +410,7 @@ internal fun ParsedMessageMarkdown(text: String, blocks: List<MarkdownBlock>?, m
             BoxWithConstraints(modifier, propagateMinConstraints = true) {
                 ScrollTextTiming.active?.inlineWidthComposition()
                 val width = constraints.maxWidth
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarkdownBodyColumn(unbounded = !constraints.hasBoundedHeight) {
                     MarkdownBlocks(blocks, openLink, visible, generationComplete, inlineWidth = width, prepared = plan)
                 }
             }
@@ -1501,7 +1501,8 @@ private fun MarkdownTable(table: MarkdownBlock.Table, openLink: (String) -> Unit
                 WindowedTableRows(grid, widths, columns, checkNotNull(viewport), checkNotNull(forceRows),
                     visibility, offsets, end, guard, playback, pinned, stableShort, paintOffset, horizontal,
                     directInk = spentRows, rowTrace = shortTrace,
-                    directStatic = stableShort && shortTrace == null, frame = frame) { rowIndex ->
+                    directStatic = stableShort && shortTrace == null, frame = frame,
+                    directInset = if (bodyWidth != null && probe == null) gridStroke else -1) { rowIndex ->
                     val row = if (rowIndex == 0) grid.header else grid.rows[rowIndex - 1]
                     MarkdownTableRow(row, rowIndex, offsets[rowIndex], cellLengths[rowIndex], columns, widths,
                         visibility, openLink, gridStroke, gridColor, headerBackground,

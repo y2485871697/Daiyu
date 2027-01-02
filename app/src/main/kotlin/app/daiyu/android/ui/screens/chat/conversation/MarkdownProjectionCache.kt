@@ -14,6 +14,7 @@ internal class MarkdownParserIdentity(private val parser: (String) -> List<Markd
 internal class MarkdownProjectionCache(
     private val maxEntries: Int = 64,
     private val maxSourceChars: Int = app.daiyu.android.storage.ChatCacheBudget.MARKDOWN_CHARS,
+    private val memory: ChatCacheWindow = ChatCacheWindow(DmrArea.MARKDOWN),
     // An additional, immediate owner veto. DMR pressure is sampled by the pool.
     private val constrained: () -> Boolean = { false },
 ) {
@@ -21,7 +22,6 @@ internal class MarkdownProjectionCache(
 
     private data class Entry(val projection: MarkdownProjection, val sourceChars: Long)
     private val entries = LinkedHashMap<Key, Entry>(16, .75f, true)
-    private val memory = ChatCacheWindow(DmrArea.MARKDOWN)
     private var sourceChars = 0L
     private var slots = 0L
 

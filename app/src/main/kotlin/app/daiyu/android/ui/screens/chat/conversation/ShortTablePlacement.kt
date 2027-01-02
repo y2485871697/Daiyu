@@ -142,10 +142,14 @@ internal class ShortTablePlacement(private val rows: ShortRowWindow<*>, private 
             ReplayFrameProbe.point(ReplayFrameProbe.Work.COLUMN_UNPROVEN)
         val current = edges ?: return false
         if (parked || rows.hadWindow || !borrowed || first != end) return false
-        if (ReplayFrameProbe.sink != null) ReplayFrameProbe.point(ReplayFrameProbe.Work.COLUMN_RECHECK)
-        if (first != 0 && first != current.lastIndex || pending != (first == 0) ||
+        // Time the same checks once. This is inclusive detail inside COLUMN_EMPTY,
+        // not an additional region, and does not read a second set of inputs.
+        val checkStart = ReplayFrameProbe.beginSample()
+        val rejected = first != 0 && first != current.lastIndex || pending != (first == 0) ||
             node?.isAttached != true || !body.isAttached || !list.isAttached ||
-            height != current.last() + 2 * cut.inset || !cut.guard.detachedList(list) || !cut.allowed()) return false
+            height != current.last() + 2 * cut.inset || !cut.guard.detachedList(list) || !cut.allowed()
+        ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.COLUMN_RECHECK, checkStart)
+        if (rejected) return false
         // A direct child in this unbounded Column has no vertical shift other
         // than its measured offset and symmetric padding. Reject large offsets
         // instead of relying on cancellation beyond exact Float integer pixels.

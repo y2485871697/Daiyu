@@ -91,6 +91,7 @@ jobs:
             --tests app.daiyu.android.storage.TerminalHistorySealTest \
             --tests app.daiyu.android.storage.MessageDisplayStoreTest \
             --tests app.daiyu.android.ui.ConversationPreviewTest \
+            --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.shortBandHolesPreserveOnlyMountedNeighbours \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.coldArchiveSectionsAndBodiesMountTogetherAndStillDeferAtEitherEnd \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount \
             --tests app.daiyu.android.ui.screens.chat.conversation.MarkdownAdmissionCompositionTest.warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps \
@@ -256,6 +257,7 @@ jobs:
                   'visibleTicketNeverCrossesAnInitialFrameWaitingOnAnotherOwner',
               ),
               'MarkdownAdmissionCompositionTest': (
+                  'shortBandHolesPreserveOnlyMountedNeighbours',
                   'coldArchiveSectionsAndBodiesMountTogetherAndStillDeferAtEitherEnd',
                   'coldProseComposesWithBodyThenDefersDistantParagraphsOnRemount',
                   'warmSegmentMountUsesTheActualViewportOnPlacementOnlyJumps',
@@ -302,6 +304,7 @@ jobs:
                   'registeringAnEmptyHomeStackDoesNotRestartTheRouteButRealChildrenDo',
               ),
               'MarkdownProjectionCacheTest': (
+                  'ledgerVetoStillOverridesAnUnconstrainedMarkdownOwner',
                   'shortTablesReuseOnlyIdenticalShapesAndRebuildEachRowAtItsOwnOffset',
                   'shortTableHeightHitsObserveFontChangesOnMountedAndReturningTables',
                   'replacedShortTableEnvironmentCannotBeRefilledByAnOldReader',

@@ -13,6 +13,8 @@ import org.robolectric.Robolectric
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
@@ -533,6 +535,56 @@ class MarkdownAdmissionCompositionTest {
             assertFalse(30 in built)
             warm.disposeComposition()
         } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun shortBandHolesPreserveOnlyMountedNeighbours() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(coroutineContext + clock)
+        val runner = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        val composition = Composition(NoNodes(), recomposer)
+        val mounted = mutableMapOf<Int, Any>()
+        val starts = IntArray(4)
+        val ends = IntArray(4)
+        fun row(i: Int): NativeSlot = {
+            val owner = remember { Any() }
+            DisposableEffect(Unit) {
+                check(mounted.put(i, owner) == null)
+                starts[i]++
+                onDispose { check(mounted.remove(i) === owner); ends[i]++ }
+            }
+        }
+        val rows = List(4) { row(it) }
+        fun band(bits: Int, size: Int = 4) = rowBand(4, Array<NativeSlot?>(size) { i ->
+            rows[i].takeIf { bits and (1 shl i) != 0 }
+        })
+        val content = mutableStateOf(band(13))
+        var time = 0L
+        suspend fun show(bits: Int, size: Int = 4) {
+            content.value = band(bits, size)
+            repeat(4) {
+                Snapshot.sendApplyNotifications()
+                repeat(12) { yield() }
+                time += 16_000_000L
+                if (clock.hasAwaiters) clock.sendFrame(time)
+                repeat(12) { yield() }
+            }
+            assertEquals((0 until size).filter { bits and (1 shl it) != 0 }.toSet(), mounted.keys)
+        }
+        try {
+            composition.setContent { content.value.invoke() }
+            show(13)
+            val initial = mounted.toMap()
+            show(6)
+            assertSame(initial[2], mounted[2])
+            show(15)
+            assertSame(initial[2], mounted[2])
+            assertNotSame(initial[0], mounted[0])
+            assertNotSame(initial[3], mounted[3])
+            show(1, 1)
+            assertArrayEquals(intArrayOf(2, 1, 1, 2), starts)
+        } finally { composition.dispose(); recomposer.close(); runner.cancelAndJoin() }
+        assertTrue(mounted.isEmpty())
+        assertArrayEquals(starts, ends)
     }
 
     @Test fun settlementDuringFlingKeepsOnlyTheExistingReplyPinUntilIdle() = runBlocking {

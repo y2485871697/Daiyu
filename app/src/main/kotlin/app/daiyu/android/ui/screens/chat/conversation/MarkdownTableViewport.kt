@@ -336,7 +336,7 @@ internal fun shortRowShells(rows: Int, columns: Int, guarded: Boolean, length: I
 
 // Only the immutable slot inputs reach composition. Neither a row nor a band
 // captures the window, its mutable picks, or the previous placement's children.
-private typealias NativeSlot = @Composable () -> Unit
+internal typealias NativeSlot = @Composable () -> Unit
 
 private class NativeRowContent(
     private val content: State<@Composable (Int) -> Unit>, private val plan: MovingTable?,
@@ -382,13 +382,19 @@ private class NativeRowContent(
     override fun band(start: Int, slots: Array<out NativeSlot?>) = rowBand(start, slots)
 }
 
-private fun rowBand(start: Int, slots: Array<out NativeSlot?>): @Composable () -> Unit = {
-    val bandStart = ReplayFrameProbe.beginSample()
-    for (slot in slots.indices) {
-        val row = slots[slot] ?: continue
-        key(start + slot) { row() }
+// NativeBandKey already fixes the band's start. Give its four logical rows
+// distinct, fixed call sites so opening a hole never moves a neighbour's group.
+// A null slot emits nothing: it cannot keep a selection controller or a draw.
+internal fun rowBand(start: Int, slots: Array<out NativeSlot?>): NativeSlot {
+    require(ROW_BAND == 4 && start % ROW_BAND == 0 && slots.size in 1..ROW_BAND)
+    return {
+        val bandStart = ReplayFrameProbe.beginSample()
+        slots[0]?.invoke()
+        slots.getOrNull(1)?.invoke()
+        slots.getOrNull(2)?.invoke()
+        slots.getOrNull(3)?.invoke()
+        ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BAND, bandStart)
     }
-    ReplayFrameProbe.finishSample(ReplayFrameProbe.Work.BAND, bandStart)
 }
 
 // Keep the original float addition order. One live guard check at the deepest

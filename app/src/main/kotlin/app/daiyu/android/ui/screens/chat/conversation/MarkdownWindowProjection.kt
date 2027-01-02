@@ -12,13 +12,13 @@ import kotlinx.coroutines.ensureActive
 internal val MarkdownDocuments = MarkdownDocumentCache()
 
 internal class MarkdownDocumentCache(
+    private val memory: ChatCacheWindow = ChatCacheWindow(DmrArea.MARKDOWN),
     // An additional, immediate owner veto. DMR pressure is sampled by the pool.
     private val constrained: () -> Boolean = { false },
 ) {
     private data class Key(val source: String, val parser: MarkdownParserIdentity, val streaming: Boolean)
     private val entries = LinkedHashMap<Key, MarkdownSourceDocument>(16, .75f, true)
     private companion object { const val MAX_UNITS = 2_097_152L }
-    private val memory = ChatCacheWindow(DmrArea.MARKDOWN)
     private var units = 0L
 
     @Synchronized fun clear() {

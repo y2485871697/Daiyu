@@ -51,6 +51,7 @@ class ChildModelExecutionToolsTest {
     private class Port(private val toolsExpected: Boolean = true, private val useTool: Boolean = true, private val toolRounds: Int = 1) : CatalogFixturePort {
         val opens = AtomicInteger()
         val requests = AtomicInteger()
+        val received = CopyOnWriteArrayList<String>()
         val cancelled = CountDownLatch(1)
         var failCancel = false
         var beforeTool: () -> Unit = {}
@@ -62,6 +63,7 @@ class ChildModelExecutionToolsTest {
             onOpen(history)
             return object : ModelSession {
                 override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    received.addAll(outputs.map { it.output })
                     val request = requests.incrementAndGet()
                     if (request <= toolRounds && useTool) {
                         if (request > 1) assertEquals(listOf("read-once"), outputs.map { it.output })
@@ -124,9 +126,12 @@ class ChildModelExecutionToolsTest {
         val member = ChildModelDefinition("pool", 1, ChildModelRole.PEER) { port }.identified("one", "saved", null)
         val batch = parent.bind(ChildModelBatch(mapOf("one" to member), toolAssembly = factory(assembly)))
         try {
-            batch.execute(parent.context(), listOf(ChildModelTask("one", "read", ChildToolAccess.NONE)))
-            assertEquals(1, port.opens.get()); assertEquals(1, port.requests.get())
+            val reply = batch.execute(parent.context(), listOf(ChildModelTask("one", "read", ChildToolAccess.NONE)))
             assertEquals(0, assembly.executions.get())
+            assertEquals(listOf("""{"ok":false,"executed":false,"error":"peer_action_not_allowed"}"""), port.received.toList())
+            assertEquals(1, port.opens.get())
+            assertEquals(2, port.requests.get()) // Original request, then the refusal receipt in the same session.
+            assertTrue(reply is ExecutionReceipt.Confirmed && !reply.isError)
         } finally { batch.close() }
     }
 

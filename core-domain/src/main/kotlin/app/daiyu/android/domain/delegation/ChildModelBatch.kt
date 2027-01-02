@@ -736,16 +736,19 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         parentAuthorization, record.access, checkNotNull(toolAssembly))
                                 fun actionFence(calls: List<ToolInvocation>, stopped: () -> Boolean): () -> Boolean {
                                     val guard = peerGuard ?: return stopped
-                                    val blocked = { stopped() || cancelled() || calls.any { !guard.permits(it.name) } }
-                                    // Refuse before entering the executor as well as at each later dispatch boundary.
-                                    check(!blocked()) { "peer_action_not_allowed" }
-                                    return blocked
+                                    return { stopped() || cancelled() || calls.any { !guard.permits(it.name) } }
+                                }
+                                // An early denial is known not to have reached the executor. Throwing here
+                                // would make the runner record an unknown effect instead of a refusal.
+                                fun refused(calls: List<ToolInvocation>) = calls.map {
+                                    ToolDispatchResult(it.id, DispatchOutcome.NotExecuted("peer_action_not_allowed"))
                                 }
                                 val receipts = assembly?.receipts?.let { delegate -> object : app.daiyu.android.domain.runtime.ReceiptBatchToolExecutor by delegate {
                                     override fun execute(message: Message, invocations: List<ToolInvocation>, cancelled: () -> Boolean): List<ToolDispatchResult> {
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
                                         val fenced = actionFence(invocations, cancelled)
+                                        if (peerGuard != null && fenced()) return refused(invocations)
                                         toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
                                         return delegate.execute(message, invocations, fenced).also { trace(activeChild, ChildTaskDiagnosticPhase.TOOL_COMPLETED) }
@@ -754,6 +757,7 @@ class ChildModelBatch(models: Map<String, ChildModelDefinition>, private val war
                                         check(childPause.awaitBoundary() && !cancelled())
                                         requireCurrentRole()
                                         val fenced = actionFence(invocations, cancelled)
+                                        if (peerGuard != null && fenced()) return ReceiptBatchStart.Completed(refused(invocations))
                                         toolDispatched = true
                                         trace(activeChild, ChildTaskDiagnosticPhase.TOOL_STARTED)
                                         return delegate.start(message, invocations, fenced).also {

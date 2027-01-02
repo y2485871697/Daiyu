@@ -3168,6 +3168,20 @@ private fun ChatMessageListContent(
                                     when (archive?.preview) { null -> "none"; true -> "near"; false -> "full" },
                                     exposed, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
                                     handoffPointer.totalY.roundToInt(), currentNestedTail.scrollOffset.roundToInt())
+                                if (switchTrace.captureSplice(touchEpoch)) {
+                                    val inner = currentNestedTail
+                                    val row = layout.visibleItemsInfo.lastOrNull { it.key == currentTailKey }
+                                    val viewport = inner.viewportCoordinates?.takeIf { it.isAttached && row != null }
+                                    switchTrace.spliceDraw(app.daiyu.android.diagnostics.SidebarSwipeDraw(
+                                        System.nanoTime(), currentHistoryPrefix, archive?.preview, layout.totalItemsCount,
+                                        listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                                        row?.index, row?.offset, row?.size, inner.diagnosticOwner, inner.bounded,
+                                        inner.scroller?.isScrollInProgress == true, listState.isScrollInProgress,
+                                        inner.scrollOffset, inner.viewportOffset, viewport?.let { it.positionInWindow().y - inner.scrollOffset },
+                                        handoffPointer.totalY, handoffPointer.pressed, followBottom,
+                                        clearanceLayout.tracedRestorePx, clearanceLayout.tracedFollowPx,
+                                        topEdge.callbackTotal(touchEpoch), topEdge.callbackCount(touchEpoch)))
+                                }
                             }
                             if (switchTrace?.historyProbeOnly == true) return@describe ""
                             val layout = listState.layoutInfo

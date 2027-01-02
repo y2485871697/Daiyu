@@ -221,6 +221,21 @@ internal class SidebarSwitchTrace(private val owner: String, private val mount: 
         }
     }
 
+    private val swipeWindow = SidebarSwipeWindow()
+    internal fun captureSplice(gesture: Long) = captureFirstHistorySwipe && gesture == firstHistorySwipe &&
+        !firstHistoryDone && swipeWindow.open && ChatGeometryTrace.active
+
+    internal fun spliceDraw(draw: SidebarSwipeDraw) {
+        swipeWindow.accept(draw) { reason, before, after ->
+            val from = before.toString()
+            val to = after.toString()
+            // Keep logcat independent of the shared per-second detail budget on busy frames.
+            log("history_splice", "gesture=$firstHistorySwipe reason=$reason before=$from after=$to")
+            ChatGeometryTrace.sample("sidebar_history_splice", "switch" to token, "gesture" to firstHistorySwipe,
+                "reason" to reason, "gap_ns" to after.ns - before.ns, "before" to from, "after" to to)
+        }
+    }
+
     // Sparse milestones from frames actually drawn, not an assertion that the physical edge was hit.
     internal fun firstHistoryFrame(gesture: Long, towardOlder: Boolean, pressed: Boolean,
         scrolling: Boolean, canBack: Boolean, prefix: Int, archive: String, exposed: Boolean,

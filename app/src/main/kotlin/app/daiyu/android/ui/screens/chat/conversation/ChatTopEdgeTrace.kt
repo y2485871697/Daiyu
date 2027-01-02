@@ -70,6 +70,10 @@ internal class ChatTopEdgeTrace(
         return true
     }
 
+    // Raw callback totals can include nested relays; do not treat them as physical travel.
+    fun callbackTotal(epoch: Long): Float? = consumed.takeIf { gesture == epoch && active() }
+    fun callbackCount(epoch: Long): Int? = nestedCalls.takeIf { gesture == epoch && active() }
+
     fun preScroll(replayedY: Float) {
         if (budget > 0) replay += replayedY
     }

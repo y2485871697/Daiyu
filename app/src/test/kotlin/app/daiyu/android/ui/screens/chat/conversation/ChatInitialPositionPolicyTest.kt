@@ -9,6 +9,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatInitialPositionPolicyTest {
+    @Test fun firstSwipePairsLateArchiveWithItsImmediatePredecessorAndRebound() {
+        val window = app.daiyu.android.diagnostics.SidebarSwipeWindow()
+        val base = app.daiyu.android.diagnostics.SidebarSwipeDraw(0L, 29, true, 36, 35, 3589,
+            35, -3589, 5262, 7L, true, true, false, 685f, 3589, -301f, 184f, false, false, 0f, 0f, null, null)
+        val events = mutableListOf<String>()
+        fun feed(draw: app.daiyu.android.diagnostics.SidebarSwipeDraw) {
+            window.accept(draw) { reason, a, b -> events.add("$reason:${a.paintY}:${b.paintY}") }
+        }
+        repeat(160) { feed(base.copy(ns = it * 8_333_333L)) }
+        assertTrue(events.isEmpty())
+        val splice = base.copy(ns = 1_385_000_000L, prefix = 344, preview = false, total = 351,
+            first = 350, tailIndex = 350, paintY = 32f)
+        feed(splice)
+        repeat(4) { feed(splice.copy(ns = splice.ns + (it + 1) * 8_333_333L, paintY = -301f)) }
+        assertEquals(listOf("history:-301.0:32.0", "after:32.0:-301.0", "after:-301.0:-301.0",
+            "after:-301.0:-301.0"), events)
+        repeat(500) { feed(splice.copy(ns = 1_500_000_000L + it * 40_000_000L)) }
+        assertEquals(2, events.count { it.startsWith("gap:") })
+        assertFalse(window.open)
+    }
+
     @Test fun firstMeasureStartsAtTailIncludingTrailingNotices() {
         assertEquals(12, initialChatListIndex(ChatScrollRequest(1), -1, 12))
         assertEquals(12, initialChatListIndex(null, -1, 12))

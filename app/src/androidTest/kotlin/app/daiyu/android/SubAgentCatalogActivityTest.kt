@@ -23,7 +23,16 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
             .apply { check(mkdirs()) }
         testRoot = root
         val context = object : ContextWrapper(instrumentation.targetContext) { override fun getFilesDir() = root }
-        return RunControlFixture(context).also { it.settings.modelCatalogSnapshot() }
+        return RunControlFixture(context).also { fixture ->
+            fixture.settings.modelCatalogSnapshot()
+            // A first-run dialog can keep focus even while semantics clicks navigate behind it.
+            val startup = fixture.controller.startupContext
+            val visitor = ChatOnboarding(startup.getSharedPreferences(ChatOnboarding.PREFERENCES, 0)) { true }
+            check(!visitor.needsMode(false))
+            visitor.guideShown()
+            check(startup.getSharedPreferences("release-reminders", 0).edit()
+                .putBoolean("auto_check_releases", false).commit())
+        }
     }
     override fun cleanupFixture() {
         try { super.cleanupFixture() }
@@ -62,6 +71,9 @@ class SubAgentCatalogActivityTest : WiredActivityTestCase() {
 
     @OptIn(ExperimentalComposeUiApi::class)
     fun testPresetPickerUsesSavedDirectoryWithoutDecryptingKeyAndRefreshesAfterResume() {
+        node("first-mode").assertDoesNotExist()
+        node("first-guide").assertDoesNotExist()
+        awaitNodeWindowFocus(node("chat-draft"))
         setDraft("catalog preset unsent")
         val before = fixture.database.exportBackup()
         fixture.application.getSharedPreferences("model-settings", 0).edit().putString("key", "malformed-ciphertext").commit()

@@ -1,5 +1,7 @@
 package app.daiyu.android.ui.screens.chat.conversation
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import app.daiyu.android.config.ConversationSwitchMode
 import app.daiyu.android.ui.icons.ChatPreviewIcons
 import app.daiyu.android.ui.screens.assistants.assistantPreviewPalette
@@ -81,7 +83,8 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
     automaticCompression: Boolean? = null, automaticCompressionPending: Boolean = false, modelLabel: String = "",
     readAutomaticCompression: (() -> ChatAutomaticCompressionState)? = null, menuAvailable: Boolean = true,
     dismissImeOnTap: Modifier = Modifier, backdrop: LayerBackdrop? = null,
-    screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON) {
+    screenControlMode: ConversationSwitchMode = ConversationSwitchMode.ON,
+    onBack: (() -> Unit)? = null) {
     var expanded by remember { mutableStateOf(false) }
     val menuExpanded = expanded && menuAvailable
     SideEffect { if (!menuAvailable && expanded) expanded = false }
@@ -89,7 +92,9 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
     ChatTitleSurface(backdrop) {
         Row(modifier.testTag("chat-top-bar").fillMaxWidth().heightIn(min = 56.dp).padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
+            if (onBack != null) ChatIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回主会话", onBack,
+                Modifier.size(40.dp), tint = chrome.text, iconSize = 22.dp)
+            else ChatIconButton(ChatPreviewIcons.Menu, "打开侧边栏", { expanded = false; actions.onOpenSidebar() },
                 Modifier.size(40.dp).keepManagedInputOnTap(), tint = chrome.text, iconSize = 22.dp)
             Column(Modifier.weight(1f).then(dismissImeOnTap)) {
                 Text(title.ifBlank { "新会话" }, Modifier.testTag("chat-title"),
@@ -105,7 +110,7 @@ internal fun ChatTopBar(title: String, actions: ChatScreenActions, modifier: Mod
                 }
             }
             ChatIconButton(ChatPreviewIcons.SubAgents, "本会话协作", { expanded = false; actions.onMenuAction(ChatMenuAction.COLLABORATION) }, modifier = dismissImeOnTap.size(40.dp), tint = assistantPreviewPalette().primary, iconSize = 22.dp)
-            Box {
+            if (onBack == null) Box {
                 val moreShape = RoundedCornerShape(10.dp)
                 ChatIconButton(ChatPreviewIcons.More, "更多", { actions.onMore(); expanded = true },
                     dismissImeOnTap.size(40.dp).semantics { selected = menuExpanded },

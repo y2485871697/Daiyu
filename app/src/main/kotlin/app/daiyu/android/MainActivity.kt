@@ -4125,10 +4125,18 @@ class MainActivity : ComponentActivity() {
                     } else LaunchedEffect(visit.token) { if (workspaceVisit?.token === visit.token) workspaceVisit = null }
                 }
                 val owner = collaborationOwner
-                ConversationCollaborationDialog(show = collaborationVisible, conversationId = owner,
-                    onDismiss = { collaborationVisible = false; collaborationOwner = null }, taskRunning = backupBusy,
-                    ownerMatches = { activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !controller.dataBusy },
-                    repositoryFactory = { subAgentRepository }, modelSource = subAgentModelSource)
+                var inCollaborationRoom by remember(owner, collaborationVisible) { mutableStateOf(false) }
+                val closeCollaboration = { collaborationVisible = false; collaborationOwner = null }
+                val collaborationCurrent = { activityUsable() && selected?.id?.value == owner && retainedPage == "chat" && !controller.dataBusy }
+                if (collaborationVisible && inCollaborationRoom && owner != null && collaborationCurrent()) {
+                    app.daiyu.android.ui.screens.chat.conversation.CollaborationChatHost(controller, owner,
+                        subAgentRepository, subAgentModelSource, closeCollaboration,
+                        current = { collaborationVisible && collaborationOwner == owner && collaborationCurrent() && !backupBusy })
+                } else ConversationCollaborationDialog(show = collaborationVisible, conversationId = owner,
+                    onDismiss = closeCollaboration, taskRunning = backupBusy,
+                    ownerMatches = collaborationCurrent,
+                    repositoryFactory = { subAgentRepository }, modelSource = subAgentModelSource,
+                    onOpenRoom = { if (collaborationCurrent() && !backupBusy) inCollaborationRoom = true })
                 voiceThinkingPicker?.let { voice ->
                     androidx.compose.runtime.CompositionLocalProvider(
                         app.daiyu.android.ui.components.LocalPreviewOverlayWindow provides true) {

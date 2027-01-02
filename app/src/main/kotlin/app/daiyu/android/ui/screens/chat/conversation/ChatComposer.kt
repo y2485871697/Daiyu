@@ -166,6 +166,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     quoteImageLoader: MessageImageLoader? = null, quoteImage: (String) -> MessageImageUi? = { null },
     mediaParameters: MediaParameterState? = null,
     mediaLayer: MediaParameterLayer? = null,
+    peerReply: Boolean = false,
     attachmentContent: @Composable () -> Unit = {}) {
     var lifecycleDismissInProgress by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -385,7 +386,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     // Keep both side slots balanced while the outgoing button is still visible.
     val headerActionVisible = headerAction != ComposerHeaderAction.NONE ||
         headerTransition.currentState != ComposerHeaderAction.NONE
-    val workspaceGestureEnabled = pageActive && inputOwned && state.text.isEmpty()
+    val workspaceGestureEnabled = !peerReply && pageActive && inputOwned && state.text.isEmpty()
     val workspacePointers = remember(state.editorGeneration) { WorkspacePullUpPointers() }
     val openWorkspace = {
         lifecycleDismissInProgress = true
@@ -396,7 +397,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
     Column(modifier.observeWorkspacePointers(workspacePointers)
         .observeMediaDetach(mediaLayer, workspacePointers).managedInput().fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = ChatComposerVisualTopInset, bottom = ChatComposerBottomPadding)) {
         ChatComposerSurface(backdrop, modifier = Modifier.workspacePullUpGesture(workspacePointers, workspaceGestureEnabled, openWorkspace)) {
-        ComposerWorkspaceAccessibilityStrip(openWorkspace)
+        if (!peerReply) ComposerWorkspaceAccessibilityStrip(openWorkspace)
         // Keep the original top inset and the explicit accessibility entry.
         // Include the transparent 1dp CSS border in the composer box model.
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 4.dp).testTag("chat-composer-header"),
@@ -427,7 +428,13 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                     ComposerHeaderAction.NONE -> Unit
                 }
             }
-            Row(Modifier.then(if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
+            if (peerReply) {
+                Text("@${state.assistantLabel}", Modifier.widthIn(max = 128.dp).clip(RoundedCornerShape(12.dp))
+                    .background(chrome.accent.copy(alpha = .1f)).testTag("peer-recipient")
+                    .combinedClickable(enabled = toolEntriesEnabled, role = Role.Button, onClick = actions.onOpenAssistant)
+                    .padding(horizontal = 10.dp, vertical = 4.dp), color = chrome.accent, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Row(Modifier.then(if (headerActionVisible) Modifier.weight(1f).wrapContentWidth(Alignment.End) else Modifier)
                 .widthIn(max = 120.dp).heightIn(min = 22.dp).testTag("chat-context").clip(RoundedCornerShape(11.dp))
                 .border(1.dp, chrome.line, RoundedCornerShape(11.dp))
                 .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
@@ -613,7 +620,7 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                         verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ChatIconButton(ChatPreviewIcons.Attach, "附件", { actions.onAttach(); attachments = true },
-                                Modifier.size(32.dp).testTag("chat-attach"), enabled = attachmentEnabled, tint = chrome.toolbar, iconSize = 22.5.dp, visualEnabled = visualEnabled)
+                                Modifier.size(32.dp).testTag("chat-attach"), enabled = attachmentEnabled && !peerReply, tint = chrome.toolbar, iconSize = 22.5.dp, visualEnabled = visualEnabled && !peerReply)
                             Box(Modifier.size(32.dp).testTag("chat-reasoning")
                                 .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                                     enabled = toolbarEnabled, role = Role.Button,

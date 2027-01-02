@@ -65,6 +65,86 @@ class SavedSubAgentRuntimeBindingsTest {
         assertTrue(models.forNewRequests().isEmpty())
     }
 
+    @Test fun committedPeerEditChangesOnlyNextTransportAndRetainsOriginalAdmission() {
+        val first = profile.copy(role = "peer", id = "one")
+        val sibling = first.copy(id = "two", name = "Other")
+        val group = config.copy(mode = CollaborationKind.PEER, profiles = listOf(first, sibling))
+        val prefs = ConversationSubAgentPreferences(HotConfigurationPreferences())
+        prefs.update(owner) { group }
+        val alternate = child.copy(id = "next-id", modelId = "next-api")
+        val source = listOf(provider, provider.copy(id = "alternate", models = listOf(alternate)))
+        val opens = mutableListOf<String>()
+        val responses = mutableListOf<String>()
+        val bindings = SavedSubAgentRuntimeBindings { snapshot -> ModelPort {
+            opens.add(snapshot.model)
+            object : ModelSession {
+                override fun cancel() = error("no cancellation during edit")
+                override fun next(outputs: List<ToolOutput>, sink: (ModelEvent) -> Unit) {
+                    responses.add(snapshot.model)
+                    sink(ModelEvent.TextFinal("answer", snapshot.model))
+                }
+            }
+        } }
+        fun resolve(slot: String, id: String) = saved.copy(model = source.single { it.id == slot }.models.single { it.id == id }.modelId)
+        val start = prefs.openRuntime(owner)
+        var refreshes = 0
+        val models = bindings.freeze(owner, group, source, ::resolve, bindingsCurrent = { prefs.snapshot(owner) == group },
+            latestConfig = { prefs.snapshot(owner) }, runtimeStart = start, currentLifetime = { prefs.profileLifetime(owner, it) },
+            refreshPeers = { next ->
+                refreshes++
+                bindings.freeze(owner, next, source, ::resolve, bindingsCurrent = { prefs.snapshot(owner) == next },
+                    runtimeStart = prefs.openRuntime(owner))
+            })
+        val member = models.getValue(first.id).forTask()
+        val inFlight = member.current().create().open(emptyList())
+        val changed = first.copy(providerId = "alternate", modelId = alternate.id)
+        val next = group.copy(profiles = listOf(changed, sibling))
+        assertEquals(child.modelId, member.current().requestModel!!.modelId)
+        assertTrue(prefs.commitSession(owner, prefs.ownerState(owner), group, next, emptyList()) { true }
+            is ConversationSubAgentPreferences.WriteResult.Saved)
+        assertSame(models, models.forNewRequests())
+        assertEquals(listOf(child.modelId), opens)
+        inFlight.next(emptyList()) {}
+        assertTrue(member.acceptsNewTask())
+        assertEquals(first.id, member.currentCandidates().single().profileId)
+        assertEquals("alternate", member.current().requestModel!!.providerId)
+        assertFalse(member.select(models.getValue(sibling.id).current()))
+        assertEquals(child.modelId, models.getValue(sibling.id).current().requestModel!!.modelId)
+        member.current().create().open(emptyList()).next(emptyList()) {}
+        assertEquals(listOf(child.modelId, alternate.modelId), opens)
+        assertEquals(opens, responses)
+        assertEquals(1, refreshes)
+        prefs.update(owner) { it.copy(enabled = false) }
+        prefs.update(owner) { next }
+        assertFalse(member.isValid())
+        assertTrue(models.forNewRequests().isEmpty())
+    }
+
+    @Test fun mediaOrRacingPeerEditCannotReuseOldModelOrRouteToAnotherMember() {
+        val peer = profile.copy(role = "peer")
+        val group = config.copy(mode = CollaborationKind.PEER, profiles = listOf(peer))
+        for (type in listOf("image", "video", "race")) {
+            val nextModel = child.copy(id = "next", modelId = "next-model", supportsImageGeneration = type == "image",
+                supportsVideoGeneration = type == "video")
+            val catalog = listOf(provider.copy(models = listOf(child, nextModel)))
+            val changed = group.copy(profiles = listOf(peer.copy(modelId = nextModel.id)))
+            var configNow = group
+            val bindings = SavedSubAgentRuntimeBindings { error("must never send") }
+            val frozen = bindings.freeze(owner, group, catalog, { _, _ -> saved }, latestConfig = { configNow },
+                refreshPeers = { next ->
+                    bindings.freeze(owner, next, catalog, { _, _ -> saved.copy(model = nextModel.modelId) }).also {
+                        if (type == "race") configNow = group
+                    }
+                })
+            configNow = changed
+            val original = frozen.getValue(peer.id)
+            assertTrue(runCatching { original.current() }.isFailure)
+            assertFalse(original.acceptsNewTask())
+            assertTrue(frozen.forNewRequests().isEmpty())
+            assertTrue(runCatching { original.create() }.isFailure)
+        }
+    }
+
     @Test fun childContextFactoryUsesEachFrozenSelectionWithoutOpeningTheModel() {
         var contexts = 0
         val initial = Message(MessageId("child-message"), ConversationId("conversation"), RunId("child-run"),

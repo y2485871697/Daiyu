@@ -46,6 +46,7 @@ internal fun ConversationCollaborationDialog(
     ownerMatches: () -> Boolean = { true },
     repositoryFactory: (() -> ConversationSubAgentPreferences)? = null,
     modelSource: SubAgentModelSource = SubAgentModelSource.Empty,
+    onOpenRoom: (() -> Unit)? = null,
 ) {
     if (!show) return
     val context = LocalContext.current.applicationContext
@@ -80,7 +81,7 @@ internal fun ConversationCollaborationDialog(
                 CompositionLocalProvider(LocalConversationAgentStyle provides true, LocalRippleConfiguration provides null) {
                     WithoutPressRipple {
                         ConversationAgentTypography {
-                            CollaborationSheet(editor, modelSource, canEdit, dismiss)
+                            CollaborationSheet(editor, modelSource, canEdit, dismiss, onOpenRoom)
                         }
                     }
                 }
@@ -91,8 +92,9 @@ internal fun ConversationCollaborationDialog(
 
 @Composable
 private fun CollaborationSheet(editor: ConversationSubAgentEditor?, modelSource: SubAgentModelSource,
-    canEdit: () -> Boolean, dismiss: () -> Unit) {
+    canEdit: () -> Boolean, dismiss: () -> Unit, onOpenRoom: (() -> Unit)?) {
     val state = editor?.observe()
+    val opened = remember(editor) { (state as? SubAgentEditorState.Loaded)?.config }
     // Keep the scoped editor and any open profile draft mounted through a recoverable failure.
     var lastLoaded by remember(editor) { mutableStateOf<ConversationSubAgentConfig?>(null) }
     val loaded = (state as? SubAgentEditorState.Loaded)?.config
@@ -101,7 +103,17 @@ private fun CollaborationSheet(editor: ConversationSubAgentEditor?, modelSource:
     ConversationAgentSheet(dismiss, useDefaultHeight = true,
         modifier = Modifier.testTag("subagent-collaboration-card")) {
         Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
-            CollaborationTitle("本会话协作")
+            Box(Modifier.fillMaxWidth()) {
+                CollaborationTitle("本会话协作")
+                if (onOpenRoom != null && opened?.mode == CollaborationKind.PEER && opened == loaded) {
+                    TextButton(onClick = {
+                        if (canEdit() && editor?.enabled == true && (editor.state as? SubAgentEditorState.Loaded)?.config == opened)
+                            onOpenRoom()
+                    }, enabled = canEdit(), modifier = Modifier.align(Alignment.BottomEnd).testTag("open-peer-chat")) {
+                        Text("协作现场", fontSize = 13.sp)
+                    }
+                }
+            }
             if (editor != null && current != null) {
                 // Retire callbacks across running transitions without throwing away the session.
                 key(editor, current.mode, current.presetApplicationToken, canEdit()) {

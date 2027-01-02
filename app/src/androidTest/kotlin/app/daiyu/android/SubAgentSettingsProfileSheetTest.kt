@@ -353,7 +353,8 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
     }
 
     fun testSettingsAddAndDirectEditsPersistOnlyTheSelectedPresetInDarkTheme() {
-        val alternate = SubAgentModel("settings-model-alternate", "gpt-settings-model-alternate", supportsGptSpeed = true)
+        val alternate = SubAgentModel("settings-model-alternate", "gpt-settings-model-alternate",
+            supportsGptSpeed = true, defaultReasoning = ReasoningEffort.HIGH)
         source.providers.value = listOf(SubAgentProvider(provider.id, provider.name, listOf(model, alternate)))
         val (repository, owner) = openGroup(dark = true)
         val before = repository.snapshot(owner)
@@ -422,7 +423,9 @@ class SubAgentSettingsProfileSheetTest : WiredActivityTestCase() {
         ui.onNodeWithContentDescription("Existing worker模型").scrollToVisible().performClick()
         node("chat-model-option:${alternate.id}").assertIsEnabled().performClick()
         val expected = tierEdited.copy(profiles = tierEdited.profiles.map {
-            if (it.id == "existing") it.copy(providerId = provider.id, modelId = alternate.id, parallelLimit = 1) else it
+            // Switching models persists the effort displayed by the old model, not the new default.
+            if (it.id == "existing") it.copy(providerId = provider.id, modelId = alternate.id,
+                reasoning = model.defaultReasoning, parallelLimit = 1) else it
         })
         awaitControl("direct model edit persisted") { repository.snapshot(owner) == expected }
         dismissNestedChoice(returnToForm = false)

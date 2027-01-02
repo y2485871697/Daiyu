@@ -29,7 +29,8 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
     settings: Boolean = false, draftAllowed: Boolean = enabled, draftRetry: (() -> Unit)? = null) {
     val editor = LocalConversationSubAgentEditor.current
     val modelRefreshing = editor?.modelRefreshing?.collectAsState()?.value ?: false
-    val presentationProviders = editor?.modelDisplayProviders?.collectAsState()?.value ?: providers
+    val presentationProviders = if (profile.isPeer && !modelRefreshing) providers
+        else editor?.modelDisplayProviders?.collectAsState()?.value ?: providers
     val usable = enabled && editor?.enabled == true && !modelRefreshing
     val currentUsable by rememberUpdatedState(usable)
     var modelPicker by remember(editor, profile.id) { mutableStateOf(false) }
@@ -226,13 +227,7 @@ internal fun SubAgentProfileRow(profile: SubAgentProfile, providers: List<SubAge
 internal fun SubAgentProfileModelPicker(profile: SubAgentProfile, providers: List<SubAgentProvider>,
     onDismiss: () -> Unit, onSelect: (ModelFeatureSelection) -> Unit) {
     val choices = remember(providers, profile.role, profile.providerId, profile.modelId) {
-        // Filter before resolving the selected model, so an incompatible binding cannot stay selected.
-        val compatible = providers.map { provider ->
-            provider.copy(models = provider.models.filter { model ->
-                profile.acceptsModel(model.supportsImageGeneration, model.supportsVideoGeneration)
-            })
-        }
-        SubAgentModelPickerProjector.project(compatible, profile.providerId, profile.modelId)
+        SubAgentModelPickerProjector.project(providers, profile)
     }
     SubAgentModelPickerDialog(choices, true, onDismiss, { provider, model ->
         onSelect(ModelFeatureSelection(true, provider, model))

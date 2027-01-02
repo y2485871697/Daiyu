@@ -15,6 +15,32 @@ internal sealed interface SubAgentEditorState {
     data class Error(val reason: String) : SubAgentEditorState
 }
 
+internal fun SubAgentModel.selectableFor(profile: SubAgentProfile): Boolean =
+    isEnabled && !supportsSpeechSynthesis && profile.acceptsModel(supportsImageGeneration, supportsVideoGeneration) &&
+        (!profile.isPeer || (id.isNotBlank() && modelId.isNotBlank()))
+
+// Peer identities must be unique in the raw catalog, before disabled/incompatible rows are removed.
+private fun SubAgentProvider.selectedModelFor(profile: SubAgentProfile): SubAgentModel? {
+    if (id != profile.providerId || !isEnabled || (profile.isPeer && id.isBlank())) return null
+    return models.singleOrNull { it.id == profile.modelId && (profile.isPeer || it.isEnabled) }
+        ?.takeIf { it.selectableFor(profile) }
+}
+
+internal fun resolveSubAgentProfileConfig(profile: SubAgentProfile, providers: List<SubAgentProvider>): SubAgentModelConfig? {
+    val provider = providers.singleOrNull { it.id == profile.providerId && (profile.isPeer || it.isEnabled) } ?: return null
+    val model = provider.selectedModelFor(profile) ?: return null
+    return runCatching { buildSubAgentModelConfig(provider, model) }.getOrNull()
+}
+
+/** A lookup-only editor has no synchronous directory. A real directory going empty is not that case. */
+internal fun SubAgentModelSource?.allowsPeerModel(profile: SubAgentProfile, binding: SubAgentParallelModel? = null): Boolean {
+    if (!profile.isPeer || this == null || this === SubAgentModelSource.Empty) return true
+    if (refreshing.value) return false
+    val provider = providers.value.singleOrNull { it.id == profile.providerId } ?: return false
+    val current = provider.selectedModelFor(profile) ?: return false
+    return binding == null || (binding.providerId == provider.id && binding.apiModel == current.modelId)
+}
+
 /** Capture this object when opening a picker: callbacks must never retarget the currently selected owner. */
 internal class ConversationSubAgentEditor(
     val owner: SubAgentConfigKey,
@@ -42,7 +68,7 @@ internal class ConversationSubAgentEditor(
         return ConversationSubAgentEditor(owner, repository, providerLookup) { !root.isDisposed && root.canEdit() }.also {
             it.modelSource = modelSource
             it.sessionRoot = true
-            try { it.attach(ConversationEditBuffer(repository, owner)) } catch (failure: Exception) { it.fail(failure) }
+            try { it.attach(ConversationEditBuffer(repository, owner, modelSource)) } catch (failure: Exception) { it.fail(failure) }
         }
     }
     fun switchMode(mode: CollaborationKind): ConversationSubAgentPreferences.WriteResult {
@@ -74,7 +100,10 @@ internal class ConversationSubAgentEditor(
         if (!enabled || !canApply()) return ConversationSubAgentPreferences.WriteResult.Rejected
         return try {
             (buffer?.select(id) { enabled && canApply() }
-                ?: repository.applyPreset(owner, id) { enabled && canApply() }).also { result ->
+                ?: repository.applyPreset(owner, id) {
+                    enabled && canApply() && repository.presetExists(id) &&
+                        repository.snapshot(SubAgentConfigKey.Preset(id)).profiles.all { modelSource.allowsPeerModel(it) }
+                }).also { result ->
                 if (result is ConversationSubAgentPreferences.WriteResult.Saved) storedState = SubAgentEditorState.Loaded(result.config)
             }
         } catch (failure: Exception) { fail(failure); ConversationSubAgentPreferences.WriteResult.Rejected }
@@ -90,7 +119,7 @@ internal class ConversationSubAgentEditor(
         try {
             check(repository.recoverDurability()) { "子代理配置恢复失败；请重试" }
             if (lifecycleFailure?.invoke() != null) check(lifecycleRecovery?.invoke() == true) { "会话配置尚未恢复，原配置已保留" }
-            if (sessionRoot && buffer == null) attach(ConversationEditBuffer(repository, owner as SubAgentConfigKey.Conversation))
+            if (sessionRoot && buffer == null) attach(ConversationEditBuffer(repository, owner as SubAgentConfigKey.Conversation, modelSource))
             storedState = SubAgentEditorState.Loading; retryVersion++
         } catch (failure: Exception) { fail(failure) }
     }
@@ -111,7 +140,15 @@ internal class ConversationSubAgentEditor(
         val observedToken = (state as? SubAgentEditorState.Loaded)?.config?.presetApplicationToken
         return try { updateValue { old ->
             if (!enabled || old.presetApplicationToken != observedToken) throw LostOwner()
-            change(old)
+            val next = change(old)
+            // Session edits are provisional (including switching to a broken group to repair it).
+            if (buffer == null && !next.allowsPeerBindings(modelSource, old)) {
+                // Settings must still allow removing broken members one at a time.
+                val removingOnly = next.profiles.size < old.profiles.size && old.profiles.containsAll(next.profiles) &&
+                    next == old.copy(profiles = next.profiles)
+                if (!removingOnly) throw LostOwner()
+            }
+            next
         } } catch (_: LostOwner) { ConversationSubAgentPreferences.WriteResult.Rejected }
         catch (failure: Exception) { fail(failure); ConversationSubAgentPreferences.WriteResult.Rejected }
     }
@@ -131,11 +168,13 @@ internal class ConversationSubAgentEditor(
     fun changeProfileModel(profile: SubAgentProfile, selection: ModelFeatureSelection): SubAgentProfile {
         require(selection.providerId.isNotBlank() && selection.modelId.isNotBlank()) { "A model selection is required" }
         if (profile.providerId == selection.providerId && profile.modelId == selection.modelId) return profile
-        val previous = boundModel(profile)
-        // Preserve the displayed effort even when it came from the previous model's default.
-        return profile.copy(providerId = selection.providerId, modelId = selection.modelId,
-            reasoning = profile.reasoning ?: previous?.defaultReasoning)
+        val next = withSelectedModel(profile, selection)
+        return if (profile.isPeer && (!selection.enabled || !modelSource.allowsPeerModel(next))) profile else next
     }
+    // Preserve the displayed effort even when it came from the previous model's default.
+    private fun withSelectedModel(profile: SubAgentProfile, selection: ModelFeatureSelection) = profile.copy(
+        providerId = selection.providerId, modelId = selection.modelId,
+        reasoning = profile.reasoning ?: boundModel(profile)?.defaultReasoning)
     suspend fun commitProfileDraft(draft: SubAgentProfile, expectedProfile: SubAgentProfile?, expectedApplicationToken: String?,
         parallelLimitChange: SubAgentParallelLimitChange?, canCommit: () -> Boolean = { true }): ConversationSubAgentPreferences.WriteResult {
         if (!enabled || !canCommit()) return ConversationSubAgentPreferences.WriteResult.Rejected
@@ -144,10 +183,10 @@ internal class ConversationSubAgentEditor(
             if (owner is SubAgentConfigKey.Draft && !capturedOwnerState.exists) throw LostOwner()
             if (draft.providerId.isBlank() || draft.modelId.isBlank()) throw LostOwner()
             val binding = run {
-                val provider = providerLookup(draft.providerId)?.takeIf { it.id == draft.providerId && it.isEnabled } ?: throw LostOwner()
+                val provider = providerLookup(draft.providerId) ?: throw LostOwner()
                 currentCoroutineContext().ensureActive()
-                val model = provider.models.singleOrNull { it.id == draft.modelId && it.isEnabled } ?: throw LostOwner()
-                if (model.modelId.isBlank() || model.supportsSpeechSynthesis || !draft.acceptsModel(model.supportsImageGeneration, model.supportsVideoGeneration)) throw LostOwner()
+                val model = provider.selectedModelFor(draft) ?: throw LostOwner()
+                if (model.modelId.isBlank()) throw LostOwner()
                 SubAgentParallelModel(provider.id, model.modelId)
             }
             if (parallelLimitChange != null && (parallelLimitChange.model != binding || parallelLimitChange.value < 0 || parallelLimitChange.expected < 0)) throw LostOwner()
@@ -189,13 +228,19 @@ internal class ConversationSubAgentEditor(
     private fun updateConfirmed(id: String, binding: SubAgentParallelModel?, canCommit: () -> Boolean,
         expected: ConversationSubAgentPreferences.OwnerState? = null,
         change: (ConversationSubAgentConfig) -> ConversationSubAgentConfig): ConversationSubAgentPreferences.WriteResult {
-        val draft = buffer ?: return repository.updateConfirmedProfile(owner, id, binding, canCommit, expected, change)
-        return draft.update(canCommit, expected) { old ->
+        // Both writers re-run the gate after the change, immediately before publishing it.
+        var candidate: SubAgentProfile? = null
+        val allowed = { canCommit() && candidate?.let { modelSource.allowsPeerModel(it, binding) } != false }
+        val checked = { old: ConversationSubAgentConfig ->
             val next = change(old)
             val profile = next.profiles.singleOrNull { it.id == id } ?: throw LostOwner()
+            if (profile.isPeer != (old.mode == CollaborationKind.PEER)) throw LostOwner()
             if (binding != null && binding.providerId != profile.providerId) throw LostOwner()
+            candidate = profile
             next
         }
+        return buffer?.update(allowed, expected, checked)
+            ?: repository.updateConfirmedProfile(owner, id, binding, allowed, expected, checked)
     }
     private fun confirmedUpdate(id: String, binding: SubAgentParallelModel? = null,
         change: (ConversationSubAgentConfig) -> ConversationSubAgentConfig): ConversationSubAgentPreferences.WriteResult {
@@ -256,11 +301,12 @@ internal class ConversationSubAgentEditor(
         if (selection.providerId.isBlank() || selection.modelId.isBlank()) throw LostOwner()
         val old = config.profiles.singleOrNull { it.id == id } ?: throw LostOwner()
         if (expected != null && old != expected) throw LostOwner()
+        if (old.isPeer && !selection.enabled) throw LostOwner()
         if (old.providerId == selection.providerId && old.modelId == selection.modelId) config else {
             val previousBinding = boundModel(old)?.modelId?.takeIf { it.isNotBlank() }
                 ?.let { SubAgentParallelModel(old.providerId, it) } ?: resolvedBindings[old.providerId to old.modelId]
             val limit = old.parallelLimit ?: previousBinding?.let { config.parallelLimit(old.id, it) } ?: 1
-            val changed = changeProfileModel(old, selection).copy(parallelLimit = limit)
+            val changed = withSelectedModel(old, selection).copy(parallelLimit = limit)
             config.copy(profiles = config.profiles.map { if (it.id == id) changed else it })
         }
     }

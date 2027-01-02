@@ -1,7 +1,11 @@
 package app.daiyu.android.ui.components.subagent
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import app.daiyu.android.delegation.SubAgentProfile
 import app.daiyu.android.delegation.SubAgentProvider
+import app.daiyu.android.ui.components.selectableFor
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPicker
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelPickerState
 import app.daiyu.android.ui.screens.chat.conversation.ChatModelProviderUi
@@ -12,6 +16,19 @@ internal data class SubAgentModelGroupUi(val providerId: String, val providerNam
 internal data class SubAgentModelOptionUi(val id: String, val providerId: String, val displayName: String,
     val supportsImageGeneration: Boolean, val supportsVideoGeneration: Boolean, val apiModelId: String = id)
 internal object SubAgentModelPickerProjector {
+    fun project(providers: List<SubAgentProvider>, profile: SubAgentProfile): SubAgentModelPickerUiState {
+        // Resolve duplicate identities before filtering: a text twin must not hide a media binding.
+        fun <T> List<T>.unambiguous(id: (T) -> String): List<T> {
+            if (!profile.isPeer) return this
+            val counts = groupingBy(id).eachCount()
+            return filter { id(it).isNotBlank() && counts[id(it)] == 1 }
+        }
+        val compatible = providers.unambiguous { it.id }.map { provider ->
+            provider.copy(models = provider.models.unambiguous { it.id }.filter { it.selectableFor(profile) })
+        }
+        return project(compatible, profile.providerId, profile.modelId)
+    }
+
     fun project(providers: List<SubAgentProvider>, selectedProviderId: String?, selectedModelId: String?): SubAgentModelPickerUiState {
         val groups = providers.filter { it.isEnabled }.mapNotNull { provider ->
             val seen = hashSetOf<String>()
@@ -32,8 +49,9 @@ internal fun SubAgentModelPickerDialog(state: SubAgentModelPickerUiState, show: 
             group.models.map { ModelCatalogEntryUi(it.id, it.displayName, it.apiModelId) })
     }
     val providerId = state.selectedModel?.providerId ?: providers.firstOrNull()?.id.orEmpty()
+    val latest by rememberUpdatedState(state)
     fun select(provider: String, model: String) {
-        if (state.providerGroups.singleOrNull { it.providerId == provider }?.models?.singleOrNull { it.id == model } != null)
+        if (latest.providerGroups.singleOrNull { it.providerId == provider }?.models?.singleOrNull { it.id == model } != null)
             onModelSelected(provider, model)
     }
     ChatModelPicker(

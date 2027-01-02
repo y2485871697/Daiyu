@@ -2323,10 +2323,13 @@ class ChatController internal constructor(private val application:Application,
         }
     private fun freezeSavedChildModels(key: SubAgentConfigKey.Conversation, hotUpdates: Boolean = true,
         profileId: String? = null, requireAvailableSelection: Boolean = false,
-        runModel: ChildRunModelFactory): FrozenSubAgentModels {
+        expectedPeers: ConversationSubAgentConfig? = null, runModel: ChildRunModelFactory): FrozenSubAgentModels {
         val ownerState = childPreferences.ownerState(key)
         val runtimeStart = childPreferences.openRuntime(key)
         val config = runtimeStart.config
+        check(expectedPeers == null || config.mode == CollaborationKind.PEER && config == expectedPeers) {
+            "child_model_configuration_changed"
+        }
         val lifetimes = config.profiles.associate { it.id to childPreferences.profileLifetime(key, it.id) }
         val registry = providers.snapshot()
         val registryRevision = registry.revision
@@ -2360,6 +2363,9 @@ class ChatController internal constructor(private val application:Application,
             latestModel = if (hotUpdates) ({ id -> freezeSavedChildModels(key, hotUpdates = false,
                 profileId = id, runModel = runModel).getValue(id) }) else null,
             latestModels = if (hotUpdates) ({ freezeSavedChildModels(key, runModel = runModel) }) else null,
+            refreshPeers = if (hotUpdates && config.mode == CollaborationKind.PEER) ({ expected ->
+                freezeSavedChildModels(key, hotUpdates = false, expectedPeers = expected, runModel = runModel)
+            }) else null,
             profileCurrent = { id -> childPreferences.profileLifetime(key, id) == lifetimes[id] },
             modelDeleted = { unavailable(it.providerId to it.modelId) },
             currentLifetime = { childPreferences.profileLifetime(key, it) }, runtimeStart = runtimeStart,
@@ -5347,7 +5353,10 @@ class ChatController internal constructor(private val application:Application,
                 recentRequests = childRequestHistory::recent,
                 requestedModels = { owner -> childRequestedModels(setOf(owner))[owner].orEmpty() },
                 configuredRoute = { row -> currentChildModels()[row.assignedProfileId]
-                    ?.takeIf { it.role == row.originalRole }?.requestModel })
+                    ?.takeIf { it.role == row.originalRole }?.let { model ->
+                        if (model.role == app.daiyu.android.domain.delegation.ChildModelRole.PEER) model.current().requestModel
+                        else model.requestModel
+                    } })
             val executionChildren = if (!withChildren || !ordinaryRun) null else executionChildTools(application,
                 checkNotNull(ordinaryAssistant), toolLedger, workspace, checkNotNull(ordinaryBrowserSettings), platformSnapshot.resultPolicy, shizukuAccess,
                 terminalBusy = { terminalConflict(conversationId, workspace.resolved.hostDirectory.toPath()) })

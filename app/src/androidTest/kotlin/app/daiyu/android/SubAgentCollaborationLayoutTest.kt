@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
@@ -19,6 +18,9 @@ import app.daiyu.android.data.model.AppearanceThemeMode
 import app.daiyu.android.delegation.*
 import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.ui.components.*
+import app.daiyu.android.domain.delegation.*
+import app.daiyu.android.ui.screens.chat.conversation.CollaborationChat
+import app.daiyu.android.ui.screens.chat.conversation.peerExchanges
 import java.util.UUID
 import androidx.compose.ui.test.*
 import app.daiyu.android.data.model.AppearanceSettings
@@ -400,6 +402,41 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         }
     }
 
+    fun testPeerChatReusesChatChromeTurnsAndMemberComposerInBothThemes() {
+        val data = profileFixture()
+        val member = data.profile.copy(role = "peer", name = "云舟", tier = null)
+        val config = ConversationSubAgentConfig(listOf(member), enabled = true, mode = CollaborationKind.PEER,
+            appliedPresetName = "星河")
+        val task = ChildTaskRecord(ChildRunOwner("layout-fixture", "run", "group", 1L, "task", "answer"),
+            "message", "owner", 0, member.id, "同一个会话怎么展示？", status = ChildTaskStatus.COMPLETED,
+            text = "按会话合并，显示匹配数和预览。", display = ChildTaskDisplay(member.name, "gpt-6.1-sol", "gpt-6.1-sol"),
+            originalRole = ChildModelRole.PEER)
+        val rows = peerExchanges("layout-fixture", listOf(task), emptyList()) { "" }
+        for (mode in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
+            mainThread { activity.setContent {
+                AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
+                    CollaborationChat(config, rows, listOf(data.provider), false, {}, {}, {}, true) { error("no dispatch") }
+                }
+            } }
+            node("chat-top-bar").assertIsDisplayed()
+            node("chat-composer-header").assertIsDisplayed()
+            node("chat-composer-bottom").assertIsDisplayed()
+            node("peer-exchange:task").assertExists()
+            ui.onNodeWithText("回复此条").performScrollTo().performClick()
+            ui.onNodeWithText("@云舟").assertIsDisplayed()
+            node("chat-model").assertIsDisplayed()
+            ui.waitForIdle()
+            captureDiagnostic("collaboration-chat-${mode.name.lowercase()}", node("peer-chat"))
+            ui.onNodeWithText("只看结论").performClick()
+            ui.onNodeWithText("发给 云舟").assertDoesNotExist()
+            node("peer-exchange:task").assertExists()
+            ui.onNodeWithText("任务").performClick()
+            ui.onNodeWithText("已完成").assertIsDisplayed()
+            ui.onNodeWithText("成员").performClick()
+            ui.onNodeWithText("追加消息").assertIsDisplayed()
+        }
+    }
+
     private fun captureDiagnostic(name: String, target: SemanticsNodeInteraction) {
         val image = captureScreenNode(target).asAndroidBitmap()
         val dir = java.io.File(checkNotNull(activity.getExternalFilesDir(null)), "visual-diagnostics/subagent")
@@ -607,9 +644,11 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         val auto = node("subagent-collaboration-auto")
         val done = node("subagent-collaboration-done")
         auto.assertIsOn().performClick()
-        val oldDone = checkNotNull(done.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        // Retain the app callbacks, not Compose click actions tied to the outgoing nodes.
+        val oldDone = retainedClickCallback(done.assertIsEnabled().assertHasClickAction())
         val chooser = openGroupPicker()
-        val oldSelect = checkNotNull(ui.onNodeWithText(group.name).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val oldSelect = retainedClickCallback(ui.onNode(hasContentDescription("应用协作组${group.name}") and
+            hasText(group.name)).assertIsEnabled().assertHasClickAction())
         ui.runOnIdle { running = true }
         chooser.assertDoesNotExist()
         done.assertIsNotEnabled()
@@ -618,7 +657,7 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         done.assertIsEnabled()
         ui.runOnIdle { oldSelect(); oldDone() }
         node("subagent-card-worker").assertIsDisplayed()
-        val resumedDone = checkNotNull(done.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val resumedDone = retainedClickCallback(done.assertIsEnabled().assertHasClickAction())
         ui.runOnIdle { matches = false }
         panel.assertDoesNotExist()
         ui.runOnIdle { matches = true }

@@ -8,6 +8,22 @@ class SubAgentStatusRowsTest {
     private fun task() = ChildTaskRecord(ChildRunOwner("conversation", "run", "group", 1, "task-id", "answer"),
         "message", "logical-owner", 0, "profile", "prompt", display = ChildTaskDisplay("审查", "frozen-model", "冻结模型"))
 
+    @Test fun roomKeepsExactOwnerPeerMessagesAndDoesNotTurnProgressIntoAConclusion() {
+        val done = task().copy(originalRole = ChildModelRole.PEER, status = ChildTaskStatus.COMPLETED, text = "answer")
+        val running = task().copy(originalRole = ChildModelRole.PEER, status = ChildTaskStatus.RUNNING,
+            owner = done.owner.copy(generation = 2))
+        val active = RetainedChildTask(running, false, false, false)
+        val rows = peerExchanges("conversation", listOf(running, done, task().copy(owner = done.owner.copy(generation = 3)),
+            done.copy(owner = done.owner.copy(conversationId = "other"))), listOf(active)) { "working" }
+        assertEquals(listOf(done, running), rows.map { it.task })
+        assertTrue(rows.first().status.completed)
+        assertFalse(rows.last().status.completed)
+        assertEquals("working", rows.last().progress)
+        assertTrue(rows.last().canAppend)
+        assertFalse(peerExchanges("conversation", listOf(running), emptyList()) { "" }.single().canAppend)
+        assertFalse(peerExchanges("conversation", listOf(done.copy(assignedProfileId = "other")), emptyList()) { "" }.single().canAppend)
+    }
+
     @Test fun missingLiveSnapshotDoesNotClaimRunningOrCompletion() {
         val record = ChildTaskRecord(ChildRunOwner("c", "r", "g", 1, "orphan", "a"), "p", "o", 0, "one", "task",
             status = ChildTaskStatus.RUNNING)

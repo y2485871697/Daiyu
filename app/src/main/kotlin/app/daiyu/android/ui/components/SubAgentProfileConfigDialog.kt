@@ -98,12 +98,6 @@ internal class SubAgentProfileDraftSession private constructor(
         }
     }
 }
-internal fun resolveSubAgentProfileConfig(profile: SubAgentProfile, providers: List<SubAgentProvider>): SubAgentModelConfig? {
-    val provider = providers.singleOrNull { it.id == profile.providerId && it.isEnabled } ?: return null
-    val model = provider.models.singleOrNull { it.id == profile.modelId && it.isEnabled } ?: return null
-    if (model.supportsSpeechSynthesis || !profile.acceptsModel(model.supportsImageGeneration, model.supportsVideoGeneration)) return null
-    return runCatching { buildSubAgentModelConfig(provider, model) }.getOrNull()
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,8 +114,9 @@ internal fun SubAgentProfileConfigDialog(session: SubAgentProfileDraftSession, c
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var saveCompleted by remember(session) { mutableStateOf(false) }
     val draft = session.draft
-    val presentationProviders = session.editor.modelDisplayProviders?.collectAsState()?.value ?: providers
     val modelRefreshing by session.editor.modelRefreshing.collectAsState()
+    val presentationProviders = if (draft.isPeer && !modelRefreshing) providers
+        else session.editor.modelDisplayProviders?.collectAsState()?.value ?: providers
     val usable = !modelRefreshing && session.canCommit(currentEditor, enabled) && !session.submitting && !saveCompleted
     var modelPicker by remember(session) { mutableStateOf(false) }
     var thinkingPicker by remember(session) { mutableStateOf(false) }

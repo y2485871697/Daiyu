@@ -112,6 +112,7 @@ jobs:
             -I scripts/cooperation/checks_only.init.gradle \
             -PdaiyuCheckGraph=child-result-checks/app-task-graph.json \
             :app:compileDebugKotlin :app:testDebugUnitTest \
+            --tests 'app.daiyu.android.ui.components.subagent.SubAgentModelPickerProjectorTest' \
             --tests 'app.daiyu.android.ui.screens.chat.conversation.SubAgentStatusRowsTest' \
             --tests 'app.daiyu.android.backup.LargeChildTaskBackupTest' \
             --tests 'app.daiyu.android.data.repository.RecordedUsageProjectionTest' \
@@ -147,7 +148,7 @@ jobs:
           names = {s.attrib['name'].rsplit('.', 1)[-1] for s in domain}
           assert {'ChildModelBatchTest', 'ChildFailureDiagnosticsTest', 'ChildModelExecutionToolsTest', 'ChildTaskCommandTest',
                   'RunnerReceiptBatchTest', 'RunnerToolBoundaryTest', 'ChildUsagePipelineTest'} <= names, names
-          assert {s.attrib['name'].rsplit('.', 1)[-1] for s in app} == {'SubAgentStatusRowsTest', 'LargeChildTaskBackupTest', 'RecordedUsageProjectionTest', 'SubAgentDescriptorTest',
+          assert {s.attrib['name'].rsplit('.', 1)[-1] for s in app} == {'SubAgentModelPickerProjectorTest', 'SubAgentStatusRowsTest', 'LargeChildTaskBackupTest', 'RecordedUsageProjectionTest', 'SubAgentDescriptorTest',
               'SubAgentGptSpeedDefaultsTest', 'SavedCatalogSubAgentModelSourceTest',
               'SavedSubAgentRuntimeBindingsTest', 'ConversationSubAgentPreferencesTest', 'ConversationSubAgentHotConfigurationTest', 'ChildTaskRuntimeDiagnosticsTest', 'DiagnosticLogStoreTest', 'RunChildModelsTest', 'RunChildTasksTest',
               'RunChildTaskAccessTest', 'RunOrdinaryJobToolsTest', 'RunOrdinaryGenerationToolsTest',

@@ -120,6 +120,8 @@ class BottomSheetEdgeActivityTest : WiredActivityTestCase() {
             val root = (node(surfaceTag).fetchSemanticsNode().root as ViewRootForTest).view.rootView
             dismissIme(root)
         }
+        // Measure only after the dialog's own IME insets settle across native frames.
+        awaitImeFrame(node(surfaceTag), visible = ime)
         val surface = node(surfaceTag).assertIsDisplayed().fetchSemanticsNode()
         val view = (surface.root as ViewRootForTest).view
         val viewportTag = if (surfaceTag == "daiyu-choice-sheet") "choice-sheet-viewport" else "preview-dialog-viewport"

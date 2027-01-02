@@ -1,9 +1,11 @@
 package app.daiyu.android.delegation
 
 import android.content.SharedPreferences
+import app.daiyu.android.delegation.ConversationSubAgentPreferences.WriteResult
 import app.daiyu.android.model.GptSpeedMode
 import app.daiyu.android.ui.components.SubAgentProfileDraftSession
 import app.daiyu.android.ui.components.ConversationSubAgentEditor
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -99,6 +101,133 @@ class ConversationSubAgentPreferencesTest {
         repo.removePreset(group.id)
         assertSame(ConversationSubAgentPreferences.WriteResult.Rejected, repo.commitSession(key, repo.ownerState(key), draft, initial, listOf(group)) { true })
         assertEquals(draft, repo.snapshot(key))
+    }
+
+    private class EditorCatalog(vararg entries: SubAgentModel) : SubAgentModelSource {
+        val provider = SubAgentProvider("p", "P", entries.toList())
+        override val providers = MutableStateFlow(listOf(provider))
+        override val displayProviders = MutableStateFlow(providers.value)
+        override val refreshing = MutableStateFlow(false)
+    }
+
+    @Test fun peerEditorRejectsStalePickerAndForgedBindingsWithoutWriting() = runBlocking {
+        val repo = ConversationSubAgentPreferences(MemoryPreferences())
+        val owner = SubAgentConfigKey.Preset(repo.addPreset("team", CollaborationKind.PEER).id)
+        val member = SubAgentProfile("member", "Member", "peer", "p", "text")
+        repo.update(owner) { it.copy(profiles = listOf(member)) }
+        val before = repo.ownerState(owner)
+        val text = SubAgentModel("text", "shared-api")
+        val option = text.copy(id = "option")
+        val source = EditorCatalog(text, option)
+        val editor = ConversationSubAgentEditor(owner, repo, source) { true }
+        val draft = requireNotNull(SubAgentProfileDraftSession.open(editor, member))
+        val selection = ModelFeatureSelection(true, "p", option.id)
+        val forged = member.copy(modelId = option.id)
+        for (stale in listOf(option.copy(supportsImageGeneration = true), option.copy(supportsVideoGeneration = true))) {
+            source.providers.value = listOf(source.provider.copy(models = listOf(text, stale)))
+            draft.selectModel(selection)
+            assertEquals(member, draft.draft)
+            assertSame(WriteResult.Rejected, editor.saveModel(member.id, selection, member))
+            assertSame(WriteResult.Rejected, editor.updateProfile(member.id) { forged })
+            assertSame(WriteResult.Rejected, editor.commitProfileDraft(forged, member, null, null))
+        }
+        source.providers.value = listOf(source.provider.copy(models = listOf(text.copy(supportsVideoGeneration = true))))
+        assertSame(WriteResult.Rejected, editor.saveModel(member.id, member.selection, member))
+        assertEquals(before, repo.ownerState(owner))
+        assertEquals(member, repo.snapshot(owner).profiles.single())
+        source.providers.value = listOf(source.provider)
+        assertTrue(editor.saveModel(member.id, selection, member) is WriteResult.Saved)
+    }
+
+    @Test fun doneRechecksConfirmedPeerAgainstLiveCatalogAndKeepsTheDraftForRetry() = runBlocking {
+        val disk = MemoryPreferences()
+        val model = SubAgentModel("local", "api")
+        val source = EditorCatalog(model)
+        var invalidateDuringCommit = false
+        val repo = ConversationSubAgentPreferences(disk) {
+            if (invalidateDuringCommit) source.providers.value = emptyList()
+            true
+        }
+        val owner = SubAgentConfigKey.Conversation("peer-session")
+        repo.createConversation(owner)
+        val before = disk.all.toMap()
+        val editor = ConversationSubAgentEditor(owner, repo, source) { true }.beginSession()
+        val switched = editor.switchMode(CollaborationKind.PEER) as WriteResult.Saved
+        val scoped = editor.scoped(switched.config.presetApplicationToken)
+        val draft = requireNotNull(SubAgentProfileDraftSession.open(scoped))
+        draft.selectModel(ModelFeatureSelection(true, "p", model.id))
+        assertTrue(scoped.commitProfileDraft(draft.draft, null, draft.expectedApplicationToken, null) is WriteResult.Saved)
+        source.refreshing.value = true
+        assertSame(WriteResult.Rejected, editor.saveSession())
+        source.refreshing.value = false
+        val provider = source.provider
+        for (providers in listOf(emptyList(), listOf(provider.copy(isEnabled = false)), listOf(provider, provider),
+            listOf(provider.copy(models = listOf(model, model.copy(isEnabled = false)))),
+            listOf(provider.copy(models = listOf(model.copy(supportsImageGeneration = true)))),
+            listOf(provider.copy(models = listOf(model.copy(supportsVideoGeneration = true)))))) {
+            source.providers.value = providers
+            assertSame(WriteResult.Rejected, editor.saveSession())
+        }
+        source.providers.value = listOf(provider)
+        invalidateDuringCommit = true
+        assertSame(WriteResult.Rejected, editor.saveSession())
+        assertEquals(before, disk.all)
+        invalidateDuringCommit = false
+        source.providers.value = listOf(provider)
+        assertTrue(editor.saveSession() is WriteResult.Saved)
+        assertEquals(draft.draft, ConversationSubAgentPreferences(disk.reopen()).snapshot(owner).profiles.single())
+    }
+
+    @Test fun peerPresetChecksEffectiveLocalCopyAndCannotParkNewInvalidBindings() {
+        val repo = ConversationSubAgentPreferences(MemoryPreferences())
+        val owner = SubAgentConfigKey.Conversation("local")
+        val bad = repo.addPreset("bad", CollaborationKind.PEER)
+        val good = repo.addPreset("good", CollaborationKind.PEER)
+        val member = SubAgentProfile("member", "Member", "peer", "p", "image")
+        val valid = member.copy(modelId = "text")
+        repo.update(SubAgentConfigKey.Preset(bad.id)) { it.copy(profiles = listOf(member)) }
+        repo.update(SubAgentConfigKey.Preset(good.id)) { it.copy(profiles = listOf(valid)) }
+        repo.update(owner) { it.switchTo(CollaborationKind.PEER).copy(profiles = listOf(member),
+            localGroups = listOf(GroupSelection(CollaborationGroup(CollaborationKind.PEER, listOf(member)), good.id, good.name))) }
+        val before = repo.ownerState(owner)
+        val source = EditorCatalog(SubAgentModel("text", "api"), SubAgentModel("image", "api", supportsImageGeneration = true))
+        val root = ConversationSubAgentEditor(owner, repo, source) { true }
+        assertSame(WriteResult.Rejected, root.applyPreset(bad.id))
+        val editor = root.beginSession()
+        assertSame(WriteResult.Rejected, editor.applyPreset(bad.id))
+        assertSame(WriteResult.Rejected, editor.applyPreset(good.id))
+        assertSame(WriteResult.Rejected, editor.saveSession())
+        assertTrue(editor.saveModel(member.id, valid.selection, member) is WriteResult.Saved)
+        assertTrue(editor.switchMode(CollaborationKind.DELEGATE) is WriteResult.Saved)
+        source.providers.value = emptyList()
+        assertSame(WriteResult.Rejected, editor.saveSession())
+        assertEquals(before, repo.ownerState(owner))
+        source.providers.value = listOf(source.provider)
+        assertTrue(editor.saveSession() is WriteResult.Saved)
+    }
+
+    @Test fun missingDirectoryAndUnchangedParkedPeersDoNotBreakDelegateMedia() = runBlocking {
+        val repo = ConversationSubAgentPreferences(MemoryPreferences())
+        val owner = SubAgentConfigKey.Conversation("delegate")
+        val hidden = SubAgentProfile("old", "Old", "peer", "p", "image")
+        repo.update(owner) { it.switchTo(CollaborationKind.PEER).copy(profiles = listOf(hidden)) }
+        val empty = ConversationSubAgentEditor(owner, repo, SubAgentModelSource.Empty) { true }.beginSession()
+        empty.setEnabled(true)
+        assertTrue(empty.saveSession() is WriteResult.Saved)
+        val lookupOnly = ConversationSubAgentEditor(owner, repo, { error("no synchronous catalog") }) { true }.beginSession()
+        lookupOnly.switchMode(CollaborationKind.DELEGATE)
+        assertTrue(lookupOnly.saveSession() is WriteResult.Saved)
+        val source = EditorCatalog(SubAgentModel("image", "i", supportsImageGeneration = true),
+            SubAgentModel("video", "v", supportsVideoGeneration = true))
+        val editor = ConversationSubAgentEditor(owner, repo, source) { true }.beginSession()
+        val token = repo.snapshot(owner).presetApplicationToken
+        for (role in listOf("image", "video")) {
+            val draft = SubAgentProfile(role, role, "${role}_generation", "p", role)
+            assertTrue(editor.commitProfileDraft(draft, null, token, null) is WriteResult.Saved)
+        }
+        assertTrue(editor.saveSession() is WriteResult.Saved)
+        assertEquals(listOf("image", "video"), repo.snapshot(owner).profiles.map { it.id })
+        assertEquals(hidden, repo.snapshot(owner).parked?.group?.profiles?.single())
     }
 
     @Test fun switchingToAnotherAgentsModelKeepsProfileAndIgnoresLegacyDefaultsAcrossReopen() = runBlocking {

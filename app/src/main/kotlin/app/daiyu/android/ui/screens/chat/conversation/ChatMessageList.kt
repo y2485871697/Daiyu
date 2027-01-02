@@ -3748,7 +3748,7 @@ private fun ChatMessageListContent(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLoader: MessageImageLoader? = null,
-    entrance: UserMessageEntranceMotion? = null) {
+    entrance: UserMessageEntranceMotion? = null, showActions: Boolean = true) {
     val entering = entrance?.takeIf {
         it.request.messageId == turn.id || it.request.messageId == turn.listKey ||
             it.request.key == turn.id || it.request.key == turn.listKey
@@ -3759,7 +3759,7 @@ internal fun UserTurn(turn: ChatTurnUi.User, actions: ChatScreenActions, imageLo
     Column(Modifier.fillMaxWidth().then(if (turn.pending) Modifier.testTag("chat-send-preview") else Modifier),
         horizontalAlignment = Alignment.End) {
         UserMessageBubble(NavigationInput(turn), actions.editingMessageKey == turn.listKey, imageLoader, entering)
-        if (actions.editingMessageKey != turn.listKey) MessageActionBar(
+        if (showActions && actions.editingMessageKey != turn.listKey) MessageActionBar(
             id = turn.listKey,
             actions = actions,
             modifier = Modifier.testTag("message-user-actions:${turn.listKey}")

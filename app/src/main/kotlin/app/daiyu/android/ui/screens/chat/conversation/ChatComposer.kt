@@ -606,8 +606,14 @@ internal fun ChatComposer(state: ComposerUi, actions: ChatScreenActions, modifie
                                 Box {
                                     // Keep the served IME node alive, but don't draw or size from its old value.
                                     val hideHeld = exitEditor != null && state.text.isEmpty()
-                                    if (hideHeld || fieldReferences.text.isEmpty()) Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted,
-                                        style = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, lineHeight = 24.sp))
+                                    if (hideHeld || fieldReferences.text.isEmpty()) {
+                                        val hintStyle = MiuixTheme.textStyles.body1.copy(fontSize = 16.sp, lineHeight = 24.sp)
+                                        if (peerReply) {
+                                            val hint = if (assistant == null) "选择任务后回复" else "给${assistant.name}发消息"
+                                            Text(hint, color = chrome.muted, style = hintStyle,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        } else Text("给代鱼发消息，或使用 @ 和 / 引用", color = chrome.muted, style = hintStyle)
+                                    }
                                     Box(if (hideHeld) Modifier.matchParentSize().alpha(0f) else Modifier) { inner() }
                                 }
                             },

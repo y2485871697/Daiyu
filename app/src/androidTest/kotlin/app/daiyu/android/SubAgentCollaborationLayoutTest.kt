@@ -179,6 +179,11 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
                 }
             }
         }
+        // A newly focused configuration window can still resize for the IME after Compose idles.
+        val form = node("subagent-config-window")
+        awaitDialogTouchReady(form)
+        dismissIme()
+        awaitDialogImeFrame(form, visible = false)
         val expected = session.draft
         for (id in listOf("other-local", "gpt-local")) {
             ui.runOnIdle { session.selectModel(ModelFeatureSelection(true, data.provider.id, id)) }
@@ -187,7 +192,9 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
             if (id == "gpt-local") speed.assertIsDisplayed() else speed.assertDoesNotExist()
             assertEquals(expected.copy(modelId = id), session.draft)
             assertEquals("0", session.parallelValue)
-            captureDiagnostic(id, node("subagent-config-body"))
+            val body = node("subagent-config-body")
+            awaitNodeTouchReady(body)
+            captureDiagnostic(id, body)
         }
         assertEquals(data.profile, data.repository.snapshot(data.editor.owner).profiles.single())
     }
@@ -414,16 +421,21 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
         val rows = peerExchanges("layout-fixture", listOf(task), emptyList()) { "" }
         for (mode in listOf(AppearanceThemeMode.LIGHT, AppearanceThemeMode.DARK)) {
             mainThread { activity.setContent {
-                AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
-                    CollaborationChat(config, rows, listOf(data.provider), false, {}, {}, {}, true) { error("no dispatch") }
+                // Each fixture starts on Messages, not the preceding fixture's final Members tab.
+                key(mode) {
+                    AgentAppTheme(AppearanceSettings(themeMode = mode), applyInterfaceScale = false) {
+                        CollaborationChat(config, rows, listOf(data.provider), false, {}, {}, {}, true) { error("no dispatch") }
+                    }
                 }
             } }
             node("chat-top-bar").assertIsDisplayed()
             node("chat-composer-header").assertIsDisplayed()
             node("chat-composer-bottom").assertIsDisplayed()
+            ui.onNodeWithText("选择任务后回复", useUnmergedTree = true).assertIsDisplayed()
             node("peer-exchange:task").assertExists()
             ui.onNodeWithText("回复此条").performScrollTo().performClick()
             ui.onNodeWithText("@云舟").assertIsDisplayed()
+            ui.onNodeWithText("给云舟发消息", useUnmergedTree = true).assertIsDisplayed()
             node("chat-model").assertIsDisplayed()
             ui.waitForIdle()
             captureDiagnostic("collaboration-chat-${mode.name.lowercase()}", node("peer-chat"))
@@ -434,6 +446,8 @@ class SubAgentCollaborationLayoutTest : WiredActivityTestCase() {
             ui.onNodeWithText("已完成").assertIsDisplayed()
             ui.onNodeWithText("成员").performClick()
             ui.onNodeWithText("追加消息").assertIsDisplayed()
+            ui.onNodeWithText("消息").performClick()
+            ui.onNodeWithText("@云舟").assertIsDisplayed()
         }
     }
 
